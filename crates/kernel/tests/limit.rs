@@ -61,6 +61,51 @@ fn limit_offset_uint64_and_ordering() {
 }
 
 #[test]
+fn bounded_top_n_equal_keys_follow_mo_heap_semantics() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE ties(k INT, v INT)");
+    sql(
+        &mut s,
+        "INSERT INTO ties VALUES(0,0),(1,1),(1,2),(1,3),(1,4),(1,5),(2,6)",
+    );
+    let rows = |values: &[(i64, i64)]| {
+        values
+            .iter()
+            .map(|&(k, v)| vec![Cell::Int(k), Cell::Int(v)])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sql(&mut s, "SELECT k,v FROM ties ORDER BY k LIMIT 5").rows,
+        rows(&[(0, 0), (1, 2), (1, 3), (1, 4), (1, 1)])
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT k,v FROM ties ORDER BY k LIMIT 3 OFFSET 1").rows,
+        rows(&[(1, 2), (1, 3), (1, 1)])
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT k,v FROM ties ORDER BY k LIMIT 1 OFFSET 2").rows,
+        rows(&[(1, 1)])
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT k,v FROM ties ORDER BY k DESC LIMIT 4").rows,
+        rows(&[(2, 6), (1, 2), (1, 3), (1, 1)])
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT k,v FROM ties ORDER BY k DESC,v DESC LIMIT 4"
+        )
+        .rows,
+        rows(&[(2, 6), (1, 5), (1, 4), (1, 3)])
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT k,v FROM ties ORDER BY k").rows,
+        rows(&[(0, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6)])
+    );
+}
+
+#[test]
 fn large_series_derived_count_and_ordered_offsets() {
     let f = Fixture::new();
     let mut s = f.session();

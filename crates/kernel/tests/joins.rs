@@ -766,6 +766,25 @@ fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
     assert_eq!(
         sql(
             &mut session,
+            &format!("SELECT x2.a,x2.b,x1.a,x1.b FROM {join} ORDER BY x1.a LIMIT 10"),
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(2), Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(3), Cell::Int(3), Cell::Int(3)],
+            vec![Cell::Int(10), Cell::Int(10), Cell::Int(10), Cell::Int(10)],
+            vec![Cell::Int(20), Cell::Int(20), Cell::Int(20), Cell::Int(20)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(4)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(3)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(7)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(2)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(6)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
             &format!(
                 "SELECT x2.a,x2.b,x1.a,x1.b FROM {join} ORDER BY x1.a,x2.b,x1.b LIMIT 4 OFFSET 5"
             ),

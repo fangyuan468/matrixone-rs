@@ -69,7 +69,7 @@
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 641 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 569 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
-| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 1251 |
+| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 1327 |
 | [crates/kernel/src/random_go.rs](../crates/kernel/src/random_go.rs) | 1686 |
 | [crates/kernel/src/regexp.rs](../crates/kernel/src/regexp.rs) | 630 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 355 |
@@ -142,11 +142,11 @@
 | [crates/kernel/tests/insert_function.rs](../crates/kernel/tests/insert_function.rs) | 275 |
 | [crates/kernel/tests/insert_select.rs](../crates/kernel/tests/insert_select.rs) | 447 |
 | [crates/kernel/tests/integer_32.rs](../crates/kernel/tests/integer_32.rs) | 171 |
-| [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 896 |
+| [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 915 |
 | [crates/kernel/tests/json_arrow.rs](../crates/kernel/tests/json_arrow.rs) | 253 |
 | [crates/kernel/tests/large_cleanup.rs](../crates/kernel/tests/large_cleanup.rs) | 170 |
 | [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 376 |
-| [crates/kernel/tests/limit.rs](../crates/kernel/tests/limit.rs) | 128 |
+| [crates/kernel/tests/limit.rs](../crates/kernel/tests/limit.rs) | 173 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 905 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
@@ -415,6 +415,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 408 个代码文件，105347 行。
+合计 408 个代码文件，105487 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

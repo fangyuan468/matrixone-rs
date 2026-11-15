@@ -733,6 +733,7 @@ where
     let directions = Rc::new(orders.iter().map(|(_, asc)| *asc).collect::<Vec<_>>());
     let comparison_error = Rc::new(RefCell::new(None));
     let mut heap = BinaryHeap::new();
+    let mut top = Vec::new();
     let mut seen = BTreeSet::new();
     let mut distinct_bytes = 0usize;
     let mut matched = 0u64;
@@ -828,14 +829,16 @@ where
                 directions: Rc::clone(&directions),
                 error: Rc::clone(&comparison_error),
             };
-            if heap.len() < take {
+            if take == usize::MAX {
                 heap.push(candidate);
-            } else if heap
-                .peek()
-                .is_some_and(|worst| candidate.cmp(worst).is_lt())
-            {
-                heap.pop();
-                heap.push(candidate);
+            } else if top.len() < take {
+                top.push(candidate);
+                if top.len() == take {
+                    top_heap_init(&mut top);
+                }
+            } else if candidate.compare_keys(&top[0]).is_lt() {
+                top[0] = candidate;
+                top_heap_fix(&mut top, 0);
             }
             Ok(true)
         },
@@ -844,7 +847,20 @@ where
     if let Some(error) = comparison_error.borrow_mut().take() {
         return Err(error);
     }
-    for candidate in heap.into_sorted_vec().into_iter().skip(offset_rows) {
+    let ordered = if take == usize::MAX {
+        heap.into_sorted_vec()
+    } else {
+        if top.len() < take {
+            top_heap_init(&mut top);
+        }
+        let mut ordered = Vec::with_capacity(top.len());
+        while !top.is_empty() {
+            ordered.push(top_heap_pop(&mut top));
+        }
+        ordered.reverse();
+        ordered
+    };
+    for candidate in ordered.into_iter().skip(offset_rows) {
         if !deliver(candidate.row)? {
             break;
         }
@@ -890,6 +906,13 @@ impl PartialOrd for RankedRow {
 }
 impl Ord for RankedRow {
     fn cmp(&self, other: &Self) -> Ordering {
+        self.compare_keys(other)
+            .then_with(|| self.sequence.cmp(&other.sequence))
+    }
+}
+
+impl RankedRow {
+    fn compare_keys(&self, other: &Self) -> Ordering {
         for (index, ascending) in self.directions.iter().enumerate() {
             match compare(&self.keys[index], &other.keys[index]) {
                 Ok(ordering) if !ordering.is_eq() => {
@@ -909,8 +932,61 @@ impl Ord for RankedRow {
                 _ => {}
             }
         }
-        self.sequence.cmp(&other.sequence)
+        Ordering::Equal
     }
+}
+
+// MO's bounded TOP operator uses container/heap directly. Equal sort keys do
+// not acquire a sequence-number tie-break: heap.Init/Fix/Pop determine which
+// duplicates remain and their output order. Unbounded sorting above retains
+// the existing sequence order instead of changing the full-sort contract.
+fn top_heap_init(rows: &mut [RankedRow]) {
+    for root in (0..rows.len() / 2).rev() {
+        top_heap_down(rows, root, rows.len());
+    }
+}
+
+fn top_heap_fix(rows: &mut [RankedRow], root: usize) {
+    if !top_heap_down(rows, root, rows.len()) {
+        let mut child = root;
+        while child > 0 {
+            let parent = (child - 1) / 2;
+            if !rows[child].compare_keys(&rows[parent]).is_gt() {
+                break;
+            }
+            rows.swap(parent, child);
+            child = parent;
+        }
+    }
+}
+
+fn top_heap_pop(rows: &mut Vec<RankedRow>) -> RankedRow {
+    let remaining = rows.len() - 1;
+    rows.swap(0, remaining);
+    top_heap_down(rows, 0, remaining);
+    rows.pop().unwrap()
+}
+
+fn top_heap_down(rows: &mut [RankedRow], mut root: usize, len: usize) -> bool {
+    let original = root;
+    loop {
+        let left = root * 2 + 1;
+        if left >= len {
+            break;
+        }
+        let right = left + 1;
+        let child = if right < len && rows[right].compare_keys(&rows[left]).is_gt() {
+            right
+        } else {
+            left
+        };
+        if !rows[child].compare_keys(&rows[root]).is_gt() {
+            break;
+        }
+        rows.swap(root, child);
+        root = child;
+    }
+    root > original
 }
 
 // MO evaluates the implicit UINT32 cast over the input column before calling

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 有界 Top-N 并列键堆语义
+
+- Added/Changed：对照固定 MO `pkg/sql/colexec/top/top.go::processBatch/evalInMemory` 与 `types.go::compare/Less/Push/Pop`，`query.rs::select_rows_with` 的有限 ORDER BY+LIMIT/OFFSET 改为只比较排序键的定容堆：候选严格小于堆顶才替换，并列键不追加 sequence 决胜，堆初始化、根替换和弹出次序复刻 Go `container/heap` 的 Init/Fix/Pop。无界全排序继续使用原 BinaryHeap 和 sequence 决胜；既有 RowVisitor 流式输入、聚合、预算及 LIMIT 提前停止不变。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一 SHA256 `5742fda6…` 串行回放未改 `join/join.sql` **179 成功/1 失败/0 官方忽略**、`subquery/subquery-with-in.sql` **706/8/21**。相对 `a9500010…`，两份成功日志逐字一致，新增成功 0、丢失成功 0、新增失败 0；JOIN 第 201 行仍是同一失败但并列键实际次序改变，subquery 成功和失败日志均逐字一致。两份均 0 异常、0 未执行、0 解析诊断、0 基础设施错误，结果不加总。定向 Rust **30 通过/0 失败/0 忽略**，make build、fmt check、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105487 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-有界-top-n-并列键堆语义)。
+- Limitations：`bounded_top_n_equal_key_heap_semantics_subscope_accepted=true` 仅接受有内存边界的并列键比较、堆替换和截断次序；`join_official_file_strict_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_ctas_support=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。第 201 行仍需对齐 Top-N 上游 JOIN build/probe 输入次序，本块未交换方向或添加语句特判。旧式 result 打印的类型标记差未作为 wire 根因或验收。既有混合批次 CTAS、mo_indexes、JOIN 流式、数值赋值和 IN/UNION/REAL 等子范围未改。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他官方 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 混合 INSERT 批次物理行集与无序 CTAS LIMIT
 
 - Added/Changed：对照固定 MO `objectio/const.go` 的 8192 行 block 和 `disttae/txn.go::mergeTxnWorkspaceLocked` 的 4096 行小批次合并边界，`storage.rs` 为无主键表增加 `RowIdLane`，`write.rs` 按 VALUES 或物化 SELECT 的实际输入行数选择隐藏行 ID 段。小于 4096 行从 1 追加，至少 4096 行从 `1 << 62` 追加；复用既有保序行键、二级索引、事务 View 和 staged write。Go block/batch 与 Rust 行式 redb 布局不同，因此以 ID 段表达小批次追加大批次分离的物理行集，不移植计划树或向量算子。无新依赖、执行器、ABI、wire、spill、目录字段或格式变化，最大格式 v66。

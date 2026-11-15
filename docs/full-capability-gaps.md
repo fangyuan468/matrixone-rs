@@ -1,12 +1,18 @@
 # MO 全功能缺口账本
 
+Confirmed（有界 Top-N 并列键堆语义，`5742fda6…`）：固定 MO 的定容堆比较、严格堆顶替换和 `container/heap` Init/Fix/Pop 已改编到 `query.rs::select_rows_with`。有限 ORDER BY+LIMIT/OFFSET 的并列键只比较排序键，无界全排序保持原 sequence 决胜；流式输入、聚合、预算和提前停止不变，无新依赖、执行器、wire、spill 或格式变化，最大格式 v66。
+
+同一最终候选回放未改 `join/join.sql`：**179 成功/1 失败/0 官方忽略**，`subquery/subquery-with-in.sql`：**706/8/21**。相对 `a9500010…`，两份成功日志逐字一致，新增成功 0、丢失成功 0、新增失败 0；JOIN 第 201 行仍因上游 JOIN 配对输入次序失败，subquery 成功及失败日志逐字不变。两份均 0 异常、0 未执行，不加总。定向 Rust **30 通过/0 失败/0 忽略**；make build、fmt check、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105487 行。
+
+本块接受 `bounded_top_n_equal_key_heap_semantics_subscope_accepted=true`，范围仅为有内存边界的并列键比较、堆替换和截断次序。`join_official_file_strict_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_ctas_support=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。固定 MO 的 INNER JOIN build/probe 统计选择尚未改编；旧式 result 打印的类型标记差不是完整 wire 验收。完整 JOIN/CTAS/子查询、通用物理行序、spill、事务隔离与锁、协议和完整持久恢复仍是缺口；既有混合批次 CTAS、mo_indexes、JOIN 流式、数值赋值及 IN/UNION/REAL 等子范围未改。rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-有界-top-n-并列键堆语义)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（混合 INSERT 批次物理行集与无序 CTAS LIMIT，`581a072f…`）：固定 MO 的 8192 行 block 和 workspace 小批次合并边界已改编到 Rust 行式 redb 隐藏行键。无主键表按实际 INSERT 行数以 4096 为边界选择低段追加或 `1 << 62` 起始的大批次段，复用原二级索引、事务 View、扫描、LIMIT 和 CTAS；主键表不变，无新依赖、执行器、wire、spill、目录字段或格式变化，最大格式 v66。
 
 同一最终候选回放未改 `join/join.sql`：**179 成功/1 失败/0 官方忽略**，仅第 200 行新增成功，丢失成功 0、新增失败 0；第 201 行保留并列键 Top-N 顺序和元数据差。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字不变。两份均 0 异常、0 未执行，不加总。定向 Rust **27 通过/0 失败/0 忽略**，含 16 组故障/强杀恢复组合；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105347 行。
 
 本块接受 `mixed_insert_batch_physical_row_set_subscope_accepted=true` 和 `ctas_unordered_limit_mixed_batch_row_set_subscope_accepted=true`，范围仅为上述隐藏行段及既有扫描/LIMIT/CTAS 行集。`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。完整 CTAS/JOIN/子查询、通用无序物理行序、ORDER BY tie、spill、事务隔离与锁、协议和完整持久恢复仍是缺口；既有 mo_indexes、JOIN 流式、数值赋值及 IN/UNION/REAL 等子范围保持。rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-混合-insert-批次物理行集与无序-ctas-limit)。
-
-以下为各自历史候选记录，不覆盖本次验收。
 
 Confirmed（mo_indexes 完整 15 列通配投影，`0496fcf5…`）：固定 MO 的 `genInsertMOIndexesSql` 与 `index_metadata.go` 使用同一 15 列索引目录布局。Rust 复用现有 Schema、目录行、持久 ID、租户可见性、事务 View 和扫描预算，`query.rs` 仅允许已完整的 `SystemTable::Indexes` 通过通配完备性检查；其他部分系统表通配及目录写入继续拒绝。无新依赖、执行器、wire、spill 或格式变化，最大格式 v66。
 

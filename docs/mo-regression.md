@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 有界 Top-N 并列键堆语义
+
+Confirmed（有界共同机制，`5742fda6…`）：固定 MO `pkg/sql/colexec/top/top.go::container.processBatch` 在堆达到 limit 时调用 `heap.Init`，后续只在 `compare(candidate, root)<0` 时覆盖堆顶并 `heap.Fix`；`evalInMemory` 通过连续 `heap.Pop` 反向形成输出。`types.go::container.compare` 只比较 ORDER BY 键，全部相等返回 0，`Less` 以 `compare>0` 构建最大堆，没有输入序号决胜。
+
+MO 在向量 batch 上保存选择下标并直接使用 Go `container/heap`；Rust 是行式 RowVisitor，没有可搬移的 batch 或计划树。本块只在 `query.rs::select_rows_with` 的既有有界排序路径改编：有限 LIMIT/OFFSET 使用 `Vec<RankedRow>` 和 `top_heap_init/fix/pop/down` 复刻 Go Init/Fix/Pop，候选严格小于堆顶才替换，最后弹出并反转。无界全排序继续走原 `BinaryHeap`，`Ord` 保留 sequence 决胜，避免改变既有全排序契约。流式输入、聚合、结果预算和提前停止不变，无新依赖、执行器、线程、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+最终同一 SHA256 `5742fda6b950024a48491ea039cc8e56a59cc958c89eb1f83ad28e0ba52acdd5`（mtime `2026-11-15 08:52:45 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-top-n-ties-join-final-regression-macos-arm64.json) | 179 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-top-n-ties-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应真实剩余失败。相对第 35 块 `a9500010…` 的 `gg-ctas-batch-order-final-*`，两份成功日志均逐字一致，新增成功 **0**、丢失成功 **0**、新增失败 **0**。JOIN 第 **176–178、187–188、192、199、200、203** 行保持成功。
+
+JOIN 第 **201** 行仍是唯一失败，expected 与基线逐字相同，actual 的五个 42 配对由 `(x2.b,x1.b)=(1,1),(1,2),(1,3),(1,4),(1,5)` 改为 `(1,2),(1,1),(1,5),(1,4),(1,3)`；通用 Top-N 堆语义已经执行，但上游 JOIN 配对输入次序仍与官方不同。固定 MO `pkg/sql/plan/stats.go::determineBuildAndProbeSide` 可按统计交换 INNER JOIN 左右子树，当前 Rust 没有对应统计选择，本块未交换 build/probe 方向、未改流式框架或添加语句特判，整份 JOIN 仍未通过。
+
+`join.result` 与 `subquery-with-in.result` 使用旧式列头。固定 tester 的 `ResultParser` 为期望列补 `Types.VARCHAR,0,0` 且 `fullMetaInfo=false`，`RSMetaData.equals()` 只比较列标签；错误报告的 `fullString` 仍打印双方类型标记。因此第 201 行的 `[12,0,0]`/`[4,32,0]` 以及第 1124 行的类似打印差不是已证实的 wire 根因，本块未改 Schema、gateway 或结果类型上报。
+
+subquery 的 success.txt 和 error.txt 均与基线逐字一致，第 **10、11、33、34、553、1123、1124、1186** 行保持原失败。两份结果分别记录，不加总。完整 SQL、期望值、前后 actual、日志摘要和输入摘要见[机器审计](../compatibility/results/2026-11-15-top-n-ties-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **30 通过、0 失败、0 忽略**：`insert_select` 8/8、`joins` 11/11、`limit` 4/4、`relation_catalog` 7/7。新增 `bounded_top_n_equal_keys_follow_mo_heap_semantics` 覆盖单列升降序、多键、OFFSET、LIMIT 1 OFFSET 2 和无界排序；扩展 JOIN 流式守护按真实输入流对应的 Go heap 结果验证 LIMIT 10 的并列行，同时保留原聚合和提前停止断言。初版堆下沉的左右子节点选择错误由 LIMIT/OFFSET 窄测暴露并修正。
+
+make build、cargo fmt check、make inventory 和 diff check 通过，回放后二进制 SHA256 不变。inventory 为 **408 个代码文件、105487 物理行**。定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets`。系统 python3 缺少 `tomllib` 的首次启动未运行 tester；有效证据来自 `/opt/homebrew/bin/python3.12` 对同一冻结二进制的完整回放。
+
+`bounded_top_n_equal_key_heap_semantics_subscope_accepted=true` 仅指上述有界子范围；`join_official_file_strict_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_ctas_support=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有混合批次 CTAS 行集、mo_indexes 15 列通配、JOIN 有界 Build/流式 Probe、最终聚合、数值赋值、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围未改。完整 JOIN/CTAS/子查询、build/probe 统计选择、spill、完整目录、事务隔离与锁、协议和完整持久恢复保持缺口。rightjoin/fullouterjoin 未重跑；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 混合 INSERT 批次物理行集与无序 CTAS LIMIT
 
 Confirmed（有界共同机制，`581a072f…`）：固定 MO `pkg/objectio/const.go` 定义 `BlockMaxRows=8192`；`pkg/vm/engine/disttae/txn.go::batchAllocNewRowIds` 按 block 分配行 ID，`mergeTxnWorkspaceLocked` 对 `RowCount()>=4096` 的 batch 跳过小批次合并，小 batch 可在 8192 上限内 Append 并重写 RowID。`build_ddl.go` 和 `compile/ddl.go::Scope.CreateTable` 只包装并执行 CTAS 的 INSERT SELECT，`colexec/limit/limit.go::Call` 截断上游 batch，不补充排序。
