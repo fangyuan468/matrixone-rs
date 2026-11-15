@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（单机 mo_ctl 持久化控制屏障，`21abb907…`）：FLUSH、CHECKPOINT、GLOBALCHECKPOINT 已接入现有 SYNCCOMMIT owner。FLUSH 在调用者事务 View 解析表 ID 或 `db.table[.account]`，三类命令随后验证 fresh committed redb read snapshot；现有 Immediate 写入提供本地持久化基础，不伪造 TN/S3 flush、checkpoint manifest 或跨节点状态。MO 形状 JSON、自动列名、duration 参数、PREPARE metadata 和跨账号目标有窄测；SIGKILL 后重开已验证已提交行。格式保持 v67，ABI 14，feature bits 31。
+
+同一最终候选回放六份未改官方原文件：`optimistic/flush.test` **34 成功/1 失败/0 官方忽略/0 异常/0 未执行**，`pessimistic_transaction/flush.test` **33/2/0/0/0**，`subquery/subquery-with-in.sql` **714/0/21/0/0**（含官方忽略通过），`dml/checkpoint/checkpoint.test` **26/6/2/0/0**，`dml/replace/replace.test` **104/80/0/0/0**，`array/array.sql` **182/18/0/0/0**。六份均 0 基础设施及解析诊断，不加总；IN 相对上一交付仅新增第 1186 行 FLUSH，旧成功全部保留。
+
+本块只接受 `mo_ctl_flush_committed_barrier_subscope_accepted=true`、`mo_ctl_checkpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_globalcheckpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_relation_id_and_account_target_subscope_accepted=true`、`mo_ctl_prepare_metadata_subscope_accepted=true`。`selected_official_files_accepted=false`、`full_mo_ctl_support=false`、`full_mo_ctl_flush_support=false`、`full_checkpoint_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。专用 FLUSH 文件仍有单 writer 并发 INSERT 及级联，CHECKPOINT 仍有 snapshot/DiskCleaner，REPLACE 和数组仍有其他能力失败；真实 TN/S3 屏障、跨节点控制、完整事务与持久恢复仍是缺口。进程强杀已测，真实断电、满盘和跨格式恢复未测。`make check` 在未改代码的三处既有 Clippy 告警处 exit 2；未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐文件证据与审计](mo-regression.md#2026-11-16-单机-mo_ctl-flush--checkpoint--globalcheckpoint-持久化控制屏障)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（IN 子查询括号集合形状与共同绑定诊断，`31d40397…`）：固定 MO 的括号 UNION 操作数、标量 IN 多列诊断及无表通配诊断已接入现有 Rust 解析和绑定路径。`sql.rs` 将该 IN 形状交给既有 `parse_query`，并把多层括号 IN 归一前移到解析出口；`bind.rs`、`query.rs`、`views.rs` 和防御性执行分支共用诊断。行值 IN 宽度、UNION 执行、MARK/NULL、OuterScope 与预算未改，无新增依赖、执行器、wire、spill 或格式变化，最大格式 v66。
 
 同一最终候选回放未改 `subquery/subquery-with-in.sql`：**713 成功/1 失败/21 官方忽略/0 异常/0 未执行**，相对 `6b2c7a94…` 仅第 **10、11、33、34、553** 行新增成功，丢失成功 0、新增失败 0；第 **1186** 行 `mo_ctl FLUSH` 仍是唯一失败。`predicate_subqueries` 为 **21 通过、3 个既有失败**，`relation_catalog` 7/7、lib `sql::` 2/2 通过。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、106094 行。

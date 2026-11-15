@@ -1,5 +1,36 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 单机 mo_ctl FLUSH / CHECKPOINT / GLOBALCHECKPOINT 持久化控制屏障
+
+Confirmed（有界共同机制，`21abb907…`）：固定 MO `pkg/sql/plan/function/ctl/cmd_flush.go::handleFlush` 接受十进制表 ID 或 `DbName.TableName[.AccountId]`，在调用方事务中解析关系并交给 TN；`cmd_checkpoint.go` 与 `cmd_gckp.go` 使用 Go `time.ParseDuration` 参数，`pkg/vm/engine/tae/rpc/handle_debug.go::HandleFlushTable/HandleForceCheckpoint/HandleForceGlobalCheckpoint` 分别推进表尾和检查点。Rust 没有 TN 表尾、object-store flush 或 checkpoint manifest，所有 redb 写事务已经使用 `Durability::Immediate`，因此共同屏障定义为：FLUSH 先在调用者当前 `View` 解析真实关系，再与两种 CHECKPOINT 一样新建 fresh committed redb read snapshot，验证 `FORMAT` 可读后关闭 snapshot 并复查取消。该屏障不伪造 S3 状态，不隐式提交或回滚调用者事务，也不让未提交数据泄漏。
+
+原 SYNCCOMMIT owner `sync_commit.rs` 扩展为上述单机控制屏障。表 ID 仅接受 Go `ParseUint(..., 10, 64)` 的十进制数字形式并扫描 `CATALOG` 的持久 `Schema.id`；账号后缀按 base 0 接受 `0b/0o/0x`、前导零八进制和合法下划线，拒绝前导符号及溢出。名称复用 `schema::table_name` 和租户检查，账号后缀切换到目标 tenant View；CHECKPOINT/GLOBALCHECKPOINT 保留 Go duration 的单位、符号、小数和非法/溢出参数拒绝，本地没有异步队列等待。三者返回 MO 形状 pretty JSON 和尾换行，自动列名复用 `labels::expression`。PREPARE 共用参数校验并返回列 metadata 与空 rows，不解析目标或执行屏障；参数化 `mo_ctl` 仍拒绝。SYNCCOMMIT 保留原单机 JSON。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64`（mtime `2026-11-16 00:36:34 +0800`，size 27557538）串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-control-barrier-optimistic-flush-regression-macos-arm64.json) | 34 | 1 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-control-barrier-pessimistic-flush-regression-macos-arm64.json) | 33 | 2 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-16-control-barrier-subquery-in-regression-macos-arm64.json) | 714 | 0 | 21 | 0 | 0 | 0 | 0 / passed（含官方忽略通过） |
+| [`dml/checkpoint/checkpoint.test`](../compatibility/results/2026-11-16-control-barrier-checkpoint-regression-macos-arm64.json) | 26 | 6 | 2 | 0 | 0 | 0 | 1 / failed |
+| [`dml/replace/replace.test`](../compatibility/results/2026-11-16-control-barrier-replace-regression-macos-arm64.json) | 104 | 80 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`array/array.sql`](../compatibility/results/2026-11-16-control-barrier-array-regression-macos-arm64.json) | 182 | 18 | 0 | 0 | 0 | 0 | 1 / failed |
+
+六份分别记录，不加总，均无未报告、上游跳过、超时、结果解析诊断或基础设施诊断。`subquery-with-in.sql` 相对第 47 块最终候选只新增第 **1186** 行 FLUSH 成功，旧成功日志是有序子序列，新增成功 1、丢失成功 0、新增失败 0，最终 error.txt 为空；FLUSH JSON 和自动列 metadata 完全匹配。该文件含 21 条官方忽略，不是严格完整通过。
+
+两份专用 FLUSH 文件的四条 FLUSH 均成功。optimistic 仅剩第 **27** 行另一会话 INSERT 命中既有进程内单 writer 拒绝；pessimistic 保留该直接失败及第 **33** 行结果级联。CHECKPOINT 文件的四条实际执行 checkpoint/globalcheckpoint 均成功，开头两条属于官方忽略块；六条失败仍是 CREATE/DROP SNAPSHOT、两条 snapshot 查询和两条 DiskCleaner 控制。REPLACE 第 **61** 行已进入 FLUSH 目标解析，但前面建表失败导致目标关系不存在；其余 80 条 REPLACE/类型失败未扩块处理。数组文件的两条 FLUSH 成功，18 条失败属于 result_scan/save_query_result、向量二进制转换与维度诊断、HEX、DISTINCT 和 EXCEPT。六份参数修正前候选与最终候选的 success/error 日志逐字一致；两组二进制 SHA256 不同，该比较只用于确认表 ID 前导符号边界修正没有改变所选官方路径，不跨候选加总。
+
+最终 Rust 守护：`--lib sync_commit` **2 通过、0 失败、105 过滤**；`--test control_barriers` **2 通过、0 失败、1 ignored**，ignored 是只由父测试启动的强杀子进程 helper。覆盖名称/ID/跨账号 FLUSH、JSON/metadata、活动事务自读与其他会话隔离、ROLLBACK、PREPARE、非法参数，以及提交并执行三类屏障后 SIGKILL、重开 Engine 仍读到已提交行。真实 Go wire `TestSyncCommitSnapshotAndTransactionBoundary` 以 `-race -count=1` **1 通过**。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭；真实断电、满盘和跨格式恢复未验证。
+
+make build、`./bin/mors version`、定向 Clippy、fmt、make inventory 和 diff check 通过；定向 Clippy 初次检出新增代码 `needless_lifetimes`，修正后无豁免通过，仅允许未改代码的既有 `collapsible_if`、`unnecessary_map_or`。inventory 为 **412 个代码文件、112899 物理行**，内核模块无环，回放后二进制 SHA256 不变。官方 case/result/resources 未改，固定 MO 仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁。六份记录及最终审计绑定全部 case/result 和 **54** 个证据产物 SHA256。
+
+最终 `RUST_MIN_STACK=8388608 make check` 在 inventory、18 项 Python 单测和 fmt 后，于 `cargo clippy --workspace --all-targets --locked -- -D warnings` 以 exit 2 停止：`engine/relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1033 collapsible_if`、`string_functions.rs:113 items_after_test_module`，均在未改代码中。其后的 workspace test、make build、Go race/vet 和版本步骤未执行，未记为通过；为保持已验收候选，未做无关 lint 修改。
+
+`mo_ctl_flush_committed_barrier_subscope_accepted=true`、`mo_ctl_checkpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_globalcheckpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_relation_id_and_account_target_subscope_accepted=true`、`mo_ctl_prepare_metadata_subscope_accepted=true` 仅接受上述子范围；`subquery_with_in_official_file_strict_accepted=false` 且仅含官方忽略通过，其余五份严格验收均为 false，`selected_official_files_accepted=false`。`full_mo_ctl_support=false`、`full_mo_ctl_flush_support=false`、`full_checkpoint_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+未跑 1009、历史长清单或其他未列官方 SQL 子块；snapshot、DiskCleaner、跨节点控制、完整事务隔离与锁、协议和真实持久恢复保持缺口。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。完整输入、日志差分、守护、门禁及产物哈希见[机器审计](../compatibility/results/2026-11-16-control-barrier-final-audit-macos-arm64.json)。
+
 ## 2026-11-15 TIMESTAMPADD / DATE_ADD / DATE_SUB / TIMESTAMPDIFF 共同时间间隔
 
 Confirmed（有界共同机制，`886a8e5c…`）：固定 MO `pkg/container/types/interval.go::typeMaxLength/parseInts/NormalizeInterval/conv` 定义 9 种简单单位、10 种复合单位、文本数字段提取、前导负号、字段宽度及右侧微秒缩放；`types/datetime.go::AddInterval/ConvertToMonth/TimestampDiff/DatetimeMinusWithSecond` 定义日历加减、月末 clamp、差值方向及同类型时间减法，`types/time.go::TimeDiff` 定义 TIME 差值。`pkg/sql/plan/function/func_binary.go` 与 `list_builtIn.go` 给出 TIMESTAMPADD/TIMESTAMPDIFF、DATE_ADD/DATE_SUB、DATEDIFF/TIMEDIFF、NOW/CURRENT_TIMESTAMP 的参数与重载；`base_binder.go` 和 `arithmetic.go` 给出 INTERVAL 改写及 `DATE-DATE` 天数、`DATETIME-DATETIME` 向零截断秒数。

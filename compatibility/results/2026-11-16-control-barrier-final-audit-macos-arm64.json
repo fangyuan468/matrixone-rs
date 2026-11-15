@@ -1,0 +1,480 @@
+{
+  "date": "2026-11-16",
+  "scope": "Single-node mo_ctl FLUSH/CHECKPOINT/GLOBALCHECKPOINT committed storage barriers",
+  "base_head": "3579374e6d6366215e38182592ec8cfab874ff0c",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+  "binary_size": 27557538,
+  "binary_mtime": "2026-11-16 00:36:34 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/function/ctl/ctl.go and types.go command dispatch and result encoding",
+    "pkg/sql/plan/function/ctl/cmd_flush.go::handleFlush target parsing and relation resolution",
+    "pkg/sql/plan/function/ctl/cmd_checkpoint.go::handleCheckpoint Go duration parameter",
+    "pkg/sql/plan/function/ctl/cmd_gckp.go::handleGlobalCheckpoint Go duration parameter",
+    "pkg/sql/plan/function/ctl/cmd_label.go::handleSyncCommit existing committed visibility barrier",
+    "pkg/vm/engine/tae/rpc/handle_debug.go::HandleFlushTable/HandleForceCheckpoint/HandleForceGlobalCheckpoint"
+  ],
+  "implementation_difference": "Rust has no TN table-tail queue, object-store flush or checkpoint manifest. Every redb write transaction already uses Durability::Immediate. FLUSH resolves the table id or db.table[.account] in the caller View, then all three commands open and validate a fresh committed redb read snapshot, close it and recheck cancellation. This is a local committed storage barrier; it does not commit or roll back the caller transaction, expose uncommitted rows, or fabricate TN/S3 metadata.",
+  "official_files": [
+    {
+      "scope": "optimistic/flush.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/optimistic/flush.test",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-optimistic-flush-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-optimistic-flush-regression-macos-arm64.json",
+      "case_sha256": "48be7e70541925ac86853ffdecf02d604d9cb1d65185fa128a233833a900432a",
+      "result_sha256": "7ec8ce6ab15edfb4250621648eb5b8a563155878df6dd724d3723e5194fdc128",
+      "case_result_sha256": "4c1bc555cde2800debf130cf7df463d7cf3490215dd9039977d8562da662ecdb",
+      "artifact_sha256": {
+        "success.txt": "37844343a31fc8e51de776948abac7ea33ca2c29453ef46135198d65943b924e",
+        "error.txt": "d56b2c6ec8b3e1694dde51dd2d7040768d19f85897d28242b122649ef3ef0036",
+        "first-mismatches.json": "6743c85a41ba5ade51e5e0e5b72bb44afb39c4b86972d1867146dce60a51e472",
+        "summary.json": "fbbe7a438f917a79cb507c2566c9ca68bf55112b969f14adb3113f6f2e81aad9",
+        "report.txt": "88d9f1edfb7ca313d1e4a08a45fb59fed8f5a573e9d362df9cb4b33c7b307882",
+        "tester.log": "54c339a3f0aef2ee85d867d053bc2a2d92453c36e8c3671775c6c3d89fb3de8c",
+        "server.log": "6aa5640880ac7718d243444835760a0493223edb8cb5c87984d60703847fb7cd",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "pessimistic_transaction/flush.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 33,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/pessimistic_transaction/flush.test",
+        "total": 35,
+        "success": 33,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-pessimistic-flush-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-pessimistic-flush-regression-macos-arm64.json",
+      "case_sha256": "48be7e70541925ac86853ffdecf02d604d9cb1d65185fa128a233833a900432a",
+      "result_sha256": "25859f30d3ae09f432f4f41879b8dd7f8f093980f8de8fa31b15979d4c5fae81",
+      "case_result_sha256": "b86354c25656a5949c4dbe0b9a03933a1a13043e0de595504876e5835eebc05a",
+      "artifact_sha256": {
+        "success.txt": "c929b9d7774eb7381556ccf33174831dddad07684449d31a8c8b4bf61aaca22c",
+        "error.txt": "07f07498d27de6ddda73d4e3ba5f21a9864ffe4ab694fc9e232df9233ce310fd",
+        "first-mismatches.json": "2dc88f1c95a182fc7e0a2c0409593af2f49a530d576827fcbe000fe1b1a00bfa",
+        "summary.json": "b07df7aea02d6eb0324a73dee8af2b1bcd231d18b530de01a89a56bbc2a14358",
+        "report.txt": "c2c27dfe8fdb60316bcd1bef672f2385c5882b552f64bd7b06628985c7f6aef8",
+        "tester.log": "7593b931b78787cacf966fdf8687e3ccb84033bd57727635fb9658c07464dcc9",
+        "server.log": "c6a7c05f7249a4bd5fa8b5adb3a96736b17d931eace9457d6c75a13798b109a4",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "status": "passed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": true,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 714,
+        "failed": 0,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "total": 735,
+        "success": 714,
+        "failed": 0,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-subquery-in-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-subquery-in-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "artifact_sha256": {
+        "success.txt": "34f6a3238c53e23b02bcc67bd87851c6ae9d84a1fe2882db416df699da5888a4",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "0fd7bb6e2b7c1b29cd398b470bf77cfc8cca7c0c53eb07409effa5c8461baec9",
+        "report.txt": "86b85bb68ff547c0a39a06deaa72fb0603eeb251e545d62d29437507f1518e6c",
+        "tester.log": "bf0b27c017257f855b18daf536a5df08043b0c8a74ef96f54b525d7595bafd32",
+        "server.log": "62c7cffb205447d2e0bda0a482057670dd0eefea00490e2d45b784cbae9947f4",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dml/checkpoint/checkpoint.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 34,
+        "success": 26,
+        "failed": 6,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/checkpoint/checkpoint.test",
+        "total": 34,
+        "success": 26,
+        "failed": 6,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-checkpoint-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-checkpoint-regression-macos-arm64.json",
+      "case_sha256": "b444432219751b2f08688027297a1e7c5d5aabcd7c5bcdbaffd581eee6a4388e",
+      "result_sha256": "a0710485df660e404ade0827eabf35deb3628e441f4753fd21f80200b9be943e",
+      "case_result_sha256": "6a73f9834c7e29fd5283f6b5ad9fae8e7c758e12e84ae8176a351ca0cc6acd18",
+      "artifact_sha256": {
+        "success.txt": "b0ab622a9b8fc130e363a87a33f98a8a6d7f9344bdbd696168082d598d7e761e",
+        "error.txt": "d3f9d21dbe4dfd599e31c5b7f9125cbb78cac692781caaed2f26ecebd9ee5450",
+        "first-mismatches.json": "f5cb379471b6dcd8703e43924547685effecb68762a41969dc17f69acf365d62",
+        "summary.json": "b264b1199d9e872be33cd816514e47a308989f1492ea4d150b591d0059f4dd75",
+        "report.txt": "9ef57bf16625332da067b4d25d2c08eba8f269bd52339c5369daca37eee90ecf",
+        "tester.log": "5590f1b34324e7229b622b5d3df701692af7b7b47267cb6b662c593b06b29b0e",
+        "server.log": "6e63161af08add1e15251529228b0b0775d14485524ff762032e0af5f3f51118",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dml/replace/replace.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 184,
+        "success": 104,
+        "failed": 80,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/replace/replace.test",
+        "total": 184,
+        "success": 104,
+        "failed": 80,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-replace-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-replace-regression-macos-arm64.json",
+      "case_sha256": "461153c8da53a23b80212e5e635a0bc5680e14e19a4980b16e2977181d899274",
+      "result_sha256": "1b0682528656003cad398390f62c2aef263edcdf4b44ca43554eb431401c5f31",
+      "case_result_sha256": "a7a8d67bd79f123c9eb151f51eb6d4371cac35c5e8b0bd49cbc1b0302c8f1458",
+      "artifact_sha256": {
+        "success.txt": "0b0a0e09ac4f455cd5a8a5bf79661592a8df94799afb56ee292067e48e29f081",
+        "error.txt": "abc2ac7e67c6ac519b745b653befd896cf34c5cd89d94fc60f3d1d187e556746",
+        "first-mismatches.json": "b007955acac5c3a0d41eb497e31700a936f66a7f1c9ba10858dff1ae613bb606",
+        "summary.json": "ea4a5cafbf0607f3e16a10b6c12dcbf79318415a82087e5659a8c4b8d5042810",
+        "report.txt": "6a43943be404431d5054f17a67964195026e43715b52c03231f656b1125fc91d",
+        "tester.log": "9868c7b54550683275bf646ae13e78ef0e3a46b6b4fb982ce0695433fbaa29e0",
+        "server.log": "42de0892a11d2e47d2fa84466e630849f99aae8661c37eddc1476b68f2227f66",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "array/array.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 200,
+        "success": 182,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/array/array.sql",
+        "total": 200,
+        "success": 182,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-control-barrier-final3-array-20261116",
+      "record": "compatibility/results/2026-11-16-control-barrier-array-regression-macos-arm64.json",
+      "case_sha256": "4e5c1f2285efbebc2fe40c497f8e0d43b443f478527366053c551d0f7a3cf14a",
+      "result_sha256": "a2971bcac2588beeb66ab2b97d9b93cb6d5dad9aa6afba6474285a2b559e6a73",
+      "case_result_sha256": "be0e910b5fcc676f8f334f460f1d1b27492da1bfb10ad443ce9c6d92bae27b18",
+      "artifact_sha256": {
+        "success.txt": "c479f0b27fcc43f39851156fa168c8883439a3de092c989746aed51b8c826b3b",
+        "error.txt": "50401abb17030d611298a671e5f929b10769e245fba9e133b3a51034d1fb5e74",
+        "first-mismatches.json": "fd975b48c8556ac03ff7f90e268cdf98d40b4a821fe7308207c8704776f14ea9",
+        "summary.json": "2c6a5ff823f8bbfd3cbe86bbdf683f857c466afc701f71aff42d9ef2bcd74a59",
+        "report.txt": "9d26b59d2ba618bd26405da5e756eeb26ea7e114713c30ec51c229f764d878bd",
+        "tester.log": "1af7d57dcb1229a91fcdab2240c9f615cb521a28793b763a3a7aba172653f7de",
+        "server.log": "b9bc6fc25359a68a325aed7d7d4006ed2dbba3df8cdb321822c6af86ef7cdba0",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "optimistic-flush": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-optimistic-flush-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-optimistic-flush-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "pessimistic-flush": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-pessimistic-flush-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-pessimistic-flush-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "subquery-in": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-subquery-in-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-subquery-in-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "checkpoint": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-checkpoint-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-checkpoint-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "replace": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-replace-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-replace-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "array": {
+      "previous_candidate_evidence": "target/mo-regression/gg-control-barrier-final2-array-20261116",
+      "final_evidence": "target/mo-regression/gg-control-barrier-final3-array-20261116",
+      "previous_binary_sha256": "96de2c1b0ae951f0cf5d543a72df4187fcb6a48ef25b43d5a42f99da5a9ec08c",
+      "final_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "same_binary_sha256": false,
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "counts_not_added_across_candidates": true
+    },
+    "subquery_previous_delivery": {
+      "baseline_evidence": "target/mo-regression/gg-select-alias-final-subquery-in-20261115",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 713,
+        "failed": 1,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 714,
+        "failed": 0,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "baseline_success_subsequence": true,
+      "added_success_sql": [
+        "[cases/subquery/subquery-with-in.sql]:select mo_ctl('dn','flush','test.test');"
+      ],
+      "lost_success_sql": [],
+      "final_error_empty": true
+    }
+  },
+  "acceptance": {
+    "mo_ctl_flush_committed_barrier_subscope_accepted": true,
+    "mo_ctl_checkpoint_committed_barrier_subscope_accepted": true,
+    "mo_ctl_globalcheckpoint_committed_barrier_subscope_accepted": true,
+    "mo_ctl_relation_id_and_account_target_subscope_accepted": true,
+    "mo_ctl_prepare_metadata_subscope_accepted": true,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_with_upstream_ignored_accepted": true,
+    "optimistic_flush_official_file_strict_accepted": false,
+    "pessimistic_flush_official_file_strict_accepted": false,
+    "checkpoint_official_file_strict_accepted": false,
+    "replace_official_file_strict_accepted": false,
+    "array_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_mo_ctl_support": false,
+    "full_mo_ctl_flush_support": false,
+    "full_checkpoint_support": false,
+    "full_transaction_isolation_and_lock_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false,
+    "real_power_loss_and_disk_full_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --lib sync_commit",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 105
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --test control_barriers -- --nocapture",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 1,
+      "note": "The ignored test is the child-process helper spawned by the kill/recovery parent test."
+    }
+  ],
+  "go_guards": [
+    {
+      "command": "go test -race -count=1 ./internal/gateway -run ^TestSyncCommitSnapshotAndTransactionBoundary$",
+      "passed": 1,
+      "failed": 0
+    }
+  ],
+  "guard_coverage": "FLUSH by relation and persistent id, decimal table-id and base-0 account parsing, Go duration limits, account-qualified relation, automatic label and pretty JSON, active transaction self-read/other-session isolation/rollback, PREPARE metadata and empty rows, invalid service/target/duration, committed rows after SIGKILL and Engine reopen.",
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "lint": "Targeted Clippy passed with -D warnings and only the pre-existing collapsible_if and unnecessary_map_or allowances. An initial needless_lifetimes diagnostic in new code was fixed and rerun without an allowance. fmt and diff check passed.",
+  "inventory": {
+    "code_files": 412,
+    "physical_lines": 112899,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java (pre-existing pinned harness patch)"
+  ],
+  "known_limits": [
+    "Only subquery-with-in.sql passed, with 21 upstream ignored statements; it is not a strict complete pass and the other five files failed.",
+    "Dedicated FLUSH files retain the existing single-writer concurrent INSERT rejection; the pessimistic file also has its follow-on result difference.",
+    "CHECKPOINT retains CREATE/DROP SNAPSHOT, snapshot query and DiskCleaner failures. REPLACE and array retain their existing type/vector/result_scan/EXCEPT and related failures.",
+    "The local barrier has no asynchronous TN/S3 wait, checkpoint metadata, GC control or cross-node synchronization. SYNCCOMMIT keeps its existing distinct local JSON result.",
+    "Process-kill recovery passed; real power loss, disk-full injection, cross-format migration and full persistent recovery were not verified.",
+    "No 1009 suite, historical full-case list, MO container replacement or deployment was run."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:867 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1033 collapsible_if (the same statement was at line 984 in base HEAD)",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "All three diagnostics are in unchanged product code. No product code was modified after official replay; the release build and version check before replay identify the same post-replay binary."
+  },
+  "parameter_alignment": {
+    "table_id": "Fixed MO strconv.ParseUint(parameter, 10, 64) rejects +42; the Rust probe confirmed parse::<u64>() accepted it. Final code admits ASCII decimal digits only, preserves leading zeroes and rejects signs, underscores, whitespace and overflow.",
+    "account_id": "Fixed MO strconv.ParseUint(parameter, 0, 32) semantics cover 0b/0o/0x, leading-zero octal and valid Go underscores; signs and invalid underscore placement are rejected.",
+    "duration": "Go leadingInt/leadingFraction/ParseDuration integer bounds and fraction truncation are mirrored, including positive/negative duration limits."
+  },
+  "post_replay_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64"
+}

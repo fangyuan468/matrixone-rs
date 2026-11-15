@@ -1,5 +1,28 @@
 # MO 替代能力矩阵
 
+Confirmed（单机 mo_ctl 持久化控制屏障，`21abb907…`）：固定 MO `cmd_flush.go::handleFlush`、`cmd_checkpoint.go`、`cmd_gckp.go` 与 TN `HandleFlushTable/HandleForceCheckpoint/HandleForceGlobalCheckpoint` 的目标、参数和控制语义已改编到现有 `sync_commit.rs` owner。FLUSH 支持十进制表 ID、`db.table` 和 `db.table.account`，在调用者当前事务 View 解析关系；随后与 CHECKPOINT/GLOBALCHECKPOINT 一样创建、验证并关闭 fresh committed redb read snapshot。所有写事务本已使用 `Durability::Immediate`，该屏障不隐式提交/回滚、不泄露未提交数据，也不伪造本地不存在的 TN/S3 flush 或 checkpoint manifest。
+
+三者支持 MO 形状 pretty JSON、自动列名及 PREPARE metadata/空 rows；CHECKPOINT 参数保留 Go duration 语法和非法/溢出拒绝，本地没有异步等待。SYNCCOMMIT 保持原行为，参数化 mo_ctl、snapshot、DiskCleaner 和其他命令仍拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64` 串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-control-barrier-optimistic-flush-regression-macos-arm64.json) | 34 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-control-barrier-pessimistic-flush-regression-macos-arm64.json) | 33 | 2 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-16-control-barrier-subquery-in-regression-macos-arm64.json) | 714 | 0 | 21 | 0 | 0 | 0 / passed（含官方忽略通过） |
+| [`dml/checkpoint/checkpoint.test`](../compatibility/results/2026-11-16-control-barrier-checkpoint-regression-macos-arm64.json) | 26 | 6 | 2 | 0 | 0 | 1 / failed |
+| [`dml/replace/replace.test`](../compatibility/results/2026-11-16-control-barrier-replace-regression-macos-arm64.json) | 104 | 80 | 0 | 0 | 0 | 1 / failed |
+| [`array/array.sql`](../compatibility/results/2026-11-16-control-barrier-array-regression-macos-arm64.json) | 182 | 18 | 0 | 0 | 0 | 1 / failed |
+
+六份不加总，均 0 基础设施及解析诊断。IN 文件仅新增第 1186 行 FLUSH 成功，旧成功全部保留；21 条官方忽略使其不属于严格完整通过。专用 FLUSH 文件的剩余失败来自既有单 writer 并发 INSERT 及悲观结果级联；CHECKPOINT 仍有 snapshot/DiskCleaner 缺口；REPLACE 与数组的既有类型、向量和其他能力失败保持。完整分类见[回归记录](mo-regression.md#2026-11-16-单机-mo_ctl-flush--checkpoint--globalcheckpoint-持久化控制屏障)和[机器审计](../compatibility/results/2026-11-16-control-barrier-final-audit-macos-arm64.json)。
+
+最终库窄测 **2/2**、控制集成测试 **2 通过/1 个专用子进程 helper 忽略**，覆盖跨账号目标、事务边界、PREPARE 和 SIGKILL 后重开；真实 Go wire 守护 **1/1**。make build、版本、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 **412 个代码文件、112899 物理行**。`make check` 已运行并在未改代码的既有 `relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1033 collapsible_if`、`string_functions.rs:113 items_after_test_module` 处以 exit 2 停止，后续 workspace/Go 全量步骤未执行，不能记为通过。
+
+`mo_ctl_flush_committed_barrier_subscope_accepted=true`、`mo_ctl_checkpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_globalcheckpoint_committed_barrier_subscope_accepted=true`、`mo_ctl_relation_id_and_account_target_subscope_accepted=true`、`mo_ctl_prepare_metadata_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_mo_ctl_support=false`、`full_mo_ctl_flush_support=false`、`full_checkpoint_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。进程强杀恢复已测，真实断电、满盘及跨格式恢复未测。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（TIMESTAMPADD / DATE_ADD / DATE_SUB / TIMESTAMPDIFF 共同时间间隔，`886a8e5c…`）：固定 MO `pkg/container/types/interval.go` 的 19 种单位、`parseInts/NormalizeInterval` 和微秒换算，`types/datetime.go` 的日历加减、月末 clamp、时间减法及 `TimestampDiff`，以及 `func_binary.go` / `list_builtIn.go` 的函数重载已改编到现有 Rust 表达式 owner。
 
 `temporal_interval.rs` 以同一单位与间隔实现支持 TIMESTAMPADD、TIMESTAMPDIFF、DATE_ADD/DATE_SUB、ADDDATE/SUBDATE 和隐式 `± INTERVAL`。文本 amount 按单位提取数字段、处理符号及复合宽度；未加引号的简单时间单位浮点字面量按 MO 规则舍入到微秒。月/年先定位目标年月再 clamp 日；差值以 `second-first` 计算，微秒至周向零截断，月只比较年月和日，季度/年继续整除。DATEDIFF、TIMEDIFF、同类型 DATE/DATETIME 减法、NOW/CURRENT_TIMESTAMP 的 0–6 scale 与每语句时钟、TIMESTAMP→DATETIME CAST 复用相邻时间 owner。TIMESTAMP 在 session zone 做日历运算后回存 UTC canonical 值；DATE 遇时间单位提升 DATETIME，复合微秒文本强制 scale 6。
