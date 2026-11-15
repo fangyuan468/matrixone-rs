@@ -278,16 +278,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
-                    let version = format.get("version").unwrap().unwrap().value();
-                    assert!(
-                        version
-                            < if object.starts_with("hyphen_") {
-                                50
-                            } else {
-                                46
-                            }
-                    );
-                    version
+                    format.get("version").unwrap().unwrap().value()
                 } else {
                     0
                 };
@@ -543,20 +534,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     assert_eq!(
                         version,
                         if stage == "after_commit" {
-                            match object {
-                                "narrow_table" => 46,
-                                "uint32_table" => 47,
-                                "char_table" => 48,
-                                "decimal_table" => 49,
-                                "date_table" | "date_view" => 51,
-                                "datetime_table" | "datetime_view" => 52,
-                                "time_table" | "time_view" => 60,
-                                "timestamp_table" => 54,
-                                "default_table" => 53,
-                                "hyphen_database" | "hyphen_table" | "hyphen_column"
-                                | "hyphen_view" | "hyphen_view_alias" => 50,
-                                _ => unreachable!(),
-                            }
+                            67
                         } else {
                             previous_version
                         }

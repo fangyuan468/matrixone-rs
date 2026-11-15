@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — information_schema SCHEMATA/TABLES/VIEWS 完整列投影
+
+- Added/Changed：对照固定 MO `pkg/util/sysview/predefined.go`，在现有系统表分派和事务目录扫描中增加 SCHEMATA 6 列、TABLES 21 列、VIEWS 10 列只读投影，覆盖当前租户隔离、关系类型、固定存储属性、原始视图文本和 creator→definer。新建表/CTAS/视图持久 `created_time`，新视图持久原始 DDL、creator、definer，格式升至 v67；旧字段缺省投影 NULL，打开时校验创建时间，真实 v66 reader 拒绝新格式。`AUTO_INCREMENT` 只读 sequences 下一值，不推进计数。三张视图开放公开 SELECT 和完整通配，SHOW TABLES 仅列出已实现目录。无新增依赖、ABI、wire 或 spill。
+- Validation：同一 SHA256 `2310f4d3…` 串行回放未改 `zz_accesscontrol/inner_object.sql` **129 成功/35 失败/16 官方忽略/0 异常/0 未执行**，相对 v66 基线新增成功 36、丢失成功 0、新增失败 0；`metadata/information_schema.sql` **0/2/0/0/0**，仍缺外键目录和完整 mo_catalog 清单，另保留固定 tester 清理内置同名临时库的 1 条权限诊断；`database/system_table.sql` **12/28/1/0/0**，第 1、6 行新增成功且无旧成功回退。三份 tester exit 1，均未整份通过且结果不加总。`relation_catalog` 11 通过/1 条件忽略，真实 v66 reader 1/1；公共 `write::tests::` 故障/强杀矩阵 13/13，`view_ownership` 5/5、`view_grant_options` 4/4、`replace_dependencies` 5 通过/1 条件忽略。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、107942 行。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-information_schema-三张关系目录完整投影)。
+- Limitations：`information_schema_schemata_6_column_subscope_accepted=true`、`information_schema_tables_21_column_subscope_accepted=true`、`information_schema_views_10_column_subscope_accepted=true`、`relation_creation_metadata_v67_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_information_schema_support=false`、`full_mo_catalog_support=false`、`system_table_show_columns_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。完整系统目录、表达式标签、PARTITION、账号/权限、事务隔离与锁、协议和完整持久恢复未验收。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未跑 --all-targets、make check、1009、历史长清单或其他官方 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 独立 DROP PRIMARY KEY 主键状态转换
 
 - Added/Changed：对照固定 MO `build_alter_add_primarykey.go::DropPrimaryKey` 与 `build_alter_table.go`，在现有 SQL 命令和主键写入 owner 中支持独立删除单列/复合主键。`write.rs::alter_primary` 共用 ADD/替换/DROP 的目录、行和二级索引事务路径；DROP 清空 `Schema.primary/primary_id`，以隐藏 fake identity 重建行键，保留原列 `NOT NULL` 和用户字段，后续 SHOW 与 `information_schema.columns` 自动投影 `__mo_fake_pk_col`。SQL PREPARE/EXECUTE、ALTER 鉴权、临时表拒绝、回滚、重启及提交前后 fail/crash 复用原机制。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。

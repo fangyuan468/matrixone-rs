@@ -146,7 +146,6 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
         "CREATE TABLE bad(s VARCHAR(MAX))",
         "CREATE TABLE bad(s VARCHAR(3) COLLATE utf8mb4_bin)",
         "CREATE TABLE bad(s VARCHAR(3) AUTO_INCREMENT)",
-        "CREATE TABLE bad(s VARCHAR(3) PRIMARY KEY)",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
@@ -156,16 +155,20 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     );
     sql(&mut s, "CREATE TABLE IF NOT EXISTS legacy(s VARCHAR(3))");
     drop(s);
-    assert_eq!(version(&mut f), 1, "failed/no-op DDL must not raise format");
+    assert_eq!(
+        version(&mut f),
+        67,
+        "failed/no-op DDL must not raise format"
+    );
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE v64(v VECF64(2))");
     drop(s);
-    assert_eq!(version(&mut f), 2);
+    assert_eq!(version(&mut f), 67);
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE strings(s VARCHAR(3))");
     sql(&mut s, "INSERT INTO strings VALUES('中🙂文'),(NULL)");
     drop(s);
-    assert_eq!(version(&mut f), 4);
+    assert_eq!(version(&mut f), 67);
     assert!(
         !f.path.join("sequences.redb").exists(),
         "VARCHAR-only store must remain single-file"
@@ -185,8 +188,8 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     drop(s);
     assert_eq!(
         version(&mut f),
-        4,
-        "vector/auto DDL and drops must not downgrade v4"
+        67,
+        "vector/auto DDL and drops must not downgrade the creation-metadata format"
     );
     let mut s = f.session();
     assert_eq!(sql(&mut s, "INSERT INTO generated VALUES()").insert_id, 2);

@@ -28,6 +28,7 @@ pub(crate) fn show_names(
         primary: vec![],
         indexes: vec![],
         sequence: None,
+        created_time: None,
         view: false,
     };
     let selection = match filter {

@@ -52,7 +52,7 @@ fn secondary_index_fault_child() {
 
 #[test]
 fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
-    use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+    use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 
     let executable = std::env::current_exe().unwrap();
     for operation in [
@@ -224,7 +224,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         let format = read
                             .open_table(TableDefinition::<&str, u64>::new("format"))
                             .unwrap();
-                        assert!(format.get("version").unwrap().unwrap().value() < 58);
+                        assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
                         drop((format, read, db));
                     } else if operation == "backfill" {
                         assert_eq!(
@@ -253,10 +253,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         let format = read
                             .open_table(TableDefinition::<&str, u64>::new("format"))
                             .unwrap();
-                        assert_eq!(
-                            format.get("version").unwrap().unwrap().value() >= 58,
-                            committed
-                        );
+                        assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
                         drop((format, read, db));
                         let engine = Engine::open(&path).unwrap();
                         let mut session = engine.session();
@@ -559,8 +556,8 @@ fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
                         .unwrap()
                         .unwrap()
                         .value(),
-                    58,
-                    "hidden row lanes must not change the storage format"
+                    67,
+                    "hidden row lanes must preserve the creation-metadata format"
                 );
                 let entries = read
                     .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
@@ -1161,29 +1158,8 @@ fn alter_recovery(kinds: &[&str]) {
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         let version = format.get("version").unwrap().unwrap().value();
                         assert_eq!(
-                            version,
-                            if committed {
-                                match kind {
-                                    "narrow" => 46,
-                                    "uint32" => 47,
-                                    "uint64" => 56,
-                                    "char" => 48,
-                                    "decimal" => 49,
-                                    "date" => 51,
-                                    "datetime" => 52,
-                                    "time" => 60,
-                                    "binary" | "varbinary" | "blob" => 61,
-                                    "timestamp" => 54,
-                                    "boolean" => 55,
-                                    "json" => 57,
-                                    "hyphen" => 50,
-                                    "default" => 53,
-                                    "sequence" => 59,
-                                    _ => unreachable!(),
-                                }
-                            } else {
-                                34
-                            }
+                            version, 67,
+                            "ALTER must preserve the committed creation-metadata format: {kind} {stage} {mode}"
                         );
                     }
                     fs::remove_dir_all(path).unwrap();
@@ -1437,13 +1413,8 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                         .unwrap();
                     assert_eq!(
                         format.get("version").unwrap().unwrap().value(),
-                        if dropped {
-                            59
-                        } else if matches!(operation, "primary" | "replace_primary") && committed {
-                            65
-                        } else {
-                            58
-                        }
+                        67,
+                        "reshape must preserve the committed creation-metadata format: {operation} {stage} {mode}"
                     );
                     drop((format, read, db));
                     fs::remove_dir_all(path).unwrap();

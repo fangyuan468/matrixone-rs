@@ -1,7 +1,9 @@
 //! Autonomous sequence commits must survive rollback of the main row transaction.
 use crate::storage::{CATALOG, FORMAT};
 use crate::types::*;
-use redb::{Database, Durability, ReadableTable, TableDefinition, WriteTransaction};
+use redb::{
+    Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
+};
 use std::{
     collections::{HashSet, hash_map::RandomState},
     hash::BuildHasher,
@@ -185,6 +187,26 @@ impl Sequences {
         }
         schema.sequence = Some(object);
         Ok(())
+    }
+
+    /// Return the next assignable user auto-increment value without advancing it.
+    pub(crate) fn current(&self, schema: &Schema) -> Result<Option<u64>> {
+        let Some(object) = schema.sequence else {
+            return Ok(None);
+        };
+        let Some((index, field)) = schema
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.auto_increment)
+        else {
+            return Ok(None);
+        };
+        let guard = self.lock(false)?;
+        let tx = guard.as_ref().unwrap().begin_read().map_err(storage)?;
+        let counters = tx.open_table(COUNTERS).map_err(storage)?;
+        let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
+        required(&counters, &key).map(Some)
     }
 
     pub(crate) fn fill(&self, schema: &Schema, rows: &mut [Row]) -> Result<u64> {

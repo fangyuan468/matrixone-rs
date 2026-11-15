@@ -520,6 +520,7 @@ pub(crate) fn schema(
         primary,
         indexes,
         sequence: None,
+        created_time: None,
         view: false,
     })
 }

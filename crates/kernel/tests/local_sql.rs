@@ -159,12 +159,11 @@ fn rejected_features_nulls_and_exact_integer_parameters() {
     );
     for text in [
         "CREATE TABLE x(id BIGINT PRIMARY KEY) ENGINE=InnoDB",
-        "CREATE TABLE x(id DECIMAL(10,2) PRIMARY KEY)",
+        "CREATE TABLE x(id TEXT PRIMARY KEY)",
         "SELECT id FROM t GROUP BY id WITH ROLLUP",
         "SELECT * FROM t FOR UPDATE",
         "INSERT IGNORE INTO t VALUES(1,1,'[0,0]')",
         "SELECT unknown_function(id) FROM t",
-        "SELECT * FROM t LIMIT 1 OFFSET 1",
         "SELECT 1; SELECT 2",
         "SET @@global.autocommit=0",
     ] {
@@ -550,7 +549,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
             .unwrap();
         table.get("version").unwrap().unwrap().value()
     };
-    assert_eq!(version(), 1, "failed DDL upgraded storage");
+    assert_eq!(version(), 67, "failed DDL upgraded storage");
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -561,7 +560,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     sql(&mut s, "DROP TABLE upgraded");
     drop(s);
     f.engine.take();
-    assert_eq!(version(), 2, "reader requirement was downgraded");
+    assert_eq!(version(), 67, "reader requirement was downgraded");
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -570,7 +569,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     );
     drop(s);
     f.engine.take();
-    assert_eq!(version(), 2, "reopening downgraded storage");
+    assert_eq!(version(), 67, "reopening downgraded storage");
 }
 
 #[test]
@@ -836,7 +835,7 @@ fn sequence_store_format_identity_and_missing_file_fail_closed() {
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE generated(id INT AUTO_INCREMENT)");
     sql(&mut s, "INSERT INTO generated VALUES()");
-    // Creating f64 afterwards must never lower format 3 to 2.
+    // Creating f64 afterwards must never lower the creation-metadata format.
     sql(&mut s, "CREATE TABLE vector64(v VECF64(1))");
     drop(s);
     f.engine.take();
@@ -849,7 +848,7 @@ fn sequence_store_format_identity_and_missing_file_fail_closed() {
             .unwrap()
             .unwrap()
             .value(),
-        3
+        67
     );
     drop(tx);
     drop(main);

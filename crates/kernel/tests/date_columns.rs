@@ -26,14 +26,14 @@ fn date_noop_or_failed_ddl_does_not_upgrade_format() {
     assert!(
         session
             .execute(
-                "CREATE TABLE invalid(d DATE, p FLOAT PRIMARY KEY)",
+                "CREATE TABLE invalid(d DATE DEFAULT 'not-a-date')",
                 &[],
                 false
             )
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 1);
+    assert_eq!(version(&mut fixture), 67);
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn v50_reader_refuses_date_table_column_and_view() {
         sql(&mut session, "CREATE TABLE existing(id INT)");
         sql(&mut session, statement);
         drop(session);
-        assert_eq!(version(&mut fixture), 51, "{statement}");
+        assert_eq!(version(&mut fixture), 67, "{statement}");
         let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
             .args([
                 "serve",

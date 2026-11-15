@@ -1,7 +1,7 @@
 //! Read-only MO database and relation projections from the current redb snapshot.
 use super::*;
 use crate::types::{Field, Kind, MAX_SCAN, Row, Schema};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Budget {
     bytes: usize,
@@ -140,6 +140,279 @@ fn database_rows(
             &mut rows,
             vec![Cell::UInt(1), Cell::Text("mo_catalog".into()), Cell::Int(0)],
         )?;
+    }
+    for &tenant in tenants {
+        check_cancel(cancel)?;
+        let key = tenant_key(tenant, "information_schema");
+        if databases.get(key.as_str()).map_err(storage)?.is_some() {
+            continue;
+        }
+        budget.charge(key.len())?;
+        budget.push(
+            &mut rows,
+            vec![
+                Cell::UInt(2),
+                Cell::Text("information_schema".into()),
+                account_id(tenant)?,
+            ],
+        )?;
+    }
+    Ok(rows)
+}
+
+fn information_schemata_rows(
+    databases: &impl ReadableTable<&'static str, u8>,
+    database_ids: &impl ReadableTable<&'static str, u64>,
+    tenants: &BTreeSet<u64>,
+    requested: u64,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let databases = database_rows(databases, database_ids, tenants, requested, budget, cancel)?;
+    let current_account = account_id(requested)?;
+    let mut rows = Vec::with_capacity(databases.len());
+    for (_, row) in databases {
+        check_cancel(cancel)?;
+        let [_, Cell::Text(name), account] = row.as_slice() else {
+            return Err(storage("invalid database catalog projection"));
+        };
+        if account != &current_account && !(name == "mo_catalog" && account == &Cell::Int(0)) {
+            continue;
+        }
+        budget.charge(name.len() + 64)?;
+        rows.push((
+            String::new(),
+            vec![
+                Cell::Text("def".into()),
+                Cell::Text(name.clone()),
+                Cell::Text("utf8mb4".into()),
+                Cell::Text("utf8mb4_0900_ai_ci".into()),
+                Cell::Null,
+                Cell::Text("NO".into()),
+            ],
+        ));
+    }
+    Ok(rows)
+}
+
+fn information_table_row(
+    database: &str,
+    table: &str,
+    view: bool,
+    created_time: Option<&str>,
+    auto_increment: Option<u64>,
+) -> Row {
+    let time = created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into()));
+    let system_view = view && matches!(database, "mo_catalog" | "information_schema");
+    vec![
+        Cell::Text("def".into()),
+        Cell::Text(database.into()),
+        Cell::Text(table.into()),
+        Cell::Text(
+            if system_view {
+                "SYSTEM VIEW"
+            } else if view {
+                "VIEW"
+            } else {
+                "BASE TABLE"
+            }
+            .into(),
+        ),
+        if view {
+            Cell::Null
+        } else {
+            Cell::Text("Tae".into())
+        },
+        if view { Cell::Null } else { Cell::Int(10) },
+        Cell::Text("Compressed".into()),
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view { Cell::Null } else { Cell::Int(0) },
+        auto_increment.map_or(Cell::Null, Cell::UInt),
+        time.clone(),
+        if view { Cell::Null } else { time.clone() },
+        if view { Cell::Null } else { time },
+        Cell::Text("utf8mb4_0900_ai_ci".into()),
+        if view { Cell::Null } else { Cell::Int(0) },
+        if view {
+            Cell::Null
+        } else {
+            Cell::Text(String::new())
+        },
+        Cell::Text(String::new()),
+    ]
+}
+
+fn user_definers(
+    users: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenant: u64,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<BTreeMap<u64, String>> {
+    let prefix = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    let range = if tenant == 0 {
+        users.range("\x02"..).map_err(storage)?
+    } else {
+        users
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    let mut definers = BTreeMap::new();
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+        let user: roles::User = serde_json::from_slice(value.value()).map_err(storage)?;
+        let name = key
+            .value()
+            .strip_prefix(&prefix)
+            .ok_or_else(|| storage("invalid user identity namespace"))?;
+        let definer = format!("{}@{}", name, user.host.as_deref().unwrap_or("localhost"));
+        if definers.insert(user.id, definer).is_some() {
+            return Err(storage("duplicate persistent user identity"));
+        }
+    }
+    Ok(definers)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn information_relation_rows(
+    view: &View<'_>,
+    catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    databases: &impl ReadableTable<&'static str, u8>,
+    users: Option<&impl ReadableTable<&'static str, &'static [u8]>>,
+    requested: u64,
+    relation: Relation,
+    sequences: &Sequences,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let definers = users
+        .map(|users| user_definers(users, requested, budget, cancel))
+        .transpose()?
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    let start = tenant_key(requested, "");
+    let end = format!("\x01{requested:016x}0");
+    let range = if requested == 0 {
+        catalog.range::<&str>(..).map_err(storage)?
+    } else {
+        catalog
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+        let (tenant, name) = identity(key.value())?;
+        if tenant != requested {
+            continue;
+        }
+        let (database, table) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid relation catalog entry"))?;
+        if database.is_empty() || table.is_empty() {
+            return Err(storage("invalid relation catalog entry"));
+        }
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        match relation {
+            Relation::InformationTables => {
+                let auto_increment = if schema.view {
+                    None
+                } else {
+                    sequences.current(&schema)?
+                };
+                budget.charge(database.len() + table.len() + 512)?;
+                budget.push(
+                    &mut rows,
+                    information_table_row(
+                        database,
+                        table,
+                        schema.view,
+                        schema.created_time.as_deref(),
+                        auto_increment,
+                    ),
+                )?;
+            }
+            Relation::InformationViews => {
+                if !schema.view || database == "information_schema" {
+                    continue;
+                }
+                let definition = crate::views::definition(view, name)?
+                    .ok_or_else(|| storage("missing view definition"))?;
+                let definer = match definition.creator {
+                    Some(creator) => definers.get(&creator).cloned(),
+                    None => definition.definer.clone(),
+                };
+                budget.charge(
+                    database.len()
+                        + table.len()
+                        + definition.source.as_ref().map_or(0, String::len)
+                        + definer.as_ref().map_or(0, String::len)
+                        + 128,
+                )?;
+                budget.push(
+                    &mut rows,
+                    vec![
+                        Cell::Text("def".into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(table.into()),
+                        definition.source.map_or(Cell::Null, Cell::Text),
+                        Cell::Text("NONE".into()),
+                        Cell::Text("YES".into()),
+                        definer.map_or(Cell::Null, Cell::Text),
+                        Cell::Text("DEFINER".into()),
+                        Cell::Text("utf8mb4".into()),
+                        Cell::Text("utf8mb4_0900_ai_ci".into()),
+                    ],
+                )?;
+            }
+            _ => return Err(storage("invalid information relation projection")),
+        }
+    }
+    if relation == Relation::InformationViews {
+        return Ok(rows);
+    }
+    let physical = |database: &str| -> Result<bool> {
+        Ok(databases
+            .get(tenant_key(requested, database).as_str())
+            .map_err(storage)?
+            .is_some())
+    };
+    if !physical("mo_catalog")? {
+        for table in if requested == 0 {
+            &[
+                "mo_account",
+                "mo_columns",
+                "mo_database",
+                "mo_indexes",
+                "mo_role",
+                "mo_tables",
+                "mo_user",
+            ][..]
+        } else {
+            &["mo_indexes", "mo_role", "mo_user"][..]
+        } {
+            budget.charge(table.len() + 512)?;
+            budget.push(
+                &mut rows,
+                information_table_row("mo_catalog", table, false, None, None),
+            )?;
+        }
+    }
+    if !physical("information_schema")? {
+        for table in ["columns", "schemata", "statistics", "tables", "views"] {
+            budget.charge(table.len() + 512)?;
+            budget.push(
+                &mut rows,
+                information_table_row("information_schema", table, true, None, None),
+            )?;
+        }
     }
     Ok(rows)
 }
@@ -759,11 +1032,14 @@ pub(super) enum Relation {
     Columns,
     Indexes,
     InformationColumns,
+    InformationSchemata,
+    InformationTables,
+    InformationViews,
     Statistics,
 }
 
 macro_rules! collect {
-    ($tx:expr, $tenant:expr, $cancel:expr, $relation:expr) => {{
+    ($tx:expr, $tenant:expr, $cancel:expr, $relation:expr, $view:expr, $sequences:expr) => {{
         let version = $tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -780,7 +1056,10 @@ macro_rules! collect {
             active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?;
         if matches!(
             $relation,
-            Relation::InformationColumns | Relation::Statistics
+            Relation::InformationColumns
+                | Relation::InformationTables
+                | Relation::InformationViews
+                | Relation::Statistics
         ) {
             tenants.retain(|tenant| *tenant == *$tenant);
         }
@@ -797,8 +1076,22 @@ macro_rules! collect {
                 &mut budget,
                 $cancel,
             )
+        } else if $relation == Relation::InformationSchemata {
+            information_schemata_rows(
+                &databases,
+                &database_ids,
+                &tenants,
+                *$tenant,
+                &mut budget,
+                $cancel,
+            )
         } else {
             let catalog = $tx.open_table(CATALOG).map_err(storage)?;
+            let users = if $relation == Relation::InformationViews && version >= 10 {
+                Some($tx.open_table(roles::USERS).map_err(storage)?)
+            } else {
+                None
+            };
             match $relation {
                 Relation::Tables => table_rows(
                     &catalog,
@@ -816,10 +1109,23 @@ macro_rules! collect {
                 Relation::InformationColumns => {
                     information_column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }
+                Relation::InformationTables | Relation::InformationViews => {
+                    information_relation_rows(
+                        $view,
+                        &catalog,
+                        &databases,
+                        users.as_ref(),
+                        *$tenant,
+                        $relation,
+                        $sequences,
+                        &mut budget,
+                        $cancel,
+                    )
+                }
                 Relation::Statistics => {
                     statistics_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }
-                Relation::Databases => unreachable!(),
+                Relation::Databases | Relation::InformationSchemata => unreachable!(),
             }
         }
     }};
@@ -828,10 +1134,11 @@ macro_rules! collect {
 pub(super) fn rows(
     view: &View<'_>,
     relation: Relation,
+    sequences: &Sequences,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, relation),
-        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, relation),
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, relation, view, sequences),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, relation, view, sequences),
     }
 }

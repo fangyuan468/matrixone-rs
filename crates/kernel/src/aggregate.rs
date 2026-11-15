@@ -696,6 +696,7 @@ pub(crate) fn plan(
         primary: vec![],
         indexes: Vec::new(),
         sequence: None,
+        created_time: None,
         view: false,
     };
     Ok((rewritten, schema, binder.plan))

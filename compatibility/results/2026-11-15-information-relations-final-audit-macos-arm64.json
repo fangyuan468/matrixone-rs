@@ -1,0 +1,401 @@
+{
+  "date": "2026-11-15",
+  "scope": "information_schema.SCHEMATA/TABLES/VIEWS完整列投影、当前租户隔离、公开SELECT、SHOW TABLES与统一预算",
+  "conclusion": "Confirmed（有界共同机制）：三张信息模式关系以6/21/10完整列从真实事务目录投影。inner_object为129/35/16，新增36个成功且无旧成功回退；system_table为12/28/1，第1、6行新增成功；metadata为0/2/0并保留1条固定tester清理诊断。三份均未整份通过，完整information_schema/mo_catalog、wire和完整持久恢复未验收。",
+  "base_head": "bb0717fb859c92dfae33a9940761c5dc77b45e7c",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "2310f4d342f961656abb22b33d0cf632d05b1f7cbd63120cbf15f742a298e1d4",
+  "binary_mtime_at_official_run": "2026-11-15 13:37:43 +0800",
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "Schema.created_time及视图source/creator/definer为可缺省字段；新表、CTAS和视图写规范UTC TIMESTAMP和创建者元数据，reader gate升至v67。创建事务补齐旧格式前置目录和索引，打开时fail-closed校验；旧对象缺省字段投影NULL。sequences AUTO_INCREMENT只读下一值，不推进计数。无新增依赖、执行器、ABI、wire或spill。",
+  "mo_source_functions": {
+    "pkg/util/sysview/predefined.go:240-247": "SCHEMATA六列及current_account_id过滤。",
+    "pkg/util/sysview/predefined.go:281-305": "TABLES 21列、relkind关系类型、固定存储属性、internal_auto_increment及创建时间。",
+    "pkg/util/sysview/predefined.go:366-376": "VIEWS十列及creator用户ID LEFT JOIN mo_user得到definer。"
+  },
+  "rust_adaptation": {
+    "crates/kernel/src/storage.rs": "注册三张系统视图及完整Schema，SHOW TABLES只列真实实现对象。",
+    "crates/kernel/src/engine/relation_catalog.rs": "从同一事务View的数据库、Schema、视图定义和用户目录实时投影，复用当前租户、预算和取消。",
+    "crates/kernel/src/types.rs及views.rs": "持久可缺省created_time、原始DDL、creator和definer；v67校验。",
+    "crates/kernel/src/sequences.rs": "只读下一自增计数，不推进序列。",
+    "crates/kernel/src/engine.rs及write.rs": "engine解析views::Creator并传入写入owner，保持模块无环；新对象同事务写创建元数据。"
+  },
+  "accepted_semantics": {
+    "information_schema_schemata_6_column_subscope_accepted": true,
+    "information_schema_tables_21_column_subscope_accepted": true,
+    "information_schema_views_10_column_subscope_accepted": true,
+    "information_schema_relation_current_account_visibility_accepted": true,
+    "information_schema_relations_public_select_subscope_accepted": true,
+    "relation_creation_metadata_v67_subscope_accepted": true,
+    "information_schema_auto_increment_readonly_next_value_subscope_accepted": true,
+    "selected_official_files_accepted": false,
+    "inner_object_official_file_strict_accepted": false,
+    "metadata_information_schema_official_file_strict_accepted": false,
+    "system_table_official_file_strict_accepted": false,
+    "full_information_schema_support": false,
+    "full_mo_catalog_support": false,
+    "system_table_show_columns_support": false,
+    "full_persistent_recovery_verified": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "tester_cleanup_diagnosis": {
+    "scope": "metadata/information_schema.sql",
+    "baseline_and_final_count": 1,
+    "root_cause": "Confirmed：TestScript.setFileName以文件名information_schema作为临时数据库，Executor::dropTestDB在文件结束无条件DROP，系统库保护拒绝。v66基线与最终候选一致。",
+    "source": [
+      "target/mo-tester/src/main/java/io/mo/cases/TestScript.java:93-97",
+      "target/mo-tester/src/main/java/io/mo/db/Executor.java:87-107,359-360,728-732"
+    ],
+    "handling": "保留真实诊断；未修改tester/案例，未放开系统数据库删除权限。"
+  },
+  "official_files": [
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "command": "rtk proxy /opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope zz_accesscontrol/inner_object.sql --label gg-information-relations-final2-inner-object-20261115 --fixture-user dump",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 129,
+        "failed": 35,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/zz_accesscontrol/inner_object.sql",
+        "total": 180,
+        "success": 129,
+        "failed": 35,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-information-relations-final2-inner-object-20261115",
+      "record": "compatibility/results/2026-11-15-information-relations-inner-object-regression-macos-arm64.json",
+      "case_sha256": "9b4f6b3e557b4f3c754fb467a62b829b8ac2065a3f14660c03a2a2ff4e96760f",
+      "result_sha256": "a917ba41b6982fced815165cba1923dc858543ab57cfeef776af67d75c38d5a0",
+      "case_result_sha256": "fd7b44db08871bfe990ef4b294eaf57e3f2cce285593f26b1387ef4cfe16732f",
+      "artifact_sha256": {
+        "error.txt": "6c061211bc8c5f988b340b8249a05d6f4e2c9f7c0d32b55b2aa4b5211c982ce1",
+        "first-mismatches.json": "7a696be16c2f778dd50f33e8d8d2bc6c31e295fe74b819153d4efba9aa201f52",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "f7338e21bee75cb889945a01fa6ef96c4615cfc4c1a7271d058ff912004d0d38",
+        "server.log": "695f789f3520e87b0b90b89c7c9005b711d0edea22b0d8cea9a3f5f5614ae16a",
+        "success.txt": "87197dd568b3b601a965d8d2c9edabd36bee7c06199930b65d9aca05fe3def0e",
+        "summary.json": "1cb3111193c53d65e897cfa29d5df4369aaca088c5dbd4c5281d578128303f29",
+        "tester.log": "1faba4d3f6cbccd2a3f1917c18bf254491911acedbd95a3d57557449544e05cf",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "metadata/information_schema.sql",
+      "command": "rtk proxy /opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope metadata/information_schema.sql --label gg-information-relations-final2-information-schema-20261115 --fixture-user dump",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 0,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/metadata/information_schema.sql",
+        "total": 2,
+        "success": 0,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 1,
+      "evidence": "target/mo-regression/gg-information-relations-final2-information-schema-20261115",
+      "record": "compatibility/results/2026-11-15-information-relations-information-schema-regression-macos-arm64.json",
+      "case_sha256": "c0f19f156d611ab3b26ea170db268396bd0e0f046939d79ca670b49048b6933a",
+      "result_sha256": "8b3a8032cb5e10008f4fddf95fe2502d872a69ebdddbf96ffc30eb1ecb0c6fc1",
+      "case_result_sha256": "542bb38d143bedbe5ed4fd66398237382e594ebdb24ac1c6eec5e117d5865ebf",
+      "artifact_sha256": {
+        "error.txt": "0754fc6dde8369a1e185d16e1cbe7e54bff7c9d0b01e7df43e6d72c5faa7944d",
+        "first-mismatches.json": "94e05eb1aa4c045a8951f9a4c759327560084fb8a4d0c8e34f5d49d7ef8742e1",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "a3265e806870188ba2f21b55a85b3b8119da6c0d095027836c12654c6a27ca8f",
+        "server.log": "9cb3cb7ed45c0fc3e5ddb64cbc7eeb7ce73606cfa90fc928c4a23fb99530d1c9",
+        "success.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "summary.json": "25181147fd30637b3072783556b0e31bbb513e2bcc47a9cc962111dc340343c0",
+        "tester.log": "15433ae790123714b8d480d98b6f1668a42a5fa1829b8f0e21ee16a012f5587c",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "database/system_table.sql",
+      "command": "rtk proxy /opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope database/system_table.sql --label gg-information-relations-final2-system-table-20261115 --fixture-user dump",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 41,
+        "success": 12,
+        "failed": 28,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/database/system_table.sql",
+        "total": 41,
+        "success": 12,
+        "failed": 28,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-information-relations-final2-system-table-20261115",
+      "record": "compatibility/results/2026-11-15-information-relations-system-table-regression-macos-arm64.json",
+      "case_sha256": "5fdc961210e25b431795cf47d2b5f6c412412593848b11eedb0cc488205b0b2b",
+      "result_sha256": "d8005fbd885bbc4e01abe92dea4e6d48071e05aff5295185ca2827e0bf998094",
+      "case_result_sha256": "a8948cbe105b77401c87ba2323b3b8f6065251da191f7fd8c1e6deb612035f75",
+      "artifact_sha256": {
+        "error.txt": "45506c01dde97ffa1dc8015d0c14a0b825b8c1f51572a1207c15cca1ab4744f3",
+        "first-mismatches.json": "c8acfdfc10f2384b740521acb790ec4616b2a8549ef8cc7a3ec5e3373d832c5c",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "3c10fda349e1a4cb8cf18bdf50a32862f1e89dc575896c16432e203f4f52b40b",
+        "server.log": "6f747dc2f8c9269f515b43306abdd48caa0d432ac1aab43f924938958e98c1e5",
+        "success.txt": "5b5743bd158d481743fa61478177c3b30a1602a112480949be8181b396815998",
+        "summary.json": "d7b33d8a6f68df8910d018f8ce69d020a17d87154f1edcf7b59dcb6a4985601e",
+        "tester.log": "074e46b8328b2c8f96717a1e8d71ed009adab3258861255110e9854d437563a6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "zz_accesscontrol/inner_object.sql": {
+      "baseline_evidence": "target/mo-regression/gg-relation-catalog-v66-baseline-inner-object-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 36,
+      "resolved_failure_rows": [
+        175,
+        176,
+        177,
+        178,
+        179,
+        180,
+        181,
+        182,
+        183,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199,
+        200,
+        201,
+        263,
+        264,
+        265,
+        266,
+        267,
+        268,
+        269,
+        270,
+        271,
+        282,
+        283,
+        284,
+        285,
+        286,
+        287,
+        288,
+        289,
+        290
+      ],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [
+        8,
+        9,
+        11,
+        12,
+        17,
+        18,
+        19,
+        20,
+        21,
+        23,
+        24,
+        25,
+        27,
+        28,
+        32,
+        35,
+        40,
+        61,
+        62,
+        65,
+        66,
+        71,
+        76,
+        77,
+        89,
+        117,
+        125,
+        126,
+        147,
+        167,
+        171,
+        240,
+        259,
+        319,
+        340
+      ],
+      "previous_refactor_candidate_success_and_error_logs_identical": true
+    },
+    "metadata/information_schema.sql": {
+      "baseline_evidence": "target/mo-regression/gg-relation-catalog-v66-baseline-information-schema-20261115",
+      "success_log_identical": true,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "resolved_failure_rows": [],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [
+        25
+      ],
+      "remaining_failure_rows": [
+        20,
+        25
+      ],
+      "previous_refactor_candidate_success_and_error_logs_identical": true
+    },
+    "database/system_table.sql": {
+      "baseline_evidence": "target/mo-regression/gg-relation-catalog-v66-baseline-system-table-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 2,
+      "resolved_failure_rows": [
+        1,
+        6
+      ],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [
+        30,
+        38,
+        43
+      ],
+      "remaining_failure_rows": [
+        2,
+        3,
+        4,
+        5,
+        7,
+        8,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        22,
+        24,
+        26,
+        28,
+        30,
+        32,
+        33,
+        35,
+        37,
+        38,
+        40,
+        42,
+        43,
+        51
+      ],
+      "previous_refactor_candidate_success_and_error_logs_identical": true
+    }
+  },
+  "rust_validation": {
+    "relation_catalog": {
+      "passed": 11,
+      "failed": 0,
+      "ignored": 1
+    },
+    "frozen_v66_reader_refuses_v67": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    "write_fault_and_crash_matrix": {
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0
+    },
+    "view_ownership": {
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0
+    },
+    "view_grant_options": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0
+    },
+    "replace_dependencies": {
+      "passed": 5,
+      "failed": 0,
+      "ignored": 1
+    },
+    "make_build": "passed",
+    "clippy": "cargo clippy -p mors-kernel --lib --test relation_catalog --locked -- -D warnings -A clippy::collapsible_if -A clippy::unnecessary_map_or：passed",
+    "fmt_check": "passed",
+    "inventory": "408个代码文件，107942物理行；cgo/C ABI边界及Rust模块无环检查通过",
+    "diff_check": "passed"
+  },
+  "development_corrections": [
+    "首次定向Clippy命中view_query::select新增Sequences后的too_many_arguments；改为复用Session后通过。",
+    "首次make inventory命中write直接引用engine身份和implicit_definer形成write↔engine；改为engine解析views::Creator并传递持久化输入，最终inventory通过。",
+    "架构修正后重新构建为2310f4d3…并完整重跑三份官方案例；与845157ea…中间候选的success/error日志逐字一致，中间候选不计入交付。"
+  ],
+  "not_run": [
+    "make check",
+    "1009",
+    "历史长清单及其他官方SQL子块",
+    "--all-targets严格Clippy",
+    "完整wire元数据验收",
+    "真实断电/满盘及全部旧reader恢复矩阵"
+  ]
+}

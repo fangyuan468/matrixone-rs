@@ -16,6 +16,12 @@ use std::{
 const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
 
+pub(crate) struct Creator {
+    pub role: Option<u64>,
+    pub user: Option<u64>,
+    pub definer: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Definition {
@@ -25,6 +31,12 @@ pub(crate) struct Definition {
     pub role: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub invoker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definer: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -53,6 +65,16 @@ pub(crate) fn require_invoker_format(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn require_metadata_format(tx: &WriteTransaction) -> Result<()> {
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    format.insert("version", version.max(67)).map_err(storage)?;
+    Ok(())
+}
+
 pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
     let tables = tx
         .list_tables()
@@ -64,6 +86,26 @@ pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()
         .any(|name| tables.iter().any(|t| t == name) != (version >= 34))
     {
         return Err(storage("missing or unexpected view object metadata"));
+    }
+    if version >= 34 {
+        for entry in tx
+            .open_table(DEFINITIONS)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
+        {
+            let (_, value) = entry.map_err(storage)?;
+            let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
+            if version < 67
+                && (definition.source.is_some()
+                    || definition.creator.is_some()
+                    || definition.definer.is_some())
+            {
+                return Err(storage(
+                    "view creation metadata requires storage format v67",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -584,6 +626,7 @@ pub(crate) fn schema(
         primary: vec![],
         indexes: Vec::new(),
         sequence: None,
+        created_time: None,
         view: true,
     })
 }

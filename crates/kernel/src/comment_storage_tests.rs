@@ -169,7 +169,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                             .unwrap()
                             .unwrap()
                             .value(),
-                        if committed { 62 } else { 1 }
+                        if op == "create" && !committed { 1 } else { 67 }
                     );
                 }
             }

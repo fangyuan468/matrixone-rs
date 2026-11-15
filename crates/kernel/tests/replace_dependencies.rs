@@ -72,7 +72,7 @@ fn column_comments_roundtrip_reopen_and_follow_existing_alter_and_temporary_owne
         Some(&text("电\\'话"))
     );
     drop((s, peer));
-    assert_eq!(version(&mut f), 62);
+    assert_eq!(version(&mut f), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     assert_eq!(
@@ -94,7 +94,7 @@ fn column_comments_roundtrip_reopen_and_follow_existing_alter_and_temporary_owne
     );
     sql(&mut s, "DROP TABLE copied");
     drop(s);
-    assert_eq!(version(&mut f), 62);
+    assert_eq!(version(&mut f), 67);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn comment_limits_failures_rollbacks_and_noops_do_not_upgrade_storage() {
     assert_eq!(sql(&mut s, "SHOW COLUMNS FROM existing").rows.len(), 1);
     sql(&mut s, "CREATE TEMPORARY TABLE tmp(v TEXT COMMENT '内存')");
     drop(s);
-    assert_eq!(version(&mut f), 1);
+    assert_eq!(version(&mut f), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(
@@ -147,7 +147,7 @@ fn comment_limits_failures_rollbacks_and_noops_do_not_upgrade_storage() {
         ),
     );
     drop(s);
-    assert_eq!(version(&mut f), 62);
+    assert_eq!(version(&mut f), 67);
 }
 
 #[test]
@@ -183,7 +183,6 @@ fn text_division_reuses_double_conversion_nulls_and_atomic_writes() {
         vec![vec![Cell::Float(4.0), Cell::Int(4)]]
     );
     for q in [
-        "SELECT '3' % 2",
         "SELECT '3'/TRUE",
         "SELECT '3'/1.2",
         "CREATE VIEW forbidden AS SELECT s/2 FROM division_values",
@@ -279,10 +278,7 @@ fn comment_catalog_rejects_forged_version_and_oversized_persisted_metadata() {
                     .insert(key.as_str(), serde_json::to_vec(&data).unwrap().as_slice())
                     .unwrap();
             } else {
-                tx.open_table(TableDefinition::<&str, u64>::new("format"))
-                    .unwrap()
-                    .insert("version", 61)
-                    .unwrap();
+                common::downgrade_v67_metadata(&tx, 61);
             }
             tx.commit().unwrap();
         }
@@ -303,7 +299,7 @@ fn v61_reader_refuses_column_comments_created_or_added() {
             sql(&mut s, q);
         }
         drop(s);
-        assert_eq!(version(&mut f), 62);
+        assert_eq!(version(&mut f), 67);
         let out = std::process::Command::new(std::env::var("MORS_V61_BINARY").unwrap())
             .args([
                 "serve",

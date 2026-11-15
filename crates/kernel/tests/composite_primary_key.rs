@@ -2,7 +2,7 @@ mod common;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 #[test]
 fn varchar_and_composite_primary_keys_share_write_and_catalog_semantics() {
@@ -497,7 +497,7 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE legacy(id INT PRIMARY KEY)");
     drop(s);
-    assert_eq!(version(&mut fixture), 1);
+    assert_eq!(version(&mut fixture), 67);
     let mut s = fixture.session();
     sql(
         &mut s,
@@ -505,11 +505,34 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
     );
     sql(&mut s, "INSERT INTO extended VALUES('x',1)");
     drop(s);
-    assert_eq!(version(&mut fixture), 65);
+    assert_eq!(version(&mut fixture), 67);
 
     fixture.engine.take();
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
     let tx = db.begin_write().unwrap();
+    let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
+    let entries = tx
+        .open_table(catalog)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            let (key, value) = entry.unwrap();
+            (key.value().to_owned(), value.value().to_vec())
+        })
+        .collect::<Vec<_>>();
+    let mut table = tx.open_table(catalog).unwrap();
+    for (key, value) in entries {
+        let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
+        schema.as_object_mut().unwrap().remove("created_time");
+        table
+            .insert(
+                key.as_str(),
+                serde_json::to_vec(&schema).unwrap().as_slice(),
+            )
+            .unwrap();
+    }
+    drop(table);
     tx.open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap()
         .insert("version", 64)

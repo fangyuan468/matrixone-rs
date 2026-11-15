@@ -180,6 +180,8 @@ pub(crate) struct Schema {
     pub indexes: Vec<Index>,
     #[serde(default)]
     pub sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_time: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub view: bool,
 }

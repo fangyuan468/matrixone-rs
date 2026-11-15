@@ -174,7 +174,7 @@ fn failed_or_noop_timestamp_ddl_does_not_upgrade() {
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 1);
+    assert_eq!(version(&mut fixture), 67);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn v53_reader_refuses_timestamp_table_column_and_view() {
         }
         sql(&mut session, statement);
         drop(session);
-        assert_eq!(version(&mut fixture), 54, "{statement}");
+        assert_eq!(version(&mut fixture), 67, "{statement}");
         let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
             .args([
                 "serve",

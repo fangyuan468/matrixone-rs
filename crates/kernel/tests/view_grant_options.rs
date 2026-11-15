@@ -6,7 +6,6 @@ use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 fn user(engine: &Arc<Engine>, name: &str) -> Session {
     let identity = engine
@@ -237,10 +236,7 @@ fn invalid_or_misversioned_view_option_fails_closed() {
                     .unwrap();
             }
             "old-version" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 43)
-                    .unwrap();
+                common::downgrade_v67_metadata(&tx, 43);
             }
             "orphan-role" => {
                 tx.open_table(GRANTS)

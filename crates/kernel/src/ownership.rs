@@ -380,7 +380,7 @@ pub(crate) fn authorize(
         | Command::AlterDropPrimary(name, ..)
         | Command::AlterDropColumn(name, ..)
         | Command::AlterRenameColumn(name, ..) => db_of(&table(name)?),
-        Command::CreateView(name, _) => db_of(&table(name)?),
+        Command::CreateView(name, ..) => db_of(&table(name)?),
         Command::Drop(name, _) => {
             let table = table(name)?;
             match owns(view, tenant, &table, role) {

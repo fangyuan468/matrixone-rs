@@ -18,6 +18,9 @@ pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
 pub(crate) const SYSTEM_COLUMNS_TABLE: &str = "mo_catalog.mo_columns";
 pub(crate) const SYSTEM_INDEXES_TABLE: &str = "mo_catalog.mo_indexes";
 pub(crate) const SYSTEM_INFORMATION_COLUMNS_TABLE: &str = "information_schema.columns";
+pub(crate) const SYSTEM_INFORMATION_SCHEMATA_TABLE: &str = "information_schema.schemata";
+pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tables";
+pub(crate) const SYSTEM_INFORMATION_VIEWS_TABLE: &str = "information_schema.views";
 pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics";
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
@@ -51,6 +54,14 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
         if version < 65 && schema.extended_primary_format() {
             return Err(storage(
                 "string, floating, decimal, binary or composite primary key requires storage format v65",
+            ));
+        }
+        if let Some(created_time) = &schema.created_time {
+            crate::timestamp::primary(created_time)?;
+        }
+        if version < 67 && schema.created_time.is_some() {
+            return Err(storage(
+                "relation creation metadata requires storage format v67",
             ));
         }
         if version < 63
@@ -111,6 +122,9 @@ pub(crate) enum SystemTable {
     Columns,
     Indexes,
     InformationColumns,
+    InformationSchemata,
+    InformationTables,
+    InformationViews,
     Statistics,
 }
 
@@ -203,6 +217,16 @@ impl View<'_> {
             SYSTEM_INDEXES_TABLE => (SYSTEM_DATABASE, SystemTable::Indexes),
             SYSTEM_INFORMATION_COLUMNS_TABLE => {
                 (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationColumns)
+            }
+            SYSTEM_INFORMATION_SCHEMATA_TABLE => (
+                INFORMATION_SCHEMA_DATABASE,
+                SystemTable::InformationSchemata,
+            ),
+            SYSTEM_INFORMATION_TABLES_TABLE => {
+                (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationTables)
+            }
+            SYSTEM_INFORMATION_VIEWS_TABLE => {
+                (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationViews)
             }
             SYSTEM_STATISTICS_TABLE => (INFORMATION_SCHEMA_DATABASE, SystemTable::Statistics),
             _ => return Ok(None),
@@ -400,6 +424,85 @@ impl View<'_> {
                     comment: String::new(),
                 })
                 .collect(),
+                SystemTable::InformationSchemata => [
+                    ("CATALOG_NAME", Kind::Varchar(3), false),
+                    ("SCHEMA_NAME", Kind::Varchar(5000), true),
+                    ("DEFAULT_CHARACTER_SET_NAME", Kind::Varchar(7), false),
+                    ("DEFAULT_COLLATION_NAME", Kind::Varchar(18), false),
+                    ("SQL_PATH", Kind::Char(0), true),
+                    ("DEFAULT_ENCRYPTION", Kind::Varchar(3), false),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
+                SystemTable::InformationTables => [
+                    ("TABLE_CATALOG", Kind::Varchar(3), false),
+                    ("TABLE_SCHEMA", Kind::Varchar(5000), true),
+                    ("TABLE_NAME", Kind::Varchar(5000), true),
+                    ("TABLE_TYPE", Kind::Varchar(14), true),
+                    ("ENGINE", Kind::Varchar(3), true),
+                    ("VERSION", Kind::Int, true),
+                    ("ROW_FORMAT", Kind::Varchar(10), false),
+                    ("TABLE_ROWS", Kind::Int, true),
+                    ("AVG_ROW_LENGTH", Kind::Int, true),
+                    ("DATA_LENGTH", Kind::Int, true),
+                    ("MAX_DATA_LENGTH", Kind::Int, true),
+                    ("INDEX_LENGTH", Kind::Int, true),
+                    ("DATA_FREE", Kind::Int, true),
+                    ("AUTO_INCREMENT", Kind::Uint64, true),
+                    ("CREATE_TIME", Kind::Timestamp(0), true),
+                    ("UPDATE_TIME", Kind::Timestamp(0), true),
+                    ("CHECK_TIME", Kind::Timestamp(0), true),
+                    ("TABLE_COLLATION", Kind::Varchar(18), false),
+                    ("CHECKSUM", Kind::Int, true),
+                    ("CREATE_OPTIONS", Kind::Varchar(256), true),
+                    ("TABLE_COMMENT", Kind::Text, true),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
+                SystemTable::InformationViews => [
+                    ("TABLE_CATALOG", Kind::Varchar(3), false),
+                    ("TABLE_SCHEMA", Kind::Varchar(5000), true),
+                    ("TABLE_NAME", Kind::Varchar(5000), true),
+                    ("VIEW_DEFINITION", Kind::Text, true),
+                    ("CHECK_OPTION", Kind::Varchar(4), false),
+                    ("IS_UPDATABLE", Kind::Varchar(3), false),
+                    ("DEFINER", Kind::Varchar(288), true),
+                    ("SECURITY_TYPE", Kind::Varchar(7), false),
+                    ("CHARACTER_SET_CLIENT", Kind::Varchar(7), false),
+                    ("COLLATION_CONNECTION", Kind::Varchar(18), false),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
                 SystemTable::InformationColumns => [
                     ("TABLE_CATALOG", Kind::Varchar(64), false),
                     ("TABLE_SCHEMA", Kind::Varchar(256), false),
@@ -477,6 +580,7 @@ impl View<'_> {
                 primary: vec![],
                 indexes: Vec::new(),
                 sequence: None,
+                created_time: None,
                 view: false,
             });
         }
@@ -737,7 +841,13 @@ impl View<'_> {
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
         if database == INFORMATION_SCHEMA_DATABASE && self.virtual_system_database(database)? {
-            return Ok(vec!["columns".into(), "statistics".into()]);
+            return Ok(vec![
+                "columns".into(),
+                "schemata".into(),
+                "statistics".into(),
+                "tables".into(),
+                "views".into(),
+            ]);
         }
         if self.virtual_system_database(database)? {
             let mut names = vec![

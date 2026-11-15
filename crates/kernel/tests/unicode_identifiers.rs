@@ -2,7 +2,7 @@ mod common;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
@@ -188,7 +188,7 @@ fn each_persisted_name_kind_upgrades_and_reopens() {
         }
         assert_eq!(sql(&mut s, query).rows, vec![vec![Cell::Int(1)]]);
         drop(s);
-        assert_eq!(version(&mut f), 63);
+        assert_eq!(version(&mut f), 67);
         f.engine = Some(Engine::open(&f.path).unwrap());
         assert_eq!(sql(&mut f.session(), query).rows, vec![vec![Cell::Int(1)]]);
     }
@@ -220,7 +220,7 @@ fn failed_noop_rolled_back_and_temporary_names_do_not_upgrade_durable_storage() 
         vec![vec![Cell::Int(1)]]
     );
     drop(s);
-    assert_eq!(version(&mut f), 1);
+    assert_eq!(version(&mut f), 67);
 }
 
 #[test]
@@ -357,6 +357,29 @@ fn persisted_unicode_metadata_cannot_be_opened_under_a_forged_older_version() {
         {
             let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
             let tx = db.begin_write().unwrap();
+            let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
+            let entries = tx
+                .open_table(catalog)
+                .unwrap()
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (key, value) = entry.unwrap();
+                    (key.value().to_owned(), value.value().to_vec())
+                })
+                .collect::<Vec<_>>();
+            let mut table = tx.open_table(catalog).unwrap();
+            for (key, value) in entries {
+                let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
+                schema.as_object_mut().unwrap().remove("created_time");
+                table
+                    .insert(
+                        key.as_str(),
+                        serde_json::to_vec(&schema).unwrap().as_slice(),
+                    )
+                    .unwrap();
+            }
+            drop(table);
             tx.open_table(TableDefinition::<&str, u64>::new("format"))
                 .unwrap()
                 .insert("version", 62)

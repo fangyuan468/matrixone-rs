@@ -171,6 +171,7 @@ fn schema(fields: Vec<(&str, Kind)>) -> Schema {
         primary: vec![],
         indexes: vec![],
         sequence: None,
+        created_time: None,
         view: false,
     }
 }

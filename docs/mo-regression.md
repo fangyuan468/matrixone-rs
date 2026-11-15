@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 information_schema 三张关系目录完整投影
+
+Confirmed（有界共同机制，`2310f4d3…`）：固定 MO `pkg/util/sysview/predefined.go:240-247,281-305,366-376` 分别定义 `SCHEMATA` 6 列、`TABLES` 21 列和 `VIEWS` 10 列，以 `current_account_id()` 限定调用方；TABLES 按 `relkind` 投影关系类型、固定存储属性、下一自增值和创建时间，VIEWS 按 creator 用户 ID LEFT JOIN `mo_user` 得到 definer。
+
+Rust 在 `storage.rs` 注册三张系统视图及完整 Schema，`engine/relation_catalog.rs` 从同一事务 View 的真实数据库、关系 `Schema`、视图定义和用户目录实时生成行，复用活动租户、公开 SELECT、16 MiB/100000 行预算及取消。新建表、CTAS 和视图在 `Schema.created_time` 保存规范 UTC TIMESTAMP；新视图另存用户原始 CREATE VIEW 文本、creator 用户 ID 及系统/账号管理员 definer。普通 creator 按用户 ID 回查，删除用户后 definer 为 NULL。`AUTO_INCREMENT` 只读 sequences 中下一可分配值，不推进计数；该自主提交计数器不作为主 redb 事务快照列。
+
+新字段可缺省读取，旧对象投影 NULL；携带创建元数据的关系使用 v67 reader gate。创建事务先补齐旧格式前置目录、索引和视图元数据再升级，打开时校验创建时间格式。`SHOW TABLES` 只列出已实现的五张 information_schema 关系，其他目录对象保持真实缺失。无新增依赖、执行器、ABI、wire 或 spill。
+
+最终同一 SHA256 `2310f4d342f961656abb22b33d0cf632d05b1f7cbd63120cbf15f742a298e1d4`（mtime `2026-11-15 13:37:43 +0800`）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-information-relations-inner-object-regression-macos-arm64.json) | 129 | 35 | 16 | 0 | 0 | 1 / failed |
+| [`metadata/information_schema.sql`](../compatibility/results/2026-11-15-information-relations-information-schema-regression-macos-arm64.json) | 0 | 2 | 0 | 0 | 0 | 1 / failed |
+| [`database/system_table.sql`](../compatibility/results/2026-11-15-information-relations-system-table-regression-macos-arm64.json) | 12 | 28 | 1 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过；均无未报告、上游跳过、超时、异常、未执行或结果解析诊断。inner_object 相对同一 v66 基线新增成功 **36**、丢失成功 **0**、新增失败 **0**：第 **175–183、193–201、263–271、282–290** 行全部转为成功，其余失败的 SQL、expected、actual 逐字不变。system_table 第 **1、6** 行新增成功，旧成功全部保持；第 **30、38、43** 行从未知关系推进到已实现关系的 SHOW 清单/完整系统表元数据边界，仍按失败记录。metadata 第 **20** 行仍缺 `REFERENTIAL_CONSTRAINTS/KEY_COLUMN_USAGE`，第 **25** 行已投影真实 TABLES 行，但完整 `mo_catalog` 表清单仍未实现，计数保持 0/2。
+
+metadata 文件另保留 **1 条 tester 清理诊断**：固定 tester `TestScript.setFileName` 以文件名作为临时数据库名，`Executor::dropTestDB` 在文件结束无条件执行 `drop database IF EXISTS information_schema`，系统库保护按预期拒绝。v66 基线有同一诊断；本块未修改 tester、案例或删除权限来隐藏它。其余两份无基础设施错误。完整输入、产物摘要与逐语句比较见[机器审计](../compatibility/results/2026-11-15-information-relations-final-audit-macos-arm64.json)。
+
+`relation_catalog` **11 通过/0 失败/1 个旧 reader 条件忽略**，单独运行真实冻结 v66 reader **1/1**；公共 `write::tests::` 故障/强杀矩阵 **13/13**，`view_ownership` **5/5**、`view_grant_options` **4/4**、`replace_dependencies` **5 通过/1 个旧 reader 条件忽略**。覆盖完整列、当前租户、公开 SELECT、auto_increment、原始视图文本、普通/管理员 definer、DROP USER 后 NULL、回滚、重启、v67 损坏元数据 fail-closed 及旧 reader 拒绝。make build、定向 Clippy、fmt check、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；inventory 为 **408 个代码文件、107942 物理行**。定向 Clippy 使用 `-D warnings` 并允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。开发期 Clippy 检出新增 sequences 参数导致 `view_query::select` 超过参数上限，改为复用 `Session`；inventory 随后检出 write→engine 创建者元数据反向依赖，最终由 engine 解析 `views::Creator` 并传入写入 owner，模块无环检查通过。
+
+`information_schema_schemata_6_column_subscope_accepted=true`、`information_schema_tables_21_column_subscope_accepted=true`、`information_schema_views_10_column_subscope_accepted=true`、`information_schema_relation_current_account_visibility_accepted=true`、`relation_creation_metadata_v67_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_information_schema_support=false`、`full_mo_catalog_support=false`、`system_table_show_columns_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。其他系统关系、完整目录清单、表达式自动列名、PARTITION、账号/权限、事务隔离与锁、协议和完整持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 独立 DROP PRIMARY KEY 主键状态转换
 
 Confirmed（有界共同机制，`21d9ac06…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go::DropPrimaryKey` 对 fake primary 返回 1091，单列主键只清除列的 Primary 标记，复合主键删除隐藏 cpkey 并清空 Pkey，原列 `NotNull` 均保留；`build_alter_table.go` 在 `CopyTableDef` 上执行变更并重建受影响索引。`build_ddl.go` 定义无显式主键表的 `__mo_fake_pk_col`。

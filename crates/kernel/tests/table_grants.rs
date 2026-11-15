@@ -6,7 +6,6 @@ use redb::{Database, TableDefinition};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
 const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
 
 #[test]
@@ -257,10 +256,7 @@ fn corrupt_extended_privileges_fail_closed() {
                 tx.delete_table(EXTENDED_GRANTS).unwrap();
             }
             "old-version" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 41)
-                    .unwrap();
+                common::downgrade_v67_metadata(&tx, 41);
             }
             "invalid-marker" => {
                 tx.open_table(EXTENDED_GRANTS)

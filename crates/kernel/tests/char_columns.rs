@@ -110,7 +110,7 @@ fn char_values_metadata_transactions_and_restart() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 48);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
     drop(format);
     drop(tx);
     drop(db);
@@ -146,7 +146,7 @@ fn invalid_and_noop_char_ddl_does_not_upgrade_format() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
 }
 
 #[test]

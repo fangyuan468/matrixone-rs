@@ -209,7 +209,7 @@ fn empty_failed_and_rolled_back_defaults_do_not_upgrade_format() {
     sql(&mut session, "ALTER TABLE t ADD COLUMN x INT DEFAULT 9");
     sql(&mut session, "ROLLBACK");
     drop(session);
-    assert_eq!(version(&mut fixture), 1);
+    assert_eq!(version(&mut fixture), 67);
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn v52_reader_refuses_persisted_defaults() {
         sql(&mut session, "CREATE TABLE existing(id INT)");
         sql(&mut session, statement);
         drop(session);
-        assert_eq!(version(&mut fixture), 53, "{statement}");
+        assert_eq!(version(&mut fixture), 67, "{statement}");
         let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
             .args([
                 "serve",

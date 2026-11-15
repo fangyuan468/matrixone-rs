@@ -196,6 +196,9 @@ where
                 table,
                 crate::storage::SystemTable::Indexes
                     | crate::storage::SystemTable::InformationColumns
+                    | crate::storage::SystemTable::InformationSchemata
+                    | crate::storage::SystemTable::InformationTables
+                    | crate::storage::SystemTable::InformationViews
             )
         )
         && select.projection.iter().any(|item| {
@@ -678,6 +681,7 @@ where
         primary: vec![],
         indexes: vec![],
         sequence: None,
+        created_time: None,
         view: false,
     };
     if prepare || limit == 0 {

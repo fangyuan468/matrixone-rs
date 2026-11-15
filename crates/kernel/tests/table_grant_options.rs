@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grant_options_v1");
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 fn user(engine: &Arc<Engine>, name: &str) -> Session {
     let identity = engine
@@ -238,10 +237,7 @@ fn corrupt_or_dangling_option_metadata_fails_closed() {
                 tx.delete_table(OPTIONS).unwrap();
             }
             "old-version" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 42)
-                    .unwrap();
+                common::downgrade_v67_metadata(&tx, 42);
             }
             "invalid" => {
                 tx.open_table(OPTIONS)

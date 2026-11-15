@@ -53,3 +53,11 @@ Rust 继续以 `Schema.indexes` 为唯一索引定义来源。`sql.rs` 的词法
 ## 2026-11-14 后续扩展：主键替换的目录投影
 
 有序 DROP/ADD PRIMARY 和 DROP COLUMN 删除复合主键成员继续只改 `Schema.primary`；`visit_index_columns` 因同一来源自动把普通二级索引的隐藏 alias 在 `__mo_alias_<pk>`、`__mo_alias___mo_cpkey_col` 与伪主键形式间切换，无需目录迁移或第二份状态。最终 `96ed07b1…` 候选的 `secondary_index_alter.sql` 以 58/0 零忽略通过，直接覆盖替换及后续删列的 mo_indexes 行；完整系统目录和完整 ALTER 仍未验收。[逐行证据与审计](../mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。
+
+## 2026-11-15 后续扩展：SCHEMATA、TABLES 与 VIEWS
+
+固定 MO [`pkg/util/sysview/predefined.go:240-247,281-305,366-376`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/util/sysview/predefined.go#L240) 分别定义 6、21、10 列视图，按 `current_account_id()` 隔离；TABLES 按 `relkind` 投影表类型、固定存储字段、下一自增值和创建时间，VIEWS 用 creator 用户 ID LEFT JOIN `mo_user` 得到 definer。Rust 继续从同一事务 View 中的真实数据库、`Schema`、视图定义和用户目录生成行，复用既有 16 MiB/100000 行扫描预算及取消，不维护第二份目录。
+
+新持久表、CTAS 和视图在 `Schema.created_time` 保存规范 UTC TIMESTAMP 文本，新视图定义另存用户原始 CREATE VIEW 文本、creator 用户 ID 及系统/账号管理员 definer。上述字段均可缺省，旧对象投影 NULL；新字段和对应 reader gate 为 v67。创建路径在同一事务补齐旧格式前置表、索引元数据和视图定义后升级，版本不回退；打开时校验创建时间的规范格式。普通 creator 按用户 ID 回查，删除用户后 definer 为 NULL。原始定义继续与执行用规范化 SQL 分开保存，避免格式化 AST 改变对外文本。
+
+`AUTO_INCREMENT` 只读独立 sequences 存储中的下一可分配值，不推进计数；无用户 auto 列或视图返回 NULL。该计数器沿用自主提交机制，不伪装成主 redb 事务内的快照列。三张信息模式视图及 SHOW TABLES 仅列出已实现的系统关系，其他 information_schema/mo_catalog 对象、完整系统目录、完整 wire 元数据和大目录下推仍未验收。逐文件结果与验证边界见[回归记录](../mo-regression.md#2026-11-15-information_schema-三张关系目录完整投影)和[机器审计](../../compatibility/results/2026-11-15-information-relations-final-audit-macos-arm64.json)。

@@ -275,7 +275,7 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
             .unwrap();
         format.get("version").unwrap().unwrap().value()
     };
-    assert_eq!(version(), 3);
+    assert_eq!(version(), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(&mut s, "ALTER TABLE t DROP COLUMN a");
@@ -292,7 +292,7 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
     );
     drop(s);
     f.engine.take();
-    assert_eq!(version(), 59);
+    assert_eq!(version(), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(&mut s, "INSERT INTO t VALUES(NULL)");

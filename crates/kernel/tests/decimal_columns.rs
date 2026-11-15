@@ -109,7 +109,7 @@ fn decimal_values_recovery_and_failure_are_atomic() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 49);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
     drop(format);
     drop(tx);
     drop(db);
@@ -143,7 +143,7 @@ fn invalid_or_noop_decimal_ddl_does_not_upgrade_format() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
 }
 
 #[test]

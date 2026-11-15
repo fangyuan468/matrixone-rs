@@ -88,7 +88,7 @@ fn unsigned_bigint_values_keys_groups_and_restart() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 56);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
     drop((format, tx, db));
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
@@ -180,7 +180,7 @@ fn failed_unsigned_ddl_does_not_upgrade() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
 }
 
 #[test]

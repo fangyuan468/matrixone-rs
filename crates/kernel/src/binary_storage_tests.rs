@@ -207,7 +207,7 @@ fn binary_catalog_rows_and_indexes_recover_atomically_after_fault_or_kill() {
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         assert_eq!(
                             format.get("version").unwrap().unwrap().value(),
-                            if op == "create" && !committed { 1 } else { 61 }
+                            if op == "create" && !committed { 1 } else { 67 }
                         );
                     }
                     fs::remove_dir_all(path).unwrap();

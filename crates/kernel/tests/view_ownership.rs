@@ -6,7 +6,6 @@ use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
 
 const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 fn user(engine: &Arc<Engine>, tenant: &str, name: &str) -> Session {
     let identity = engine
@@ -279,10 +278,7 @@ fn corrupted_or_misversioned_view_ownership_fails_closed() {
         };
         match corruption {
             "old-version" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 44)
-                    .unwrap();
+                common::downgrade_v67_metadata(&tx, 44);
             }
             "orphan-role" => {
                 tx.open_table(OWNERS)

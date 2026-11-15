@@ -250,23 +250,23 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     );
     sql(&mut s, "CREATE TABLE IF NOT EXISTS legacy(x FLOAT)");
     drop(s);
-    assert_eq!(version(&mut f), 1);
+    assert_eq!(version(&mut f), 67);
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE f(x FLOAT)");
     drop(s);
-    assert_eq!(version(&mut f), 6);
+    assert_eq!(version(&mut f), 67);
     assert!(!f.path.join("sequences.redb").exists());
     let mut s = f.session();
     sql(&mut s, "DROP TABLE f");
     sql(&mut s, "CREATE TABLE v(v VECF64(1))");
     drop(s);
-    assert_eq!(version(&mut f), 6);
+    assert_eq!(version(&mut f), 67);
     f.engine.take();
     let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
     let tx = db.begin_write().unwrap();
     tx.open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap()
-        .insert("version", 8)
+        .insert("version", 68)
         .unwrap();
     tx.commit().unwrap();
     drop(db);

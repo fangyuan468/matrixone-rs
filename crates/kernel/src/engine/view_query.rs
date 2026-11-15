@@ -12,24 +12,23 @@ enum SecurityContext<'a> {
 }
 
 pub(super) fn select(
+    session: &Session,
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
-    cancel: &AtomicBool,
     prepare: bool,
-    principal: Option<&UserSessionIdentity>,
-    secondary_roles: bool,
 ) -> Result<(Reply, Schema)> {
     select_stream(
         query,
         view,
+        &session.engine.sequences,
         context,
-        cancel,
+        &session.cancel,
         prepare,
         true,
         None,
-        principal,
-        secondary_roles,
+        session.principal.as_ref(),
+        session.secondary_roles,
     )
 }
 
@@ -37,6 +36,7 @@ pub(super) fn select(
 pub(super) fn select_stream(
     query: &Query,
     view: &View<'_>,
+    sequences: &Sequences,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
@@ -50,6 +50,7 @@ pub(super) fn select_stream(
         return execute(
             query,
             view,
+            sequences,
             context,
             cancel,
             prepare,
@@ -90,6 +91,7 @@ pub(super) fn select_stream(
                         execute(
                             query,
                             view,
+                            sequences,
                             context,
                             cancel,
                             prepare,
@@ -110,6 +112,7 @@ pub(super) fn select_stream(
     execute(
         query,
         view,
+        sequences,
         context,
         cancel,
         prepare,
@@ -133,6 +136,7 @@ fn same_columns(left: &Schema, right: &Schema) -> bool {
 fn execute(
     query: &Query,
     view: &View<'_>,
+    sequences: &Sequences,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
@@ -206,6 +210,7 @@ fn execute(
             let (inner_reply, _) = execute(
                 &inner,
                 view,
+                sequences,
                 inner_context,
                 cancel,
                 prepare,
@@ -228,7 +233,7 @@ fn execute(
                     .map(|row| (String::new(), row))
                     .collect(),
             )
-        } else if let Some(rows) = virtual_system_rows(view, name, cancel)? {
+        } else if let Some(rows) = virtual_system_rows(view, name, sequences, cancel)? {
             Some(rows)
         } else {
             let schema = view.schema(name).map_err(|error| {

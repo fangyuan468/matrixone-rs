@@ -175,6 +175,7 @@ fn schema(sources: &[Source]) -> Schema {
         primary: vec![],
         indexes: vec![],
         sequence: None,
+        created_time: None,
         view: false,
     }
 }

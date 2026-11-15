@@ -103,7 +103,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=66) {
+            if !matches!(version, 1..=67) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -296,6 +296,7 @@ impl Engine {
 pub(crate) fn virtual_system_rows(
     view: &View<'_>,
     name: &str,
+    sequences: &Sequences,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<(String, crate::types::Row)>>> {
     let Some(table) = view.virtual_system_table(name)? else {
@@ -306,25 +307,118 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::User => system_catalog::users(view, cancel)?,
         crate::storage::SystemTable::Role => system_catalog::roles(view, cancel)?,
         crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
-        crate::storage::SystemTable::Database => {
-            relation_catalog::rows(view, relation_catalog::Relation::Databases, cancel)?
-        }
+        crate::storage::SystemTable::Database => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::Databases,
+            sequences,
+            cancel,
+        )?,
         crate::storage::SystemTable::Tables => {
-            relation_catalog::rows(view, relation_catalog::Relation::Tables, cancel)?
+            relation_catalog::rows(view, relation_catalog::Relation::Tables, sequences, cancel)?
         }
         crate::storage::SystemTable::Columns => {
-            relation_catalog::rows(view, relation_catalog::Relation::Columns, cancel)?
+            relation_catalog::rows(view, relation_catalog::Relation::Columns, sequences, cancel)?
         }
         crate::storage::SystemTable::Indexes => {
-            relation_catalog::rows(view, relation_catalog::Relation::Indexes, cancel)?
+            relation_catalog::rows(view, relation_catalog::Relation::Indexes, sequences, cancel)?
         }
-        crate::storage::SystemTable::InformationColumns => {
-            relation_catalog::rows(view, relation_catalog::Relation::InformationColumns, cancel)?
-        }
-        crate::storage::SystemTable::Statistics => {
-            relation_catalog::rows(view, relation_catalog::Relation::Statistics, cancel)?
-        }
+        crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::InformationColumns,
+            sequences,
+            cancel,
+        )?,
+        crate::storage::SystemTable::InformationSchemata => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::InformationSchemata,
+            sequences,
+            cancel,
+        )?,
+        crate::storage::SystemTable::InformationTables => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::InformationTables,
+            sequences,
+            cancel,
+        )?,
+        crate::storage::SystemTable::InformationViews => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::InformationViews,
+            sequences,
+            cancel,
+        )?,
+        crate::storage::SystemTable::Statistics => relation_catalog::rows(
+            view,
+            relation_catalog::Relation::Statistics,
+            sequences,
+            cancel,
+        )?,
     }))
+}
+
+/// Resolve trusted administrators that are stored outside mo_user.
+pub(crate) fn implicit_definer(view: &View<'_>) -> Result<Option<String>> {
+    macro_rules! lookup {
+        ($tx:expr, $tenant:expr) => {{
+            let tenant = *$tenant;
+            let version = $tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |value| value.value());
+            if tenant == 0 {
+                if version >= 17
+                    && let Some(name) = $tx
+                        .open_table(bootstrap::BOOTSTRAP)
+                        .map_err(storage)?
+                        .get("name")
+                        .map_err(storage)?
+                {
+                    let name = std::str::from_utf8(name.value()).map_err(storage)?;
+                    return Ok(Some(format!("{name}@localhost")));
+                }
+                Ok(Some("dump@localhost".to_owned()))
+            } else if version < 8 {
+                Ok(None)
+            } else {
+                let prefix = tenant_key(tenant, "");
+                let end = format!("\x01{tenant:016x}0");
+                let admins = $tx.open_table(accounts::ADMINS).map_err(storage)?;
+                let mut range = admins
+                    .range(prefix.as_str()..end.as_str())
+                    .map_err(storage)?;
+                let Some(entry) = range.next() else {
+                    return Ok(None);
+                };
+                let (key, _) = entry.map_err(storage)?;
+                let name = key
+                    .value()
+                    .strip_prefix(&prefix)
+                    .ok_or_else(|| storage("invalid account administrator identity"))?;
+                Ok(Some(format!("{name}@localhost")))
+            }
+        }};
+    }
+    match view {
+        View::Read(tx, tenant, _) => lookup!(tx, tenant),
+        View::Write(tx, tenant, _) => lookup!(tx, tenant),
+    }
+}
+
+fn view_creator(
+    command: &crate::sql::Command,
+    view: &View<'_>,
+    principal: Option<&UserSessionIdentity>,
+) -> Result<crate::views::Creator> {
+    let mut creator = crate::views::Creator {
+        role: principal.map(|identity| identity.role_id),
+        user: principal.map(|identity| identity.user_id),
+        definer: None,
+    };
+    if creator.user.is_none() && matches!(command, crate::sql::Command::CreateView(..)) {
+        creator.definer = implicit_definer(view)?;
+    }
+    Ok(creator)
 }
 
 // New persisted schema types advance the same reader gate as identity and view
@@ -628,8 +722,9 @@ impl Session {
                     )?;
                 }
                 let result = if apply {
-                    let execute_system =
-                        |name: &str| virtual_system_rows(&view, name, &self.cancel);
+                    let execute_system = |name: &str| {
+                        virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
+                    };
                     crate::join::select(
                         &query,
                         &view,
@@ -754,8 +849,14 @@ impl Session {
                                         depth,
                                     )
                                 };
-                            let execute_system =
-                                |name: &str| virtual_system_rows(&view, name, &self.cancel);
+                            let execute_system = |name: &str| {
+                                virtual_system_rows(
+                                    &view,
+                                    name,
+                                    &self.engine.sequences,
+                                    &self.cancel,
+                                )
+                            };
                             return crate::join::select(
                                 &query,
                                 &view,
@@ -815,16 +916,8 @@ impl Session {
                                 }
                             }
                         }
-                        view_query::select(
-                            &query,
-                            &view,
-                            context,
-                            &self.cancel,
-                            prepare,
-                            self.principal.as_ref(),
-                            self.secondary_roles,
-                        )
-                        .map(|(reply, _)| reply)
+                        view_query::select(self, &query, &view, context, prepare)
+                            .map(|(reply, _)| reply)
                     })
                     .map(|mut r| {
                         r.parameters = parameters;
@@ -959,13 +1052,14 @@ impl Session {
                     };
                     let (command, selected_rows) =
                         insert_select::materialize(self, command, &view, context, false)?;
+                    let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     crate::write::execute(
                         (command, selected_rows),
                         tx,
                         context,
                         &self.cancel,
                         &self.engine.sequences,
-                        self.principal.as_ref().map(|p| p.role_id),
+                        &creator,
                         initialize_format,
                     )
                 } else {
@@ -1006,6 +1100,7 @@ impl Session {
                     };
                     let (command, selected_rows) =
                         insert_select::materialize(self, command, &view, context, false)?;
+                    let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     #[cfg(test)]
                     let owned_ddl = self.principal.is_some()
                         && matches!(
@@ -1049,7 +1144,7 @@ impl Session {
                         context,
                         &self.cancel,
                         &self.engine.sequences,
-                        self.principal.as_ref().map(|p| p.role_id),
+                        &creator,
                         initialize_format,
                     )?;
                     #[cfg(test)]

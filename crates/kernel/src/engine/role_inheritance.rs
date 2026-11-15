@@ -585,7 +585,7 @@ pub(super) fn authorize(
                     table.split('.').next().unwrap().to_owned(),
                 ))
             }
-            crate::sql::Command::CreateView(name, _) => {
+            crate::sql::Command::CreateView(name, ..) => {
                 let name = crate::schema::table_name(name, database)?;
                 Some((
                     Privilege::CreateView,

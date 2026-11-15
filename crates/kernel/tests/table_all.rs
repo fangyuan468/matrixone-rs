@@ -5,7 +5,6 @@ use mors_kernel::engine::Engine;
 use redb::{Database, ReadableTable, TableDefinition};
 
 const ALL: TableDefinition<&str, u8> = TableDefinition::new("table_all_grants_v1");
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
 fn upgrade_from_database_all_preserves_existing_privileges() {
@@ -230,10 +229,7 @@ fn corrupt_or_misversioned_table_all_metadata_fails_closed() {
                 .insert(key.as_str(), marker)
                 .unwrap();
         }
-        tx.open_table(FORMAT)
-            .unwrap()
-            .insert("version", version)
-            .unwrap();
+        common::downgrade_v67_metadata(&tx, version);
         tx.commit().unwrap();
         drop(db);
         assert!(

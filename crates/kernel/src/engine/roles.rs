@@ -2736,6 +2736,15 @@ pub(super) fn authorize(
         Some(crate::storage::SYSTEM_INFORMATION_COLUMNS_TABLE) => {
             Some(crate::storage::SystemTable::InformationColumns)
         }
+        Some(crate::storage::SYSTEM_INFORMATION_SCHEMATA_TABLE) => {
+            Some(crate::storage::SystemTable::InformationSchemata)
+        }
+        Some(crate::storage::SYSTEM_INFORMATION_TABLES_TABLE) => {
+            Some(crate::storage::SystemTable::InformationTables)
+        }
+        Some(crate::storage::SYSTEM_INFORMATION_VIEWS_TABLE) => {
+            Some(crate::storage::SystemTable::InformationViews)
+        }
         Some(crate::storage::SYSTEM_STATISTICS_TABLE) => {
             Some(crate::storage::SystemTable::Statistics)
         }

@@ -75,6 +75,16 @@ fn bind_timestamp_default(field: &mut Field, context: EvalContext<'_>) -> Result
     Ok(())
 }
 
+fn creation_time(context: EvalContext<'_>) -> Result<String> {
+    let now = crate::temporal_conversion::utc_timestamp(context.statement_time, 0)?;
+    let Cell::Timestamp(value) =
+        crate::timestamp::assignment(now, 0, &crate::time_zone::TimeZone::utc())?
+    else {
+        unreachable!()
+    };
+    Ok(value)
+}
+
 fn assignment(
     expr: &Expr,
     field: &Field,
@@ -487,7 +497,6 @@ fn duplicate_primary(schema: &Schema, row: &[Cell]) -> Result<Error> {
 mod tests;
 
 pub(crate) enum FormatFeature {
-    View,
     PersistedType,
 }
 
@@ -665,10 +674,11 @@ pub(crate) fn execute(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
-    role: Option<u64>,
+    creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     let database = context.database;
+    let role = creator.role;
     let view = View::Write(tx, context.tenant, None);
     match command {
         Command::DropDatabase(name, if_exists) => {
@@ -780,6 +790,7 @@ pub(crate) fn execute(
                 Some(schema) => schema,
                 None => schema(&create, true, &extracted_index_options)?,
             };
+            schema.created_time = Some(creation_time(context)?);
             for field in &mut schema.fields {
                 bind_timestamp_default(field, context)?;
             }
@@ -820,6 +831,7 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
+                .max(if schema.created_time.is_some() { 67 } else { 1 })
                 .max(
                     if schema
                         .fields
@@ -920,7 +932,7 @@ pub(crate) fn execute(
                     context,
                     &finish,
                     sequences,
-                    role,
+                    creator,
                     initialize_format,
                 )?;
             }
@@ -1397,7 +1409,7 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("alter_catalog_written")?;
             Ok(Reply::default())
         }
-        Command::CreateView(object, query) => {
+        Command::CreateView(object, query, source) => {
             let name = table_name(&object, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -1418,20 +1430,29 @@ pub(crate) fn execute(
             let query = crate::relation_bind::query(&query, true)?;
             crate::views::ensure_legacy_readable(&query)?;
             let mut schema = crate::views::schema(&query, &view, context, cancel)?;
+            schema.created_time = Some(creation_time(context)?);
             crate::object_ids::initialize_schema(
                 tx,
                 &view.key(name.split('.').next().unwrap()),
                 &mut schema,
             )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
+            if source.is_empty() {
+                return Err(storage("missing original CREATE VIEW source"));
+            }
             let definition = crate::views::Definition {
                 sql: query.to_string(),
                 database: database.to_owned(),
-                role,
+                role: creator.role,
                 invoker: context.view_security_invoker,
+                source: Some(source),
+                creator: creator.user,
+                definer: creator.definer.clone(),
             };
             check_cancel(cancel)?;
-            initialize_format(tx, FormatFeature::View)?;
+            initialize_format(tx, FormatFeature::PersistedType)?;
+            crate::indexes::initialize(tx)?;
+            crate::views::require_metadata_format(tx)?;
             if definition.invoker {
                 crate::views::require_invoker_format(tx)?;
             }
@@ -1582,7 +1603,7 @@ pub(crate) fn execute(
                     cleanup_context,
                     &cleanup_cancel,
                     sequences,
-                    role,
+                    creator,
                     initialize_format,
                 )?;
             }

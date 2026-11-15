@@ -91,7 +91,7 @@ fn index_options_share_schema_show_and_catalog_projections_across_restart() {
     );
 
     drop(session);
-    assert_eq!(format_version(&mut fixture), 62);
+    assert_eq!(format_version(&mut fixture), 67);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     sql(&mut session, "USE d");

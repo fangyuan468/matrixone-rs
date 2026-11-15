@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（`information_schema.SCHEMATA/TABLES/VIEWS` 完整列投影，`2310f4d3…`）：固定 MO `pkg/util/sysview/predefined.go` 定义三张视图的 6/21/10 列、当前账号过滤、关系类型、下一自增值、创建时间及 creator→definer 语义。
+
+Rust 在 `storage.rs` 注册完整系统视图，在 `engine/relation_catalog.rs` 从同一事务 View 的真实数据库、`Schema`、视图定义和用户目录生成行，复用公开 SELECT、统一预算和取消。新关系持久 `created_time`，新视图持久原始 DDL、creator 和 definer；旧对象缺省字段投影 NULL，新元数据使用 v67 reader gate 和 fail-closed 校验。`AUTO_INCREMENT` 只读 sequences 的下一可分配值。SHOW TABLES 只列出已实现的系统关系。无新增依赖、ABI、wire 或 spill。
+
+最终同一 SHA256 `2310f4d342f961656abb22b33d0cf632d05b1f7cbd63120cbf15f742a298e1d4`（mtime `2026-11-15 13:37:43 +0800`）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-information-relations-inner-object-regression-macos-arm64.json) | 129 | 35 | 16 | 0 | 0 | 1 / failed |
+| [`metadata/information_schema.sql`](../compatibility/results/2026-11-15-information-relations-information-schema-regression-macos-arm64.json) | 0 | 2 | 0 | 0 | 0 | 1 / failed |
+| [`database/system_table.sql`](../compatibility/results/2026-11-15-information-relations-system-table-regression-macos-arm64.json) | 12 | 28 | 1 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过。inner_object 新增成功 **36**、丢失成功 **0**、新增失败 **0**，其余失败逐字不变；system_table 第 **1、6** 行新增成功，旧成功全部保持。metadata 仍缺外键目录和完整 `mo_catalog` 清单，并保留固定 tester 以文件名清理 `information_schema` 临时库所产生的 **1 条权限诊断**；v66 基线有同一诊断。完整证据见[回归记录](mo-regression.md#2026-11-15-information_schema-三张关系目录完整投影)和[机器审计](../compatibility/results/2026-11-15-information-relations-final-audit-macos-arm64.json)。
+
+`relation_catalog` **11 通过/0 失败/1 个条件忽略**，真实 v66 reader **1/1**；公共 `write::tests::` 故障/强杀矩阵 **13/13**，`view_ownership` **5/5**、`view_grant_options` **4/4**、`replace_dependencies` **5 通过/1 个条件忽略**。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **408 个代码文件、107942 物理行**。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。
+
+`information_schema_schemata_6_column_subscope_accepted=true`、`information_schema_tables_21_column_subscope_accepted=true`、`information_schema_views_10_column_subscope_accepted=true`、`information_schema_relation_current_account_visibility_accepted=true`、`relation_creation_metadata_v67_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_information_schema_support=false`、`full_mo_catalog_support=false`、`system_table_show_columns_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。其他系统关系、完整目录、表达式标签、PARTITION、账号/权限、事务隔离与锁、协议和完整持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（独立 `DROP PRIMARY KEY` 主键状态转换，`21d9ac06…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go::DropPrimaryKey` 区分单列、复合及 fake primary，保留原列 `NotNull`；`build_alter_table.go` 在目标表定义副本上变更并重建受影响索引。
 
 Rust 在 `sql.rs` 增加独立删除命令，在 `write.rs` 提取共用 `alter_primary`，复用原主键替换的行预检、二级索引 reshape、对象 ID 和 redb 事务。DROP 将行键切换到隐藏 fake identity，清除 `Schema.primary/primary_id`，原列空性和用户字段保持不变；SHOW 与 `information_schema.columns` 从同一 Schema 投影。覆盖单列/复合、PREPARE/EXECUTE、回滚、重启和提交前后故障恢复。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。

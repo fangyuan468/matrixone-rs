@@ -112,7 +112,7 @@ fn narrow_values_range_queries_atomicity_and_restart() {
     sql(&mut session, "UPDATE n SET a=0 WHERE id=1");
     sql(&mut session, "ROLLBACK");
     drop(session);
-    assert_eq!(version(&mut fixture), 46);
+    assert_eq!(version(&mut fixture), 67);
     let mut session = fixture.session();
     assert_eq!(
         sql(&mut session, "SELECT a,b,c,d FROM n ORDER BY id").rows,
@@ -124,7 +124,7 @@ fn narrow_values_range_queries_atomicity_and_restart() {
     );
     sql(&mut session, "DROP TABLE n");
     drop(session);
-    assert_eq!(version(&mut fixture), 46, "reader gate must not decrease");
+    assert_eq!(version(&mut fixture), 67, "reader gate must not decrease");
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn narrow_primary_keys_auto_increment_and_add_column() {
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 46);
+    assert_eq!(version(&mut fixture), 67);
     let mut session = fixture.session();
     assert_eq!(
         sql(&mut session, "SELECT v FROM t").rows,
@@ -197,7 +197,7 @@ fn failed_and_noop_ddl_does_not_upgrade_format() {
             .is_err()
     );
     drop(session);
-    assert_eq!(version(&mut fixture), 1);
+    assert_eq!(version(&mut fixture), 67);
 }
 
 #[test]

@@ -891,7 +891,7 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
         .unwrap();
     tx.commit().unwrap();
     drop(db);
-    assert_eq!(version, 58);
+    assert_eq!(version, 67);
 
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
@@ -918,4 +918,435 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, query).rows, restored);
+}
+
+#[test]
+fn information_schema_relations_project_metadata_in_the_current_account() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    sql(
+        &mut sys,
+        "CREATE ACCOUNT acct ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let tenant = engine
+        .internal_account_admin("acct", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = engine.session_for_tenant(tenant).unwrap();
+    for statement in [
+        "CREATE DATABASE sys_d",
+        "CREATE TABLE sys_d.t(id INT AUTO_INCREMENT PRIMARY KEY, note VARCHAR(8))",
+        "INSERT INTO sys_d.t(note) VALUES('a')",
+        "create view sys_d.v  as select * from sys_d.t",
+    ] {
+        sql(&mut sys, statement);
+    }
+    for statement in [
+        "CREATE DATABASE acct_d",
+        "CREATE TABLE acct_d.t(id INT)",
+        "create view acct_d.v  as select * from acct_d.t",
+    ] {
+        sql(&mut admin, statement);
+    }
+
+    let text = |value: &str| Cell::Text(value.into());
+    let schemata = sql(
+        &mut sys,
+        "SELECT * FROM information_schema.schemata WHERE schema_name='sys_d'",
+    );
+    assert_eq!(schemata.columns.len(), 6);
+    assert_eq!(
+        schemata.rows,
+        vec![vec![
+            text("def"),
+            text("sys_d"),
+            text("utf8mb4"),
+            text("utf8mb4_0900_ai_ci"),
+            Cell::Null,
+            text("NO"),
+        ]]
+    );
+    assert!(
+        sql(
+            &mut sys,
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name='acct_d'"
+        )
+        .rows
+        .is_empty()
+    );
+    for database in ["acct_d", "information_schema", "mo_catalog"] {
+        assert_eq!(
+            sql(
+                &mut admin,
+                &format!(
+                    "SELECT schema_name FROM information_schema.schemata WHERE schema_name='{database}'"
+                )
+            )
+            .rows,
+            vec![vec![text(database)]]
+        );
+    }
+    assert!(
+        sql(
+            &mut admin,
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name='sys_d'"
+        )
+        .rows
+        .is_empty()
+    );
+
+    let tables = sql(
+        &mut sys,
+        "SELECT * FROM information_schema.tables WHERE table_schema='sys_d' AND table_name='t'",
+    );
+    assert_eq!(tables.columns.len(), 21);
+    assert_eq!(tables.rows.len(), 1);
+    let row = &tables.rows[0];
+    assert_eq!(
+        &row[..8],
+        &[
+            text("def"),
+            text("sys_d"),
+            text("t"),
+            text("BASE TABLE"),
+            text("Tae"),
+            Cell::Int(10),
+            text("Compressed"),
+            Cell::Int(0),
+        ]
+    );
+    assert_eq!(row[13], Cell::UInt(2));
+    assert!(
+        matches!(&row[14], Cell::Timestamp(value) if value.len() == 26 && value.ends_with(".000000"))
+    );
+    assert_eq!(row[15], row[14]);
+    assert_eq!(row[16], row[14]);
+    assert_eq!(row[17], text("utf8mb4_0900_ai_ci"));
+    assert_eq!(row[19], text(""));
+    assert_eq!(row[20], text(""));
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT auto_increment FROM information_schema.tables WHERE table_schema='sys_d' AND table_name='v'"
+        )
+        .rows,
+        vec![vec![Cell::Null]]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT table_schema FROM information_schema.tables WHERE table_name='t'"
+        )
+        .rows,
+        vec![vec![text("sys_d")]]
+    );
+    assert_eq!(
+        sql(
+            &mut admin,
+            "SELECT table_schema FROM information_schema.tables WHERE table_name='t'"
+        )
+        .rows,
+        vec![vec![text("acct_d")]]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT table_name,table_type FROM information_schema.tables WHERE table_schema='information_schema' ORDER BY table_name"
+        )
+        .rows,
+        ["columns", "schemata", "statistics", "tables", "views"]
+            .into_iter()
+            .map(|name| vec![text(name), text("SYSTEM VIEW")])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT table_type,engine FROM information_schema.tables WHERE table_schema='mo_catalog' AND table_name='mo_tables'"
+        )
+        .rows,
+        vec![vec![text("BASE TABLE"), text("Tae")]]
+    );
+    assert_eq!(
+        sql(&mut sys, "SHOW TABLES FROM information_schema").rows,
+        ["columns", "schemata", "statistics", "tables", "views"]
+            .into_iter()
+            .map(|name| vec![text(name)])
+            .collect::<Vec<_>>()
+    );
+
+    let views = sql(
+        &mut sys,
+        "SELECT * FROM information_schema.views WHERE table_schema='sys_d' AND table_name='v'",
+    );
+    assert_eq!(views.columns.len(), 10);
+    assert_eq!(
+        views.rows,
+        vec![vec![
+            text("def"),
+            text("sys_d"),
+            text("v"),
+            text("create view sys_d.v  as select * from sys_d.t;"),
+            text("NONE"),
+            text("YES"),
+            text("dump@localhost"),
+            text("DEFINER"),
+            text("utf8mb4"),
+            text("utf8mb4_0900_ai_ci"),
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut admin,
+            "SELECT view_definition,definer FROM information_schema.views WHERE table_schema='acct_d' AND table_name='v'"
+        )
+        .rows,
+        vec![vec![
+            text("create view acct_d.v  as select * from acct_d.t;"),
+            text("admin@localhost"),
+        ]]
+    );
+    assert!(
+        sql(
+            &mut admin,
+            "SELECT table_name FROM information_schema.views WHERE table_schema='sys_d'"
+        )
+        .rows
+        .is_empty()
+    );
+
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "CREATE TABLE sys_d.tx(id INT AUTO_INCREMENT)");
+    sql(&mut sys, "CREATE VIEW sys_d.txv AS SELECT id FROM sys_d.tx");
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='sys_d' AND table_name='tx'"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT auto_increment FROM information_schema.tables WHERE table_schema='sys_d' AND table_name='tx'"
+        )
+        .rows,
+        vec![vec![Cell::UInt(1)]]
+    );
+    sql(&mut sys, "ROLLBACK");
+    for relation in ["tables", "views"] {
+        assert!(
+            sql(
+                &mut sys,
+                &format!(
+                    "SELECT table_name FROM information_schema.{relation} WHERE table_schema='sys_d' AND table_name LIKE 'tx%'"
+                )
+            )
+            .rows
+            .is_empty()
+        );
+    }
+
+    drop((sys, admin));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut sys = fixture.session();
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT auto_increment,create_time FROM information_schema.tables WHERE table_schema='sys_d' AND table_name='t'"
+        )
+        .rows,
+        vec![vec![Cell::UInt(2), row[14].clone()]]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT view_definition,definer FROM information_schema.views WHERE table_schema='sys_d' AND table_name='v'"
+        )
+        .rows,
+        vec![vec![
+            text("create view sys_d.v  as select * from sys_d.t;"),
+            text("dump@localhost"),
+        ]]
+    );
+}
+
+#[test]
+fn information_schema_is_public_and_view_definer_uses_the_creator_id() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    for statement in [
+        "CREATE ROLE maker",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE maker",
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(id INT)",
+        "GRANT CREATE VIEW ON DATABASE d TO maker",
+        "GRANT SELECT ON TABLE d.t TO maker",
+    ] {
+        sql(&mut sys, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", Some("maker"))
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    sql(&mut user, "CREATE VIEW d.user_v AS SELECT id FROM d.t");
+    for relation in ["schemata", "tables", "views"] {
+        let target = if relation == "schemata" {
+            "schema_name"
+        } else {
+            "table_schema"
+        };
+        assert_eq!(
+            sql(
+                &mut user,
+                &format!("SELECT {target} FROM information_schema.{relation} WHERE {target}='d'")
+            )
+            .rows,
+            if relation == "tables" {
+                vec![vec![Cell::Text("d".into())], vec![Cell::Text("d".into())]]
+            } else {
+                vec![vec![Cell::Text("d".into())]]
+            }
+        );
+    }
+    drop((sys, user));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut sys = fixture.session();
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT definer FROM information_schema.views WHERE table_schema='d' AND table_name='user_v'"
+        )
+        .rows,
+        vec![vec![Cell::Text("u@localhost".into())]]
+    );
+    sql(&mut sys, "DROP USER u");
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT definer FROM information_schema.views WHERE table_schema='d' AND table_name='user_v'"
+        )
+        .rows,
+        vec![vec![Cell::Null]]
+    );
+}
+
+#[test]
+fn relation_creation_metadata_requires_v67_and_a_valid_timestamp() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE default.t(id INT)");
+    sql(
+        &mut session,
+        "CREATE VIEW default.v AS SELECT id FROM default.t",
+    );
+    drop(session);
+    fixture.engine.take();
+
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    let format = redb::TableDefinition::<&str, u64>::new("format");
+    tx.open_table(format)
+        .unwrap()
+        .insert("version", 66)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Engine::open(&fixture.path).is_err());
+
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(format)
+        .unwrap()
+        .insert("version", 67)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT view_definition FROM information_schema.views WHERE table_schema='default' AND table_name='v'"
+        )
+        .rows,
+        vec![vec![Cell::Text(
+            "CREATE VIEW default.v AS SELECT id FROM default.t;".into()
+        )]]
+    );
+    drop(session);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    let catalog = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+    let mut table = tx.open_table(catalog).unwrap();
+    let mut schema: serde_json::Value =
+        serde_json::from_slice(table.get("default.t").unwrap().unwrap().value()).unwrap();
+    schema["created_time"] = "invalid".into();
+    table
+        .insert("default.t", serde_json::to_vec(&schema).unwrap().as_slice())
+        .unwrap();
+    drop(table);
+    tx.commit().unwrap();
+    drop(db);
+    let error = match Engine::open(&fixture.path) {
+        Ok(_) => panic!("accepted invalid relation creation time"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("invalid stored TIMESTAMP"),
+        "{error:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires MORS_V66_BINARY pointing at the frozen v66 reader"]
+fn v66_reader_refuses_relation_creation_metadata() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE default.t(id INT)");
+    sql(
+        &mut session,
+        "CREATE VIEW default.v AS SELECT id FROM default.t",
+    );
+    drop(session);
+    fixture.engine.take();
+    let database = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = database.begin_read().unwrap();
+    let format = redb::TableDefinition::<&str, u64>::new("format");
+    assert_eq!(
+        tx.open_table(format)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        67
+    );
+    drop(tx);
+    drop(database);
+
+    let out = std::process::Command::new(std::env::var("MORS_V66_BINARY").unwrap())
+        .args([
+            "serve",
+            "--data",
+            fixture.path.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--user",
+            "fixture",
+        ])
+        .env("MORS_PASSWORD", "synthetic-test-only")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported storage format"));
 }

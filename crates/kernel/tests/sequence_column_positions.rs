@@ -78,7 +78,7 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            3
+            67
         );
     }
     f.engine = Some(Engine::open(&f.path).unwrap());
@@ -97,16 +97,19 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            59
+            67
         );
-        original = tx
-            .open_table(CATALOG)
-            .unwrap()
-            .get("default.t")
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
+        let mut schema: serde_json::Value = serde_json::from_slice(
+            tx.open_table(CATALOG)
+                .unwrap()
+                .get("default.t")
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+        schema.as_object_mut().unwrap().remove("created_time");
+        original = serde_json::to_vec(&schema).unwrap();
     }
     for corruption in ["version", "duplicate", "non-auto", "out-of-range"] {
         let db = redb::Database::open(f.path.join("mors.redb")).unwrap();

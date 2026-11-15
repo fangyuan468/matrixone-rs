@@ -285,7 +285,7 @@ pub(crate) enum Command {
     AlterDropPrimary(ObjectName),
     AlterDropColumn(ObjectName, String),
     AlterRenameColumn(ObjectName, String, String),
-    CreateView(ObjectName, Query),
+    CreateView(ObjectName, Query, String),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
     Drop(ObjectName, bool),
@@ -1931,7 +1931,13 @@ fn compile_with_legacy_strings(
     if !prepare && count != params.len() {
         return Err(bad("parameter count mismatch"));
     }
-    classify_with_index_options(statement, count, false, &extracted_index_options)
+    let mut command =
+        classify_with_index_options(statement, count, false, &extracted_index_options)?;
+    if let Command::CreateView(_, _, source) = &mut command {
+        let sql = sql.trim();
+        *source = format!("{};", sql.strip_suffix(';').unwrap_or(sql).trim_end());
+    }
+    Ok(command)
 }
 
 // Reserved identifier words adapted from MatrixOne's Apache-2.0-licensed
@@ -2653,7 +2659,7 @@ fn classify_with_index_options(
                         && !crate::series::uses(&query)
                         && matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_none()) =>
                 {
-                    Ok(Command::CreateView(name.clone(), query))
+                    Ok(Command::CreateView(name.clone(), query, String::new()))
                 }
                 _ => Err(Error::unsupported("view query is not implemented")),
             }

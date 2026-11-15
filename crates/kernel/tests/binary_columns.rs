@@ -279,10 +279,10 @@ fn binary_columns_preserve_bytes_defaults_indexes_and_restart() {
         "INSERT INTO t VALUES(4,'ab',NULL,NULL),(5,'abc',NULL,NULL)",
         "UPDATE t SET b='toolong' WHERE id=1",
         "CREATE INDEX bad ON t(z)",
-        "CREATE TABLE bad(b BINARY PRIMARY KEY)",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
+    sql(&mut s, "CREATE TABLE binary_primary(b BINARY PRIMARY KEY)");
     sql(&mut s, "BEGIN");
     sql(&mut s, "UPDATE t SET b='ab',v=X'ff' WHERE id=1");
     sql(&mut s, "ROLLBACK");
@@ -296,7 +296,7 @@ fn binary_columns_preserve_bytes_defaults_indexes_and_restart() {
         vec![vec![bytes(&[255, 0, 0])]]
     );
     drop(s);
-    assert_eq!(version(&mut fixture), 61);
+    assert_eq!(version(&mut fixture), 67);
     let engine = Engine::open(&fixture.path).unwrap();
     let mut s = engine.session();
     assert_eq!(
@@ -646,7 +646,7 @@ fn binary_format_gate_ignores_failed_noop_and_rolled_back_ddl_and_never_decrease
     sql(&mut s, "ALTER TABLE existing ADD COLUMN b BINARY");
     sql(&mut s, "ROLLBACK");
     drop(s);
-    assert_eq!(version(&mut f), 1);
+    assert_eq!(version(&mut f), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();
     sql(&mut s, "ALTER TABLE existing ADD COLUMN b VARBINARY(2)");
@@ -654,7 +654,7 @@ fn binary_format_gate_ignores_failed_noop_and_rolled_back_ddl_and_never_decrease
     sql(&mut s, "DROP VIEW bv");
     sql(&mut s, "DROP TABLE existing");
     drop(s);
-    assert_eq!(version(&mut f), 61);
+    assert_eq!(version(&mut f), 67);
     assert!(Engine::open(&f.path).is_ok());
 }
 
@@ -668,10 +668,7 @@ fn binary_schema_with_downgraded_format_is_rejected() {
     {
         let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
         let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("version", 60)
-            .unwrap();
+        common::downgrade_v67_metadata(&tx, 60);
         tx.commit().unwrap();
     }
     assert!(Engine::open(&f.path).is_err());
@@ -692,7 +689,7 @@ fn v60_reader_refuses_binary_columns_and_views() {
             sql(&mut s, part);
         }
         drop(s);
-        assert_eq!(version(&mut f), 61);
+        assert_eq!(version(&mut f), 67);
         let out = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
             .args([
                 "serve",

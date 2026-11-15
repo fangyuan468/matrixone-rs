@@ -104,7 +104,7 @@ fn integer_32_bounds_widths_and_catalog_survive_restart() {
     let format = tx
         .open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 47);
+    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
     drop(format);
     drop(tx);
     drop(db);

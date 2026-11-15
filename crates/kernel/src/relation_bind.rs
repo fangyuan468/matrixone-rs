@@ -299,7 +299,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
     match &mut command {
         // CREATE VIEW uses this same binding before persistence. Reject its
         // unsupported subqueries at prepare time as well as at execution.
-        Command::CreateView(_, view) => {
+        Command::CreateView(_, view, _) => {
             query(view, true)?;
         }
         Command::Update(

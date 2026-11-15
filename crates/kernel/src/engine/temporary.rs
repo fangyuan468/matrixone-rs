@@ -146,13 +146,18 @@ impl Temporary {
                 )
                 .map_err(storage)?;
         }
+        let creator = crate::views::Creator {
+            role: None,
+            user: None,
+            definer: None,
+        };
         let reply = crate::write::execute(
             (command, selected_rows),
             &tx,
             context,
             context.cancel,
             &self.sequences,
-            None,
+            &creator,
             initialize_format,
         )?;
         let stats = tx.stats().map_err(storage)?;
@@ -207,7 +212,7 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         Command::Insert(..) | Command::Update(..) | Command::Delete(..) => {
             crate::table_privileges::target(command, database)?.map(|(name, _)| name)
         }
-        Command::CreateView(name, query) => {
+        Command::CreateView(name, query, _) => {
             if view
                 .temporary(&crate::schema::table_name(name, database)?)?
                 .is_some()

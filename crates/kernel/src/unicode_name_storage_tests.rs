@@ -154,7 +154,13 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                             .unwrap()
                             .unwrap()
                             .value(),
-                        if committed { 63 } else { 1 }
+                        if !setup.is_empty() || (committed && case != 0) {
+                            67
+                        } else if committed {
+                            63
+                        } else {
+                            1
+                        }
                     );
                 }
                 let engine = Engine::open(&path).unwrap();
