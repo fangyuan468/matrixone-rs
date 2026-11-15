@@ -1,5 +1,31 @@
 # MO 替代能力矩阵
 
+Confirmed（HAVING / ORDER BY 的 SELECT alias 共同绑定与序号解析，`59cb9c01…`）：固定 MO `bind_context.go::qualifyColumnNames`、`having_binder.go` 和 `order_binder.go::BindExpr` 的名称优先级、当前作用域展开、重复名称诊断和投影序号规则已改编到现有 Rust 绑定 owner。
+
+`bind.rs` 以同一 Visitor 实现 HAVING 源列优先与 ORDER BY alias 优先，嵌套查询不展开外层 alias，替换 AST 内部不二次展开。直接 ORDER BY 名称处理重复 alias 及直接投影冲突；有效整数序号在执行前映射投影，0、负数、越界和非整数保持 1149 诊断。普通、DISTINCT、聚合、JOIN 和 PREPARE 共用入口，继续绑定现有投影或源表达式，不增加 MO `projectTag` 式隐藏执行列。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `59cb9c0134a7c5548b3fdb2a03bf9de75b6636d746525f474aafe108a2ec1466`（mtime `2026-11-15 21:16:45 +0800`，size 27486210）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-select-alias-round-regression-macos-arm64.json) | 101 | 0 | 64 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_aggr_count.test`](../compatibility/results/2026-11-15-select-alias-aggr-count-regression-macos-arm64.json) | 136 | 52 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_aggr_avg.test`](../compatibility/results/2026-11-15-select-alias-aggr-avg-regression-macos-arm64.json) | 158 | 17 | 1 | 0 | 0 | 1 / failed |
+| [`function/func_aggr_sum.test`](../compatibility/results/2026-11-15-select-alias-aggr-sum-regression-macos-arm64.json) | 83 | 10 | 0 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-select-alias-join-regression-macos-arm64.json) | 180 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dtype/decimal.test`](../compatibility/results/2026-11-15-select-alias-decimal-regression-macos-arm64.json) | 505 | 77 | 8 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-select-alias-subquery-in-regression-macos-arm64.json) | 713 | 1 | 21 | 0 | 0 | 1 / failed |
+
+七份分别记录，不加总，均无异常、未执行、解析或基础设施诊断。ROUND 相对第 45 块新增成功 **3**、丢失成功 **0**、新增失败 **0**，解除第 **115、124、130** 行；JOIN 严格完整通过，ROUND 含官方忽略通过。JOIN、DECIMAL、IN 的 success/error 日志分别与第 38、46、39 块最终候选逐字一致，IN 仍只有 `mo_ctl FLUSH` 失败。三份聚合文件没有同 HEAD 基线，仅报告最终计数；COUNT 的 HAVING alias 用例推进到既有 4 MiB 状态上限后仍记失败。完整证据见[回归记录](mo-regression.md#2026-11-15-having--order-by-的-select-alias-共同绑定与序号解析)和[机器审计](../compatibility/results/2026-11-15-select-alias-final-audit-macos-arm64.json)。
+
+最终受影响 Rust 守护 **34 通过、0 失败、0 忽略**，使用既有 8 MiB 测试栈。make build、版本检查、定向 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **410 个代码文件、110536 物理行**，内核模块无环。回放后二进制哈希不变，63 个证据产物哈希全部复核一致。
+
+`having_select_alias_after_column_subscope_accepted=true`、`order_by_select_alias_before_column_subscope_accepted=true`、`order_by_composite_alias_subscope_accepted=true`、`order_by_ordinal_binding_subscope_accepted=true`、`order_by_duplicate_alias_diagnostic_subscope_accepted=true` 仅接受上述子范围；`join_official_file_strict_accepted=true`，ROUND 仅含官方忽略通过，`selected_official_files_accepted=false`、`full_having_order_by_alias_support=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`mo_ctl_flush_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他未列官方 SQL 子块；完整聚合/CAST/表达式、完整子查询、协议及持久恢复未验收。定向 Clippy 仅允许既有 `collapsible_if`、`unnecessary_map_or`，未跑 `--all-targets`。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（MO 精确 DECIMAL 算术与字符串数值共同转换，`1b6ccecb…`）：固定 MO `fixedTypeCastRule1/2`、六种算术重载、Decimal64/128/256 kernel、Parse128/256 与字面量绑定规则已改编到现有 Rust 绑定和标量执行 owner。
 
 `decimal.rs` 以共同计划统一 `+ - * / DIV %/MOD` 的候选转换、结果类型与刻度、精确舍入、除零和溢出。加减/MOD 取最大 scale，乘法与除法使用 MO 刻度公式；DIV 向零截断，MOD 保留左侧后转换声明宽度。DECIMAL64/128 与文本或浮点提升 DOUBLE，DECIMAL256 文本走精确共同 scale。字面量按 38/76 数字字符及首个丢弃位舍入选择 Decimal64/128/256；执行以 BigDecimal 和显式固定位宽边界实现 19 位分段 half-up、中间扩宽、原始乘积检查及 20301/1690 分类。普通 SELECT 除零为 NULL，已求值 DML 为 1365。常量、列、条件外层、字符串展开、PREPARE 和 DML 共用入口，字面量类型与实际值共享解析结果。无新增依赖、ABI、spill 或格式变化，最大格式 v67。

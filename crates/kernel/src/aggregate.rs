@@ -587,6 +587,7 @@ pub(crate) fn plan(
         binder.field(kind);
         binder.plan.groups.push(resolved);
     }
+    let original_projection = select.projection.clone();
     let mut rewritten = query.clone();
     let SetExpr::Select(select) = rewritten.body.as_mut() else {
         unreachable!()
@@ -611,28 +612,38 @@ pub(crate) fn plan(
     }
     select.selection = select.having.take();
     if let Some(having) = &mut select.selection {
+        *having = crate::bind::expand_select_aliases(
+            having,
+            &original_projection,
+            source,
+            crate::bind::SelectAliasMode::AfterColumns,
+        );
         binder.bind(having)?;
     }
     if let Some(order) = &mut rewritten.order_by {
         for item in &mut order.exprs {
-            if let Expr::Value(Value::Number(n, _)) = &item.expr
-                && n.bytes().all(|c| c.is_ascii_digit())
+            if let Some(index) = crate::bind::order_position(&item.expr, original_projection.len())?
             {
-                let index = n
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .ok_or_else(|| bad("invalid ORDER BY position"))?;
-                let Some(SelectItem::ExprWithAlias { expr, .. }) = select.projection.get(index)
+                let Some(SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. }) =
+                    original_projection.get(index)
                 else {
                     return Err(bad("invalid ORDER BY position"));
                 };
                 item.expr = expr.clone();
-                continue;
-            }
-            if let Expr::Identifier(name) = &item.expr
-                && select.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if crate::schema::name_eq(&alias.value, &name.value))) {
-                continue;
+            } else {
+                let projected = if let Expr::Identifier(name) = &item.expr {
+                    crate::bind::resolve_order_identifier(&original_projection, name)?
+                } else {
+                    None
+                };
+                item.expr = projected.unwrap_or_else(|| {
+                    crate::bind::expand_select_aliases(
+                        &item.expr,
+                        &original_projection,
+                        source,
+                        crate::bind::SelectAliasMode::BeforeColumns,
+                    )
+                });
             }
             binder.bind(&mut item.expr)?;
         }

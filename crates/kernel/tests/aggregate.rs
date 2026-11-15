@@ -350,6 +350,82 @@ fn grouping_having_expressions_and_ordering_share_the_scalar_path() {
 }
 
 #[test]
+fn having_and_order_by_share_select_alias_binding() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t (a BIGINT, b BIGINT, c BIGINT)",
+    );
+    sql(&mut session, "INSERT INTO t (a,b) VALUES (1,2),(1,3),(2,5)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a, SUM(b) AS total, COUNT(*) AS n FROM t GROUP BY a HAVING total > 4 AND n > 1 ORDER BY a+total+n",
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(5), Cell::Int(2)]]
+    );
+    let reply = sql(
+        &mut session,
+        "SELECT a,0.1*0+1 AS r2,SUM(1) AS r1 FROM t WHERE a=1 GROUP BY a HAVING r1>1 AND r2=1 ORDER BY a+r2+r1",
+    );
+    assert_eq!(reply.rows.len(), 1);
+    assert_eq!(reply.rows[0][0], Cell::Int(1));
+    assert_eq!(reply.rows[0][2], Cell::Int(2));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(a)*SUM(b) AS d FROM t WHERE a=1 GROUP BY c HAVING d > 0",
+        )
+        .rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    let query = "SELECT a,SUM(b) AS total FROM t GROUP BY a HAVING total > ? ORDER BY a+total";
+    assert_eq!(session.execute(query, &[], true).unwrap().columns.len(), 2);
+    assert_eq!(
+        session.execute(query, &[Cell::Int(4)], false).unwrap().rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(5)],
+            vec![Cell::Int(2), Cell::Int(5)]
+        ]
+    );
+    sql(&mut session, "CREATE TABLE s (b BIGINT, x BIGINT)");
+    sql(&mut session, "INSERT INTO s VALUES (1,100),(2,1),(2,1)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT b AS x,SUM(x) AS total FROM s GROUP BY b ORDER BY total+x",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(1), Cell::Int(100)]
+        ]
+    );
+    let error = session
+        .execute(
+            "SELECT b AS a,SUM(a) FROM t GROUP BY b HAVING a=1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(error.message.contains("t.a"), "{}", error.message);
+    let error = session
+        .execute(
+            "SELECT a AS x,SUM(b) AS x FROM t GROUP BY a ORDER BY x",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert_eq!(
+        error.message,
+        "invalid input: Column 'x' in order clause is ambiguous"
+    );
+}
+
+#[test]
 fn prepare_parameters_and_invalid_shapes_bind_even_for_empty_input() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

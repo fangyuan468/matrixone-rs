@@ -1,0 +1,648 @@
+{
+  "date": "2026-11-15",
+  "scope": "HAVING/ORDER BY 的 SELECT alias 共同绑定与 ORDER BY 序号解析",
+  "base_head": "cf2cfd3b0d3b2a5d9c1b798fb00711d5c686481c",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "59cb9c0134a7c5548b3fdb2a03bf9de75b6636d746525f474aafe108a2ec1466",
+  "binary_size": 27486210,
+  "binary_mtime": "2026-11-15 21:16:45 +0800",
+  "maximum_storage_format": "v67",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "official_files": [
+    {
+      "scope": "function/func_math_round.test",
+      "status": "passed",
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 165,
+        "success": 101,
+        "failed": 0,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_round.test",
+        "total": 165,
+        "success": 101,
+        "failed": 0,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-round-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-round-regression-macos-arm64.json",
+      "case_sha256": "0d26d5977def14c032788cf49887a15900d1d5c83c7a8d9e70e515930df48bc2",
+      "result_sha256": "723307035be71952a2246023917f8b2e2c46deef62f309df152acae510690eb1",
+      "case_result_sha256": "51bc1e6880ba85c6afbea3b954f6b95eda0764d807cc1b5a7ae266fe609370f3",
+      "artifact_sha256": {
+        "success.txt": "78821a9f012707524b7f7a744c2b075c9baa3185a0cf5161351141891596c4fa",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "c651b7e281353813dd6da2799bc60828e9f1c9dd4809a820c9db74b295f7f84d",
+        "report.txt": "e3bf7a9465e8368078fa9f4654db7a4e508b79d66b3b343e0a0fd63f80f5a042",
+        "tester.log": "8bd1fabc26b6dd6929d085874ca7bf70dd8bfd0906f470da0019441f3132d77b",
+        "server.log": "c5c4beb3350f9898608aacdd3bf9fe64698722b9b28a0d4a39f0135c08164b40",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_aggr_count.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 188,
+        "success": 136,
+        "failed": 52,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_aggr_count.test",
+        "total": 188,
+        "success": 136,
+        "failed": 52,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-aggr-count-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-aggr-count-regression-macos-arm64.json",
+      "case_sha256": "465563f3c69f758a01d1102ad32aa0f8e9ae25ec92e1412339a4f19b71ed5954",
+      "result_sha256": "7d474ee5964e7e9c7b06d8f6ba3b371b833dd3bf03e30a649c58c3ed7fd15afc",
+      "case_result_sha256": "114a72d342d4eaaac0d48fcdb33ee7595985a838ebbdd73567835de9c1083daf",
+      "artifact_sha256": {
+        "success.txt": "7f5779ebaf685287157667282aaffff967cc098198690a444ecff6cc213fa6ae",
+        "error.txt": "394d5f6a0224bf59a68a411974573bbd0216da99049db81e906f9dee8f31eb69",
+        "first-mismatches.json": "d181d82adb39942c4f9b5abb653e1ef1379fcfa158fe4ecf4521d76123154033",
+        "summary.json": "52af297b908137cfd579911cba860eb8a92a48fc4927c7742d6071077f1ef418",
+        "report.txt": "fe8e8a596eeffaea70401bbe600690c248be0edd672a0d84a97b951141bc7dc2",
+        "tester.log": "cf3ef103d5f7a8ab78d9358c73aa54b955b553fd66e2bc9e989d769fa8806a66",
+        "server.log": "0cbd5b9b518fe2086c8bda989bd59fc862759795cd6a6849acab07d7f65777e7",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_aggr_avg.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 176,
+        "success": 158,
+        "failed": 17,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_aggr_avg.test",
+        "total": 176,
+        "success": 158,
+        "failed": 17,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-aggr-avg-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-aggr-avg-regression-macos-arm64.json",
+      "case_sha256": "cc09a6a7c7f1e5980ae23af37b40484a4bee2df3df02799899b4581403cfb946",
+      "result_sha256": "14bcf5acb4b92ca75c56c681187651e634c4cec0d3acb3f016a6cea097528a41",
+      "case_result_sha256": "9123725ba9de97a010fb4174d2496bb5df60cdee942028c63e3acf412a9133bd",
+      "artifact_sha256": {
+        "success.txt": "86726f30930d3b829fa6f5a520e00b36fd172661c18de8a26f2794f55f698146",
+        "error.txt": "35016976ed429bbdb51da46eb1856be529d73ddfcf4adfc5a458d0fff44e037a",
+        "first-mismatches.json": "ce4bc9966b36001b0c584042073aa32a71fe8975f4f6dad32692ba74aca6efbe",
+        "summary.json": "ef48ec77f7c1372028bea584d7c10df7f61d93833294467d3f1a333b45b32a3b",
+        "report.txt": "d64e3e55e47a854031878c2d96a7a37afdd6c4adfd69f0f8496c4b9bc27650fe",
+        "tester.log": "e8592160cd2045c9fb6160c507f98ea03b4dfbe0ccbf683d228440ad75a604b9",
+        "server.log": "a3ae547e4bb5381220dab24be712c08445a408af03dae2173846356902385392",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_aggr_sum.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 93,
+        "success": 83,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_aggr_sum.test",
+        "total": 93,
+        "success": 83,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-aggr-sum-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-aggr-sum-regression-macos-arm64.json",
+      "case_sha256": "d397bd792878eb81d3bd72b8016780f0f18e7b15fa679207bf020ec7a9421abf",
+      "result_sha256": "42fcceb4925b6f3a5b852d9c5941d1b6ad0c8c7bc5969d546a30258d15932f73",
+      "case_result_sha256": "8665efb5ced6bf34855a6802630a7fd18eb000b98a8922535e233e63a030ec0c",
+      "artifact_sha256": {
+        "success.txt": "3e02a642ac849bc3a88509ae7cd5f20979be88c22db344456475390dadf43582",
+        "error.txt": "5c7a15c7498bf3834a25b7b8a35196087a064a19140155630e9e91bdcf41ab5c",
+        "first-mismatches.json": "d99814b2ebceac3ebce4e9e14f24d4434efeee5e4fed5a280c286a8824a51fa9",
+        "summary.json": "ef3e7825653d88e14cd0c2427b4ca450ed3ac286ad83a8ce2bbf0ba3933a9edd",
+        "report.txt": "1435ef006bcdff1671815f6c5c87dd52502a4d95116db9909d3dd8fd6ec8c5b2",
+        "tester.log": "4747eb8d64489f8f3f2cf55fb6216202464aa7746ac7c8403ec4399a15afea7c",
+        "server.log": "2c4bb32112ceab58b4d3387ffc39760e6402565cd9660e940facfea7174b1e68",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "status": "passed",
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 180,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/join/join.sql",
+        "total": 180,
+        "success": 180,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-join-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-join-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "artifact_sha256": {
+        "success.txt": "cf08061c72bc7b9b20c8a19a0efca2ac1c5785d3b62d596cd8711737b8d3e288",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "21b53635c523f4bf59a94ddaa004635df8e99a529950d999644db5f119eb4f5e",
+        "report.txt": "fe7792d24e497bda8132d4bfb67411df150f7f3f4f9cb452011c2bf75a99d487",
+        "tester.log": "8cfcafdcdfc1639bee11a815e2f0388dc7f611d1e2024f9e7146d2e9cf02e119",
+        "server.log": "9301bc37e00805eb1348523c1a74718ab6b91ef1d01ea70e4e3b685f92e0da64",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dtype/decimal.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 590,
+        "success": 505,
+        "failed": 77,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dtype/decimal.test",
+        "total": 590,
+        "success": 505,
+        "failed": 77,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-decimal-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-decimal-regression-macos-arm64.json",
+      "case_sha256": "a468aab0663f526d5f8f2e34b49f116e2bd92339075cf6d1302fe7e38c54efb8",
+      "result_sha256": "cea0991f4cd834bbcb97c896d7f740955fe6fd517aae7408593aa3107d638edf",
+      "case_result_sha256": "76e0bc7373e295e2c5a5223eef6a517628d7d61c99efed5271a6873def2093d4",
+      "artifact_sha256": {
+        "success.txt": "60cebf0ab02a8711ede1c7b7e4abe71c589c7d221deeabe22f72cd459594a4f4",
+        "error.txt": "5e64ee0b63d003b6e437cab09051b22ee0c2a146835cb477046085ecd99ceac2",
+        "first-mismatches.json": "4e8bab4207c10002ab5a6102ae77c058487415857b2513351dc729c8e4dc027a",
+        "summary.json": "844aa9287fcf49cde5a92609cb49d4fadfb673da86f307ea9f9b7218eaf320b2",
+        "report.txt": "f9565b1d69020eb427631327c96faa6e67d4aba44e70b9f0d3cc42147f8f7689",
+        "tester.log": "588831880d4e96a6d2a92e2cc06c29aa5f741ab518c947b0984431026b400f13",
+        "server.log": "ee1470809ce3f8c5caf9bfe23da105d7f94b70c2157a170bbc93b78b78098dad",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 713,
+        "failed": 1,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "total": 735,
+        "success": 713,
+        "failed": 1,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-select-alias-final-subquery-in-20261115",
+      "record": "compatibility/results/2026-11-15-select-alias-subquery-in-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "artifact_sha256": {
+        "success.txt": "d70a71eed536f24f09d6ea961d7f6b77dca4fc55f7aee8295c4630eebd0e890f",
+        "error.txt": "97a81a40406bca19138352e612f325c21129b087c1355e36720152a8606a2fc0",
+        "first-mismatches.json": "b2c877787b1afdf270a4e8702ca821a091302941862c3a47fa3bbe0f371227ab",
+        "summary.json": "c22dae4af68db81d63f0a510fab46b61e1e98e016bb5054b6becf53dbfa4e1c2",
+        "report.txt": "83cd6975fa4766b5ccd4d39bc05e8060eb9560897837315e2785b4973b4dac30",
+        "tester.log": "c79f0ca7e65d364ae796c1c46d66e22489aac600827970812ed7049aac70a921",
+        "server.log": "897775f8ec531870376734d3738cd058f26b23cc72bd348587b75442f8c41239",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "function/func_math_round.test": {
+      "baseline_evidence": "target/mo-regression/gg-conditional-common-final2-round-20261115",
+      "final_evidence": "target/mo-regression/gg-select-alias-final-round-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "success_sequence_only_insertions": true,
+      "success_sequence_range_convention": "zero-based half-open statement indexes",
+      "success_sequence_diff": [
+        {
+          "tag": "equal",
+          "baseline_range": [
+            0,
+            47
+          ],
+          "final_range": [
+            0,
+            47
+          ]
+        },
+        {
+          "tag": "insert",
+          "baseline_range": [
+            47,
+            47
+          ],
+          "final_range": [
+            47,
+            48
+          ]
+        },
+        {
+          "tag": "equal",
+          "baseline_range": [
+            47,
+            51
+          ],
+          "final_range": [
+            48,
+            52
+          ]
+        },
+        {
+          "tag": "insert",
+          "baseline_range": [
+            51,
+            51
+          ],
+          "final_range": [
+            52,
+            53
+          ]
+        },
+        {
+          "tag": "equal",
+          "baseline_range": [
+            51,
+            56
+          ],
+          "final_range": [
+            53,
+            58
+          ]
+        },
+        {
+          "tag": "insert",
+          "baseline_range": [
+            56,
+            56
+          ],
+          "final_range": [
+            58,
+            59
+          ]
+        },
+        {
+          "tag": "equal",
+          "baseline_range": [
+            56,
+            98
+          ],
+          "final_range": [
+            59,
+            101
+          ]
+        }
+      ],
+      "lost_success_statements": 0,
+      "added_success_statements": 3,
+      "baseline_failure_rows": [
+        115,
+        124,
+        130
+      ],
+      "resolved_failure_rows": [
+        115,
+        124,
+        130
+      ],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [],
+      "inserted_success_statements": [
+        {
+          "source_row": 115,
+          "sql": "SELECT a, 0.1*0+1 r2, SUM(1) r1 FROM t1 WHERE a = 1 GROUP BY a HAVING r1>1 AND r2=1;"
+        },
+        {
+          "source_row": 124,
+          "sql": "SELECT a, ROUND(sin(100)*10) r2, SUM(1) r1 FROM t1 WHERE a = 1 GROUP BY a HAVING SUM(1)>1 AND ROUND(sin(100)*10)<=2 ORDER BY a+r2+r1;"
+        },
+        {
+          "source_row": 130,
+          "sql": "SELECT SUM(a)*SUM(b) AS d FROM t1 WHERE a=1 GROUP BY c HAVING d > 0;"
+        }
+      ]
+    },
+    "join/join.sql": {
+      "baseline_evidence": "target/mo-regression/gg-join-side-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-select-alias-final-join-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "resolved_failure_rows": [],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "common_failure_blocks_byte_identical": true,
+      "remaining_failure_rows": []
+    },
+    "dtype/decimal.test": {
+      "baseline_evidence": "target/mo-regression/gg-decimal-arithmetic-final3-decimal-20261115",
+      "final_evidence": "target/mo-regression/gg-select-alias-final-decimal-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "resolved_failure_rows": [],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "common_failure_blocks_byte_identical": true,
+      "remaining_failure_rows": [
+        7,
+        12,
+        18,
+        19,
+        20,
+        22,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        98,
+        102,
+        106,
+        121,
+        122,
+        123,
+        124,
+        126,
+        128,
+        129,
+        184,
+        185,
+        226,
+        237,
+        238,
+        247,
+        253,
+        254,
+        338,
+        343,
+        364,
+        365,
+        387,
+        391,
+        392,
+        393,
+        394,
+        445,
+        446,
+        447,
+        448,
+        450,
+        451,
+        452,
+        454,
+        455,
+        456,
+        468,
+        495,
+        505,
+        506,
+        542,
+        617,
+        618,
+        654,
+        657,
+        663,
+        682,
+        687,
+        688,
+        689,
+        694,
+        695,
+        696,
+        738,
+        743,
+        747,
+        752,
+        757,
+        761,
+        765,
+        794,
+        811,
+        872,
+        877
+      ]
+    },
+    "subquery/subquery-with-in.sql": {
+      "baseline_evidence": "target/mo-regression/gg-in-set-final-subquery-with-in-20261115",
+      "final_evidence": "target/mo-regression/gg-select-alias-final-subquery-in-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "resolved_failure_rows": [],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "common_failure_blocks_byte_identical": true,
+      "remaining_failure_rows": [
+        1186
+      ]
+    }
+  },
+  "additional_failure_classification": {
+    "function/func_aggr_count.test": {
+      "same_head_baseline_available": false,
+      "having_alias_statement_row": 245,
+      "having_alias_statement_remaining_error": "group/DISTINCT state exceeds 4 MiB",
+      "alias_binding_not_counted_as_statement_success": true
+    },
+    "function/func_aggr_avg.test": {
+      "same_head_baseline_available": false
+    },
+    "function/func_aggr_sum.test": {
+      "same_head_baseline_available": false
+    },
+    "subquery/subquery-with-in.sql": {
+      "remaining_failure_rows": [
+        1186
+      ],
+      "remaining_error": "not supported: command FLUSH not supported"
+    }
+  },
+  "artifact_verification": {
+    "official_file_count": 7,
+    "artifacts_per_file": 9,
+    "expected_artifact_count": 63,
+    "verified_artifact_count": 63,
+    "all_case_result_hashes_recomputed": true,
+    "all_artifact_hashes_recomputed": true,
+    "binary_hash_unchanged_after_replays": true
+  },
+  "rust_verification": {
+    "passed": 34,
+    "failed": 0,
+    "conditionally_ignored": 0,
+    "targets": {
+      "aggregate": 11,
+      "limit": 5,
+      "joins": 11,
+      "select_distinct": 2,
+      "derived_tables": 4,
+      "predicate_subqueries::exists_skips_only_unused_projection_values": 1
+    },
+    "rust_min_stack": 8388608,
+    "default_test_thread_stack_issue_closed": false
+  },
+  "build_verification": {
+    "make_build": "passed",
+    "mors_version": "passed",
+    "cargo_fmt_check": "passed",
+    "git_diff_check": "passed",
+    "make_inventory": "passed",
+    "code_files": 410,
+    "code_physical_lines": 110536,
+    "targeted_clippy": "passed",
+    "clippy_existing_lints_allowed": [
+      "collapsible_if",
+      "unnecessary_map_or"
+    ],
+    "clippy_all_targets_run": false,
+    "make_check_run": false,
+    "suite_1009_run": false
+  },
+  "official_source_status": "?? .worktrees/",
+  "official_case_resource_status": "",
+  "official_cases_and_resources_unmodified": true,
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "accepted_semantics": {
+    "having_select_alias_after_column_subscope_accepted": true,
+    "order_by_select_alias_before_column_subscope_accepted": true,
+    "order_by_composite_alias_subscope_accepted": true,
+    "order_by_ordinal_binding_subscope_accepted": true,
+    "order_by_duplicate_alias_diagnostic_subscope_accepted": true,
+    "join_official_file_strict_accepted": true,
+    "func_math_round_official_file_strict_accepted": false,
+    "func_math_round_official_file_with_upstream_ignored_accepted": true,
+    "func_aggr_count_official_file_strict_accepted": false,
+    "func_aggr_avg_official_file_strict_accepted": false,
+    "func_aggr_sum_official_file_strict_accepted": false,
+    "decimal_test_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_having_order_by_alias_support": false,
+    "full_expression_evaluation_support": false,
+    "full_subquery_support": false,
+    "mo_ctl_flush_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  }
+}

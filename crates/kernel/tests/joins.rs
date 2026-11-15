@@ -130,6 +130,14 @@ fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
     assert_eq!(
         sql(
             &mut session,
+            "SELECT l.id AS k,COUNT(r.id) AS n FROM l JOIN r ON l.id=r.id GROUP BY l.id HAVING n=2 ORDER BY k+n"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
             "SELECT l.id,r.id,x.id FROM l JOIN r ON l.id=r.id JOIN x ON x.id=r.id ORDER BY l.a"
         )
         .rows

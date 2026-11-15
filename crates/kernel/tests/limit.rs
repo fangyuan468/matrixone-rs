@@ -61,6 +61,75 @@ fn limit_offset_uint64_and_ordering() {
 }
 
 #[test]
+fn order_by_resolves_select_aliases_and_ordinals_before_execution() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE t(a INT PRIMARY KEY, b INT)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,40),(2,30),(3,20),(4,10),(5,0)",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT a,b FROM t ORDER BY 1 DESC").rows,
+        vec![
+            vec![Cell::Int(5), Cell::Int(0)],
+            vec![Cell::Int(4), Cell::Int(10)],
+            vec![Cell::Int(3), Cell::Int(20)],
+            vec![Cell::Int(2), Cell::Int(30)],
+            vec![Cell::Int(1), Cell::Int(40)],
+        ]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT b AS a FROM t ORDER BY a+0").rows,
+        vec![
+            vec![Cell::Int(0)],
+            vec![Cell::Int(10)],
+            vec![Cell::Int(20)],
+            vec![Cell::Int(30)],
+            vec![Cell::Int(40)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT a AS id,b+1 AS value FROM t ORDER BY 2 LIMIT 1"
+        )
+        .rows,
+        vec![vec![Cell::Int(5), Cell::Int(1)]]
+    );
+    for (statement, message) in [
+        (
+            "SELECT a FROM t ORDER BY 2",
+            "SQL syntax error: ORDER BY position 2 is not in select list",
+        ),
+        (
+            "SELECT a FROM t ORDER BY -1",
+            "SQL syntax error: ORDER BY position -1 is not in select list",
+        ),
+        (
+            "SELECT a FROM t ORDER BY 1.5",
+            "SQL syntax error: non-integer constant in ORDER BY",
+        ),
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1149);
+        assert_eq!(error.message, message);
+    }
+    let error = s
+        .execute("SELECT a AS x,b AS x FROM t ORDER BY x", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert_eq!(
+        error.message,
+        "invalid input: Column 'x' in order clause is ambiguous"
+    );
+    let error = s
+        .execute("SELECT b AS a,a FROM t ORDER BY a", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+}
+
+#[test]
 fn bounded_top_n_equal_keys_follow_mo_heap_semantics() {
     let f = Fixture::new();
     let mut s = f.session();

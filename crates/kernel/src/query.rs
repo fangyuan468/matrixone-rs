@@ -567,21 +567,7 @@ where
                 continue;
             }
             if distinct
-                && let Expr::Identifier(name) = &item.expr
-                && columns
-                    .iter()
-                    .filter(|column| crate::schema::name_eq(&column.name, &name.value))
-                    .take(2)
-                    .count()
-                    > 1
-            {
-                return Err(Error::unsupported(
-                    "ORDER BY duplicate output names is not implemented",
-                ));
-            }
-            if distinct
-                && (matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(position, false) if position.bytes().all(|c| c.is_ascii_digit())))
-                    || matches!(&item.expr, Expr::UnaryOp { op: UnaryOperator::Minus | UnaryOperator::Plus, expr } if matches!(expr.as_ref(), Expr::Value(Value::Number(_, false)))))
+                && matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(..)))
             {
                 return Err(Error::new(
                     1149,
@@ -589,33 +575,24 @@ where
                     "SQL syntax error: unsupported constant in ORDER BY",
                 ));
             }
-            let expression = if distinct
-                && let Expr::Value(Value::Number(position, false)) = &item.expr
-                && position.bytes().all(|c| c.is_ascii_digit())
-            {
-                let index = position
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .filter(|&n| n < expressions.len())
-                    .ok_or_else(|| {
-                        Error::new(1149, "42000", "ORDER BY position is not in select list")
-                    })?;
-                expressions[index].clone()
-            } else if let Expr::Identifier(name) = &item.expr {
-                columns
-                    .iter()
-                    .position(|c| crate::schema::name_eq(&c.name, &name.value))
-                    .map(|i| expressions[i].clone())
-                    .unwrap_or_else(|| item.expr.clone())
-            } else {
-                item.expr.clone()
-            };
-            let expression = if distinct {
-                expand_order_aliases(expression, &select.projection)
-            } else {
-                expression
-            };
+            let expression =
+                if let Some(index) = crate::bind::order_position(&item.expr, expressions.len())? {
+                    expressions[index].clone()
+                } else {
+                    let projected = if let Expr::Identifier(name) = &item.expr {
+                        crate::bind::resolve_order_identifier(&select.projection, name)?
+                    } else {
+                        None
+                    };
+                    projected.unwrap_or_else(|| {
+                        crate::bind::expand_select_aliases(
+                            &item.expr,
+                            &select.projection,
+                            schema.as_ref(),
+                            crate::bind::SelectAliasMode::BeforeColumns,
+                        )
+                    })
+                };
             if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json
                 && !matches!(
                     crate::bind::unparenthesized(&expression),
@@ -675,8 +652,7 @@ where
             output,
         ));
     }
-    // DISTINCT still computes its keys. Until non-DISTINCT ordinal ordering
-    // resolves its projection position, retain the existing evaluation path.
+    // DISTINCT computes its keys; ordinal ordering also retains projection evaluation.
     let output_needed = !context.exists_only
         || distinct
         || query.order_by.as_ref().is_some_and(|order| {
@@ -1051,53 +1027,6 @@ fn validate_split_count_columns(
         }
     }
     Ok(())
-}
-
-// MO's order binder resolves aliases inside the expression before applying
-// the DISTINCT projection-membership check.
-fn expand_order_aliases(mut expr: Expr, projection: &[SelectItem]) -> Expr {
-    struct Expand<'a> {
-        projection: &'a [SelectItem],
-        query_depth: usize,
-    }
-    impl VisitorMut for Expand<'_> {
-        type Break = ();
-        fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
-            self.query_depth += 1;
-            ControlFlow::Continue(())
-        }
-        fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
-            self.query_depth -= 1;
-            ControlFlow::Continue(())
-        }
-        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
-            let Expr::Identifier(name) = expr else {
-                return ControlFlow::Continue(());
-            };
-            if self.query_depth != 0 {
-                return ControlFlow::Continue(());
-            }
-            if let Some(replacement) = self.projection.iter().find_map(|item| match item {
-                SelectItem::ExprWithAlias { expr, alias }
-                    if crate::schema::name_eq(&alias.value, &name.value) =>
-                {
-                    Some(expr.clone())
-                }
-                _ => None,
-            }) {
-                *expr = replacement;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let _ = VisitMut::visit(
-        &mut expr,
-        &mut Expand {
-            projection,
-            query_depth: 0,
-        },
-    );
-    expr
 }
 
 fn vector_predicate(

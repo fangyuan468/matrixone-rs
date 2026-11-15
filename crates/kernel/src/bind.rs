@@ -12,6 +12,217 @@ pub(crate) fn unparenthesized(mut expr: &Expr) -> &Expr {
     expr
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SelectAliasMode {
+    BeforeColumns,
+    AfterColumns,
+}
+
+// MO expands explicit SELECT aliases only in the current query scope. HAVING
+// gives source columns priority; ORDER BY gives aliases priority.
+pub(crate) fn expand_select_aliases(
+    expression: &Expr,
+    projection: &[SelectItem],
+    source: Option<&Schema>,
+    mode: SelectAliasMode,
+) -> Expr {
+    struct Expand<'a> {
+        projection: &'a [SelectItem],
+        source: Option<&'a Schema>,
+        mode: SelectAliasMode,
+        query_depth: usize,
+        expression_depth: usize,
+        replacement_depth: Option<usize>,
+    }
+    impl VisitorMut for Expand<'_> {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, _: &mut Query) -> std::ops::ControlFlow<()> {
+            self.query_depth += 1;
+            std::ops::ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _: &mut Query) -> std::ops::ControlFlow<()> {
+            self.query_depth -= 1;
+            std::ops::ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> std::ops::ControlFlow<()> {
+            self.expression_depth += 1;
+            if self.query_depth != 0 || self.replacement_depth.is_some() {
+                return std::ops::ControlFlow::Continue(());
+            }
+            let Expr::Identifier(name) = expr else {
+                return std::ops::ControlFlow::Continue(());
+            };
+            if name.quote_style.is_none() && name.value.starts_with('@') {
+                return std::ops::ControlFlow::Continue(());
+            }
+            if matches!(self.mode, SelectAliasMode::AfterColumns)
+                && self.source.is_some_and(|schema| {
+                    schema
+                        .fields
+                        .iter()
+                        .any(|field| crate::schema::name_eq(&field.name, &name.value))
+                })
+            {
+                return std::ops::ControlFlow::Continue(());
+            }
+            if let Some(replacement) = self.projection.iter().rev().find_map(|item| match item {
+                SelectItem::ExprWithAlias { expr, alias }
+                    if crate::schema::name_eq(&alias.value, &name.value) =>
+                {
+                    Some(expr.clone())
+                }
+                _ => None,
+            }) {
+                *expr = replacement;
+                // qualifyColumnNames returns the alias AST directly; it does
+                // not recursively expand names inside that replacement.
+                self.replacement_depth = Some(self.expression_depth);
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+
+        fn post_visit_expr(&mut self, _: &mut Expr) -> std::ops::ControlFlow<()> {
+            if self.replacement_depth == Some(self.expression_depth) {
+                self.replacement_depth = None;
+            }
+            self.expression_depth -= 1;
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    let mut expression = expression.clone();
+    let _ = VisitMut::visit(
+        &mut expression,
+        &mut Expand {
+            projection,
+            source,
+            mode,
+            query_depth: 0,
+            expression_depth: 0,
+            replacement_depth: None,
+        },
+    );
+    expression
+}
+
+fn unaliased_order_column<'a>(item: &'a SelectItem, name: &str) -> Option<&'a Expr> {
+    let SelectItem::UnnamedExpr(expr) = item else {
+        return None;
+    };
+    match expr {
+        Expr::Identifier(column) if crate::schema::name_eq(&column.value, name) => Some(expr),
+        Expr::CompoundIdentifier(parts)
+            if parts
+                .last()
+                .is_some_and(|column| crate::schema::name_eq(&column.value, name)) =>
+        {
+            Some(expr)
+        }
+        _ => None,
+    }
+}
+
+fn ambiguous_order_column(name: &str) -> Error {
+    Error::new(
+        20301,
+        "HY000",
+        format!("invalid input: Column '{name}' in order clause is ambiguous"),
+    )
+}
+
+// A direct ORDER BY name resolves to an explicit alias or an unaliased direct
+// projection before falling back to ordinary expression binding.
+pub(crate) fn resolve_order_identifier(
+    projection: &[SelectItem],
+    name: &Ident,
+) -> Result<Option<Expr>> {
+    let mut aliases = projection.iter().filter_map(|item| match item {
+        SelectItem::ExprWithAlias { expr, alias }
+            if crate::schema::name_eq(&alias.value, &name.value) =>
+        {
+            Some(expr)
+        }
+        _ => None,
+    });
+    if let Some(alias) = aliases.next() {
+        if aliases.next().is_some()
+            || projection
+                .iter()
+                .any(|item| unaliased_order_column(item, &name.value).is_some())
+        {
+            return Err(ambiguous_order_column(&name.value));
+        }
+        return Ok(Some(alias.clone()));
+    }
+
+    let mut matches = Vec::new();
+    for expression in projection
+        .iter()
+        .filter_map(|item| unaliased_order_column(item, &name.value))
+    {
+        if !matches.contains(&expression) {
+            matches.push(expression);
+        }
+    }
+    if matches.len() > 1 {
+        return Err(ambiguous_order_column(&name.value));
+    }
+    Ok(matches.first().map(|expression| (*expression).clone()))
+}
+
+pub(crate) fn order_position(expr: &Expr, projection_len: usize) -> Result<Option<usize>> {
+    if let Expr::UnaryOp {
+        op: UnaryOperator::Plus,
+        expr,
+    } = expr
+    {
+        return order_position(expr, projection_len);
+    }
+    let (number, negative) = match expr {
+        Expr::Value(Value::Number(number, _)) => (number, false),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => match expr.as_ref() {
+            Expr::Value(Value::Number(number, _)) => (number, true),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(Error::new(
+            1149,
+            "42000",
+            "SQL syntax error: non-integer constant in ORDER BY",
+        ));
+    }
+    let index = if negative {
+        None
+    } else {
+        number
+            .parse::<usize>()
+            .ok()
+            .and_then(|position| position.checked_sub(1))
+            .filter(|index| *index < projection_len)
+    };
+    let Some(index) = index else {
+        let position = if negative && number != "0" {
+            format!("-{number}")
+        } else {
+            number.clone()
+        };
+        return Err(Error::new(
+            1149,
+            "42000",
+            format!("SQL syntax error: ORDER BY position {position} is not in select list"),
+        ));
+    };
+    Ok(Some(index))
+}
+
 pub(crate) fn no_tables_used() -> Error {
     Error::new(1064, "HY000", "SQL parser error: No tables used")
 }
