@@ -1,5 +1,30 @@
 # MO 替代能力矩阵
 
+Confirmed（FULLTEXT default/ngram 与当前事务行集 MATCH，`6ddc7bb0…`）：固定 MO `pkg/fulltext/`、`pkg/monlp/tokenizer/simple.go` 和 FULLTEXT DDL/绑定算法已改编到 `fulltext.rs`。default/ngram 共用 MO SimpleTokenizer 的小写 Latin token、23 字节上限、非 Latin 三 rune 重叠及短后缀和 UTF-8 byte position；多列以换行连接，任一匹配列 NULL 跳过整行，空 token 文档不计入 Nrow/AvgDocLen。自然语言短语、少于 3 rune 的 prefix 查询、布尔 `+ - < > ~`、尾部 `*`、短语和括号组共享同一 docvec/aggcnt 与 Score 状态。
+
+TF-IDF 使用 `log10(Nrow/nmatch)` 和 `weight*tf*idf²`；BM25 使用固定 K1/B、非空文档平均长度及 MO 的 float64/float32 转换边界。过滤以“存在评分状态”匹配，零分仍保留；直接投影未匹配行不输出，非聚合查询无显式 ORDER BY 时按过滤及去重投影分数降序。语句缓存绑定当前 View/relation/Schema，显式写事务先物化外层行集以避免 redb 重复打开 `rows_v1`，DML、ROLLBACK 和重开后按当前可见行重算。
+
+FULLTEXT 与普通二级索引 entry/backfill/DML 生命周期隔离；DDL 要求真实 primary key、无序唯一列组合及 char/varchar/text，支持 default/ngram parser、SHOW INDEX/SHOW CREATE 和既有目录/statistics 投影。复用 `unicode-case-mapping`、`unicode-general-category`，无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7` 串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`fulltext/fulltext.sql`](../compatibility/results/2026-11-16-fulltext-main-regression-macos-arm64.json) | 159 | 51 | 0 | 1 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext1.sql`](../compatibility/results/2026-11-16-fulltext-one-regression-macos-arm64.json) | 47 | 18 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext2.sql`](../compatibility/results/2026-11-16-fulltext-two-regression-macos-arm64.json) | 172 | 49 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext_bm25.sql`](../compatibility/results/2026-11-16-fulltext-bm25-regression-macos-arm64.json) | 121 | 73 | 0 | 1 | 0 | 1 | 1 / failed |
+| [`pessimistic_transaction/fulltext.sql`](../compatibility/results/2026-11-16-fulltext-pessimistic-regression-macos-arm64.json) | 7 | 2 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-16-fulltext-index-metadata-regression-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+六份不加总，均无未报告、上游跳过、文件级超时或结果解析诊断。index metadata 相对第 41 块同输入基线新增 FULLTEXT 建表、statistics 和 DROP 三条成功，丢失成功 0，最终 error.txt 为空。主文件和 BM25 的 3,840,001 行插入各有 1 条 6000 ms 客户端异常；BM25 的仍活动写者导致后续 20 条写拒绝及 1 条清理基础设施诊断。其余失败分类见[回归记录](mo-regression.md#2026-11-16-fulltext-defaultngram-分词match-评分与事务行集)和[机器审计](../compatibility/results/2026-11-16-fulltext-final-audit-macos-arm64.json)。
+
+最终库窄测 **2/2**、集成与相邻守护 **37 通过/0 失败/1 个 v66 reader 条件忽略**，两组不相加；覆盖精确评分、事务 DML/ROLLBACK/重开、零分匹配、目录校验及普通索引共存。make build、版本、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 **414 个代码文件、114806 物理行**，内核模块无环。`make check` 最终仅在既有 `relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1060 collapsible_if`、`string_functions.rs:113 items_after_test_module` 处以 exit 2 停止，后续 workspace/Go 全量步骤未执行。
+
+`fulltext_default_ngram_tokenization_subscope_accepted=true`、`fulltext_natural_boolean_projection_filter_aggregate_subscope_accepted=true`、`fulltext_tfidf_bm25_relevancy_subscope_accepted=true`、`fulltext_transaction_visible_row_evaluation_subscope_accepted=true`、`fulltext_catalog_and_secondary_index_isolation_subscope_accepted=true` 仅接受上述子范围；`index_metadata_official_file_strict_accepted=true`，其余五份严格验收均为 false，`selected_official_files_accepted=false`。`full_fulltext_support=false`、`fulltext_json_parser_support=false`、`fulltext_persistent_posting_index_support=false`、`fulltext_join_derived_view_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。语句首次 MATCH 会扫描并分词当前行集，大表性能与资源未验收；真实断电、满盘及跨格式恢复未测。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（单机 mo_ctl 持久化控制屏障，`21abb907…`）：固定 MO `cmd_flush.go::handleFlush`、`cmd_checkpoint.go`、`cmd_gckp.go` 与 TN `HandleFlushTable/HandleForceCheckpoint/HandleForceGlobalCheckpoint` 的目标、参数和控制语义已改编到现有 `sync_commit.rs` owner。FLUSH 支持十进制表 ID、`db.table` 和 `db.table.account`，在调用者当前事务 View 解析关系；随后与 CHECKPOINT/GLOBALCHECKPOINT 一样创建、验证并关闭 fresh committed redb read snapshot。所有写事务本已使用 `Durability::Immediate`，该屏障不隐式提交/回滚、不泄露未提交数据，也不伪造本地不存在的 TN/S3 flush 或 checkpoint manifest。
 
 三者支持 MO 形状 pretty JSON、自动列名及 PREPARE metadata/空 rows；CHECKPOINT 参数保留 Go duration 语法和非法/溢出拒绝，本地没有异步等待。SYNCCOMMIT 保持原行为，参数化 mo_ctl、snapshot、DiskCleaner 和其他命令仍拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
@@ -1146,7 +1171,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；部分[原始文件通过](mo-regression.md#单机提交可见性屏障阶段复测)，完整账号与连接能力 Gap | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)），多级继承仅支持部分建库和对象权限（[ADR 0033](adr/0033-role-inheritance.md)），普通用户会话支持有限主副角色切换（[ADR 0034](adr/0034-set-role.md)、[ADR 0036](adr/0036-secondary-roles.md)），库级建表授权/撤销有子集（[ADR 0035](adr/0035-database-create-table-grants.md)）；管理员及事务角色切换、完整副角色、其他通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
-| 全文与融合查询 | `pkg/fulltext/`；`fulltext` | Planned | 分词/评分/DDL、事务新写入、标量过滤与关联；P4 |
+| 全文与融合查询 | `pkg/fulltext/`；`fulltext` | default/ngram、自然语言/布尔 MATCH、TF-IDF/BM25 与当前事务行集子集 Verified；完整全文/融合 Gap | [本块六份官方回放](mo-regression.md#2026-11-16-fulltext-defaultngram-分词match-评分与事务行集)仅 index metadata 严格完整通过；JSON/gojieba、持久 posting、JOIN/派生/视图、完整 LOAD DATA/EXPLAIN、关联与资源治理待实现；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | JSON 列子集 Verified；函数和地理 Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |
 | LOAD/导入导出、Stage、外部数据 | `load_data`、`stage`、`save_query_result`、`query_result` | Planned | 格式、权限、部分失败、原子性与大数据内存；P5 |
 | UDF、过程及插件能力 | `udf`、`procedure`、`plugin` | Planned | 语言/协议覆盖、资源限制、安全与错误；P5 |

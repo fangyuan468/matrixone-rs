@@ -68,13 +68,64 @@ pub(super) fn execute(
     let time_zone = word(tokens.get(index), "time_zone") || word(tokens.get(index), "@@time_zone");
     let aes_mode = word(tokens.get(index), "block_encryption_mode")
         || word(tokens.get(index), "@@block_encryption_mode");
+    let relevancy = word(tokens.get(index), "ft_relevancy_algorithm")
+        || word(tokens.get(index), "@@ft_relevancy_algorithm");
+    let experimental_fulltext = word(tokens.get(index), "experimental_fulltext_index")
+        || word(tokens.get(index), "@@experimental_fulltext_index");
     if !view_security
         && !time_zone
         && !aes_mode
+        && !relevancy
+        && !experimental_fulltext
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if relevancy || experimental_fulltext {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "FULLTEXT variable assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "SET GLOBAL FULLTEXT variables are not implemented",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+            Token::Number(value, _)
+            | Token::SingleQuotedString(value)
+            | Token::DoubleQuotedString(value) => value.as_str(),
+            _ => return Err(Error::unsupported("invalid FULLTEXT variable value")),
+        };
+        if relevancy {
+            session.fulltext_relevancy_algorithm = match value.to_ascii_uppercase().as_str() {
+                "TF-IDF" | "DEFAULT" => "TF-IDF".into(),
+                "BM25" => "BM25".into(),
+                _ => {
+                    return Err(Error::unsupported(
+                        "ft_relevancy_algorithm requires TF-IDF or BM25",
+                    ));
+                }
+            };
+        } else if !matches!(
+            value.to_ascii_uppercase().as_str(),
+            "0" | "1" | "ON" | "OFF" | "TRUE" | "FALSE" | "DEFAULT"
+        ) {
+            return Err(Error::unsupported(
+                "experimental_fulltext_index requires a boolean value",
+            ));
+        }
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if aes_mode {
         if prepare

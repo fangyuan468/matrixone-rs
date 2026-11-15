@@ -179,6 +179,9 @@ pub(crate) fn prepare_reshape(
     let mut size = 0usize;
     for (key, row) in old_rows {
         for index in &old_schema.indexes {
+            if index.is_fulltext() {
+                continue;
+            }
             check_cancel(cancel)?;
             let entry = entry(table, index, old_schema, key, row)?;
             size = size.saturating_add(entry.key.len());
@@ -208,6 +211,9 @@ pub(crate) fn prepare_reshape(
     }
     for (key, row) in new_rows {
         for index in &new_schema.indexes {
+            if index.is_fulltext() {
+                continue;
+            }
             check_cancel(cancel)?;
             let entry = entry(table, index, new_schema, key, row)?;
             size = size.saturating_add(entry.key.len());
@@ -237,6 +243,9 @@ pub(crate) fn prepare_backfill(
     rows: Vec<(String, Row)>,
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
+    if index.is_fulltext() {
+        return Ok(None);
+    }
     if version(tx)? >= VERSION {
         let entries = tx.open_table(ENTRIES).map_err(storage)?;
         let prefix = format!("{table}/{}/", index.name);
@@ -289,7 +298,7 @@ pub(crate) fn prepare(
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
 ) -> Result<Option<PreparedWrite>> {
-    if schema.indexes.is_empty() || changes.is_empty() {
+    if !schema.indexes.iter().any(|index| !index.is_fulltext()) || changes.is_empty() {
         return Ok(None);
     }
     if version(tx)? < VERSION {
@@ -312,6 +321,9 @@ pub(crate) fn prepare(
             .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
             .transpose()?;
         for index in &schema.indexes {
+            if index.is_fulltext() {
+                continue;
+            }
             if let Some(row) = &old {
                 let entry = entry(table, index, schema, key, row)?;
                 size = size.saturating_add(entry.key.len());
@@ -400,6 +412,9 @@ fn validate_batched(
             .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
             .transpose()?;
         for index in &schema.indexes {
+            if index.is_fulltext() {
+                continue;
+            }
             check_cancel(cancel)?;
             let old_entry = old
                 .as_ref()
@@ -442,6 +457,9 @@ fn apply_batched(
     let rows = tx.open_table(ROWS).map_err(storage)?;
     let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
     for index in &schema.indexes {
+        if index.is_fulltext() {
+            continue;
+        }
         for chunk in changes.chunks(WRITE_BATCH_ROWS) {
             let mut remove = Vec::new();
             let mut insert = Vec::new();
@@ -513,6 +531,9 @@ pub(crate) fn cleanup_range(tx: &WriteTransaction, start: &str, end: &str) -> Re
 }
 
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
+    if index.is_fulltext() {
+        return Ok(());
+    }
     if version(tx)? < VERSION {
         return Err(storage("index definition predates its storage format"));
     }

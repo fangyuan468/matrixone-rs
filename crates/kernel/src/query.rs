@@ -213,11 +213,17 @@ where
         ));
     }
     let scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
+    let fulltext = crate::fulltext::Statement::new(view, name.clone(), schema.as_ref());
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
+        fulltext: Some(&fulltext),
+        fulltext_filter: false,
         ..context
     };
     let input_schema = schema.clone();
+    // redb write transactions permit one open rows table at a time. Finish the
+    // outer scan before MATCH builds its statement statistics on the same view.
+    let materialize_fulltext = matches!(view, View::Write(..)) && crate::fulltext::needed(query);
     let input = move |order: Option<bool>,
                       materialize: bool,
                       emit: &mut RowVisitor<'_>,
@@ -234,7 +240,7 @@ where
         if let Some(name) = &name {
             match virtual_rows(name)? {
                 Some(rows) => batches(rows),
-                None if materialize => batches(view.rows(
+                None if materialize || materialize_fulltext => batches(view.rows(
                     name,
                     cancel,
                     crate::expr::primary_key(
@@ -619,6 +625,25 @@ where
             orders.push((expression, item.asc.unwrap_or(true)));
         }
     }
+    // MO turns each direct MATCH into an inner join and, without an explicit
+    // sort, orders filter scores before distinct projection scores.
+    if query.order_by.is_none() {
+        if let Some(selection) = &select.selection
+            && crate::fulltext::is_projection(selection)
+        {
+            orders.push((selection.clone(), false));
+        }
+        for expression in &expressions {
+            if crate::fulltext::is_projection(expression)
+                && !orders.iter().any(|(existing, _)| {
+                    crate::aggregate::normalized(existing)
+                        == crate::aggregate::normalized(expression)
+                })
+            {
+                orders.push((expression.clone(), false));
+            }
+        }
+    }
     // LIMIT/OFFSET are evaluated during preparation, so they must not execute
     // a predicate subquery before the prepared statement runs.
     let limit_context = EvalContext {
@@ -731,10 +756,14 @@ where
         split_possible,
         &mut |(_, input)| {
             check_cancel(cancel)?;
-            if let Some(selection) = &select.selection
-                && truth(eval(selection, schema.as_ref(), &input, context)?)? != Some(true)
-            {
-                return Ok(true);
+            if let Some(selection) = &select.selection {
+                let predicate = EvalContext {
+                    fulltext_filter: true,
+                    ..context
+                };
+                if truth(eval(selection, schema.as_ref(), &input, predicate)?)? != Some(true) {
+                    return Ok(true);
+                }
             }
             let row = if output_needed {
                 expressions
@@ -744,6 +773,11 @@ where
             } else {
                 Vec::new()
             };
+            if expressions.iter().zip(&row).any(|(expression, value)| {
+                crate::fulltext::is_projection(expression) && *value == Cell::Null
+            }) {
+                return Ok(true);
+            }
             if distinct {
                 let key = row
                     .iter()

@@ -600,7 +600,7 @@ fn visit_index_columns(
                 field.name == primary_name || field.name.starts_with("__mo_alias_")
             })
         });
-        if !index.unique && !primary_present {
+        if !index.unique && !index.is_fulltext() && !primary_present {
             let alias = format!("__mo_alias_{primary_name}");
             visit(IndexColumn {
                 id,

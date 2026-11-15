@@ -189,6 +189,9 @@ pub(crate) struct Schema {
 pub(crate) struct IndexOptions {
     pub algorithm: String,
     pub comment: String,
+    pub fulltext: bool,
+    pub parser: String,
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +205,16 @@ pub(crate) struct Index {
     pub algorithm: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parser: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub generated: bool,
+}
+
+impl Index {
+    pub(crate) fn is_fulltext(&self) -> bool {
+        self.algorithm == "fulltext"
+    }
 }
 
 impl Schema {

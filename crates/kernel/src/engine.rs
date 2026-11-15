@@ -67,6 +67,7 @@ pub struct Session {
     view_security_invoker: bool,
     time_zone: crate::time_zone::TimeZone,
     block_encryption_mode: String,
+    fulltext_relevancy_algorithm: String,
     privilege_cache_enabled: bool,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
     #[cfg(test)]
@@ -164,6 +165,7 @@ impl Engine {
             view_security_invoker: false,
             time_zone: crate::time_zone::TimeZone::utc(),
             block_encryption_mode: crate::aes_functions::DEFAULT_MODE.into(),
+            fulltext_relevancy_algorithm: "TF-IDF".into(),
             privilege_cache_enabled: self.privilege_cache_global(tenant),
             privilege_cache: RefCell::new(None),
             #[cfg(test)]
@@ -585,6 +587,9 @@ impl Session {
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             block_encryption_mode: &self.block_encryption_mode,
+            fulltext_relevancy_algorithm: &self.fulltext_relevancy_algorithm,
+            fulltext: None,
+            fulltext_filter: false,
             user_variables: Some(&self.user_variables),
             statement_time: std::time::SystemTime::now(),
             password_policy,

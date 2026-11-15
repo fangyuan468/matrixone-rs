@@ -857,6 +857,17 @@ fn scan_index_tail(
     while cursor + 1 < end {
         let option = positions[cursor];
         let value = positions[cursor + 1];
+        if word(option, "with")
+            && word(value, "parser")
+            && cursor + 2 < end
+            && let Token::Word(parser) = &tokens[positions[cursor + 2]].token
+            && parser.quote_style.is_none()
+        {
+            options.parser.clone_from(&parser.value);
+            removals.extend([option, value, positions[cursor + 2]]);
+            cursor += 3;
+            continue;
+        }
         if word(option, "comment")
             && let Some(comment) = index_comment_literal(&tokens[value].token)
         {
@@ -919,14 +930,22 @@ fn table_constraint_options(
             first += 1;
         }
     }
-    if first >= end || !(word(first, "unique") || word(first, "index") || word(first, "key")) {
+    if first >= end
+        || !(word(first, "unique")
+            || word(first, "index")
+            || word(first, "key")
+            || word(first, "fulltext"))
+    {
         return None;
     }
     let open = (first..end).find(|&cursor| {
         depths[cursor] == 1 && matches!(tokens[positions[cursor]].token, Token::LParen)
     })?;
     let close = matching_index_rparen(tokens, positions, depths, open, end)?;
-    let mut options = IndexOptions::default();
+    let mut options = IndexOptions {
+        fulltext: word(first, "fulltext"),
+        ..IndexOptions::default()
+    };
     scan_index_tail(tokens, positions, close + 1, end, &mut options, removals);
     Some(options)
 }
@@ -994,12 +1013,20 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
                 cursor += 1;
             }
         }
-    } else if word(0, "create") && (word(1, "index") || (word(1, "unique") && word(2, "index"))) {
+    } else if word(0, "create")
+        && (word(1, "index") || ((word(1, "unique") || word(1, "fulltext")) && word(2, "index")))
+    {
         let index = if word(1, "index") { 1 } else { 2 };
         let on =
             (index + 1..positions.len()).find(|&cursor| depths[cursor] == 0 && word(cursor, "on"));
         if let Some(on) = on {
-            let mut index_options = IndexOptions::default();
+            let mut index_options = IndexOptions {
+                fulltext: word(1, "fulltext"),
+                ..IndexOptions::default()
+            };
+            if index_options.fulltext {
+                removals.push(positions[1]);
+            }
             // MO accepts CREATE INDEX name USING BTREE ON table (...), while
             // sqlparser only stores USING after the table name.
             if on >= 2 && word(on - 2, "using") {
@@ -1041,7 +1068,10 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
             if word(first, "constraint") {
                 first += 2;
             }
-            if (word(first, "unique") || word(first, "index") || word(first, "key"))
+            if (word(first, "unique")
+                || word(first, "index")
+                || word(first, "key")
+                || word(first, "fulltext"))
                 && let Some(close) =
                     matching_index_rparen(tokens, &positions, &depths, open, positions.len())
             {
@@ -1054,7 +1084,10 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
                             )
                     })
                     .unwrap_or(positions.len());
-                let mut index_options = IndexOptions::default();
+                let mut index_options = IndexOptions {
+                    fulltext: word(first, "fulltext"),
+                    ..IndexOptions::default()
+                };
                 scan_index_tail(
                     tokens,
                     &positions,
@@ -2528,11 +2561,21 @@ fn classify_with_index_options(
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let options = crate::schema::bind_index_options(
-                create.using.as_ref().map(|using| using.value.as_str()),
-                &[],
-                Some(extracted_index()?),
-            )?;
+            let extracted = extracted_index()?;
+            let options = if extracted.fulltext {
+                if create.using.is_some() || create.unique {
+                    return Err(Error::unsupported(
+                        "FULLTEXT index algorithm/UNIQUE options are not implemented",
+                    ));
+                }
+                crate::schema::bind_fulltext_options(extracted)?
+            } else {
+                crate::schema::bind_index_options(
+                    create.using.as_ref().map(|using| using.value.as_str()),
+                    &[],
+                    Some(extracted),
+                )?
+            };
             supported(
                 &statement,
                 format!(
@@ -2643,6 +2686,26 @@ fn classify_with_index_options(
                         &[],
                         Some(extracted_index()?),
                     )?;
+                    return Ok(Command::CreateIndex(
+                        name.clone(),
+                        ident(&index_name.value)?,
+                        columns.iter().map(|column| column.value.clone()).collect(),
+                        false,
+                        options,
+                    ));
+                }
+                AlterTableOperation::AddConstraint(TableConstraint::FulltextOrSpatial {
+                    fulltext: true,
+                    opt_index_name,
+                    columns,
+                    ..
+                }) => {
+                    let index_name = opt_index_name
+                        .as_ref()
+                        .or_else(|| columns.first())
+                        .ok_or_else(|| Error::unsupported("FULLTEXT index requires a column"))?;
+                    let mut options = crate::schema::bind_fulltext_options(extracted_index()?)?;
+                    options.generated = opt_index_name.is_none();
                     return Ok(Command::CreateIndex(
                         name.clone(),
                         ident(&index_name.value)?,

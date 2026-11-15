@@ -240,15 +240,7 @@ pub(crate) fn eval(
         value?;
         return Ok(Cell::Text(context.block_encryption_mode.into()));
     }
-    if let Some(value) = crate::variables::read(
-        expr,
-        context.autocommit,
-        context.privilege_cache_enabled,
-        context.privilege_cache_global,
-        context.view_security_invoker,
-        context.time_zone.name(),
-        context.password_policy,
-    ) {
+    if let Some(value) = crate::variables::read(expr, Some(context)) {
         return value;
     }
     let recurse = |e: &Expr| eval(e, schema, row, context);
@@ -1083,6 +1075,14 @@ pub(crate) fn eval(
                 recurse,
             )
         }
+        Expr::MatchAgainst {
+            columns,
+            match_value,
+            opt_search_modifier,
+        } => context
+            .fulltext
+            .ok_or_else(|| Error::unsupported(crate::fulltext::NO_INDEX))?
+            .eval(columns, match_value, opt_search_modifier, row, context),
         Expr::Function(f) => {
             let values = args(f)?;
             let function_name = f.name.to_string().to_ascii_lowercase();

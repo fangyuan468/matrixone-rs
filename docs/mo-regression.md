@@ -1,5 +1,38 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 FULLTEXT default/ngram 分词、MATCH 评分与事务行集
+
+Confirmed（有界共同机制，`6ddc7bb0…`）：固定 MO `pkg/fulltext/fulltext.go` 的 docvec/aggcnt、自然语言/布尔 pattern 和 TF-IDF/BM25，`sql.go` 与 `types.go` 的 Score 状态，`pkg/monlp/tokenizer/simple.go::SimpleTokenizer` 的 token/position，`pkg/sql/colexec/table_function/fulltext*.go` 的文档管线，`apply_indices_fulltext.go` 的投影/过滤和排序，以及 `build_ddl.go` 的目录约束是本块行为基准。default 与 ngram 当前均使用 SimpleTokenizer：ASCII 字母数字组成小写 Latin token并截断至 23 字节，rune `<0x7FF` 属于 Latin，其他 rune 产生重叠三 rune token和末尾短后缀；position 是 UTF-8 byte offset。多列语料以换行连接，任一匹配列 NULL 时跳过整行，空 token 文档不计入 Nrow 或平均长度。
+
+Rust `fulltext.rs` 以当前事务 `View`、relation 和 `Schema` 建立语句级 Prepared 缓存。自然语言短语共享完整短语的 nmatch/TF，少于 3 rune 的查询转 prefix STAR；布尔 `+ - < > ~`、尾部 `*`、引号短语、括号组和 JOIN/PLUS 归一复用同一 Score 状态。TF-IDF 为 `idf=log10(Nrow/nmatch)`、叶得分 `weight*tf*idf²`；BM25 固定 K1=1.5/B=0.75，AvgDocLen 只计非空 token 文档，为零时降级 TF-IDF，normalized length 保持 MO 的 float64 内部表达式后再转 float32。过滤以评分状态存在为准，零分仍匹配；直接投影未匹配行不输出，非聚合查询无显式 ORDER BY 时按过滤及去重投影 MATCH 分数降序。
+
+显式写事务先物化外层行集再建立统计，避免 redb 写事务重复打开 `rows_v1`；DML 后读取当前事务行集，ROLLBACK 和 Engine 重开后按当时可见行重算。FULLTEXT 目录要求真实 primary key、无序唯一列组合和 char/varchar/text，default/ngram 之外的 parser 保持拒绝；普通二级索引 entry/backfill/DML 与 primary alias 跳过 FULLTEXT，SHOW INDEX/SHOW CREATE、mo_indexes 和 statistics 复用真实 Schema。`EvalContext` 经 `context.rs` 的 Fulltext trait 调用求值器，`fulltext.rs` 不反向依赖 bind/context，内核模块 DAG 保持无环。复用 `unicode-case-mapping` 与 `unicode-general-category`，无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7`（mtime `2026-11-16 01:57:38 +0800`，size 27674642）串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`fulltext/fulltext.sql`](../compatibility/results/2026-11-16-fulltext-main-regression-macos-arm64.json) | 159 | 51 | 0 | 1 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext1.sql`](../compatibility/results/2026-11-16-fulltext-one-regression-macos-arm64.json) | 47 | 18 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext2.sql`](../compatibility/results/2026-11-16-fulltext-two-regression-macos-arm64.json) | 172 | 49 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`fulltext/fulltext_bm25.sql`](../compatibility/results/2026-11-16-fulltext-bm25-regression-macos-arm64.json) | 121 | 73 | 0 | 1 | 0 | 1 | 1 / failed |
+| [`pessimistic_transaction/fulltext.sql`](../compatibility/results/2026-11-16-fulltext-pessimistic-regression-macos-arm64.json) | 7 | 2 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-16-fulltext-index-metadata-regression-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+六份分别记录，不加总；均无未报告、未执行、上游跳过、文件级超时或结果解析诊断。首个差异分别为：主文件第 **23** 行重复 FULLTEXT 的预期错误结果形状/元数据，fulltext1 第 **14** 行非文本列诊断文本/形状，fulltext2 第 **25** 行 SHOW CREATE 标识符大小写及元数据，BM25 第 **18** 行同类重复索引错误结果形状，悲观文件第 **8** 行既有 `||` 表达式缺口。只有 index metadata 严格完整通过；其相对第 41 块同输入基线新增第 **594、601、602** 行对应的建表、statistics 和 DROP 三条成功，旧成功日志为有序子序列，丢失成功 0，最终 error.txt 为空。
+
+主文件的 default/ngram 自然语言、布尔、投影、过滤、聚合和 DML 查询在大数据段前执行成功；保留 EXPLAIN、JSON parser及级联、CTE/UNION、预期错误结果形状和既有资源边界。第 **379** 行 3,840,001 行 generate_series 插入出现 6000 ms 客户端异常，第 **381** 行查询被中断，第 **453** 行保留 local scan budget。fulltext1 保留 JSON、无匹配索引、UNION/派生边界和 EXPLAIN；fulltext2 保留 SHOW/ALTER、JSON/datalink、LOAD DATA/sql_mode、外键/JOIN 及其他既有 SQL/wire 缺口，另有 3 条官方忽略。
+
+BM25 文件在大数据段前的自然语言/布尔评分查询通过；第 **376** 行同类大插入出现异常后，仍活动写者造成后续 **20** 条写拒绝及 tester 清理 `drop database IF EXISTS fulltext_bm25` 的 **1** 条基础设施诊断，未将这些级联计为评分算法差异。悲观文件的 FULLTEXT DDL 成功，两个失败来自第 **8** 行 `||` 导致 t0 为空，以及第 **21** 行因此未产生预期重复主键。完整逐行 SQL、expected/actual 和分类见机器审计。
+
+最终 Rust 守护分组记录、不相加：`--lib fulltext` **2 通过、0 失败、107 过滤**；`fulltext`、`secondary_indexes`、`index_options`、`create_index`、`drop_index`、`show_index`、`relation_catalog`、`autocommit` 八目标 **37 通过、0 失败、1 个 v66 reader 条件忽略**。其中 FULLTEXT 4 项覆盖 default/ngram、精确 TF-IDF/BM25、自然语言/布尔、投影/过滤/聚合、零分、目录约束、DML/ROLLBACK/重开和普通索引共存。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、定向 Clippy、fmt、make inventory 和 diff check 通过；版本为 ABI 14、feature bits 31，inventory 为 **414 个代码文件、114806 物理行**，内核模块无环。首次完整 `make check` 另发现本块 `fulltext.rs:665 collapsible_if`，修正并重建后，最终完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后仅以 exit 2 停在既有 `relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1060 collapsible_if`（base HEAD 同一语句在第 1033 行）、`string_functions.rs:113 items_after_test_module`；后续 workspace test、make build、Go race/vet 和版本步骤未执行，未记为通过。回放后二进制 SHA256 不变。官方 case/result/resources 未改，固定 MO 仅有既有 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁。六份记录及最终审计绑定全部 case/result 和 **54** 个证据产物 SHA256。
+
+`fulltext_default_ngram_tokenization_subscope_accepted=true`、`fulltext_natural_boolean_projection_filter_aggregate_subscope_accepted=true`、`fulltext_tfidf_bm25_relevancy_subscope_accepted=true`、`fulltext_transaction_visible_row_evaluation_subscope_accepted=true`、`fulltext_catalog_and_secondary_index_isolation_subscope_accepted=true` 仅接受上述子范围；`index_metadata_official_file_strict_accepted=true`，其余五份严格验收均为 false，`selected_official_files_accepted=false`。`full_fulltext_support=false`、`fulltext_json_parser_support=false`、`fulltext_gojieba_parser_support=false`、`fulltext_persistent_posting_index_support=false`、`fulltext_join_derived_view_support=false`、`full_load_data_support=false`、`full_explain_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+当前实现没有持久或异步 posting，语句首次 MATCH 会扫描并分词当前行集，大表性能和资源未验收；JOIN/派生/视图、query expansion、完整 LOAD DATA/EXPLAIN、事务隔离与锁、协议和真实持久恢复保持缺口。未跑 1009、历史长清单或其他未列官方 SQL 子块；真实断电、满盘及跨格式恢复未测。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。完整输入、日志差分、守护、门禁及产物哈希见[机器审计](../compatibility/results/2026-11-16-fulltext-final-audit-macos-arm64.json)。
+
 ## 2026-11-16 单机 mo_ctl FLUSH / CHECKPOINT / GLOBALCHECKPOINT 持久化控制屏障
 
 Confirmed（有界共同机制，`21abb907…`）：固定 MO `pkg/sql/plan/function/ctl/cmd_flush.go::handleFlush` 接受十进制表 ID 或 `DbName.TableName[.AccountId]`，在调用方事务中解析关系并交给 TN；`cmd_checkpoint.go` 与 `cmd_gckp.go` 使用 Go `time.ParseDuration` 参数，`pkg/vm/engine/tae/rpc/handle_debug.go::HandleFlushTable/HandleForceCheckpoint/HandleForceGlobalCheckpoint` 分别推进表尾和检查点。Rust 没有 TN 表尾、object-store flush 或 checkpoint manifest，所有 redb 写事务已经使用 `Durability::Immediate`，因此共同屏障定义为：FLUSH 先在调用者当前 `View` 解析真实关系，再与两种 CHECKPOINT 一样新建 fresh committed redb read snapshot，验证 `FORMAT` 可读后关闭 snapshot 并复查取消。该屏障不伪造 S3 状态，不隐式提交或回滚调用者事务，也不让未提交数据泄漏。

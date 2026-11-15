@@ -215,6 +215,11 @@ pub(crate) fn bind_index_options(
     extracted: Option<&IndexOptions>,
 ) -> Result<IndexOptions> {
     let mut options = extracted.cloned().unwrap_or_default();
+    if options.fulltext || !options.parser.is_empty() {
+        return Err(Error::unsupported(
+            "FULLTEXT options require a FULLTEXT index",
+        ));
+    }
     if !options.algorithm.is_empty() {
         let extracted_algorithm = options.algorithm.clone();
         apply_index_algorithm(&mut options, &extracted_algorithm)?;
@@ -229,6 +234,31 @@ pub(crate) fn bind_index_options(
             }
             IndexOption::Comment(comment) => options.comment.clone_from(comment),
         }
+    }
+    if options.comment.chars().count() > 2048 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            "invalid input: comment for index is too long",
+        ));
+    }
+    Ok(options)
+}
+
+pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOptions> {
+    if !extracted.fulltext || !extracted.algorithm.is_empty() {
+        return Err(Error::unsupported(
+            "FULLTEXT index options are not implemented",
+        ));
+    }
+    let mut options = extracted.clone();
+    options.algorithm = "fulltext".into();
+    options.parser = options.parser.to_ascii_lowercase();
+    if !matches!(options.parser.as_str(), "" | "default" | "ngram") {
+        return Err(Error::unsupported(format!(
+            "Fulltext parser {} not supported",
+            options.parser
+        )));
     }
     if options.comment.chars().count() > 2048 {
         return Err(Error::new(
@@ -492,6 +522,23 @@ pub(crate) fn schema(
                 false,
                 options,
             ));
+        } else if let TableConstraint::FulltextOrSpatial {
+            fulltext: true,
+            opt_index_name,
+            columns,
+            ..
+        } = constraint
+        {
+            let extracted = extracted_index_options
+                .get(extracted_index)
+                .ok_or_else(|| bad("index option binding does not match table constraints"))?;
+            extracted_index += 1;
+            index_specs.push((
+                opt_index_name.as_ref().map(|name| name.value.clone()),
+                columns.iter().map(|column| column.value.clone()).collect(),
+                false,
+                bind_fulltext_options(extracted)?,
+            ));
         } else {
             return Err(Error::unsupported("table constraint is not implemented"));
         }
@@ -499,7 +546,7 @@ pub(crate) fn schema(
     if extracted_index != extracted_index_options.len() {
         return Err(bad("index option binding does not match table constraints"));
     }
-    let indexes = index_definitions(&fields, index_specs)?;
+    let indexes = index_definitions(&fields, &primary, index_specs)?;
     for (column, field) in create.columns.iter().zip(&fields) {
         if !field.nullable
             && column
@@ -610,8 +657,25 @@ pub(crate) fn validate_primary(fields: &[Field], primary: &[usize]) -> Result<()
     Ok(())
 }
 
+pub(crate) fn duplicate_fulltext(indexes: &[Index], candidate: &Index) -> bool {
+    if !candidate.is_fulltext() {
+        return false;
+    }
+    let mut columns = candidate.columns.clone();
+    columns.sort_unstable();
+    indexes.iter().any(|existing| {
+        if !existing.is_fulltext() || existing.columns.len() != columns.len() {
+            return false;
+        }
+        let mut existing_columns = existing.columns.clone();
+        existing_columns.sort_unstable();
+        existing_columns == columns
+    })
+}
+
 pub(crate) fn index_definitions(
     fields: &[Field],
+    primary: &[usize],
     mut specs: Vec<(Option<String>, Vec<String>, bool, IndexOptions)>,
 ) -> Result<Vec<Index>> {
     if specs.len() > 16 {
@@ -641,6 +705,14 @@ pub(crate) fn index_definitions(
         if columns.is_empty() || columns.len() > 16 {
             return Err(Error::unsupported("index requires 1..16 columns"));
         }
+        let fulltext = options.algorithm == "fulltext";
+        if fulltext && primary.is_empty() {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: primary key cannot be empty for fulltext index",
+            ));
+        }
         let mut indices = Vec::new();
         for column in &columns {
             let name = ident(column)?;
@@ -656,27 +728,35 @@ pub(crate) fn index_definitions(
                     "repeated index columns are not implemented",
                 ));
             }
-            let label = match fields[index].kind {
-                Kind::Json => Some("JSON"),
-                Kind::Text => Some("TEXT"),
-                Kind::Blob => Some("BLOB"),
-                Kind::Vector(_) | Kind::Vector64(_) => Some("VECTOR"),
-                _ => None,
-            };
-            if let Some(label) = label {
-                return Err(Error::new(
-                    20105,
-                    "HY000",
-                    format!(
-                        "not supported: {label} column '{}' cannot be in index",
-                        fields[index].name
-                    ),
-                ));
+            if fulltext {
+                if !fields[index].kind.is_text() {
+                    return Err(Error::unsupported(
+                        "fulltext index currently supports char, varchar and text with default/ngram parser",
+                    ));
+                }
+            } else {
+                let label = match fields[index].kind {
+                    Kind::Json => Some("JSON"),
+                    Kind::Text => Some("TEXT"),
+                    Kind::Blob => Some("BLOB"),
+                    Kind::Vector(_) | Kind::Vector64(_) => Some("VECTOR"),
+                    _ => None,
+                };
+                if let Some(label) = label {
+                    return Err(Error::new(
+                        20105,
+                        "HY000",
+                        format!(
+                            "not supported: {label} column '{}' cannot be in index",
+                            fields[index].name
+                        ),
+                    ));
+                }
             }
             indices.push(index);
         }
         let base = ident(name.as_deref().unwrap_or(&fields[indices[0]].name))?;
-        let generated = name.is_none();
+        let generated = name.is_none() || options.generated;
         let mut chosen = base.clone();
         if generated {
             let mut suffix = 2;
@@ -686,14 +766,22 @@ pub(crate) fn index_definitions(
             }
             names.insert(chosen.clone());
         }
-        indexes.push(Index {
+        let candidate = Index {
             id: None,
             name: chosen,
             columns: indices,
             unique,
             algorithm: options.algorithm,
             comment: options.comment,
-        });
+            parser: options.parser,
+            generated: generated && fulltext,
+        };
+        if duplicate_fulltext(&indexes, &candidate) {
+            return Err(Error::unsupported(
+                "Fulltext index are not allowed to use the same column",
+            ));
+        }
+        indexes.push(candidate);
     }
     indexes.sort_by_key(|index| !index.unique);
     Ok(indexes)

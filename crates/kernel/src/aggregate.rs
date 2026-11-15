@@ -858,10 +858,14 @@ impl Plan {
         }
         input(&mut |(_, row)| {
             check_cancel(cancel)?;
-            if let Some(selection) = selection
-                && truth(eval(selection, source, &row, context)?)? != Some(true)
-            {
-                return Ok(true);
+            if let Some(selection) = selection {
+                let predicate = EvalContext {
+                    fulltext_filter: true,
+                    ..context
+                };
+                if truth(eval(selection, source, &row, predicate)?)? != Some(true) {
+                    return Ok(true);
+                }
             }
             let values = self
                 .groups

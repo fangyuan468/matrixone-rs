@@ -102,9 +102,20 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             }
         }
         for index in &schema.indexes {
-            if !matches!(index.algorithm.as_str(), "" | "btree")
-                || index.comment.chars().count() > 2048
-            {
+            let valid_options = if index.is_fulltext() {
+                !index.unique
+                    && !schema.primary.is_empty()
+                    && matches!(index.parser.as_str(), "" | "default" | "ngram")
+                    && index.columns.iter().all(|&column| {
+                        schema
+                            .fields
+                            .get(column)
+                            .is_some_and(|field| field.kind.is_text())
+                    })
+            } else {
+                matches!(index.algorithm.as_str(), "" | "btree") && index.parser.is_empty()
+            };
+            if !valid_options || index.comment.chars().count() > 2048 {
                 return Err(storage("invalid persisted secondary index options"));
             }
         }

@@ -1,0 +1,496 @@
+{
+  "date": "2026-11-16",
+  "scope": "FULLTEXT default/ngram tokenization, natural/boolean MATCH, TF-IDF/BM25 and transaction-visible row evaluation",
+  "base_head": "009ddda307ae3f592ffe2b82407af2506fcddcd1",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7",
+  "binary_size": 27674642,
+  "binary_mtime": "2026-11-16 01:57:38 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/fulltext/fulltext.go::searchIndex and docvec/aggcnt construction, TF-IDF/BM25 scoring and pattern matching",
+    "pkg/fulltext/sql.go::fulltext_index_scan and fulltext_match_scan SQL/data flow",
+    "pkg/fulltext/types.go::SearchPattern operator and Score state semantics",
+    "pkg/monlp/tokenizer/simple.go::SimpleTokenizer token boundaries, byte positions and CJK suffixes",
+    "pkg/sql/colexec/table_function/fulltext.go and fulltext_tokenize.go token/document pipelines",
+    "pkg/sql/plan/apply_indices_fulltext.go index replacement, projection/filter modes and score ordering",
+    "pkg/sql/plan/build_ddl.go FULLTEXT parser, primary-key and column validation",
+    "pkg/sql/parsers/tree/expr.go::FullTextMatchExpr.Format automatic column labels"
+  ],
+  "implementation_difference": "Rust evaluates MATCH against the caller transaction View and current Schema, using statement-scoped prepared statistics and token caches. It does not create MO hidden fulltext tables, persistent/asynchronous posting lists, an SQL plan rewrite or vector batches. Default and ngram use the fixed MO SimpleTokenizer behavior; multi-column text is newline-joined, a NULL match column skips the row, and empty token documents are excluded from Nrow/AvgDocLen. Natural/boolean pattern scoring, zero-score filter matches, projection inner-join behavior and implicit score ordering are implemented in the existing row evaluator. Write-transaction outer rows are materialized before FULLTEXT statistics are built because redb cannot open rows_v1 twice in one write transaction.",
+  "official_files": [
+    {
+      "scope": "fulltext/fulltext.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 211,
+        "success": 159,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 1
+      },
+      "file_summary": {
+        "file": "cases/fulltext/fulltext.sql",
+        "total": 211,
+        "success": 159,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 1
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-main-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-main-regression-macos-arm64.json",
+      "case_sha256": "de83aa0e0c519f5db28914c0cdb874d499fc8a6a6324bc9d65f86735d86af0f8",
+      "result_sha256": "726ecca2ad485be2938e0f041654a9ad274b1ef508726a4bdc69f59d30f7e314",
+      "case_result_sha256": "b1eb2a70946b3dd4fe0f726d1ea2d0ab1b0421afd28da09eb631dfdcea214ba2",
+      "artifact_sha256": {
+        "success.txt": "0a3eb9bead6e5d7f40bfa1e0f437ec225d29d09154b0dc737a6c3eefd7c4ae85",
+        "error.txt": "fd93d75222b20f65bcc57e66851bb0d4f60d646e12283d3b8ce7132810516ca4",
+        "first-mismatches.json": "3bbeb3c87543adfc42334701cb0fcc4d65304bb4d59bc708d0705f829836fe80",
+        "summary.json": "cb7abb441ff145313d9b8b5c4bb874fb36c7396486d07b0909f4e413259e4295",
+        "report.txt": "6d915f2d75e8f329a3852a35eee68623fd5d4154b5e13425148b79e1824ed1b9",
+        "tester.log": "9352d5f18706b3111e430e4c8d8d9710051109fa1d313dd563987e5e16d02433",
+        "server.log": "18e99386a61560ed8a4c214b849fb1c9e8e05853f647c78132cdd18db9969889",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "fulltext/fulltext1.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 65,
+        "success": 47,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/fulltext/fulltext1.sql",
+        "total": 65,
+        "success": 47,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-one-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-one-regression-macos-arm64.json",
+      "case_sha256": "c8e77f281152ac408fdc6608f2d1cec7a2c17b9b1fbf6866ce591a83f98d4dff",
+      "result_sha256": "65cdef6eb871ef791e489ee3220304155b9ef471972d239ca9076c6a031ba1e3",
+      "case_result_sha256": "077bbb5b79d969c16c37f98e77431b6882c817d51884460202367c0f4d1b247a",
+      "artifact_sha256": {
+        "success.txt": "0c849b7938207932d28b5d445e1c64a53c75f2ba9b312ab61eca8954148f3f98",
+        "error.txt": "3a4266cbd20d20dcfc7aa183ac88b62750d962d1d2c25c5b7451fa0bb7851313",
+        "first-mismatches.json": "36984251beeb99b97db388956a8d02fa260725ad67fb0f1d308f18a82332958b",
+        "summary.json": "cd4e22cc7588515d48f08eb4a939e392e51962018d59c27368040229c2b2aa7a",
+        "report.txt": "00a6a32fff078b0971a286a112ced6ecc357f29340d5e11db9497f24bdea44d4",
+        "tester.log": "24da32546a29890f4b067529118365a7675352d5c71c5d92cf8fab8e4829d404",
+        "server.log": "fc9adb943d225f1748b9ad5bfe9396c4f05e59c6035f8a2104d7d1efa014c929",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "fulltext/fulltext2.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 224,
+        "success": 172,
+        "failed": 49,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/fulltext/fulltext2.sql",
+        "total": 224,
+        "success": 172,
+        "failed": 49,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-two-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-two-regression-macos-arm64.json",
+      "case_sha256": "e84f6978a952e814698e7bbbf615043d24fe102a2e044339759caf2cef18eeb9",
+      "result_sha256": "0e14c3405389ea6c3ada4614e12d90b7fe5d77aa89c04b26d7aa381b8bd53be6",
+      "case_result_sha256": "3968c8e32d6b6fa8ca0786889e51814afa7f50295ee815a6304cd16d904eb050",
+      "artifact_sha256": {
+        "success.txt": "3451ee7ba7f735f0de792c9bebdf998ef8d6695448a02ee4e1da3ecb8d0762ab",
+        "error.txt": "5ea84c4a62f26107a1760be30f4aceefe99b5f2d5551b2c3ef6f766d7d84fc6e",
+        "first-mismatches.json": "14533112fe5ec19826b291a393dd5028fbfb2c5292cc59aeb62c72a55d6d62a4",
+        "summary.json": "2e86956fbed56cf825017318d427dbe2bda58cd8952abf6a48a43743041753cb",
+        "report.txt": "d11dd5bc172fa83a1e8f8743c7c3b351fd635e5c50e84b1b6176da5765c4cc2a",
+        "tester.log": "7dbd0cd2907747a5a98b9b16acfeea53ee397ed43b8211a1942e562a49760a91",
+        "server.log": "bcf418993363dcb5c8371485402ae101fff41b9a238085e40fa6202f5b38c283",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "fulltext/fulltext_bm25.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 195,
+        "success": 121,
+        "failed": 73,
+        "ignored": 0,
+        "abnormal": 1
+      },
+      "file_summary": {
+        "file": "cases/fulltext/fulltext_bm25.sql",
+        "total": 195,
+        "success": 121,
+        "failed": 73,
+        "ignored": 0,
+        "abnormal": 1
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 1,
+      "file_infrastructure_errors": {
+        "fulltext/fulltext_bm25.sql": [
+          "2026-11-16 02:03:19 ERROR Executor:710 - Failed to execute sql drop database IF EXISTS `fulltext_bm25`;, cause: another write transaction is active; retry the transaction"
+        ]
+      },
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-bm25-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-bm25-regression-macos-arm64.json",
+      "case_sha256": "a78bb63194028f265d63e2044bb4a13730b5d5707d9b95f5da0e5b4020f93a6a",
+      "result_sha256": "a112e85f76fe4a83e378e1454f27cee6174200cfe56e0387f510f2f60857f1b6",
+      "case_result_sha256": "a8c8f09afd1e7d6e37f812d7909616e768fce20b1217676f322814a27018dd0f",
+      "artifact_sha256": {
+        "success.txt": "f76d6b329b36cf15dbcad47dd1e0e6f138a3cbc67f2aae087a94787a2c7d5066",
+        "error.txt": "0e259b4a2b5444a276530cff1c3fe82010431d310a6df8d51c6bd448a5df82b1",
+        "first-mismatches.json": "d0e3c844060ab9bdc0f372d31bb5d942d3162e9741df65f3a767e0ef848215bf",
+        "summary.json": "531b1501c580c83c4fe75417c59fbe9bce7d997446a24aeb43696d7b8a8c7f31",
+        "report.txt": "9453218ffd929940cdee88068874c23a0c2d42e5a6d0de60179bf31931d6e0b4",
+        "tester.log": "3d2a5fe8259bc7c9f41bc43fe4e6bab009184ed2e9aa116d8a77e045e6ca9298",
+        "server.log": "941fe9b409a974b12519b76119a0f36f73232c8462c7009a491d601a58756c9d",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "pessimistic_transaction/fulltext.sql",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 7,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/pessimistic_transaction/fulltext.sql",
+        "total": 9,
+        "success": 7,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-pessimistic-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-pessimistic-regression-macos-arm64.json",
+      "case_sha256": "c6c92dedc95a3b3a4fdba3c65867d1cf24d01192113a81b5974c31f29fc76ef1",
+      "result_sha256": "7d56ed6258cbd0d3798d4d95c33db7db712802920a731e5e1401b5bafe1895c4",
+      "case_result_sha256": "ac75237e45a04fd938ebe74f952d1d29464333e558e7979ce47bf84040b3f371",
+      "artifact_sha256": {
+        "success.txt": "485d47583040cb9029ab07e8c42fc4d19f5d29b88bac65df253add58876bcc17",
+        "error.txt": "1b2600ddd98c50a5aab5c2bdec724232fcf1dbfac82c9958874a9cd610310e28",
+        "first-mismatches.json": "9bb202e5211df0fbc17b870e061a9c0c1236c34ad53ba831fef224edd7b42778",
+        "summary.json": "7098d0446bd5d2b6114f53a2d43d5a0e50e95a86788659278dadb50cffef099b",
+        "report.txt": "1bf957081d0f4de6e7587dad31d7e348826f03309cc174bf0d98693d0eaed69b",
+        "tester.log": "e120381ff15011bfdaa927755fc3ff8ca5497db4ff8c266452c272c4e13f2068",
+        "server.log": "6ec8d054dee28d5a06136c1930465a4a685ea444413fcbda74bd25bfbd64dc78",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/index_metadata.sql",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-fulltext51-index-metadata-20261116",
+      "record": "compatibility/results/2026-11-16-fulltext-index-metadata-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "artifact_sha256": {
+        "success.txt": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "982e7b3e863ead91828f429d75bb0bcbc2439fa66a554ae2e3dce6da1cdaa9f7",
+        "report.txt": "574ea03e2944b5b49bf4add9a002daad4b903fc0477e2b9679e6aa8a06f7ef44",
+        "tester.log": "cebbde30eec867380c8a43e8f0c084556fc7b72d724b1e3a5f2bca3fd8d4dca4",
+        "server.log": "9c890477102e2c668d656737e6fe926fb18a6daf42c24c2291f9f9329232db51",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "index_metadata_previous_delivery": {
+      "baseline_evidence": "target/mo-regression/gg-drop-primary-index-metadata-20261115",
+      "final_evidence": "target/mo-regression/gg-fulltext51-index-metadata-20261116",
+      "baseline_binary_sha256": "21d9ac06981e93b7c8a6aa365ab8a4d2171b0c295c1bc46524f2801918d2da9d",
+      "final_binary_sha256": "6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7",
+      "same_binary_sha256": false,
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 86,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_success_subsequence": true,
+      "added_success_sql": [
+        "[cases/ddl/index_metadata.sql]:create table t13( a int primary key, b varchar(100), c varchar(100), d int, unique key uk_d(d), key idx_b(b), fulltext index ftidx(b, c) );",
+        "[cases/ddl/index_metadata.sql]:select index_name, column_name, if(index_type = '', '<empty>', index_type) as index_type from information_schema.statistics where table_schema = 'db6' and table_name = 't13' order by index_name, seq_in_index;",
+        "[cases/ddl/index_metadata.sql]:drop table t13;"
+      ],
+      "lost_success_sql": [],
+      "final_error_empty": true,
+      "counts_not_added_across_candidates": true
+    }
+  },
+  "failure_classification": {
+    "fulltext/fulltext.sql": {
+      "first_difference_row": 23,
+      "categories": [
+        "Rows 23/24/27/31/32/245 have the expected MO diagnostic text but retain the existing error-result metadata/shape difference.",
+        "Rows 88/155/290 require full EXPLAIN; row 447 requires CTE/UNION fulltext execution.",
+        "JSON parser DDL, MATCH and their catalog/DML cascades remain unsupported.",
+        "Row 379 is a 6000 ms client abnormal on the 3,840,001-row generate_series insert; row 381 is interrupted and row 453 retains the local scan budget."
+      ]
+    },
+    "fulltext/fulltext1.sql": {
+      "first_difference_row": 14,
+      "categories": [
+        "Unsupported column-type and DROP INDEX diagnostics retain message/error-shape differences.",
+        "JSON parser, MATCH without a qualifying index and resulting cascades remain.",
+        "UNION/derived query boundaries and full EXPLAIN are not accepted by this stage."
+      ]
+    },
+    "fulltext/fulltext2.sql": {
+      "first_difference_row": 25,
+      "categories": [
+        "SHOW CREATE retains existing identifier-case and metadata differences; ALTER MODIFY remains unsupported.",
+        "JSON/datalink and non-text parser/type cases and their cascades remain.",
+        "LOAD DATA, sql_mode/user variables, foreign keys/JOIN and other existing SQL/wire boundaries remain; the file also has three upstream ignored statements."
+      ]
+    },
+    "fulltext/fulltext_bm25.sql": {
+      "first_difference_row": 18,
+      "categories": [
+        "The same diagnostic-shape, EXPLAIN and JSON parser/cascade categories as the TF-IDF main file remain.",
+        "Row 376 is a 6000 ms client abnormal on the large insert; the still-active writer causes 20 subsequent write rejections and one tester cleanup infrastructure diagnostic.",
+        "Natural/boolean BM25 projections, filtering and ordering before the large-data section passed; exact small-fixture BM25 scores are covered by Rust tests."
+      ]
+    },
+    "pessimistic_transaction/fulltext.sql": {
+      "first_difference_row": 8,
+      "categories": [
+        "Row 8 retains the existing || expression gap, leaving t0 empty; row 21 therefore inserts successfully instead of producing the expected duplicate-key result."
+      ]
+    }
+  },
+  "acceptance": {
+    "fulltext_default_ngram_tokenization_subscope_accepted": true,
+    "fulltext_natural_boolean_projection_filter_aggregate_subscope_accepted": true,
+    "fulltext_tfidf_bm25_relevancy_subscope_accepted": true,
+    "fulltext_transaction_visible_row_evaluation_subscope_accepted": true,
+    "fulltext_catalog_and_secondary_index_isolation_subscope_accepted": true,
+    "fulltext_main_official_file_strict_accepted": false,
+    "fulltext_one_official_file_strict_accepted": false,
+    "fulltext_two_official_file_strict_accepted": false,
+    "fulltext_bm25_official_file_strict_accepted": false,
+    "fulltext_pessimistic_official_file_strict_accepted": false,
+    "index_metadata_official_file_strict_accepted": true,
+    "selected_official_files_accepted": false,
+    "full_fulltext_support": false,
+    "fulltext_json_parser_support": false,
+    "fulltext_gojieba_parser_support": false,
+    "fulltext_persistent_posting_index_support": false,
+    "fulltext_join_derived_view_support": false,
+    "full_load_data_support": false,
+    "full_explain_support": false,
+    "full_transaction_isolation_and_lock_support": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false,
+    "real_power_loss_and_disk_full_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --lib fulltext",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 107
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --test fulltext --test secondary_indexes --test index_options --test create_index --test drop_index --test show_index --test relation_catalog --test autocommit",
+      "passed": 37,
+      "failed": 0,
+      "ignored": 1,
+      "breakdown": {
+        "autocommit": 4,
+        "create_index": 3,
+        "drop_index": 2,
+        "fulltext": 4,
+        "index_options": 2,
+        "relation_catalog": 11,
+        "secondary_indexes": 9,
+        "show_index": 2
+      },
+      "note": "The ignored relation_catalog test requires MORS_V66_BINARY pointing at the frozen v66 reader."
+    }
+  ],
+  "guard_coverage": "Default/ngram positions and short CJK suffixes; natural phrases and boolean operators; exact TF-IDF/BM25 scores; projection/filter/aggregate and score order; zero-score matches; DDL/catalog validation; DML, rollback and restart; ordinary secondary-index isolation, tenant/transaction catalogs and autocommit neighbors.",
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "lint": "Targeted Clippy passed with -D warnings and only the pre-existing collapsible_if and unnecessary_map_or allowances. The first complete make check found one new fulltext.rs:665 collapsible_if; it was fixed, the candidate was rebuilt, and the final complete make check contains only the three pre-existing diagnostics.",
+  "inventory": {
+    "code_files": 414,
+    "physical_lines": 114806,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java"
+  ],
+  "tester_status_note": "RSMetaData.java is the pre-existing pinned harness patch; no tester/comparator change was made in this stage.",
+  "known_limits": [
+    "Only ddl/index_metadata.sql is a strict complete pass. The other five files failed; fulltext2.sql also has three upstream ignored statements.",
+    "Statement evaluation scans and tokenizes the current transaction row set on first MATCH use. It has no persistent or asynchronous posting index, and large-table performance/resource behavior is not accepted.",
+    "JSON/gojieba parsers, qualified JOIN/derived/view execution, query expansion, full LOAD DATA and full EXPLAIN remain outside the accepted subscope.",
+    "The main and BM25 files each have one client abnormal; BM25 additionally has one cleanup infrastructure diagnostic and subsequent single-writer cascade.",
+    "Engine reopen is covered by Rust guards. Real power loss, disk-full injection, cross-format migration and full persistent recovery were not verified.",
+    "No 1009 suite, historical full-case list, MO container replacement or deployment was run."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:867 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1060 collapsible_if (the same statement was at line 1033 in base HEAD)",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "All three remaining diagnostics are on unchanged statements. The release build and version check before replay identify the same post-replay binary."
+  },
+  "evidence_artifact_count": 54,
+  "audit_self_check": {
+    "six_records_match_runner_summaries": true,
+    "all_records_metadata_compared": true,
+    "all_records_bind_final_binary": true,
+    "all_case_result_hashes_match_current_official_inputs": true,
+    "counts_not_added_across_files_or_candidates": true
+  },
+  "post_replay_binary_sha256": "6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7"
+}

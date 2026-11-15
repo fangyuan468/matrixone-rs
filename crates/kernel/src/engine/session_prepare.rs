@@ -202,6 +202,9 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             view_security_invoker: session.view_security_invoker,
                             time_zone: &session.time_zone,
                             block_encryption_mode: &session.block_encryption_mode,
+                            fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
+                            fulltext: None,
+                            fulltext_filter: false,
                             user_variables: Some(&staged),
                             statement_time,
                             password_policy: session

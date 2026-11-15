@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-16 — FULLTEXT default/ngram 分词、MATCH 评分与事务行集
+
+- Added：对照固定 MO `pkg/fulltext/`、`SimpleTokenizer` 和 FULLTEXT DDL/计划绑定，在 `fulltext.rs` 统一 default/ngram 分词、自然语言与布尔 MATCH、TF-IDF/BM25 及语句级统计缓存。ASCII 小写 Latin token、23 字节上限、非 Latin 三 rune 重叠及短后缀、UTF-8 byte position、多列换行语料和 NULL 行跳过保持源码语义；布尔 `+ - < > ~`、尾部 `*`、短语与括号组复用同一评分状态。过滤保留零分匹配，直接投影采用 INNER JOIN 行集并无显式 ORDER BY 时按分数降序。FULLTEXT 目录要求真实 primary key、无序唯一列组合及 char/varchar/text，普通二级索引 entry/backfill/DML 跳过 FULLTEXT；当前事务 View 覆盖 DML、ROLLBACK 和重开后的行集。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+- Validation：同一 SHA256 `6ddc7bb0…` 串行回放六份未改官方原文件，`fulltext/fulltext.sql` **159 成功/51 失败/0 官方忽略/1 异常/0 未执行**，`fulltext1.sql` **47/18/0/0/0**，`fulltext2.sql` **172/49/3/0/0**，`fulltext_bm25.sql` **121/73/0/1/0** 另有 1 条清理基础设施诊断，`pessimistic_transaction/fulltext.sql` **7/2/0/0/0**，`ddl/index_metadata.sql` **89/0/0/0/0** 严格完整通过；结果不加总。index metadata 相对第 41 块同输入基线新增第 594、601、602 行对应三条成功，丢失成功 0，最终 error.txt 为空。最终库窄测 **2/2**，集成与相邻守护 **37 通过/0 失败/1 个 v66 reader 条件忽略**，两组不相加。make build、版本、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 414 个代码文件、114806 行；回放后哈希不变，54 个证据产物纳入审计。[逐文件结果与审计](docs/mo-regression.md#2026-11-16-fulltext-defaultngram-分词match-评分与事务行集)。
+- Limitations：仅接受 default/ngram、自然语言/布尔 MATCH、TF-IDF/BM25、投影/过滤/聚合和当前事务行集求值子范围；`selected_official_files_accepted=false`，只有 index metadata 严格完整通过。JSON/gojieba、持久或异步 posting、完整 LOAD DATA/EXPLAIN、JOIN/派生/视图及 query expansion 未接受；`full_fulltext_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。主文件和 BM25 各有 1 条大插入客户端异常，BM25 后续保留单写者级联；语句首次 MATCH 会扫描并分词当前行集，大表性能与资源未验收。`make check` 最终仅在三处既有全目标 Clippy 告警处 exit 2，后续 workspace/Go 全量步骤未执行；未跑 1009，默认 8 MiB 栈绕过仍是风险。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-16 — 单机 mo_ctl 持久化控制屏障
 
 - Added：对照固定 MO `cmd_flush.go::handleFlush`、`cmd_checkpoint.go`、`cmd_gckp.go` 和 TN checkpoint/flush handler，扩展 `sync_commit.rs` 共同 owner，支持系统启动用户的 DN FLUSH、CHECKPOINT、GLOBALCHECKPOINT。FLUSH 按十进制表 ID 或 `db.table[.account]` 在调用者事务 View 解析真实关系，再与两种 CHECKPOINT 一样验证 fresh committed redb read snapshot；所有写事务本已为 `Durability::Immediate`，不伪造 TN/S3 队列，不隐式提交/回滚或暴露未提交数据。补齐 MO 形状 pretty JSON、自动列名、Go 兼容的表/账号 ID 与 duration 参数校验及 PREPARE metadata/空 rows，SYNCCOMMIT 保持原行为。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。

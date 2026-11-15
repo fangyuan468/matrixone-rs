@@ -15,6 +15,7 @@ mod datetime;
 mod decimal;
 pub mod engine;
 mod expr;
+mod fulltext;
 mod indexes;
 mod join;
 mod json;

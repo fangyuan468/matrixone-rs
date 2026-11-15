@@ -1,7 +1,7 @@
 //! Session state needed while evaluating a statement.
 
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
-use sqlparser::ast::{BinaryOperator, Query};
+use sqlparser::ast::{BinaryOperator, Ident, Query, SearchModifier, Value};
 use std::rc::Rc;
 
 pub(crate) struct OuterColumn {
@@ -145,6 +145,17 @@ pub(crate) trait Subqueries {
     ) -> Result<Cell>;
 }
 
+pub(crate) trait Fulltext {
+    fn eval(
+        &self,
+        columns: &[Ident],
+        value: &Value,
+        modifier: &Option<SearchModifier>,
+        row: &[Cell],
+        context: EvalContext<'_>,
+    ) -> Result<Cell>;
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
     pub database: &'a str,
@@ -157,6 +168,9 @@ pub(crate) struct EvalContext<'a> {
     pub view_security_invoker: bool,
     pub time_zone: &'a crate::time_zone::TimeZone,
     pub block_encryption_mode: &'a str,
+    pub fulltext_relevancy_algorithm: &'a str,
+    pub fulltext: Option<&'a dyn Fulltext>,
+    pub fulltext_filter: bool,
     pub user_variables: Option<&'a std::collections::BTreeMap<String, crate::types::Cell>>,
     pub statement_time: std::time::SystemTime,
     pub password_policy: crate::password_policy::Policy,

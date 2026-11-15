@@ -150,14 +150,12 @@ pub(crate) fn block_encryption_mode(expr: &Expr) -> Option<Result<()>> {
 // Read-only facts about the currently implemented local engine, not MO defaults.
 pub(crate) fn read(
     expr: &Expr,
-    autocommit: bool,
-    privilege_cache_enabled: bool,
-    privilege_cache_global: bool,
-    view_security_invoker: bool,
-    time_zone: &str,
-    password_policy: crate::password_policy::Policy,
+    context: Option<crate::context::EvalContext<'_>>,
 ) -> Option<Result<Cell>> {
     let (name, global, session) = variable(expr)?;
+    let password_policy = context.map_or_else(crate::password_policy::Policy::default, |context| {
+        context.password_policy
+    });
     if let Some(index) = crate::password_policy::index(&name) {
         return Some(if session {
             Err(Error::new(
@@ -170,14 +168,16 @@ pub(crate) fn read(
         });
     }
     let value = match name.to_ascii_lowercase().as_str() {
-        "autocommit" => Cell::Int(i64::from(global || autocommit)),
+        "autocommit" => Cell::Int(i64::from(
+            global || context.is_none_or(|context| context.autocommit),
+        )),
         "enable_privilege_cache" => Cell::Int(i64::from(if global {
-            privilege_cache_global
+            context.is_none_or(|context| context.privilege_cache_global)
         } else {
-            privilege_cache_enabled
+            context.is_none_or(|context| context.privilege_cache_enabled)
         })),
         "view_security_type" if !global => Cell::Text(
-            if view_security_invoker {
+            if context.is_some_and(|context| context.view_security_invoker) {
                 "INVOKER"
             } else {
                 "DEFINER"
@@ -208,7 +208,26 @@ pub(crate) fn read(
         "init_connect" => Cell::Text(String::new()),
         // These two fixed modes describe the supported transactional behavior.
         "sql_mode" => Cell::Text("ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES".into()),
-        "time_zone" => Cell::Text(if global { "UTC" } else { time_zone }.into()),
+        "time_zone" => Cell::Text(
+            if global {
+                "UTC"
+            } else {
+                context.map_or("UTC", |context| context.time_zone.name())
+            }
+            .into(),
+        ),
+        "ft_relevancy_algorithm" => Cell::Text(
+            context
+                .map_or("TF-IDF", |context| {
+                    if global {
+                        "TF-IDF"
+                    } else {
+                        context.fulltext_relevancy_algorithm
+                    }
+                })
+                .into(),
+        ),
+        "experimental_fulltext_index" => Cell::Int(0),
         "system_time_zone" => Cell::Text("UTC".into()),
         "transaction_isolation" | "tx_isolation" => Cell::Text("SERIALIZABLE".into()),
         "license" => Cell::Text("Apache-2.0".into()),

@@ -158,7 +158,11 @@ pub(crate) fn show_index(
                 &index.name,
                 index.unique,
                 &index.columns,
-                &index.algorithm,
+                if index.is_fulltext() {
+                    "FULLTEXT"
+                } else {
+                    &index.algorithm
+                },
                 &index.comment,
             );
         }
@@ -409,6 +413,23 @@ pub(crate) fn show_create(
                 .map(|&i| format!("`{}`", schema.fields[i].name))
                 .collect::<Vec<_>>()
                 .join(",");
+            if index.is_fulltext() {
+                let name = if index.generated {
+                    " ".to_string()
+                } else {
+                    format!(" `{}`", index.name)
+                };
+                let parser = if index.parser.is_empty() {
+                    String::new()
+                } else {
+                    format!(" WITH PARSER {}", index.parser)
+                };
+                definitions.push(format!(
+                    " FULLTEXT{name}({columns}){parser}{}",
+                    comment_sql(&index.comment)
+                ));
+                continue;
+            }
             let using = if index.algorithm.is_empty() {
                 String::new()
             } else {

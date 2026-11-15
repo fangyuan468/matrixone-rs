@@ -221,6 +221,30 @@ fn format(expr: &Expr) -> String {
             };
             name.map_or_else(|| expr.to_string(), |name| format!("{name}({value})"))
         }
+        Expr::MatchAgainst {
+            columns,
+            match_value,
+            opt_search_modifier,
+        } => {
+            let pattern = match match_value {
+                Value::SingleQuotedString(pattern) | Value::DoubleQuotedString(pattern) => {
+                    pattern.clone()
+                }
+                _ => match_value.to_string(),
+            };
+            let modifier = opt_search_modifier
+                .as_ref()
+                .map(|modifier| format!(" {modifier}"))
+                .unwrap_or_default();
+            format!(
+                "MATCH ({}) AGAINST ({pattern}{modifier})",
+                columns
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
         Expr::Function(function) => function_label(function).unwrap_or_else(|| expr.to_string()),
         Expr::Extract { field, expr, .. } => format!(
             "extract({}, {})",

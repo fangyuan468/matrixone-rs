@@ -966,18 +966,28 @@ pub(crate) fn execute(
             }
             let mut indexes = crate::schema::index_definitions(
                 &schema.fields,
+                &schema.primary,
                 vec![(Some(name), columns, unique, options)],
             )?;
             let index = indexes.pop().expect("one index definition");
-            let rows = view.rows(&table, cancel, None)?;
-            let changes = crate::indexes::prepare_backfill(
-                tx,
-                &view.key(&table),
-                &schema,
-                &index,
-                rows,
-                cancel,
-            )?;
+            if crate::schema::duplicate_fulltext(&schema.indexes, &index) {
+                return Err(Error::unsupported(
+                    "Fulltext index are not allowed to use the same column",
+                ));
+            }
+            let changes = if index.is_fulltext() {
+                None
+            } else {
+                let rows = view.rows(&table, cancel, None)?;
+                crate::indexes::prepare_backfill(
+                    tx,
+                    &view.key(&table),
+                    &schema,
+                    &index,
+                    rows,
+                    cancel,
+                )?
+            };
             schema.indexes.push(index);
             schema.indexes.sort_by_key(|index| !index.unique);
             crate::object_ids::initialize_schema(

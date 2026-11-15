@@ -610,15 +610,7 @@ fn validate_expr_with(
         value?;
         return Ok(Kind::Text);
     }
-    if let Some(value) = crate::variables::read(
-        expr,
-        true,
-        true,
-        true,
-        false,
-        "UTC",
-        crate::password_policy::Policy::default(),
-    ) {
+    if let Some(value) = crate::variables::read(expr, validation) {
         return Ok(match value? {
             Cell::Int(_) => Kind::Int,
             _ => Kind::Text,
@@ -1378,6 +1370,11 @@ fn validate_expr_with(
             };
             crate::scalar_math::validate(name, &[expr], &[validate_expr(expr, schema)?])
         }
+        Expr::MatchAgainst {
+            columns,
+            match_value,
+            opt_search_modifier,
+        } => crate::fulltext::validate(columns, match_value, opt_search_modifier, schema),
         Expr::Function(f) => {
             let values = args(f)?;
             let function_name = f.name.to_string().to_ascii_lowercase();
