@@ -22,6 +22,7 @@ struct MoDialect {
 
 const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
 const UPDATE_LIMIT_MARKER: &str = "__mors_update_limit";
+const PARENTHESIZED_IN_SET_MARKER: &str = "__mors_parenthesized_in_set";
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
 // parse_infix clones its left operand, and again before binding/displaying ASTs.
@@ -70,6 +71,14 @@ impl Dialect for MoDialect {
         true
     }
     fn parse_prefix(&self, parser: &mut Parser) -> Option<std::result::Result<Expr, ParserError>> {
+        if matches!(
+            parser.peek_token().token,
+            Token::Word(ref word)
+                if word.value == PARENTHESIZED_IN_SET_MARKER && word.quote_style == Some('[')
+        ) {
+            parser.next_token();
+            return Some(parser.parse_query().map(Expr::Subquery));
+        }
         // MO's substr_option gives MID and SUBSTR the same FROM/FOR grammar
         // as SUBSTRING. Keep the spelling for projection headings.
         let Token::Word(word) = parser.peek_token().token else {
@@ -356,6 +365,7 @@ fn parse_details_with_dialect(
         normalize_key_ddl_tokens(&mut tokens);
         extracted_index_options = normalize_index_option_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
+        normalize_parenthesized_in_set_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
                 && word.quote_style.is_none()
@@ -390,6 +400,7 @@ fn parse_details_with_dialect(
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     let mut statement = statements.remove(0);
+    let _ = VisitMut::visit(&mut statement, &mut NormalizeParenthesizedIn);
     if !legacy {
         restore_float_declarations(&mut statement);
     }
@@ -477,6 +488,78 @@ fn syntax_error(
             }
         ),
     )
+}
+
+// sqlparser's parse_in recognizes a subquery only when SELECT or WITH directly
+// follows its outer parenthesis. Mark MO's parenthesized UNION left operand so
+// the dialect can return the complete query to the existing IN normalization.
+// Bracket-quoted marker words cannot be produced by the MySQL tokenizer.
+fn normalize_parenthesized_in_set_tokens(tokens: &mut Vec<TokenWithSpan>) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let mut markers = Vec::new();
+    for (n, &index) in positions.iter().enumerate() {
+        if !word(index, "in") {
+            continue;
+        }
+        let Some(&outer) = positions.get(n + 1) else {
+            continue;
+        };
+        let Some(&nested) = positions.get(n + 2) else {
+            continue;
+        };
+        if tokens[outer].token != Token::LParen || tokens[nested].token != Token::LParen {
+            continue;
+        }
+        let mut first = n + 2;
+        while positions
+            .get(first)
+            .is_some_and(|&index| tokens[index].token == Token::LParen)
+        {
+            first += 1;
+        }
+        if !positions
+            .get(first)
+            .is_some_and(|&index| word(index, "select"))
+        {
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut parenthesized_union = false;
+        for &index in &positions[n + 2..] {
+            match tokens[index].token {
+                Token::LParen => depth += 1,
+                Token::RParen if depth == 1 => break,
+                Token::RParen => depth -= 1,
+                _ if depth == 1 && word(index, "union") => {
+                    parenthesized_union = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if parenthesized_union {
+            markers.push(nested);
+        }
+    }
+    for index in markers.into_iter().rev() {
+        let mut marker = tokens[index].clone();
+        marker.token = Token::Word(Word {
+            value: PARENTHESIZED_IN_SET_MARKER.into(),
+            quote_style: Some('['),
+            keyword: Keyword::NoKeyword,
+        });
+        tokens.insert(index, marker);
+    }
 }
 
 // sqlparser accepts CAST(... AS SIGNED), but not MO's optional INT/INTEGER.
@@ -1560,6 +1643,19 @@ fn normalize_parenthesized_in_subquery(expr: &mut Expr) {
     *expr = replacement;
 }
 
+struct NormalizeParenthesizedIn;
+impl VisitorMut for NormalizeParenthesizedIn {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        // sqlparser parses IN ((SELECT ...)) as a one-item list; MO's recursive
+        // select_with_parens keeps it a subquery. Normalize at the parse boundary
+        // so live binding and sanitized-shape round trips observe the same AST.
+        normalize_parenthesized_in_subquery(expr);
+        ControlFlow::Continue(())
+    }
+}
+
 struct Bind<'a> {
     params: &'a [Cell],
     count: usize,
@@ -1569,9 +1665,6 @@ struct Bind<'a> {
 impl VisitorMut for Bind<'_> {
     type Break = Error;
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
-        // sqlparser parses IN ((SELECT ...)) as a one-item list; MO's recursive
-        // select_with_parens keeps it a subquery. Restore that shape before validation.
-        normalize_parenthesized_in_subquery(expr);
         // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
         // owner retains that value, reject it rather than return a live role.
         if self.prepare

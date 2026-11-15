@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（IN 子查询括号集合形状与共同绑定诊断，`31d40397…`）：固定 MO 的括号 UNION 操作数、标量 IN 多列诊断及无表通配诊断已接入现有 Rust 解析和绑定路径。`sql.rs` 将该 IN 形状交给既有 `parse_query`，并把多层括号 IN 归一前移到解析出口；`bind.rs`、`query.rs`、`views.rs` 和防御性执行分支共用诊断。行值 IN 宽度、UNION 执行、MARK/NULL、OuterScope 与预算未改，无新增依赖、执行器、wire、spill 或格式变化，最大格式 v66。
+
+同一最终候选回放未改 `subquery/subquery-with-in.sql`：**713 成功/1 失败/21 官方忽略/0 异常/0 未执行**，相对 `6b2c7a94…` 仅第 **10、11、33、34、553** 行新增成功，丢失成功 0、新增失败 0；第 **1186** 行 `mo_ctl FLUSH` 仍是唯一失败。`predicate_subqueries` 为 **21 通过、3 个既有失败**，`relation_catalog` 7/7、lib `sql::` 2/2 通过。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、106094 行。
+
+本块只接受 `parenthesized_union_in_subquery_shape_subscope_accepted=true`、`scalar_in_subquery_width_diagnostic_subscope_accepted=true`、`no_table_wildcard_diagnostic_subscope_accepted=true`。`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`、`mo_ctl_flush_support=false`；完整 IN/UNION 语法、通用诊断、真实 FLUSH、完整目录、索引大语句与 spill、事务隔离与锁、协议和持久恢复仍是缺口。既有索引/JOIN/CTAS/IN/UNION 子范围未改。JOIN/rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-in-子查询括号集合形状与共同绑定诊断)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（非唯一二级索引两阶段校验与分批维护，`886007ce…`）：固定 MO 的逐批二级索引投影、主表/索引删除后插入和有界写缓冲已改编到现有 Rust 行式写路径。`indexes.rs` 对超过原条数或编码字节预算的纯非唯一索引语句重新执行完整两阶段校验，`write.rs` 按索引和 4096 个行变更分块应用，每块最多 8192 条增删项，批路径在旧行仍在时先维护索引再写行。小语句和唯一索引保持原全量增量集、预算和写序；DDL reshape/backfill 不改。Rust 没有 MO 向量批、隐藏索引表或 S3 writer，本块不提供 spill、通用流式 DML 或完整索引写路径，最大格式 v66。
 
 同一最终候选回放未改 `subquery/subquery-with-in.sql`：**708 成功/6 失败/21 官方忽略**，相对 `0d20a6c2…` 仅第 1123、1124 行新增成功，丢失成功 0、新增失败 0，剩余第 10、11、33、34、553、1186 行；`join/join.sql` **180/0/0**，成功及失败日志逐字一致。两份均 0 异常、0 未执行，不加总。核心 Rust 守护 **39 通过/0 失败/0 忽略**，lib 故障/强杀矩阵 1/1；`predicate_subqueries` 另有 19 通过及 3 个既有失败。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、105905 行。

@@ -520,9 +520,7 @@ pub(crate) fn schema(
     for item in &select.projection {
         match item {
             SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
-                let source = source
-                    .as_ref()
-                    .ok_or_else(|| bad("wildcard requires a table"))?;
+                let source = source.as_ref().ok_or_else(crate::bind::no_tables_used)?;
                 for field in &source.fields {
                     if !names.insert(field.name.clone()) {
                         return Err(Error::new(1060, "42S21", "duplicate column"));

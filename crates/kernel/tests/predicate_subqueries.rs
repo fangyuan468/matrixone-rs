@@ -678,6 +678,92 @@ fn union_in_subqueries_preserves_membership_and_outer_scopes() {
 }
 
 #[test]
+fn parenthesized_union_in_subqueries_use_the_existing_set_execution_path() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE outer_values(id INT)",
+        "INSERT INTO outer_values VALUES(1),(2),(4)",
+        "CREATE TABLE inner_values(outer_id INT,value INT)",
+        "INSERT INTO inner_values VALUES(1,2),(2,NULL),(4,3)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for (statement, expected) in [
+        (
+            "SELECT id FROM outer_values WHERE id IN ((SELECT 1 UNION SELECT 1) UNION SELECT 3) ORDER BY id",
+            vec![vec![Cell::Int(1)]],
+        ),
+        (
+            "SELECT id FROM outer_values WHERE id IN ((SELECT 1 UNION ALL SELECT 2) UNION ALL SELECT 4) ORDER BY id",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(4)]],
+        ),
+        (
+            "SELECT id FROM outer_values WHERE id NOT IN ((SELECT 1 UNION SELECT 2) UNION SELECT 4) ORDER BY id",
+            vec![],
+        ),
+        (
+            "SELECT id FROM outer_values WHERE id IN ((SELECT value FROM inner_values WHERE outer_id=id UNION SELECT 1) UNION SELECT 4) ORDER BY id",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(4)]],
+        ),
+    ] {
+        session
+            .execute(statement, &[], true)
+            .unwrap_or_else(|error| panic!("{statement}, prepare: {error:?}"));
+        assert_eq!(sql(&mut session, statement).rows, expected, "{statement}");
+    }
+}
+
+#[test]
+fn scalar_in_and_no_table_wildcard_diagnostics_match_mo() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t1(a INT)",
+        "INSERT INTO t1 VALUES(1)",
+        "CREATE TABLE t2(a INT,b INT)",
+        "INSERT INTO t2 VALUES(1,7)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for statement in [
+        "SELECT * FROM (SELECT 1) a WHERE 1 IN (SELECT 1,1)",
+        "SELECT * FROM t1 WHERE a NOT IN (SELECT a,b FROM t2)",
+        "SELECT * FROM t1 WHERE a IN (SELECT * FROM t2)",
+    ] {
+        for prepare in [false, true] {
+            let error = session.execute(statement, &[], prepare).unwrap_err();
+            assert_eq!(error.code, 20301, "{statement}, prepare={prepare}");
+            assert_eq!(error.state, "HY000", "{statement}, prepare={prepare}");
+            assert_eq!(
+                error.message, "invalid input: subquery returns more than 1 column",
+                "{statement}, prepare={prepare}"
+            );
+        }
+    }
+    for statement in [
+        "SELECT *",
+        "SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *)",
+    ] {
+        for prepare in [false, true] {
+            let error = session.execute(statement, &[], prepare).unwrap_err();
+            assert_eq!(error.code, 1064, "{statement}, prepare={prepare}");
+            assert_eq!(error.state, "HY000", "{statement}, prepare={prepare}");
+            assert_eq!(
+                error.message, "SQL parser error: No tables used",
+                "{statement}, prepare={prepare}"
+            );
+        }
+    }
+    let error = session
+        .execute("CREATE VIEW no_table_wildcard AS SELECT *", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1064);
+    assert_eq!(error.state, "HY000");
+    assert_eq!(error.message, "SQL parser error: No tables used");
+}
+
+#[test]
 fn parenthesized_in_subqueries_preserve_membership_and_outer_scopes() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

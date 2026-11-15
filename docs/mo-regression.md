@@ -1,5 +1,29 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 IN 子查询括号集合形状与共同绑定诊断
+
+Confirmed（有界共同机制，`31d40397…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y:6092-6157` 的 `select_with_parens` 递归保留括号查询，`simple_select` 允许括号操作数位于 UNION 左右侧；`pkg/sql/plan/base_binder.go:933-976` 在标量左操作数对应 `RowSize>1` 的 IN 子查询时返回 `NewInvalidInput(subquery returns more than 1 column)`；`pkg/sql/plan/query_builder.go:3305-3340,4358-4374` 展开通配后对空投影返回 `NewParseError(No tables used)`。行值左操作数继续使用独立宽度检查。
+
+Rust 根因已确认：`sqlparser 0.53::parse_in` 只在 IN 外括号后直接出现 SELECT/WITH 时构造 `InSubquery`，括号 UNION 左操作数误入 `InList`；初次接入后，实际绑定与 sanitized-shape 回读又因归一时机不同产生 `InSubquery`/`InList` 差异。本块在 `sql.rs` 的 token 层只标记该括号 SELECT/UNION 形状，由 `MoDialect` 调回既有 `parse_query`，并把原有多层括号 IN 归一前移到解析出口。没有 SQL 文本或值重写，UNION 执行器、共同类型对齐、MARK/NULL、OuterScope 和预算不变。
+
+`bind.rs` 共同构造标量 IN 多列的 `20301/HY000 invalid input: subquery returns more than 1 column` 与无表通配的 `1064/HY000 SQL parser error: No tables used`；`query.rs`、`views.rs` 及 `engine/subquery.rs` 防御性分支复用。行值 IN 的 1241 路径不变。无新增依赖、执行器、ABI、wire、spill、持久字段或格式变化，最大格式 v66，故障夹具 v58。
+
+最终同一 SHA256 `31d4039704755b0fae6e64f1685e6591a3468f7c57f435de9e52f6ffd1a95778`（mtime `2026-11-15 10:59:52 +0800`）回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-in-set-subquery-with-in-final-regression-macos-arm64.json) | 713 | 1 | 21 | 0 | 0 | 1 / failed |
+
+执行无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应一条真实剩余失败。相对第 38 块 `6b2c7a94…`，成功日志只插入第 **10、11、33、34、553** 行且原顺序保持，旧失败日志只移除这五条；新增成功 **5**、丢失成功 **0**、新增失败 **0**。第 10、33、34 行对齐标量 IN 多列诊断，第 11 行对齐无表通配诊断，第 553 行括号 UNION 返回官方结果。唯一剩余失败为第 **1186** 行 `select mo_ctl('dn','flush','test.test');`，actual 仍是 `not supported: command FLUSH not supported`。完整 SQL、前后 actual、日志与产物摘要见[机器审计](../compatibility/results/2026-11-15-in-set-final-audit-macos-arm64.json)。
+
+`predicate_subqueries` 为 **21 通过、3 个既有失败、0 忽略**：新增括号 UNION 测试覆盖 UNION/UNION ALL、NOT IN、相关外层引用及 prepare，新增诊断测试覆盖普通/派生表、NOT IN、prepare 和持久视图；三个失败仍是 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开，不计为本块新增回归或通过。`relation_catalog` **7/7**、lib `sql::` **2/2** 通过，既有 UNION IN 和多层括号 IN 守护保持。
+
+make build、fmt check、make inventory、diff check 和定向 Clippy 通过，回放后二进制 SHA256 不变。inventory 为 **408 个代码文件、106094 物理行**。定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。lib test 编译仍报告未改 `write_tests.rs` 的 `ReadableTable` unused import。新链接测试二进制曾停留在 macOS `dyld_start`，采样后自然完成，实际测试体通过，未计为产品死锁。
+
+`parenthesized_union_in_subquery_shape_subscope_accepted=true`、`scalar_in_subquery_width_diagnostic_subscope_accepted=true`、`no_table_wildcard_diagnostic_subscope_accepted=true` 仅接受上述共同子范围；`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`、`mo_ctl_flush_support=false`。完整 IN/UNION 语法、通用诊断、真实 FLUSH、完整目录、唯一索引大语句与 spill、事务隔离与锁、协议和持久恢复保持缺口。既有非唯一索引批维护、INNER JOIN 侧选择、Top-N、CTAS、mo_indexes、JOIN 流式及 IN/UNION 子范围未改。
+
+JOIN/rightjoin/fullouterjoin 未重跑；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 非唯一二级索引两阶段校验与分批维护
 
 Confirmed（有界共同机制，`886007ce…`）：固定 MO `pkg/sql/colexec/preinsertsecondaryindex/preinsertsecondaryindex.go::Call` 每次消费一个输入 batch，复用缓冲投影普通二级索引键、主键及 UPDATE rowid；`multi_update/multi_update.go::update/updateOneBatch` 对每个 batch 遍历主表、唯一索引和普通二级索引，先执行 DeleteCols 再执行 InsertCols，`insert.go::insert_secondary_index_table` 复用该批写路径。`s3writer_delegate.go` 的 Insert/Delete 写阈值为 64 MiB，`objectio/const.go::BlockMaxRows=8192`。

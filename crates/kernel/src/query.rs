@@ -426,7 +426,7 @@ where
             SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
                 for field in &schema
                     .as_ref()
-                    .ok_or_else(|| bad("wildcard requires a table"))?
+                    .ok_or_else(crate::bind::no_tables_used)?
                     .fields
                 {
                     expressions.push(Expr::Identifier(Ident::new(&field.name)));

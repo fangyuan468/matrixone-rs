@@ -12,6 +12,18 @@ pub(crate) fn unparenthesized(mut expr: &Expr) -> &Expr {
     expr
 }
 
+pub(crate) fn no_tables_used() -> Error {
+    Error::new(1064, "HY000", "SQL parser error: No tables used")
+}
+
+pub(crate) fn scalar_in_column_count() -> Error {
+    Error::new(
+        20301,
+        "HY000",
+        "invalid input: subquery returns more than 1 column",
+    )
+}
+
 pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
     let FunctionArguments::List(list) = &function.args else {
         return Err(Error::unsupported("function arguments are not implemented"));
@@ -716,7 +728,7 @@ fn validate_expr_with(
                 .schema(subquery, context, schema)?;
             if left.len() != right.fields.len() {
                 if left.len() == 1 {
-                    return Err(bad("IN subquery must return one column"));
+                    return Err(scalar_in_column_count());
                 }
                 return Err(Error::new(
                     1241,

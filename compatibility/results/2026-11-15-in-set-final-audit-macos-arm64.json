@@ -1,0 +1,282 @@
+{
+  "date": "2026-11-15",
+  "scope": "IN 子查询括号集合形状与共同绑定诊断",
+  "conclusion": "Confirmed（有界共同机制）：括号UNION左操作数统一进入既有IN/UNION路径，标量IN多列与无表通配诊断对齐MO；官方subquery第10/11/33/34/553行恢复，713/1/21，仅剩mo_ctl FLUSH。整份子查询、完整IN语法和wire未验收。",
+  "base_head": "6b2c7a94aa0e33b4891dede289131032279400bd",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "31d4039704755b0fae6e64f1685e6591a3468f7c57f435de9e52f6ffd1a95778",
+  "binary_mtime_at_official_run": "2026-11-15 10:59:52 +0800",
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式变化；最大格式v66，故障夹具v58，本块未改存储路径。",
+  "root_cause": {
+    "parenthesized_union": "Confirmed：sqlparser 0.53 parse_in只在IN外括号后直接出现SELECT/WITH时选择InSubquery；左UNION操作数带括号时进入InList并遗留UNION token。初次改编又暴露绑定阶段与sanitized shape解析阶段的归一时机差，AST仅InSubquery/InList不同。",
+    "scalar_width": "Confirmed：bind.rs在标量左操作数与多列子查询Schema宽度不等时返回自有1064文案，MO base_binder使用ErrInvalidInput。",
+    "no_table_wildcard": "Confirmed：query.rs和views.rs在无Schema展开通配时返回自有文案，MO buildSelect在appendSelectList后selectList为空时返回NewParseError(No tables used)。"
+  },
+  "mo_source_functions": {
+    "pkg/sql/parsers/dialect/mysql/mysql_sql.y:6092-6157": "select_with_parens递归保留ParenSelect，simple_select允许括号操作数位于UNION左右侧。",
+    "pkg/sql/plan/query_builder.go:3305-3340,4358-4374": "appendSelectList展开UnqualifiedStar；buildSelect在展开后selectList为空时NewParseError(No tables used)。",
+    "pkg/sql/plan/base_binder.go:933-976": "标量左操作数绑定IN子查询后，RowSize>1返回NewInvalidInput(subquery returns more than 1 column)；行值左操作数走独立宽度检查。",
+    "pkg/common/moerr/error.go:377-380": "ErrInvalidInput使用invalid input前缀，ErrParseError使用SQL parser error前缀。"
+  },
+  "rust_adaptation": {
+    "crates/kernel/src/sql.rs": "token层只标记IN外括号内的括号SELECT左操作数及其同层UNION，MoDialect调回现有parse_query；既有单元素InList(Subquery)归一前移到解析出口，live binding与shape回读共享AST。UNION执行、类型对齐、NULL、OuterScope及预算未改。",
+    "crates/kernel/src/bind.rs": "共同构造标量IN宽度20301/HY000与无表通配1064/HY000诊断；行值IN的1241路径不变。",
+    "crates/kernel/src/query.rs": "无Schema通配复用No tables used诊断。",
+    "crates/kernel/src/views.rs": "持久视图Schema推导复用同一无表通配诊断。",
+    "crates/kernel/src/engine/subquery.rs": "防御性运行时宽度分支复用同一标量IN诊断；哈希、扫描、MARK及比较预算未改。"
+  },
+  "accepted_semantics": {
+    "parenthesized_union_in_subquery_shape_subscope_accepted": true,
+    "scalar_in_subquery_width_diagnostic_subscope_accepted": true,
+    "no_table_wildcard_diagnostic_subscope_accepted": true,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "bounded_nonunique_secondary_index_batch_maintenance_subscope_accepted": true,
+    "bounded_inner_hash_join_build_probe_side_selection_subscope_accepted": true,
+    "inner_join_pair_emission_order_subscope_accepted": true,
+    "join_official_file_strict_accepted": true,
+    "ctas_follow_on_join_accepted": true,
+    "bounded_top_n_equal_key_heap_semantics_subscope_accepted": true,
+    "bounded_join_top_n_streaming_subscope_accepted": true,
+    "join_limit_early_stop_subscope_accepted": true,
+    "mixed_insert_batch_physical_row_set_subscope_accepted": true,
+    "ctas_unordered_limit_mixed_batch_row_set_subscope_accepted": true,
+    "mo_indexes_complete_15_column_projection_accepted": true,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_subquery_support": false,
+    "full_wire_metadata_verified": false,
+    "mo_ctl_flush_support": false,
+    "full_secondary_index_maintenance_support": false,
+    "secondary_index_spill_accepted": false,
+    "full_join_support": false,
+    "full_mo_statistics_optimizer_support": false,
+    "full_ctas_support": false,
+    "full_mo_catalog_support": false,
+    "system_table_wildcard_support": false,
+    "join_streaming_spill_accepted": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_file": {
+    "scope": "subquery/subquery-with-in.sql",
+    "command": "/opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope subquery/subquery-with-in.sql --label gg-in-set-final-subquery-with-in-20261115",
+    "runner_exit": 1,
+    "status": "failed",
+    "summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 713,
+      "failed": 1,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "file_summary": {
+      "file": "cases/subquery/subquery-with-in.sql",
+      "total": 735,
+      "success": 713,
+      "failed": 1,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "unexecuted": [],
+    "unreported": [],
+    "upstream_skipped": [],
+    "timed_out": false,
+    "parser_diagnostics": 0,
+    "infrastructure_errors": 0,
+    "evidence": "target/mo-regression/gg-in-set-final-subquery-with-in-20261115",
+    "record": "compatibility/results/2026-11-15-in-set-subquery-with-in-final-regression-macos-arm64.json",
+    "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+    "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+    "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+    "artifact_sha256": {
+      "error.txt": "97a81a40406bca19138352e612f325c21129b087c1355e36720152a8606a2fc0",
+      "first-mismatches.json": "b2c877787b1afdf270a4e8702ca821a091302941862c3a47fa3bbe0f371227ab",
+      "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+      "report.txt": "2544dfc087772197d075b53702bbcc9f64397bdf85beb7e9e7702ebc807eec08",
+      "server.log": "7551c5895c4c6ae6984588a1d72361846850f13421a0d7b51c7de8975b0b5f6c",
+      "success.txt": "d70a71eed536f24f09d6ea961d7f6b77dca4fc55f7aee8295c4630eebd0e890f",
+      "summary.json": "7cd5d9847e48eb7203d7f258fd2dd5e8466deb51b306c262f56f365393029f2b",
+      "tester.log": "848759263240cef2ca5f9f0a9c891b02000e8061c6b97d6a98431320f64581c4",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    }
+  },
+  "line_comparison": {
+    "baseline_head": "6b2c7a94aa0e33b4891dede289131032279400bd",
+    "baseline_evidence": "target/mo-regression/gg-index-batch-final-subquery-with-in-20261115",
+    "final_evidence": "target/mo-regression/gg-in-set-final-subquery-with-in-20261115",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 708,
+      "failed": 6,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 713,
+      "failed": 1,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "success_log_only_insertions": [
+      "[cases/subquery/subquery-with-in.sql]:SELECT * FROM (SELECT 1) a  WHERE 1 IN (SELECT 1,1);",
+      "[cases/subquery/subquery-with-in.sql]:SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *);",
+      "[cases/subquery/subquery-with-in.sql]:select * from t3 where a in (select a,b from t2);",
+      "[cases/subquery/subquery-with-in.sql]:select * from t3 where a in (select * from t2);",
+      "[cases/subquery/subquery-with-in.sql]:SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );"
+    ],
+    "success_log_removals": [],
+    "success_order_preserved_with_insertions_only": true,
+    "recovered_failure_rows": [
+      10,
+      11,
+      33,
+      34,
+      553
+    ],
+    "new_failure_rows": [],
+    "lost_successes": [],
+    "added_successes": [
+      10,
+      11,
+      33,
+      34,
+      553
+    ],
+    "remaining_failure_rows": [
+      1186
+    ],
+    "remaining_failures": [
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 1186,
+        "sql": "select mo_ctl('dn','flush','test.test');",
+        "expected": "➤ mo_ctl(dn, flush, test.test)[12,0,0]  𝄀\n{\\n  \"method\": \"Flush\",\\n  \"result\": [\\n    {\\n      \"returnStr\": \"OK\"\\n    }\\n  ]\\n}\\n",
+        "actual": "not supported: command FLUSH not supported"
+      }
+    ],
+    "recovered_baseline_failures": [
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 10,
+        "sql": "SELECT * FROM (SELECT 1) a  WHERE 1 IN (SELECT 1,1);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column"
+      },
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 11,
+        "sql": "SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *);",
+        "expected": "➤ SQL parser error: No tables used[12,0,0]",
+        "actual": "wildcard requires a table"
+      },
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 33,
+        "sql": "select * from t3 where a in (select a,b from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column"
+      },
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 34,
+        "sql": "select * from t3 where a in (select * from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column"
+      },
+      {
+        "file": "cases/subquery/subquery-with-in.sql",
+        "row": 553,
+        "sql": "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );",
+        "expected": "➤ a[12,0,0]  𝄀\n1",
+        "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 67 near \"  UNION SELECT 1 );\";"
+      }
+    ]
+  },
+  "rust_validation": [
+    {
+      "command": "cargo test -p mors-kernel --locked --test predicate_subqueries -- --test-threads=1",
+      "passed": 21,
+      "failed": 3,
+      "ignored": 0,
+      "new_tests": [
+        "parenthesized_union_in_subqueries_use_the_existing_set_execution_path",
+        "scalar_in_and_no_table_wildcard_diagnostics_match_mo"
+      ],
+      "classification": "两个新增测试及19个原通过测试均通过；三个既有失败仍为EXISTS UNION列数错误及两处rows_v1嵌套打开，不计为本块新增回归或通过。",
+      "failed_tests": [
+        "independent_predicates_preserve_nulls_scopes_and_nested_queries",
+        "independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes",
+        "independent_subqueries_use_the_transaction_and_recheck_privileges"
+      ],
+      "console": "target/mo-regression/in-set-final-20261115-console/predicate-subqueries.txt"
+    },
+    {
+      "command": "cargo test -p mors-kernel --locked --test relation_catalog -- --test-threads=1",
+      "passed": 7,
+      "failed": 0,
+      "ignored": 0,
+      "console": "target/mo-regression/in-set-final-20261115-console/relation-and-sql-guards.txt"
+    },
+    {
+      "command": "cargo test -p mors-kernel --locked --lib sql:: -- --test-threads=1",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 98,
+      "preexisting_warning": "lib test编译仍报告未改write_tests.rs的ReadableTable unused import。",
+      "console": "target/mo-regression/in-set-final-20261115-console/relation-and-sql-guards.txt"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test predicate_subqueries --test relation_catalog --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "initial_unallowed_result": "仅命中未改sql.rs ALTER路径的collapsible_if；未允许其他警告类别。",
+      "console": "target/mo-regression/in-set-final-20261115-console/clippy.txt"
+    }
+  ],
+  "engineering": {
+    "make_build": true,
+    "build_console": "target/mo-regression/in-set-final-20261115-console/build.txt",
+    "mors_version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "cargo_fmt_check": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 106094
+    },
+    "git_diff_check": true,
+    "final_checks_console": "target/mo-regression/in-set-final-20261115-console/final-checks.txt",
+    "console_sha256": {
+      "build.txt": "af3dfbd66fefaacbffb631c5667f398f73021ae9b19c624e23f672e93a6fceee",
+      "clippy.txt": "a260a4efda01b4c4b5fdde999f57ba984089355499c4efc7bec19a809573f289",
+      "final-checks.txt": "06b497ef5ce0ec58d244c3deabde925d31885b75a0a1261929fb352c72ec6ead",
+      "predicate-subqueries.txt": "5b4d5149cef997005b795d1801f9a15df43a1cc7b737f8beafd9465322e0d8a0",
+      "relation-and-sql-guards.txt": "e14c0a98a67574198ea80866e56df047b50c869894dd759f5cc58c54cc732ca6"
+    },
+    "make_check": false,
+    "all_1009": false,
+    "rightjoin_fullouterjoin": false,
+    "join_official_rerun": false,
+    "official_results_aggregated": false
+  },
+  "development_notes": "新增窄测先确认括号UNION prepare的shape回读只差InSubquery/InList，随后把既有归一前移到解析出口并移除临时AST instrumentation。诊断窄测中CREATE VIEW prepare保持既有空回复，视图诊断改由实际执行验证，未改产品规避。新链接测试二进制曾停留在macOS dyld_start，采样后自然完成，实际测试体通过，未计为产品死锁。官方runner tester exit 1仅对应第1186行mo_ctl FLUSH。未修改官方case/result/resources/tester/comparator，未运行make check、1009、JOIN/rightjoin/fullouterjoin或历史长清单，未清理target，未触碰现有MO容器或数据。"
+}

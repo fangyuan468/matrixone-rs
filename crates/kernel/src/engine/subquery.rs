@@ -286,7 +286,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         for row in rows {
             self.compare_row()?;
             if values.len() == 1 && row.len() != 1 {
-                return Err(bad("IN subquery must return one column"));
+                return Err(crate::bind::scalar_in_column_count());
             }
             match Self::compare_in_row(values, row)? {
                 Some(true) => return Ok(Cell::Int(i64::from(!negated))),
@@ -345,7 +345,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         for row in rows {
             check_cancel(&self.session.cancel)?;
             let [other] = row.as_slice() else {
-                return Err(bad("IN subquery must return one column"));
+                return Err(crate::bind::scalar_in_column_count());
             };
             if *other == Cell::Null {
                 has_null = true;

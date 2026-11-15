@@ -1,5 +1,25 @@
 # MO 替代能力矩阵
 
+Confirmed（IN 子查询括号集合形状与共同绑定诊断，`31d40397…`）：固定 MO `mysql_sql.y::select_with_parens/simple_select` 允许括号 SELECT 作为 UNION 操作数，`base_binder.go` 对标量 IN 的多列子查询返回 `invalid input: subquery returns more than 1 column`，`query_builder.go::buildSelect/appendSelectList` 对无表通配展开后的空投影返回 `SQL parser error: No tables used`。
+
+Rust 复用 `sqlparser 0.53` 和既有 UNION 执行器，在 `sql.rs` 仅标记 IN 内的括号 SELECT/UNION 形状并由 `MoDialect` 调回 `parse_query`。既有多层括号 IN 归一前移到解析出口，实际绑定和 sanitized-shape 回读不再产生 `InSubquery`/`InList` 时机差。`bind.rs` 统一两类诊断，`query.rs`、`views.rs` 和防御性执行分支复用；行值 IN 的 1241、UNION 类型对齐、MARK/NULL、OuterScope 与预算不变。无新增依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一 SHA256 `31d4039704755b0fae6e64f1685e6591a3468f7c57f435de9e52f6ffd1a95778`（mtime `2026-11-15 10:59:52 +0800`）回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-in-set-subquery-with-in-final-regression-macos-arm64.json) | 713 | 1 | 21 | 0 | 0 | 1 / failed |
+
+相对 `6b2c7a94…`，成功日志只插入第 **10、11、33、34、553** 行，删除为 0；新增成功 **5**、丢失成功 **0**、新增失败 **0**。前四条分别对齐标量 IN 多列及无表通配诊断，第 553 行括号 UNION 返回官方结果。唯一剩余失败是第 **1186** 行真实 `mo_ctl FLUSH` 缺口。无未报告、上游跳过、超时、解析诊断或基础设施错误。完整证据见[回归记录](mo-regression.md#2026-11-15-in-子查询括号集合形状与共同绑定诊断)和[机器审计](../compatibility/results/2026-11-15-in-set-final-audit-macos-arm64.json)。
+
+`predicate_subqueries` 为 **21 通过、3 个既有失败、0 忽略**，两个新增测试通过，三个失败仍是 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开；`relation_catalog` **7/7**、lib `sql::` **2/2** 通过。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **408 个代码文件、106094 物理行**。定向 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。
+
+`parenthesized_union_in_subquery_shape_subscope_accepted=true`、`scalar_in_subquery_width_diagnostic_subscope_accepted=true`、`no_table_wildcard_diagnostic_subscope_accepted=true` 仅指上述子范围；`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`、`mo_ctl_flush_support=false`。完整 IN/UNION 语法、通用诊断、FLUSH、事务隔离与锁、协议和持久恢复保持缺口，既有索引/JOIN/CTAS/IN/UNION 子范围未改。
+
+JOIN/rightjoin/fullouterjoin 未重跑；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（非唯一二级索引两阶段校验与分批维护，`886007ce…`）：固定 MO `pkg/sql/colexec/preinsertsecondaryindex/preinsertsecondaryindex.go::Call` 逐输入批投影索引键、主键和 UPDATE rowid；`multi_update/multi_update.go::updateOneBatch` 对每个输入批先删除再插入主表、唯一索引和普通二级索引，`s3writer_delegate.go` 以 64 MiB 阈值刷新写缓冲，`objectio/const.go::BlockMaxRows=8192`。Rust 没有同构向量批、隐藏索引表或 S3 writer，因此在 `indexes.rs` / `write.rs` 改编为完整语句两阶段校验及按索引分块应用。
 
 小语句及含唯一索引的语句继续使用原 `Changes` 和预算。非唯一索引增量超过 16 MiB 或 100000 项时，丢弃已累计的索引增量集并重新校验完整语句：旧索引项必须存在，新键已存在时只允许等于同一行即将删除的旧键。应用按索引和 4096 个行变更分块，每块最多 8192 条增删项，先删后插；批路径先维护索引再写行，小路径顺序不变，所有阶段同一事务提交。DDL reshape/backfill、唯一索引大语句预算、事务 View、行写预算及存储格式不变，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

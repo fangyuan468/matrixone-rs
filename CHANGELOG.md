@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — IN 子查询括号集合形状与共同绑定诊断
+
+- Added/Changed：对照固定 MO `mysql_sql.y::select_with_parens/simple_select`、`base_binder.go` 的标量 IN 列数检查及 `query_builder.go::buildSelect/appendSelectList`，在现有 `sql.rs` 为 IN 中括号 UNION 左操作数接入 `MoDialect::parse_query`，并把既有多层括号 IN 归一前移到解析出口，使实际绑定与 sanitized-shape 回读共享 AST。`bind.rs` 统一标量 IN 多列结果的 `20301/HY000 invalid input: subquery returns more than 1 column` 和无表通配的 `1064/HY000 SQL parser error: No tables used`，`query.rs`、`views.rs` 及防御性执行分支复用；行值 IN 的 1241、UNION 类型对齐、MARK/NULL、OuterScope、预算和执行器不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一 SHA256 `31d40397…` 回放未改 `subquery/subquery-with-in.sql` **713 成功/1 失败/21 官方忽略/0 异常/0 未执行**，tester exit 1。相对 `6b2c7a94…` 仅第 **10、11、33、34、553** 行新增成功，丢失成功 0、新增失败 0，唯一剩余失败是第 **1186** 行 `mo_ctl('dn','flush',...)`。`predicate_subqueries` 为 **21 通过、3 个既有失败**，新增两项通过，三个失败仍是 EXISTS UNION 列数及两处 `rows_v1` 嵌套打开；`relation_catalog` 7/7、lib `sql::` 2/2 通过。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、106094 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-in-子查询括号集合形状与共同绑定诊断)。
+- Limitations：`parenthesized_union_in_subquery_shape_subscope_accepted=true`、`scalar_in_subquery_width_diagnostic_subscope_accepted=true`、`no_table_wildcard_diagnostic_subscope_accepted=true` 仅接受上述共同子范围；`subquery_with_in_official_file_strict_accepted=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`、`mo_ctl_flush_support=false`。本块未实现 FLUSH、通用集合语法或完整诊断体系，既有索引/JOIN/CTAS/IN/UNION 子范围未改。未跑 make check、1009、JOIN/rightjoin/fullouterjoin、历史长清单或其他官方 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 非唯一二级索引两阶段校验与分批维护
 
 - Added/Changed：对照固定 MO `preinsertsecondaryindex/preinsertsecondaryindex.go::Call`、`multi_update/multi_update.go::updateOneBatch`、`insert.go` 与 `s3writer_delegate.go` 的逐批索引投影、删除后插入和有界写缓冲，在现有 `indexes.rs` / `write.rs` 增加非唯一二级索引大语句分批维护。小语句和含唯一索引的语句保持原全量 `Changes` 与预算；非唯一索引增量超过 16 MiB 或 100000 项时，重新校验完整语句，旧项必须存在，新项冲突只允许替换同一行旧项。应用阶段按索引和 4096 个行变更分块，每块最多 8192 条增删项，先删后插；批路径在旧行仍在时维护索引，再写行并在同一事务提交。Rust 没有 MO 向量 batch、隐藏索引表或 S3 writer，本块不移植这些结构，也不宣称 spill 或完整流式写入。DDL reshape/backfill、唯一索引大语句预算、小语句写序和存储格式不变，最大格式 v66，故障夹具 v58。
