@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-16 — 标量数学共同重载与精确 DECIMAL 取整
+
+- Added/Fixed：对照固定 MO 数学函数重载、`generalMathMulti` 常量刻度、整数/浮点/DECIMAL 算法及 Go ParseFloat/FormatFloat，在 `scalar_math.rs`、`decimal.rs` 统一三角/反三角、COT、ATAN2、SINH/EXP、对数、DEGREES/RADIANS/PI/SIGN/POWER、SQRT 与 ROUND/CEIL/CEILING/FLOOR/TRUNCATE。定义域 NULL、EXP/SINH 溢出、LOG 双参数、动态/NULL 刻度拒绝和结果 scale 规则共用绑定/执行入口；CEIL/FLOOR 调用归一为普通 Function AST，支持负数、NULL、参数和列刻度。精确 DECIMAL 使用 BigDecimal 四种取整模式及 64/128/256 位检查，文本 CEIL/FLOOR 支持十六进制浮点和合法分隔符；UINT→FLOAT/FLOAT32 写入复用受检 CAST，标量 SQRT 与向量路径分离。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+- Validation：同一 SHA256 `406e06eb…` 串行回放 19 份 `func_math_*` 与两份 DECIMAL 未改官方原文件，**17 份严格完整通过**，ABS **40/0/2**、ROUND **101/0/64** 含官方忽略通过，FLOOR **81 成功/14 失败/0 官方忽略/0 异常/0 未执行**、DECIMAL **518/64/8/0/0** 失败；21 份均 0 未报告、解析及基础设施诊断，结果不加总。相对 c1 新增成功 13、丢失成功 0。库窄测分组 1/1 与 3/3，12 个集成目标 **56 通过/0 失败/3 个旧 reader 条件忽略**，使用既有 8 MiB 栈。make build、版本、扩大全目标 Clippy（仅允许既有四类告警）、fmt、inventory、diff check 通过，inventory 为 414 个代码文件、115493 行；189 个证据产物纳入审计。[逐文件结果与审计](docs/mo-regression.md#2026-11-16-标量数学共同重载与精确-decimal-取整)。
+- Limitations：`selected_official_files_accepted=false`，FLOOR 保留独立缺列默认值和 DECIMAL→DATE 缺口，DECIMAL 保留普通裸字面量、UINT/hex、UNSIGNED、CAST/聚合/EXPLAIN 等缺口；`full_expression_evaluation_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。首次完整 `make check` 发现本块 `manual_is_multiple_of` 后已修复、重建并重新回放全部 21 份；最终 `make check` 仅在既有 `relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1089 collapsible_if`、`string_functions.rs:113 items_after_test_module` 处 exit 2，后续 workspace/Go 全量步骤未执行。未跑 1009，默认 8 MiB 栈绕过仍是风险；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-16 — FULLTEXT default/ngram 分词、MATCH 评分与事务行集
 
 - Added：对照固定 MO `pkg/fulltext/`、`SimpleTokenizer` 和 FULLTEXT DDL/计划绑定，在 `fulltext.rs` 统一 default/ngram 分词、自然语言与布尔 MATCH、TF-IDF/BM25 及语句级统计缓存。ASCII 小写 Latin token、23 字节上限、非 Latin 三 rune 重叠及短后缀、UTF-8 byte position、多列换行语料和 NULL 行跳过保持源码语义；布尔 `+ - < > ~`、尾部 `*`、短语与括号组复用同一评分状态。过滤保留零分匹配，直接投影采用 INNER JOIN 行集并无显式 ORDER BY 时按分数降序。FULLTEXT 目录要求真实 primary key、无序唯一列组合及 char/varchar/text，普通二级索引 entry/backfill/DML 跳过 FULLTEXT；当前事务 View 覆盖 DML、ROLLBACK 和重开后的行集。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。

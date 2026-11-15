@@ -853,9 +853,15 @@ pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
     cast(value, kind)
 }
 
-pub(crate) fn round(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+fn scaled_decimal(
+    value: Cell,
+    kind: &Kind,
+    digits: i64,
+    mode: RoundingMode,
+    name: &str,
+) -> Result<Cell> {
     let Kind::Decimal(precision, output_scale) = kind else {
-        unreachable!("DECIMAL ROUND requires a decimal result")
+        unreachable!("DECIMAL scaled math requires a decimal result")
     };
     let value = match value {
         Cell::Int(value) => value.to_string(),
@@ -863,24 +869,34 @@ pub(crate) fn round(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
         Cell::Text(value) | Cell::Decimal(value) => value,
         _ => {
             return Err(Error::unsupported(
-                "DECIMAL ROUND input type is not implemented",
+                "DECIMAL scaled math input type is not implemented",
             ));
         }
     };
-    let number = parse(&value)?.ok_or_else(|| bad("invalid DECIMAL ROUND input"))?;
+    let number = parse(&value)?.ok_or_else(|| bad("invalid DECIMAL scaled math input"))?;
     let (_, input_scale) = number.as_bigint_and_exponent();
-    let (minimum, maximum, bits) = if *precision <= 18 {
-        (-18, 19, 64)
+    let (minimum, maximum, width, bits) = if *precision <= 18 {
+        (-18, 19, 18, 64)
     } else if *precision <= 38 {
-        (-38, 39, 128)
+        (-38, 39, 38, 128)
     } else {
-        (-65, 65, 256)
+        (-65, 65, 65, 256)
     };
+    if matches!(name, "CEIL" | "FLOOR") && digits <= input_scale - width {
+        return Err(Error::new(
+            1690,
+            "22001",
+            format!(
+                "data out of range: data type decimal{bits}, {}(decimal{bits}({width},{input_scale}),{digits})",
+                name.to_ascii_lowercase()
+            ),
+        ));
+    }
     let digits = digits.clamp(minimum, maximum);
     let rounded = if digits >= input_scale {
         number
     } else {
-        number.with_scale_round(digits, RoundingMode::HalfUp)
+        number.with_scale_round(digits, mode)
     };
     // MO's isConst flag controls the fixed-width representation. Text cells
     // instead carry their display scale explicitly, so normalize exactly once.
@@ -891,10 +907,26 @@ pub(crate) fn round(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
         return Err(Error::new(
             1690,
             "22001",
-            format!("data out of range: data type decimal{bits}, ROUND"),
+            format!("data out of range: data type decimal{bits}, {name}"),
         ));
     }
     Ok(Cell::Decimal(format!("{rounded:.output_scale$}")))
+}
+
+pub(crate) fn round(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+    scaled_decimal(value, kind, digits, RoundingMode::HalfUp, "ROUND")
+}
+
+pub(crate) fn ceil(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+    scaled_decimal(value, kind, digits, RoundingMode::Ceiling, "CEIL")
+}
+
+pub(crate) fn floor(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+    scaled_decimal(value, kind, digits, RoundingMode::Floor, "FLOOR")
+}
+
+pub(crate) fn truncate(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+    scaled_decimal(value, kind, digits, RoundingMode::Down, "TRUNCATE")
 }
 
 pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell> {

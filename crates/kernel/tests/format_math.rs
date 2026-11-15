@@ -32,13 +32,13 @@ fn format_composes_with_scalar_math_and_preserves_integer_rounding() {
     assert!(result.columns.iter().all(|c| c.kind == "float"));
     let result = sql(
         &mut session,
-        "SELECT CEIL('2.5'), FLOOR(' 12 '), ROUND('0x10'), CEILING(CAST('18446744073709551615' AS UNSIGNED)), FLOOR(CAST('-9223372036854775808' AS SIGNED)), ROUND(CAST(2.5 AS DOUBLE)), ROUND(CAST(3.5 AS DOUBLE)), FLOOR(CAST(-1.25 AS DOUBLE)), SIN(NULL), POWER(NULL,2)",
+        "SELECT CEIL('2.5'), FLOOR('12'), ROUND('0x10'), CEILING(CAST('18446744073709551615' AS UNSIGNED)), FLOOR(CAST('-9223372036854775808' AS SIGNED)), ROUND(CAST(2.5 AS DOUBLE)), ROUND(CAST(3.5 AS DOUBLE)), FLOOR(CAST(-1.25 AS DOUBLE)), SIN(NULL), POWER(NULL,2)",
     );
     assert_eq!(
         result.rows,
         vec![vec![
             Cell::Float(3.),
-            Cell::Int(12),
+            Cell::Float(12.),
             Cell::Int(16),
             Cell::UInt(u64::MAX),
             Cell::Int(i64::MIN),
@@ -56,7 +56,7 @@ fn format_composes_with_scalar_math_and_preserves_integer_rounding() {
             .map(|c| c.kind.as_str())
             .collect::<Vec<_>>(),
         vec![
-            "float", "int", "int", "uint64", "int", "float", "float", "float", "float", "float"
+            "float", "float", "int", "uint64", "int", "float", "float", "float", "float", "float"
         ]
     );
     sql(
@@ -298,6 +298,266 @@ fn round_rejects_dynamic_scales_and_checked_integer_overflow() {
 }
 
 #[test]
+fn scalar_math_family_matches_mo_domains_and_overloads() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT ACOS(1),ASIN(0.5),ATAN(1),ATAN(1,-1),ATAN2(1,-1),LN(EXP(1)),LOG(10,1000),LOG2(1024),LOG10(1000),SQRT(2),DEGREES(PI()),RADIANS(180)",
+    );
+    let expected = [
+        0.0,
+        std::f64::consts::FRAC_PI_6,
+        std::f64::consts::FRAC_PI_4,
+        3.0 * std::f64::consts::FRAC_PI_4,
+        3.0 * std::f64::consts::FRAC_PI_4,
+        1.0,
+        3.0,
+        10.0,
+        3.0,
+        std::f64::consts::SQRT_2,
+        180.0,
+        std::f64::consts::PI,
+    ];
+    assert!(result.columns.iter().all(|column| column.kind == "float"));
+    for (cell, expected) in result.rows[0].iter().zip(expected) {
+        let Cell::Float(value) = cell else {
+            panic!("{cell:?}");
+        };
+        assert!((value - expected).abs() <= 1e-14, "{cell:?} {expected}");
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT ACOS(2),ASIN(-2),COT(0),LN(0),LOG(0),LOG(1,10),LOG(10,0),LOG2(0),LOG10(-1),SQRT(-1)"
+        )
+        .rows,
+        vec![vec![Cell::Null; 10]]
+    );
+    let signs = sql(
+        &mut session,
+        "SELECT SIGN(-12.340),SIGN(CAST(0 AS UNSIGNED)),SIGN(1e0),SIGN('-2.5'),SIGN(NULL)",
+    );
+    assert!(signs.columns.iter().all(|column| column.kind == "int"));
+    assert_eq!(
+        signs.rows,
+        vec![vec![
+            Cell::Int(-1),
+            Cell::Int(0),
+            Cell::Int(1),
+            Cell::Int(-1),
+            Cell::Null,
+        ]]
+    );
+}
+
+#[test]
+fn scaled_math_preserves_exact_decimal_widths_scales_and_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT CEIL(4.567,2),FLOOR(4.567,2),TRUNCATE(4.567,2),CEIL(-4.567,2),FLOOR(-4.567,2),TRUNCATE(-4.567,2),CEIL(123,-1),FLOOR(-123,-1),TRUNCATE(-123,-1)",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Decimal("4.57".into()),
+            Cell::Decimal("4.56".into()),
+            Cell::Decimal("4.560".into()),
+            Cell::Decimal("-4.56".into()),
+            Cell::Decimal("-4.57".into()),
+            Cell::Decimal("-4.560".into()),
+            Cell::Int(130),
+            Cell::Int(-130),
+            Cell::Int(-120),
+        ]]
+    );
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|column| column.scale)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(2),
+            Some(2),
+            Some(3),
+            Some(2),
+            Some(2),
+            Some(3),
+            None,
+            None,
+            None,
+        ]
+    );
+    let floats = sql(
+        &mut session,
+        "SELECT CEIL(CAST(4.567 AS DOUBLE),2),FLOOR(CAST(4.567 AS DOUBLE),2),TRUNCATE(CAST(-4.567 AS DOUBLE),2)",
+    );
+    for (cell, expected) in floats.rows[0].iter().zip([4.57, 4.56, -4.56]) {
+        let Cell::Float(value) = cell else {
+            panic!("{cell:?}");
+        };
+        assert!((value - expected).abs() < 1e-14, "{cell:?} {expected}");
+    }
+
+    for statement in [
+        "CREATE TABLE scaled_decimals(id INT PRIMARY KEY,d64 DECIMAL(18,6),d128 DECIMAL(38,12),d256 DECIMAL(65,20))",
+        "INSERT INTO scaled_decimals VALUES(1,1.234567,1.234567890123,1.23456789012345678901)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let decimals = sql(
+        &mut session,
+        "SELECT CEIL(d64,3),FLOOR(d64,3),TRUNCATE(d64,3),CEIL(d128,4),FLOOR(d128,4),TRUNCATE(d128,4),CEIL(d256,5),FLOOR(d256,5),TRUNCATE(d256,5) FROM scaled_decimals",
+    );
+    assert_eq!(
+        decimals.rows,
+        vec![vec![
+            Cell::Decimal("1.235".into()),
+            Cell::Decimal("1.234".into()),
+            Cell::Decimal("1.234000".into()),
+            Cell::Decimal("1.2346".into()),
+            Cell::Decimal("1.2345".into()),
+            Cell::Decimal("1.234500000000".into()),
+            Cell::Decimal("1.23457".into()),
+            Cell::Decimal("1.23456".into()),
+            Cell::Decimal("1.23456000000000000000".into()),
+        ]]
+    );
+    assert_eq!(
+        decimals
+            .columns
+            .iter()
+            .map(|column| column.scale)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(3),
+            Some(3),
+            Some(6),
+            Some(4),
+            Some(4),
+            Some(12),
+            Some(5),
+            Some(5),
+            Some(20),
+        ]
+    );
+
+    for (function, bits, precision) in [("CEIL", 64, 18), ("FLOOR", 128, 38), ("CEIL", 256, 65)] {
+        let query =
+            format!("SELECT {function}(CAST(1.234567890123 AS DECIMAL({precision},12)),-100)");
+        let error = session.execute(&query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1690, "22001"), "{query}");
+        assert_eq!(
+            error.message,
+            format!(
+                "data out of range: data type decimal{bits}, {}(decimal{bits}({precision},12),-100)",
+                function.to_ascii_lowercase()
+            )
+        );
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE math_scales(value DOUBLE,digits INT)",
+    );
+    sql(&mut session, "INSERT INTO math_scales VALUES(4.567,2)");
+    for name in ["ceil", "ceiling", "floor", "truncate"] {
+        for query in [
+            format!("SELECT {name}(value,digits) FROM math_scales"),
+            format!("SELECT {name}(1,NULL)"),
+        ] {
+            let error = session.execute(&query, &[], false).unwrap_err();
+            assert_eq!((error.code, error.state), (20203, "HY000"), "{query}");
+            let diagnostic_name = if name == "ceiling" { "ceil" } else { name };
+            assert_eq!(
+                error.message,
+                format!(
+                    "invalid argument the second argument of the {diagnostic_name}, bad value not const"
+                ),
+                "{query}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scalar_math_diagnostics_and_uint_float_assignment_match_mo() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE math_types(d DATE,dt DATETIME,ts TIMESTAMP,n DECIMAL(38,2))",
+    );
+    for (query, message) in [
+        (
+            "SELECT LOG(d) FROM math_types",
+            "invalid argument function log, bad value [DATE]",
+        ),
+        (
+            "SELECT LOG(n,d) FROM math_types",
+            "invalid argument function log, bad value [DECIMAL128 DATE]",
+        ),
+        (
+            "SELECT SIN(dt) FROM math_types",
+            "invalid argument function sin, bad value [DATETIME]",
+        ),
+        (
+            "SELECT SINH(ts) FROM math_types",
+            "invalid argument function sinh, bad value [TIMESTAMP]",
+        ),
+        (
+            "SELECT SIN(TRUE)",
+            "invalid argument function sin, bad value [BOOL]",
+        ),
+        (
+            "SELECT EXP(3728193)",
+            "data out of range: data type float64, DOUBLE value is out of range in 'exp(3.728193e+06)'",
+        ),
+        (
+            "SELECT EXP(1000000)",
+            "data out of range: data type float64, DOUBLE value is out of range in 'exp(1e+06)'",
+        ),
+        (
+            "SELECT SINH(13413)",
+            "data out of range: data type float64, DOUBLE value is out of range in 'sinh(13413)'",
+        ),
+        (
+            "SELECT SINH(-3114)",
+            "data out of range: data type float64, DOUBLE value is out of range in 'sinh(-3114)'",
+        ),
+        (
+            "SELECT SINH(0.745e5)",
+            "data out of range: data type float64, DOUBLE value is out of range in 'sinh(74500)'",
+        ),
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        let expected = if message.starts_with("data out of range") {
+            (1690, "22001")
+        } else {
+            (20203, "HY000")
+        };
+        assert_eq!((error.code, error.state), expected, "{query}");
+        assert_eq!(error.message, message, "{query}");
+    }
+    sql(&mut session, "CREATE TABLE uint_floats(a DOUBLE)");
+    sql(
+        &mut session,
+        "INSERT INTO uint_floats SELECT CEILING(18446744073709551615)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO uint_floats SELECT FLOOR(18446744073709551615)",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a FROM uint_floats").rows,
+        vec![vec![Cell::Float(u64::MAX as f64)]; 2]
+    );
+}
+
+#[test]
 fn math_conversion_errors_and_failed_writes_remain_atomic() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -311,10 +571,44 @@ fn math_conversion_errors_and_failed_writes_remain_atomic() {
             "invalid argument cast to int, bad value 454,987,456,415",
         ),
         (
-            "SELECT FLOOR('2.5')",
-            "invalid argument cast to int, bad value 2.5",
+            "SELECT FLOOR(' 12 ')",
+            "strconv.ParseFloat: parsing \" 12 \": invalid syntax",
         ),
-        ("SELECT COT(0)", "invalid argument cot, bad value 0"),
+    ] {
+        assert_eq!(
+            session.execute(query, &[], false).unwrap_err().message,
+            message
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT FLOOR('2.5'),COT(0),CEIL(1,2),CEIL(1.2),CEIL('0x1p2'),FLOOR('1_2.5'),CEIL('0x1p-1075')"
+        )
+        .rows,
+        vec![vec![
+            Cell::Float(2.),
+            Cell::Null,
+            Cell::Int(1),
+            Cell::Decimal("2".into()),
+            Cell::Float(4.),
+            Cell::Float(12.),
+            Cell::Float(0.),
+        ]]
+    );
+    for (query, message) in [
+        (
+            "SELECT CEIL('1__2')",
+            "strconv.ParseFloat: parsing \"1__2\": invalid syntax",
+        ),
+        (
+            "SELECT CEIL('0x1')",
+            "strconv.ParseFloat: parsing \"0x1\": invalid syntax",
+        ),
+        (
+            "SELECT CEIL('0x1p1024')",
+            "strconv.ParseFloat: parsing \"0x1p1024\": value out of range",
+        ),
     ] {
         assert_eq!(
             session.execute(query, &[], false).unwrap_err().message,
@@ -322,15 +616,10 @@ fn math_conversion_errors_and_failed_writes_remain_atomic() {
         );
     }
     for query in [
-        "SELECT EXP(1000)",
-        "SELECT SINH(1000)",
         "SELECT POWER(-1,CAST(0.5 AS DOUBLE))",
-        "SELECT CEIL(1.2)",
-        "SELECT CEIL(1,2)",
         "SELECT FLOOR(1 TO DAY)",
         "SELECT SIN(TRUE)",
         "SELECT SIN(1,2)",
-        "SELECT CEIL('0x1p2')",
     ] {
         assert!(session.execute(query, &[], false).is_err(), "{query}");
     }

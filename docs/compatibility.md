@@ -1,5 +1,45 @@
 # MO 替代能力矩阵
 
+Confirmed（标量数学共同重载与精确 DECIMAL 取整，`406e06eb…`）：固定 MO `pkg/sql/plan/function/{func_binary.go,func_builtin.go,func_unary.go,function.go,list_builtIn.go,base_binder.go}` 的重载、常量刻度和诊断，`pkg/vectorize/momath/math.go` 及 `pkg/container/types/decimal.go` 的数值算法已改编到 `scalar_math.rs`、`decimal.rs` 和现有 `bind.rs`/`expr.rs` owner。函数族覆盖三角/反三角、COT、ATAN2、SINH/EXP、对数、DEGREES/RADIANS/PI/SIGN/POWER、SQRT 及 ROUND/CEIL/CEILING/FLOOR/TRUNCATE。定义域错误返回 NULL，EXP/SINH 溢出报错，LOG 双参数使用 `ln(x)/ln(base)`，动态或 NULL 刻度保持 `not const` 拒绝。
+
+`sql.rs` 将 CEIL/FLOOR 调用归一为普通 Function AST，使负数、NULL、参数和列刻度都进入同一绑定检查。`decimal.rs` 以 BigDecimal 执行 half-up、ceiling、floor 和向零截断，保留输入 scale、直接 INT64 字面量的结果 scale 缩减及 64/128/256 位范围检查。CEIL/FLOOR 文本采用 Go `strconv.ParseFloat` 的十六进制浮点、数字分隔符和空白规则，十六进制归一同时复用 `numeric_cast.rs`；标量 SQRT 与向量 SQRT 分离，新增标量数学持久视图仍由旧 reader 防护拒绝。UINT→FLOAT/FLOAT32 写入补齐现有受检 CAST。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd` 串行回放 21 份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-16-scalar-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_asin.test`](../compatibility/results/2026-11-16-scalar-math-asin-regression-macos-arm64.json) | 20 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_atan2.test`](../compatibility/results/2026-11-16-scalar-math-atan2-regression-macos-arm64.json) | 22 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_ceil.test`](../compatibility/results/2026-11-16-scalar-math-ceil-regression-macos-arm64.json) | 86 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_degrees.test`](../compatibility/results/2026-11-16-scalar-math-degrees-regression-macos-arm64.json) | 23 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_exp.test`](../compatibility/results/2026-11-16-scalar-math-exp-regression-macos-arm64.json) | 39 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_floor.test`](../compatibility/results/2026-11-16-scalar-math-floor-regression-macos-arm64.json) | 81 | 14 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_math_ln.test`](../compatibility/results/2026-11-16-scalar-math-ln-regression-macos-arm64.json) | 38 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_log.test`](../compatibility/results/2026-11-16-scalar-math-log-regression-macos-arm64.json) | 47 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_log10.test`](../compatibility/results/2026-11-16-scalar-math-log10-regression-macos-arm64.json) | 38 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_log2.test`](../compatibility/results/2026-11-16-scalar-math-log2-regression-macos-arm64.json) | 38 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_pi.test`](../compatibility/results/2026-11-16-scalar-math-pi-regression-macos-arm64.json) | 33 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_power.test`](../compatibility/results/2026-11-16-scalar-math-power-regression-macos-arm64.json) | 51 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_radians.test`](../compatibility/results/2026-11-16-scalar-math-radians-regression-macos-arm64.json) | 25 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_round.test`](../compatibility/results/2026-11-16-scalar-math-round-regression-macos-arm64.json) | 101 | 0 | 64 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_sign.test`](../compatibility/results/2026-11-16-scalar-math-sign-regression-macos-arm64.json) | 27 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_sinh.test`](../compatibility/results/2026-11-16-scalar-math-sinh-regression-macos-arm64.json) | 54 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_trig.test`](../compatibility/results/2026-11-16-scalar-math-trig-regression-macos-arm64.json) | 129 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_math_truncate.test`](../compatibility/results/2026-11-16-scalar-math-truncate-regression-macos-arm64.json) | 30 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dtype/decimal.test`](../compatibility/results/2026-11-16-scalar-math-decimal-regression-macos-arm64.json) | 518 | 64 | 8 | 0 | 0 | 1 / failed |
+| [`dtype/decimal_256.test`](../compatibility/results/2026-11-16-scalar-math-decimal-256-regression-macos-arm64.json) | 10 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+21 份分别记录，不加总；均无未报告、上游跳过、文件级超时、结果解析诊断或基础设施诊断。17 份严格完整通过，ABS/ROUND 含官方忽略通过，FLOOR 和 DECIMAL 失败。相对本块首轮候选，CEIL、LOG、SINH、TRIG 和 DECIMAL 共新增成功 **13** 条、丢失成功 **0** 条，其余 16 份 success/error 日志不变。FLOOR 首个差异第 **96** 行是空来源 INSERT 的缺列默认值诊断，随后 12 条同类，另有 1 条 DECIMAL→DATE 转换；DECIMAL 首个差异第 **7** 行是普通裸 DECIMAL 字面量仍走 DOUBLE，其他缺口见[回归记录](mo-regression.md#2026-11-16-标量数学共同重载与精确-decimal-取整)和[机器审计](../compatibility/results/2026-11-16-scalar-math-final-audit-macos-arm64.json)。
+
+最终受影响守护分组记录、不相加：库 `scalar_math` **1 通过**、库 `decimal::` **3 通过**；12 个集成目标 **56 通过、0 失败、3 个旧 reader 条件忽略**。旧 `vector_unary` 对 `sqrt(-1)`/`sqrt(NULL)` 的报错断言已按固定 MO 的 NULL 语义修正，复验通过。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。make build、版本、扩大全目标 Clippy（仅允许既有四类告警）、fmt、inventory 和 diff check 通过，inventory 为 **414 个代码文件、115493 物理行**，内核模块无环。回放后二进制哈希不变，**189** 个证据产物全部复核。
+
+首次完整 `make check` 发现本块 `scalar_math.rs:536 manual_is_multiple_of`，修复后重建并重新串行回放全部 21 份；两轮 success/error 日志逐字一致。最终完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后，仅以 exit 2 停在既有 `relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1089 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、make build、Go race/vet 和版本步骤未执行，未记为通过。
+
+`scalar_math_common_overload_subscope_accepted=true`、`scalar_math_domain_and_overflow_subscope_accepted=true`、`constant_math_scale_validation_subscope_accepted=true`、`decimal_scaled_exact_rounding_subscope_accepted=true`、`scalar_math_text_parse_float_subscope_accepted=true` 仅接受上述子范围；17 份对应文件的严格验收为 true，ABS/ROUND 仅含官方忽略通过，FLOOR/DECIMAL 严格验收为 false，`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。普通裸 DECIMAL、完整 CAST/聚合、SQL mode、无符号 DIV、完整子查询、协议和真实持久恢复保持缺口。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（FULLTEXT default/ngram 与当前事务行集 MATCH，`6ddc7bb0…`）：固定 MO `pkg/fulltext/`、`pkg/monlp/tokenizer/simple.go` 和 FULLTEXT DDL/绑定算法已改编到 `fulltext.rs`。default/ngram 共用 MO SimpleTokenizer 的小写 Latin token、23 字节上限、非 Latin 三 rune 重叠及短后缀和 UTF-8 byte position；多列以换行连接，任一匹配列 NULL 跳过整行，空 token 文档不计入 Nrow/AvgDocLen。自然语言短语、少于 3 rune 的 prefix 查询、布尔 `+ - < > ~`、尾部 `*`、短语和括号组共享同一 docvec/aggcnt 与 Score 状态。
 
 TF-IDF 使用 `log10(Nrow/nmatch)` 和 `weight*tf*idf²`；BM25 使用固定 K1/B、非空文档平均长度及 MO 的 float64/float32 转换边界。过滤以“存在评分状态”匹配，零分仍保留；直接投影未匹配行不输出，非聚合查询无显式 ORDER BY 时按过滤及去重投影分数降序。语句缓存绑定当前 View/relation/Schema，显式写事务先物化外层行集以避免 redb 重复打开 `rows_v1`，DML、ROLLBACK 和重开后按当前可见行重算。

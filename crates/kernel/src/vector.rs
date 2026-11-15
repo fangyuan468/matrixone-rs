@@ -5,76 +5,7 @@ fn invalid(message: &str) -> Error {
     Error::new(1366, "22018", message)
 }
 
-// Go permits one underscore after the base prefix or between digits, and
-// saturates the parsed exponent as it grows. Validate before calling fhex,
-// which otherwise accepts a wider grammar and rejects very large exponents.
-fn normalize_hex(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(bytes.len());
-    let mut i = 0;
-    if matches!(bytes.first(), Some(b'+' | b'-')) {
-        out.push(char::from(bytes[0]));
-        i += 1;
-    }
-    if bytes.get(i) != Some(&b'0') || !matches!(bytes.get(i + 1), Some(b'x' | b'X')) {
-        return None;
-    }
-    out.push_str("0x");
-    i += 2;
-    let start = i;
-    let mut dot = false;
-    let mut digits = false;
-    while let Some(&c) = bytes.get(i) {
-        if c.is_ascii_hexdigit() {
-            out.push(char::from(c));
-            digits = true;
-        } else if c == b'.' && !dot {
-            dot = true;
-            out.push('.');
-        } else if c == b'_' {
-            let follows_digit = i == start || bytes[i - 1].is_ascii_hexdigit();
-            if !follows_digit || !bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit) {
-                return None;
-            }
-        } else {
-            break;
-        }
-        i += 1;
-    }
-    if !digits || !matches!(bytes.get(i), Some(b'p' | b'P')) {
-        return None;
-    }
-    i += 1;
-    let negative = bytes.get(i) == Some(&b'-');
-    if matches!(bytes.get(i), Some(b'+' | b'-')) {
-        i += 1;
-    }
-    let start = i;
-    let mut exponent: i32 = 0;
-    while let Some(&c) = bytes.get(i) {
-        if c.is_ascii_digit() {
-            if exponent < 10000 {
-                exponent = exponent * 10 + i32::from(c - b'0');
-            }
-        } else if c != b'_'
-            || i == start
-            || !bytes[i - 1].is_ascii_digit()
-            || !bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
-        {
-            return None;
-        }
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    out.push('p');
-    if negative {
-        out.push('-');
-    }
-    out.push_str(&exponent.to_string());
-    Some(out)
-}
+use crate::numeric_cast::normalize_hex_float;
 
 fn literal_values(text: &str, wide: bool) -> Result<Vec<f64>> {
     let compact = text.contains(' ').then(|| text.replace(' ', ""));
@@ -105,7 +36,7 @@ fn literal_values(text: &str, wide: bool) -> Result<Vec<f64>> {
             };
             let unsigned = element.trim_start_matches(['+', '-']);
             let value = if unsigned.starts_with("0x") || unsigned.starts_with("0X") {
-                let number = normalize_hex(element).ok_or_else(invalid_element)?;
+                let number = normalize_hex_float(element).ok_or_else(invalid_element)?;
                 if wide {
                     f64::from_hex(&number).ok_or_else(invalid_element)?
                 } else {

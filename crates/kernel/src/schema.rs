@@ -1037,7 +1037,7 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (kind, value @ Cell::Decimal(_)) if kind.is_integer() => {
             crate::numeric_cast::cast(value, kind)
         }
-        (kind @ (Kind::Float | Kind::Float32), value @ Cell::Decimal(_)) => {
+        (kind @ (Kind::Float | Kind::Float32), value @ (Cell::Decimal(_) | Cell::UInt(_))) => {
             crate::numeric_cast::cast(value, kind)
         }
         // INSERT and UPDATE assign through a target CAST. Reuse its signed

@@ -1019,13 +1019,14 @@ pub(crate) fn eval(
         round @ (Expr::Ceil { expr: value, field } | Expr::Floor { expr: value, field }) => {
             crate::scalar_math::rounding_ast(field)?;
             let kind = crate::bind::validate_expr_in(round, schema, context)?;
-            crate::scalar_math::evaluate(
+            crate::scalar_math::evaluate_scaled(
                 if matches!(round, Expr::Ceil { .. }) {
                     "ceil"
                 } else {
                     "floor"
                 },
                 vec![crate::string_functions::numeric_value(value, &recurse)?],
+                None,
                 &kind,
             )
         }
@@ -1165,17 +1166,22 @@ pub(crate) fn eval(
                 }
                 name if crate::scalar_math::supports(name) => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
-                    let scale = if name == "round" && values.len() == 2 {
-                        values.get(1).copied()
-                    } else {
-                        None
-                    };
+                    let scale =
+                        if matches!(name, "round" | "ceil" | "ceiling" | "floor" | "truncate")
+                            && values.len() == 2
+                        {
+                            values.get(1).copied()
+                        } else {
+                            None
+                        };
                     let evaluated = values
                         .iter()
                         .map(|value| crate::string_functions::numeric_value(value, &recurse))
                         .collect::<Result<Vec<_>>>()?;
                     if name == "round" {
                         crate::scalar_math::evaluate_round(evaluated, scale, &kind)
+                    } else if matches!(name, "ceil" | "ceiling" | "floor" | "truncate") {
+                        crate::scalar_math::evaluate_scaled(name, evaluated, scale, &kind)
                     } else {
                         crate::scalar_math::evaluate(name, evaluated, &kind)
                     }
@@ -1431,6 +1437,13 @@ pub(crate) fn eval(
                     if name == "abs" && !crate::vector_ops::is_vector(&kind) {
                         return crate::arithmetic::abs(
                             crate::string_functions::numeric_value(values[0], &recurse)?,
+                            &kind,
+                        );
+                    }
+                    if name == "sqrt" && !crate::vector_ops::is_vector(&kind) {
+                        return crate::scalar_math::evaluate(
+                            "sqrt",
+                            vec![crate::string_functions::numeric_value(values[0], &recurse)?],
                             &kind,
                         );
                     }

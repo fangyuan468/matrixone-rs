@@ -1495,9 +1495,8 @@ fn validate_expr_with(
                             &crate::string_functions::numeric_kind(values[0], &kind)?,
                         ),
                         ("sqrt", Kind::Vector(_) | Kind::Vector64(_)) => Ok(Kind::Vector64(65535)),
-                        _ => Err(Error::unsupported(
-                            "scalar abs and sqrt are not implemented",
-                        )),
+                        ("sqrt", kind) => crate::scalar_math::validate("sqrt", &values, &[kind]),
+                        _ => Err(Error::unsupported("scalar abs is not implemented")),
                     }
                 }
                 "l2_distance" | "l2_distance_sq" if values.len() == 2 => {

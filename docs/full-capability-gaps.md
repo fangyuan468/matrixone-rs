@@ -1,5 +1,15 @@
 # MO 全功能缺口账本
 
+Confirmed（标量数学共同重载与精确 DECIMAL 取整，`406e06eb…`）：固定 MO 的函数重载、`generalMathMulti` 常量刻度、整数/浮点/DECIMAL 算法和诊断已接入 `scalar_math.rs`、`decimal.rs` 及现有表达式 owner。SIN/COS/TAN/COT/ASIN/ACOS/ATAN/ATAN2、SINH/EXP、LN/LOG/LOG2/LOG10、DEGREES/RADIANS/PI/SIGN/POWER、SQRT 与 ROUND/CEIL/FLOOR/TRUNCATE 共用类型检查、定义域和溢出策略；动态或 NULL 刻度按 MO 拒绝。CEIL/FLOOR 的文本直接采用 ParseFloat 语义，精确 DECIMAL 不经过浮点中间值。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+同一最终候选串行执行 19 份 `func_math_*` 和两份 DECIMAL 官方原文件：17 份零忽略严格完整通过，ABS 与 ROUND 含官方忽略通过；FLOOR 为 **81 成功/14 失败/0 官方忽略/0 异常/0 未执行**，DECIMAL 为 **518/64/8/0/0**。全部 21 份均无未报告、解析或基础设施诊断，结果不加总；相对本块首轮候选新增成功 13 条、丢失成功 0 条。[逐文件证据与审计](mo-regression.md#2026-11-16-标量数学共同重载与精确-decimal-取整)。
+
+本块接受 `scalar_math_common_overload_subscope_accepted=true`、`scalar_math_domain_and_overflow_subscope_accepted=true`、`constant_math_scale_validation_subscope_accepted=true`、`decimal_scaled_exact_rounding_subscope_accepted=true`、`scalar_math_text_parse_float_subscope_accepted=true`。17 份对应文件的严格验收为 true，ABS/ROUND 仅含官方忽略通过；FLOOR、DECIMAL 和 21 文件合范围未验收，`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+FLOOR 余下 13 条空来源 INSERT 的缺列默认值诊断及 1 条 DECIMAL→DATE 转换属于独立 owner；DECIMAL 仍有普通裸字面量、UINT/hex 赋值、科学计数比较、UNSIGNED DDL、DELETE LIMIT、CAST、聚合、EXPLAIN 和元数据缺口。完整 SQL mode、无符号 DIV、事务、协议、持久恢复及其他数学表达式组合未由本块关闭。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（单机 mo_ctl 持久化控制屏障，`21abb907…`）：FLUSH、CHECKPOINT、GLOBALCHECKPOINT 已接入现有 SYNCCOMMIT owner。FLUSH 在调用者事务 View 解析表 ID 或 `db.table[.account]`，三类命令随后验证 fresh committed redb read snapshot；现有 Immediate 写入提供本地持久化基础，不伪造 TN/S3 flush、checkpoint manifest 或跨节点状态。MO 形状 JSON、自动列名、duration 参数、PREPARE metadata 和跨账号目标有窄测；SIGKILL 后重开已验证已提交行。格式保持 v67，ABI 14，feature bits 31。
 
 同一最终候选回放六份未改官方原文件：`optimistic/flush.test` **34 成功/1 失败/0 官方忽略/0 异常/0 未执行**，`pessimistic_transaction/flush.test` **33/2/0/0/0**，`subquery/subquery-with-in.sql` **714/0/21/0/0**（含官方忽略通过），`dml/checkpoint/checkpoint.test` **26/6/2/0/0**，`dml/replace/replace.test` **104/80/0/0/0**，`array/array.sql` **182/18/0/0/0**。六份均 0 基础设施及解析诊断，不加总；IN 相对上一交付仅新增第 1186 行 FLUSH，旧成功全部保留。

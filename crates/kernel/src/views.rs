@@ -485,7 +485,7 @@ pub(crate) fn schema(
             {
                 return ControlFlow::Break(());
             }
-            if matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("abs"))
+            if matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "abs" | "sqrt"))
                 && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
             {
                 return ControlFlow::Break(());

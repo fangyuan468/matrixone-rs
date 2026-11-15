@@ -601,3 +601,11 @@ Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧二进制基线 **2
 Confirmed：最终同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 上，未改官方原文件 **36 完整/0 忽略/0 失败/0 异常/0 未执行**，tester exit 0，未报告、上游跳过、解析诊断和基础设施错误均为 0。最终 `primary_key_update` 3 项、`string_search` 6 项通过，覆盖两种命名形式、重复键、官方 JOIN 组合和不支持形状；build、严格库 Clippy、fmt、inventory 和 diff check 通过，inventory 404 个代码文件、97682 行。
 
 `accepted_find_in_set_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指这一份原文件。该文件在原 34 外，其余 1008 份未执行，字符串整块仍未验收。未跑 make check、1009、历史长清单或其他 SQL 子块；官方输入/tester/comparator、ABI、v64、现有容器与数据未变。[逐文件与机器审计](../mo-regression.md#2026-11-14-find_in_set-原文件与命名单列主键)。
+
+## 标量数学共同重载与精确 DECIMAL 取整（2026-11-16）
+
+固定 MO `list_builtIn.go`、`func_builtin.go`、`func_unary.go` 与 `func_binary.go::generalMathMulti/CeilStr/FloorStr` 给出三角、双曲、对数、角度、符号、幂和 ROUND/CEIL/FLOOR/TRUNCATE 的重载及返回类型；`vectorize/momath/math.go` 给出定义域、EXP/SINH 溢出和实际输入诊断，`types/decimal.go` 给出固定位宽取整。`function.go::GetFunctionByName` 将重载失败统一格式化为带 MO 参数类型标签的 20203，`base_binder.go` 对直接 INT64 刻度字面量缩减 DECIMAL 结果 scale。Rust 在 `scalar_math.rs` 保留行式 Cell/Kind 求值，在 `decimal.rs` 用 BigDecimal 的 half-up/ceiling/floor/down 模式保持精确刻度；没有移植 MO 向量批次或计划树。
+
+sqlparser 0.53 的专用 CEIL/FLOOR AST 在绑定前限制刻度形状，因此解析出口只把无引号 CEIL/FLOOR 函数调用 token 归一为普通 Function AST，让正数、负数、NULL、占位符及列刻度统一进入 MO 常量刻度检查。标量 SQRT 与向量 SQRT 分开绑定，新增标量数学持久视图继续由旧 reader 防护拒绝。CEIL/FLOOR 的文本直接按 Go ParseFloat 语义解析，数字分隔符及十六进制浮点复用向量路径已有的归一器和锁定 fhex；普通数值 CAST 的错误转零规则不混入。非有限文本仍明确拒绝，本块不扩通用文本 CAST。
+
+EXP/SINH 溢出诊断按 Go `%v` 的最短浮点格式显示转换后的输入；SINH 在 `abs(x)>21` 保留固定 Go 便携实现的 `exp(abs(x))/2` 中间溢出边界。参数错误包含完整实参类型列表和 DECIMAL64/128/256 标签。UINT64 写 FLOAT/FLOAT32 复用 `numeric_cast`，不改变存储表示。没有新增依赖、ABI、wire、spill 或格式变化；最终官方结果与门禁记录见兼容性文档。

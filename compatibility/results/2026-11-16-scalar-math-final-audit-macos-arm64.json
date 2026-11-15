@@ -1,0 +1,1755 @@
+{
+  "date": "2026-11-16",
+  "scope": "MO scalar math common overloads and exact DECIMAL rounding",
+  "base_head": "013a04496507623f4dab3a51a2db6714d7bf3d16",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+  "binary_size": 27692514,
+  "binary_mtime": "2026-11-16 03:08:42 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/function/func_binary.go::generalMathMulti constant INT64 scale and LOG/ATAN2 semantics",
+    "pkg/sql/plan/function/func_builtin.go, func_unary.go and function.go scalar math overloads, domains, overflows and diagnostics",
+    "pkg/sql/plan/function/list_builtIn.go and base_binder.go overload selection and result scale",
+    "pkg/vectorize/momath/math.go and pkg/container/types/decimal.go numeric and fixed-width DECIMAL algorithms",
+    "Go math/sinh.go portable large-argument branch and strconv ParseFloat/FormatFloat semantics"
+  ],
+  "implementation_difference": "Rust uses the existing sqlparser AST, row Cell/Kind evaluator and BigDecimal. CEIL/FLOOR call tokens are normalized to ordinary Function AST nodes so signed, NULL, parameter and column scales reach the common binder. Scalar SQRT is separate from vector SQRT. New scalar-math persistent views remain rejected for old readers. No MO vector batches, plan tree, persistent posting or new execution engine is introduced.",
+  "official_files": [
+    {
+      "scope": "function/func_math_abs.test",
+      "status": "passed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": true,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_abs.test",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-abs",
+      "record": "compatibility/results/2026-11-16-scalar-math-abs-regression-macos-arm64.json",
+      "case_sha256": "be5dbaa6702de5f050922475a8111c291d02dbe7d55afd5ce74d4fbe866db741",
+      "result_sha256": "5f89ff64568844967272d73aa18f97d4fe67de22842e8c55cde7c250ae9d4b69",
+      "case_result_sha256": "a7125e976516d47345c4cc3eadbfc3d5f165ca94fd512f6f3ec2411e6b7d86c7",
+      "artifact_sha256": {
+        "success.txt": "d4e16de97eceebd40340809c0778f2fd226d6822f1444bf36093c355373b3f62",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "399e200fe4f6f22b77a6cdac835e9cd06efdc719e64306e9adbb4717f7c551f0",
+        "report.txt": "21d1c8943e7a90ce977e8c062b370a019674b6d648ed1f7c83629c8a3192471c",
+        "tester.log": "3a5834b30066571a93d977edd8a6b3bc9908648ae688ccec6c1ec0123da75c2a",
+        "server.log": "a074beaf11d69d5a4101cd54f187f7f1f18b17577aa253516ebbf8c9a70f9133",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_asin.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 20,
+        "success": 20,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_asin.test",
+        "total": 20,
+        "success": 20,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-asin",
+      "record": "compatibility/results/2026-11-16-scalar-math-asin-regression-macos-arm64.json",
+      "case_sha256": "4be9159c98a9920647ff5398eec92c5a54c73315f9d49ed8b20d540e77fbfcb5",
+      "result_sha256": "f12db43f0b5146e8ec6aa299a280816806bd8e11ca8f2098b714e1d1756e9ad9",
+      "case_result_sha256": "3a749ffff364e74b5b0e9b4c4d0dd8b1eec9d94b53413c72ab164226fd2ada93",
+      "artifact_sha256": {
+        "success.txt": "f1fb28fc4c378651fe14f28c3155d25d57702a527feb4b22c4a53142c650c23f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "b78e810b57e5c96398a147ff65dd94fee64950eb0e90290e78bf98db7d8e94ca",
+        "report.txt": "b502c66ebdbce5fb75f01c6270f27535c3e0c2265aa8f8e79bfa15e6ffda3b2e",
+        "tester.log": "fe80877563ef0af7045737fd318070ad5ec92bd1d4e5553cfe2981f916172e82",
+        "server.log": "ca1d9377678ef08270165ba559d1d6bc640cc0744f05df6a44fd570ab6b5fc83",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_atan2.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_atan2.test",
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-atan2",
+      "record": "compatibility/results/2026-11-16-scalar-math-atan2-regression-macos-arm64.json",
+      "case_sha256": "c712980672ef661231020fc9905ac6d289e8a93cb12e2e024f37b16a3a6420b1",
+      "result_sha256": "80b8c744b7318a194be9a148751ff640f64af523b93ee458af0f8c14bfce250c",
+      "case_result_sha256": "0c4c7da25c961adad326e4ac414b29468189f5db785e7092a3a6c9956b98f4a8",
+      "artifact_sha256": {
+        "success.txt": "ee804be65fd359c30bb5ea434d9eb2de50d98f5da4603dd1ee10b108f6436eac",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "4b01b244dfb71a7ca9ef1cf1115cb3b46443ca2c6dcc1d00fe14c0d9c5cdcc9a",
+        "report.txt": "e2a4976449bf93cdc1bb0f260d5e22b3da9a04068758dd984c39080e6f15e9ce",
+        "tester.log": "2b76c32d7125124e3c50d6f48a034d0309e5f80acf1cbbe7d08cba3d005bb779",
+        "server.log": "ac6ef35339fd40a82f324b9d1a50d80ecfe9c4dcb4c456299ccdfd17777e5bfa",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_ceil.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 86,
+        "success": 86,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_ceil.test",
+        "total": 86,
+        "success": 86,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-ceil",
+      "record": "compatibility/results/2026-11-16-scalar-math-ceil-regression-macos-arm64.json",
+      "case_sha256": "90eaf8090d51f66338cbd53c418060b469ab4a8090b2350bd4ff88f6eb909e1a",
+      "result_sha256": "9aa4fa0861ca7acf1c4cb90883d0e1a2413db374a64c515c323783710fc981b8",
+      "case_result_sha256": "c15b3b4f50052c302129e492a866270cd90b15245a14c65832e1780ab5000b52",
+      "artifact_sha256": {
+        "success.txt": "2ac8a0fea3f6611637881003913d17f23dcb744f9167389acc2ed4ccdd82ce99",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "02f9770e915c1f34bd7a37c959f880abaed54130ff896fd6343a2688e1649e69",
+        "report.txt": "87bc4afe24358294264a2f5c48105359e8037d5a2b7dbeecb8752ec1ca47f5cd",
+        "tester.log": "30536c7ac80684a8754519bc5aa1fbb07969828cc8321e124d9cf6553eac06da",
+        "server.log": "f5adc8e92e28e244e7ea3c3ee36bd1e472fb16a8f5eea23a5f802334c00feef3",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_degrees.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_degrees.test",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-degrees",
+      "record": "compatibility/results/2026-11-16-scalar-math-degrees-regression-macos-arm64.json",
+      "case_sha256": "3cecfbfb6c1ed54232191d92215b7ccc3834d01a273f5ed02f8b6de62cf0752d",
+      "result_sha256": "01923096bc89adccc8d3b77c652be2071e8775b3a064168fce591a743f1c780a",
+      "case_result_sha256": "564cd7eb5efd64f4ed3a016f36c15284548cc021406f0ee90475a4da71971faa",
+      "artifact_sha256": {
+        "success.txt": "341876dc0e6d23778c6895d2507e714c6a23160b41c4e63d68dddbd77d5e3d79",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "3d923bbfc51df4ac45ab32990a97feef6b7842a8abd27e685debf437a198eed9",
+        "report.txt": "4dbda19ca2116311c2d460faccc6d43b723b77acc13c8b6b055820c4043deeb0",
+        "tester.log": "508e3b9ce4db651b56253adbfaf12a175df2840bfe25684b888afdbc508572ac",
+        "server.log": "694428e8e9f06de3b9423a3307a96a9174e2afb783be26dcc9f2e2e83f01aff2",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_exp.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 39,
+        "success": 39,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_exp.test",
+        "total": 39,
+        "success": 39,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-exp",
+      "record": "compatibility/results/2026-11-16-scalar-math-exp-regression-macos-arm64.json",
+      "case_sha256": "79f697ea608adb4e7b6f9b88c594e4fff7d82e608459eaabd0c24606b67cfc39",
+      "result_sha256": "74e2e71ef220b2096b0a89037aae256fbc2dc66aee480a78c12acc0668c2f9c7",
+      "case_result_sha256": "0a94d956459fbdf9832560c95fdca9a3a64bb571cf49bef922ad8d8e5a809728",
+      "artifact_sha256": {
+        "success.txt": "551430913263c9580a6e2b025aeb8aa05a768d086eb001eb4bed17e72d2b1c19",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "0845cd7611427b9f6f4ebcdc05754e1cba14eb30fa70284c71cac0fb68d316a0",
+        "report.txt": "42bc030ad0fcb121bd00f6abee792a30dde780d4df74bcbdcf656b2280963132",
+        "tester.log": "3cce39dd2be078824052292138a7a304b2f1e1130e1ae44db82a537e1af8d4e7",
+        "server.log": "ccadddbb8b2fb2866f141a86deecb3c52f23fcadf8f97a0ae40ca0b1edcdd7bd",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_floor.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 95,
+        "success": 81,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_floor.test",
+        "total": 95,
+        "success": 81,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-floor",
+      "record": "compatibility/results/2026-11-16-scalar-math-floor-regression-macos-arm64.json",
+      "case_sha256": "e12f3cb83121611f666c08d03a819448e7ba926fd7912741319b346cf48ec0e2",
+      "result_sha256": "8590c165e18f7b508bc02e22db18d852abae1b66c810c6eae91e9b587a07cb64",
+      "case_result_sha256": "b033e290ad74f09a8fa093c65baf50e67d2fa991c881918f2a0b6b44f5b7b8d7",
+      "artifact_sha256": {
+        "success.txt": "b8ffc66e3e5d9ba6d2816546ec1075e67b9c1f69a826b1db3fa2d1ed6fa0576c",
+        "error.txt": "6381f3a0fa3d4b5b4f6e22811629d6635f10cd7089c2309d68ee90457f57d380",
+        "first-mismatches.json": "3a240dcc3f27d3a70ecb9f8a046364f7db683278f1251dd77b4592cca4061d92",
+        "summary.json": "b9ea59d09a9e58d8166043845872a3c21cb71481df4fcf35aed1d7f1d036a70c",
+        "report.txt": "099df501db75c26c782aafdc2f88c259864f7bf24ee4273879603bc10e71cbde",
+        "tester.log": "38d5550f42d228a257f700217182734618625f4c35f16f051e8f7dee6228146f",
+        "server.log": "0fb0588d5f3038746ce54d69909f5e660da9ab76fe2c8b735a86e1d280ae78d2",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_ln.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_ln.test",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-ln",
+      "record": "compatibility/results/2026-11-16-scalar-math-ln-regression-macos-arm64.json",
+      "case_sha256": "dac64ec387b2c19064df23259f58c6fc7f57327ab74343de10d707ed07f5bacb",
+      "result_sha256": "10c7d8d17ee58f246c88e3c556a64078edc125d1b354574577077c4e813534d5",
+      "case_result_sha256": "6edc2bf2ccb53bf81eb0fb7645a712e5e9ec4ee68450761e4f3418605271f2bc",
+      "artifact_sha256": {
+        "success.txt": "8039c6a29e06ed9f6846b0b17bb5655760c0f90281a07d494031d9c7323a2d87",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "c70bc36750cfd0ebc57a1c2ecf830a89066244743ef1ce55782c2bf492652ff7",
+        "report.txt": "79b8b07352d86447429459afee648fff4990a2a946348ab08ce4117cfece0fbe",
+        "tester.log": "29ac1499e87e7940d9e17076f2399f95e3499630f54b3a7cc0c9e54b9edcf6ec",
+        "server.log": "b9416343c64b86c5a9fc34a4d2918afee951a03042418c8846f0c682989cd024",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_log.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 47,
+        "success": 47,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_log.test",
+        "total": 47,
+        "success": 47,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-log",
+      "record": "compatibility/results/2026-11-16-scalar-math-log-regression-macos-arm64.json",
+      "case_sha256": "fa3966650a78ede1321502a69e6c7b36ddd5aeaaf8ce2486ff76c113b84c3f7d",
+      "result_sha256": "60231067ae770252ea112cd2e35bb5678fb71467ff25ee77a4f8e989a48a87e7",
+      "case_result_sha256": "a9d9aaf320a0c1fa91fd5847e8dc2a51373245f43fef8d888e669e9159314970",
+      "artifact_sha256": {
+        "success.txt": "70634514b8ce777a6b7e11b9d658b441625e413abd0856a87ed306a1c4a772f7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "4e3fe8db7f70adab078dada2735d24c94f2d65488d3244b4f4733e7303f16e45",
+        "report.txt": "f86dab7845799dad197ace4d10863495379085439c925b6f6a73e19101a987af",
+        "tester.log": "99aed5d83b5ecf8ee90d84c277ee142b7b35621f096c2bcb04a825d2a206ce7d",
+        "server.log": "c4944eee0a63681a2c3451b66aafccc5edb37e4583df31ff3b8b93779c0d3f37",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_log10.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_log10.test",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-log10",
+      "record": "compatibility/results/2026-11-16-scalar-math-log10-regression-macos-arm64.json",
+      "case_sha256": "b93338dfeed3106d6f0071d3034698d21f0ae511e67d0c988a31215fe2348deb",
+      "result_sha256": "968b3e0725534ab435a82554d645ec8a3c895dbbf2df1c701e5ad518cace7c00",
+      "case_result_sha256": "f6510ec2fac4f6aba9e07ce476b032e59a20a3eed2e3fcd85ff6b646ffb56af2",
+      "artifact_sha256": {
+        "success.txt": "b1b64173603cafc29d7b663008008e51c0dc1b7d6cf474aef46e0555972c5cde",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "1102c7ead4cbb7985027a8281258f38048373602d7c6529a26c12d7f0251195e",
+        "report.txt": "770744473e238316633443705e9007aeb33882ff852493ad5e1eb7722d5bf7b5",
+        "tester.log": "7b7069331b2ea2b90b63315cf263bed6774ce3d89b7bbec0ddee32067571ccbe",
+        "server.log": "9bdc33f7245036a8403dbb3dbb2955d42d95ed2c290c33efe6678afff3aa0195",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_log2.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_log2.test",
+        "total": 38,
+        "success": 38,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-log2",
+      "record": "compatibility/results/2026-11-16-scalar-math-log2-regression-macos-arm64.json",
+      "case_sha256": "6ec07fbda93991f247a907cbbcdf11107494994971963e444a57ad28a878b983",
+      "result_sha256": "6e685b06271b4aa86b69ff11b093b3219ec7a94af16cadf8e7870e4505b1a7a3",
+      "case_result_sha256": "e3b72800b5f5f1cd8d26a6fb5ef108ed1e055cdcad8ebb5f746e6560a0eac583",
+      "artifact_sha256": {
+        "success.txt": "d28ae3733da553ad7fe6462b218864527ac0c4dc43dcf24f3d564d90ef9f4624",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "e93c73b94cd675820936607c652b05279ee8a789d82541b6097e8c1b0b332e68",
+        "report.txt": "7f0b29626682493563480a863dbe1f0e9020adfa48240e258af1f90a46b96e3f",
+        "tester.log": "54382e07ba1bcb3107bb0a155523211a9cec4138f6d3a6d3d1a4c1dfe4273a75",
+        "server.log": "f88ee1fcc5f5b38b09c8a7984b07e2b175e0eb63ad3a4cf710f86f5249b5b899",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_pi.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 33,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_pi.test",
+        "total": 33,
+        "success": 33,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-pi",
+      "record": "compatibility/results/2026-11-16-scalar-math-pi-regression-macos-arm64.json",
+      "case_sha256": "321dc58e8eb3baf46b79d9a2de333c74d7cb0000c0e944dc98c155da06eb69e4",
+      "result_sha256": "ff369583551691f576d95ada752212a60229f276629213da6c6ec3c0accb9e6d",
+      "case_result_sha256": "fef1f6d0898a76877ccddd6db0544d694cc499bde5867c7c18a118826436c471",
+      "artifact_sha256": {
+        "success.txt": "598b8a54d3dbaee35e6ecfde22946170fca5d4b1638dda1aa2a27e9e42e960fa",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "1f4ddc41be225c40b7d42d46bcdcabb7574ee44b47badeca0b5b6c84c150c81b",
+        "report.txt": "b45c52aaa2d1648f9af3e2b5d18d6e2120aedf23c3f0cde9d55389f210513581",
+        "tester.log": "0594ff96333ac0b91f04edd4fea9a51ab27f38945d538cf4446ac026303de33f",
+        "server.log": "41aceec9ee9f579ee47c4f936fac5ce3340079d1ec956b27e0d17599eb62cb6e",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_power.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 51,
+        "success": 51,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_power.test",
+        "total": 51,
+        "success": 51,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-power",
+      "record": "compatibility/results/2026-11-16-scalar-math-power-regression-macos-arm64.json",
+      "case_sha256": "7820375a663aa8fe3068f4a2b36a88b99ebdc83f4907b02216e4f9d20a508474",
+      "result_sha256": "3d26a8a7c4b9cf0c795443df54496a119f1d784bf3c3030abe9df66a42d626a7",
+      "case_result_sha256": "08f9612ab2e1100afe5833a94ef7ba1b96d40bc70356a6db027e556aba5f2776",
+      "artifact_sha256": {
+        "success.txt": "e6dcc66e280d19bb1514b5757c750104983fb56bb79b260c6cda91a3688a5eca",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "b25adcbe387d331862931f75521b6da1db79ab046d436448c9b148c2b7e69de2",
+        "report.txt": "8c4cabaa3baa084088c6a1ba40ca391d33bdd0efc648de82749ba2dedaca7923",
+        "tester.log": "a42820f2ad1eef872d28c72bd4334eece6c84e2e034e6aac431ddb0f94bca431",
+        "server.log": "f892b7290adf565ba6d14b89ad78aa062f96922451736da658994ae578c9c8c0",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_radians.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 25,
+        "success": 25,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_radians.test",
+        "total": 25,
+        "success": 25,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-radians",
+      "record": "compatibility/results/2026-11-16-scalar-math-radians-regression-macos-arm64.json",
+      "case_sha256": "64e56988f61f7160cbf92f99ee0014fd7a033fb79d5f4d413c2a51031444869d",
+      "result_sha256": "56c6206483fe6cf03e46b4314387e381f78a7b7334102141e518813c8b56f531",
+      "case_result_sha256": "92ee84d7a2bd8c2eeed7a8e39423173ac81875a1912a2c923604b5ffe7632434",
+      "artifact_sha256": {
+        "success.txt": "4651d955bd9aa4e1a808a162889527842922adfa4fc3f63f425ddd1dffe2b9fa",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "bfaa2097325c1ee967fc89a6b44dc0bd376586aa5cec268b6a36046cf2b9d193",
+        "report.txt": "e91f06cdf0b4d2d4065ab6fa9d1218370f55ae19104a29559298feccae2847c9",
+        "tester.log": "b3e8383a6764c8afce9af46a99ade6f4042253e287fc21e444baf055f4110351",
+        "server.log": "257978583141fc520f7fa2772a3e865bac3bc4aab651c0cfd9d674f631827648",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_round.test",
+      "status": "passed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": true,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 165,
+        "success": 101,
+        "failed": 0,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_round.test",
+        "total": 165,
+        "success": 101,
+        "failed": 0,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-round",
+      "record": "compatibility/results/2026-11-16-scalar-math-round-regression-macos-arm64.json",
+      "case_sha256": "0d26d5977def14c032788cf49887a15900d1d5c83c7a8d9e70e515930df48bc2",
+      "result_sha256": "723307035be71952a2246023917f8b2e2c46deef62f309df152acae510690eb1",
+      "case_result_sha256": "51bc1e6880ba85c6afbea3b954f6b95eda0764d807cc1b5a7ae266fe609370f3",
+      "artifact_sha256": {
+        "success.txt": "78821a9f012707524b7f7a744c2b075c9baa3185a0cf5161351141891596c4fa",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "cd95fac2373ee56ae98746e8c5bfc63a6f1e2027884f65b0c1a02fd5dbcb181b",
+        "report.txt": "cb42016a8374e2466e202e8755a481343920f6a65953a4627172ad457f1a654d",
+        "tester.log": "b73d906bdbb54228ec8e06d551a09a446c3f219e529c144cf09b26db79d48f42",
+        "server.log": "adca00c48fb9e42500d92bc3f41e414c0126c708aadbc4f699b27a36f2a374c2",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_sign.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 27,
+        "success": 27,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_sign.test",
+        "total": 27,
+        "success": 27,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-sign",
+      "record": "compatibility/results/2026-11-16-scalar-math-sign-regression-macos-arm64.json",
+      "case_sha256": "faca9b9c77a6511ad8528173d0b8e0b47b1abfe5490c20902941db077bf03b45",
+      "result_sha256": "1db891fc179553152c407f6c9d042865ba99519f627facc0b652907e58785331",
+      "case_result_sha256": "00651c325ce53f9dc08117087914108f273c2d3872d4334024c5e934bacaf40f",
+      "artifact_sha256": {
+        "success.txt": "d0f2eb7e0628e807c31862750d0c36152260767a52f0dc5540ad98ec91b67c6d",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "e6a018ec1373bc1bab061bfd2c825b126123fe0f36d4abcb2b465639f3fadedb",
+        "report.txt": "190afaa65e7835261467fd52c7258119424ae3a22fe7a36b610b87188518a3c2",
+        "tester.log": "7d43e3e2c1f44363b8bcc6cea6b66f035b4aa035f1192f61f7b114a860656831",
+        "server.log": "e7f414e2ad57892ace31da81b9fe665a0628d39d214e5c07e0964cd59ae2c205",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_sinh.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 54,
+        "success": 54,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_sinh.test",
+        "total": 54,
+        "success": 54,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-sinh",
+      "record": "compatibility/results/2026-11-16-scalar-math-sinh-regression-macos-arm64.json",
+      "case_sha256": "6e613981e91168c9ba2b7d967c28dc732fc0500269b59bb01bc6696ea0b899f2",
+      "result_sha256": "9820fcfdc3c4dc65caf3a52ac2fc90de3e5d1eaa4646049854d1d020f1c07061",
+      "case_result_sha256": "d9d77a3b546c4e2f9f3500c5f7c6bf63ef4be9d6b266830441e78f4b40f829bb",
+      "artifact_sha256": {
+        "success.txt": "b6c66cb92b6766da1e041c3d02f2c74673f67ebeb300ffa3f2ab50dfc30bf734",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "c4cb6e4875e8ce7a9538232e92e8c8d80c2da7f7350b65aaefbf58b08b575d2a",
+        "report.txt": "657e9f031c6500c9a606690134bfd170fcb83fbd05e48117d8bd72abdfee203f",
+        "tester.log": "5a64d7f5f7dc499eba6894ce1c1d73815b6bf6bedb17d90dfb68e2a3aef42646",
+        "server.log": "13cd569d1c9ad32d8dce7849cbfd7bad09b7b3f31353ffd45da2fdf59f20002e",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_trig.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 129,
+        "success": 129,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_trig.test",
+        "total": 129,
+        "success": 129,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-trig",
+      "record": "compatibility/results/2026-11-16-scalar-math-trig-regression-macos-arm64.json",
+      "case_sha256": "247258f659a0e80b0937409c5c36b8bd7d6fdcf9b4d34dd4f920655743785181",
+      "result_sha256": "3eb6b18fbbac37a21278905b9d8df70e74f024089d85452352ef7189906f9109",
+      "case_result_sha256": "caf1a37e65e7f7268118af85765d17f0c0d5068d45db7c3c6104f5991c6cf851",
+      "artifact_sha256": {
+        "success.txt": "10be51d61e98d47eeb816ec9c871378cdd422f104704c1b8187d03e980556d8b",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "f068fd569fcb0271e1d837dc4ad2a7d28c10b547957e1bbaa74a2b246d13404e",
+        "report.txt": "83eb1d063689e1e0c858cd56256765ced558c20c0c1b13956637f18b11bcade8",
+        "tester.log": "3185ba1d70fa011cd7f70b8fab80d7b164d5b6a80e45e3b32a8dd401ae0e7b51",
+        "server.log": "50fed839b0dcf9bb7cf64625563b853dd0a0433eff4ce3a36320fc2c5fa16898",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_truncate.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 30,
+        "success": 30,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_truncate.test",
+        "total": 30,
+        "success": 30,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-truncate",
+      "record": "compatibility/results/2026-11-16-scalar-math-truncate-regression-macos-arm64.json",
+      "case_sha256": "12a839aa8324e34ef4cabc6360f13df1ca3c125535ab9e2670310f286d2ecffd",
+      "result_sha256": "b3dd22996fb0a4661ee2fd7d0c6db07086787093ec5f8783f37302b2a0980b61",
+      "case_result_sha256": "46db0ed14880ec573decb0bd654cab76889efdfa28630027c146083dd1dc5d0f",
+      "artifact_sha256": {
+        "success.txt": "fdd2a0d2a21948c0303da88951005671d3f233b68cd0b496e0845f47a725efc9",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "7954006728bc398e2940bcd05bbeabc810a2d772c8b7a7ada5414d38587cae89",
+        "report.txt": "f0673b184cbdc1a52d6cda625b0574dc430b3f828a77697a03fa3dae12b465c4",
+        "tester.log": "2cbebf7aa66547419ed1711ac762a4308e26847b53950f8ec8a9909738431eb9",
+        "server.log": "1c56349303b940dd4b929cf95c7a514cd44201748b60005df12a808e4983ab77",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dtype/decimal.test",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 590,
+        "success": 518,
+        "failed": 64,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dtype/decimal.test",
+        "total": 590,
+        "success": 518,
+        "failed": 64,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-decimal",
+      "record": "compatibility/results/2026-11-16-scalar-math-decimal-regression-macos-arm64.json",
+      "case_sha256": "a468aab0663f526d5f8f2e34b49f116e2bd92339075cf6d1302fe7e38c54efb8",
+      "result_sha256": "cea0991f4cd834bbcb97c896d7f740955fe6fd517aae7408593aa3107d638edf",
+      "case_result_sha256": "76e0bc7373e295e2c5a5223eef6a517628d7d61c99efed5271a6873def2093d4",
+      "artifact_sha256": {
+        "success.txt": "9203596a43500a7942b215a1823d48ba44a362c72467e62e2e212e2cdfac1d86",
+        "error.txt": "b05c61e2a8f6ecdf92a75075a4ae312d242662a00bca092c17eef7558c5dda94",
+        "first-mismatches.json": "4e8bab4207c10002ab5a6102ae77c058487415857b2513351dc729c8e4dc027a",
+        "summary.json": "3e8796d6254f19421ebabb2227309bd32e8d6deab7315048d62397389274f1b3",
+        "report.txt": "a98650e9845487290dbcbc58a534550d783940cd067b9af162bd89042ff72b03",
+        "tester.log": "9601900d9066d2182c6b15a16ea771e4b9a470062fd2f545d4696c50050f80ea",
+        "server.log": "7bf5ceb3ba1c8fb7f244fd179c30b0b11e00ffcd09e3ee81cd276424e2a95b60",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dtype/decimal_256.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 10,
+        "success": 10,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dtype/decimal_256.test",
+        "total": 10,
+        "success": 10,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/scalar-math-final2-decimal-256",
+      "record": "compatibility/results/2026-11-16-scalar-math-decimal-256-regression-macos-arm64.json",
+      "case_sha256": "64af227c9bac4feaadb58cd68e5cc65bf6be8dcbd74968713bcf23d210ae96ea",
+      "result_sha256": "3755a4cd99ee4727ef13f1e870bd8e3f880fa62b5fbd085b616dbbb730bddcea",
+      "case_result_sha256": "57432114b21ddcf56a8ced7e0ee44e1ea7dde4b3f4f530a0d5322424befc62f2",
+      "artifact_sha256": {
+        "success.txt": "001dc6feae9bc02d3a4773f2471b35eb1e2bfb82dd9338b23b070f6ff082c587",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "1ff6281fae1aa1e35d0e451b3e28e38662bcd20058b4336d6eb424f83fd0e0f7",
+        "report.txt": "d466715fb461e0892ea91450c4430c28a3f31a3f25958aa574d48ef79fc2a0b5",
+        "tester.log": "4437752ed62d86254e8477648b201b918748e90e985b43c375fc90827863b87b",
+        "server.log": "83af673f66bab907a69b91630b26eebedf51b820e02ee8e1773118a894b62f9a",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "first_final_candidate": {
+    "binary_sha256": "6af1d8318c9dd533a1d62d4c253d1ab9e5127d922aa8ffa736ebecd12b5a7ba0",
+    "status": "superseded",
+    "reason": "Complete make check found scalar_math.rs:536 manual_is_multiple_of. The product expression was changed to is_multiple_of, the candidate was rebuilt, and all 21 official files were replayed on the final2 binary.",
+    "all_official_success_error_logs_identical_to_final2": {
+      "function/func_math_abs.test": true,
+      "function/func_math_asin.test": true,
+      "function/func_math_atan2.test": true,
+      "function/func_math_ceil.test": true,
+      "function/func_math_degrees.test": true,
+      "function/func_math_exp.test": true,
+      "function/func_math_floor.test": true,
+      "function/func_math_ln.test": true,
+      "function/func_math_log.test": true,
+      "function/func_math_log10.test": true,
+      "function/func_math_log2.test": true,
+      "function/func_math_pi.test": true,
+      "function/func_math_power.test": true,
+      "function/func_math_radians.test": true,
+      "function/func_math_round.test": true,
+      "function/func_math_sign.test": true,
+      "function/func_math_sinh.test": true,
+      "function/func_math_trig.test": true,
+      "function/func_math_truncate.test": true,
+      "dtype/decimal.test": true,
+      "dtype/decimal_256.test": true
+    }
+  },
+  "c1_comparison": {
+    "added_success_log_lines": 13,
+    "lost_success_log_lines": 0,
+    "counts_not_added_across_candidates": true,
+    "files": {
+      "function/func_math_abs.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-abs",
+        "final_evidence": "target/mo-regression/scalar-math-final2-abs",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 42,
+          "success": 40,
+          "failed": 0,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 42,
+          "success": 40,
+          "failed": 0,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_asin.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-asin",
+        "final_evidence": "target/mo-regression/scalar-math-final2-asin",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 20,
+          "success": 20,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 20,
+          "success": 20,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_atan2.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-atan2",
+        "final_evidence": "target/mo-regression/scalar-math-final2-atan2",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 22,
+          "success": 22,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 22,
+          "success": 22,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_ceil.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-ceil",
+        "final_evidence": "target/mo-regression/scalar-math-final2-ceil",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 86,
+          "success": 83,
+          "failed": 3,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 86,
+          "success": 86,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": false,
+        "added_success_log_lines": [
+          "[cases/function/func_math_ceil.test]:insert into t select (CEILING(18446744073709551615));",
+          "[cases/function/func_math_ceil.test]:insert into t select (FLOOR(18446744073709551615));",
+          "[cases/function/func_math_ceil.test]:select * from t;"
+        ],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_degrees.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-degrees",
+        "final_evidence": "target/mo-regression/scalar-math-final2-degrees",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_exp.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-exp",
+        "final_evidence": "target/mo-regression/scalar-math-final2-exp",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 39,
+          "success": 39,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 39,
+          "success": 39,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_floor.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-floor",
+        "final_evidence": "target/mo-regression/scalar-math-final2-floor",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 95,
+          "success": 81,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 95,
+          "success": 81,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_ln.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-ln",
+        "final_evidence": "target/mo-regression/scalar-math-final2-ln",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_log.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-log",
+        "final_evidence": "target/mo-regression/scalar-math-final2-log",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 47,
+          "success": 45,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 47,
+          "success": 47,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": false,
+        "added_success_log_lines": [
+          "[cases/function/func_math_log.test]:select log(a),log(b),log(c),log(d),log(e),log(f),log(g),log(h),log(i),log(k),log(l),log(m),log(n) from t1;",
+          "[cases/function/func_math_log.test]:select log(a,b), log(b,c),log(c,d),log(d,e),log(e,f),log(f,g),log(g,h), log(h,i), log(i,k),log(k,l),log(l,m),log(m,n) from t1;"
+        ],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_log10.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-log10",
+        "final_evidence": "target/mo-regression/scalar-math-final2-log10",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_log2.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-log2",
+        "final_evidence": "target/mo-regression/scalar-math-final2-log2",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 38,
+          "success": 38,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_pi.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-pi",
+        "final_evidence": "target/mo-regression/scalar-math-final2-pi",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 33,
+          "success": 33,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 33,
+          "success": 33,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_power.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-power",
+        "final_evidence": "target/mo-regression/scalar-math-final2-power",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 51,
+          "success": 51,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 51,
+          "success": 51,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_radians.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-radians",
+        "final_evidence": "target/mo-regression/scalar-math-final2-radians",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 25,
+          "success": 25,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 25,
+          "success": 25,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_round.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-round",
+        "final_evidence": "target/mo-regression/scalar-math-final2-round",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 165,
+          "success": 101,
+          "failed": 0,
+          "ignored": 64,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 165,
+          "success": 101,
+          "failed": 0,
+          "ignored": 64,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_sign.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-sign",
+        "final_evidence": "target/mo-regression/scalar-math-final2-sign",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 27,
+          "success": 27,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 27,
+          "success": 27,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_sinh.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-sinh",
+        "final_evidence": "target/mo-regression/scalar-math-final2-sinh",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 54,
+          "success": 50,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 54,
+          "success": 54,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": false,
+        "added_success_log_lines": [
+          "[cases/function/func_math_sinh.test]:SELECT SINH(13413);",
+          "[cases/function/func_math_sinh.test]:SELECT SINH(-3114);",
+          "[cases/function/func_math_sinh.test]:select SINH(a), SINH(b), SINH(c), SINH(d), SINH(e), SINH(f), SINH(g), SINH(h), SINH(i), SINH(j), SINH(k), SINH(l) from t1;",
+          "[cases/function/func_math_sinh.test]:SELECT SINH(0.745e5);"
+        ],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_trig.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-trig",
+        "final_evidence": "target/mo-regression/scalar-math-final2-trig",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 129,
+          "success": 126,
+          "failed": 3,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 129,
+          "success": 129,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": false,
+        "added_success_log_lines": [
+          "[cases/function/func_math_trig.test]:select sin(i), cos(i), tan(i),cot(i),acos(i),atan(i) from t1;",
+          "[cases/function/func_math_trig.test]:select sin(k), cos(k), tan(k),cot(k),acos(k),atan(k) from t1;",
+          "[cases/function/func_math_trig.test]:select sin(l), cos(l), tan(l),cot(l),acos(l),atan(l) from t1;"
+        ],
+        "lost_success_log_lines": []
+      },
+      "function/func_math_truncate.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-truncate",
+        "final_evidence": "target/mo-regression/scalar-math-final2-truncate",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 30,
+          "success": 30,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 30,
+          "success": 30,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      },
+      "dtype/decimal.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-decimal",
+        "final_evidence": "target/mo-regression/scalar-math-final2-decimal",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 590,
+          "success": 517,
+          "failed": 65,
+          "ignored": 8,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 590,
+          "success": 518,
+          "failed": 64,
+          "ignored": 8,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": false,
+        "added_success_log_lines": [
+          "[cases/dtype/decimal.test]:SELECT EXP(b) FROM decimal07;"
+        ],
+        "lost_success_log_lines": []
+      },
+      "dtype/decimal_256.test": {
+        "baseline_evidence": "target/mo-regression/scalar-math-c1-decimal-256",
+        "final_evidence": "target/mo-regression/scalar-math-final2-decimal-256",
+        "baseline_binary_sha256": "8ddee45b34da2b9d0e42ac4e23b5342e000ff2f0a1ed53018d0330edacdb2a11",
+        "final_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd",
+        "same_case_result_sha256": true,
+        "baseline_summary": {
+          "file": "SUMMARY",
+          "total": 10,
+          "success": 10,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "final_summary": {
+          "file": "SUMMARY",
+          "total": 10,
+          "success": 10,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_and_error_logs_identical": true,
+        "added_success_log_lines": [],
+        "lost_success_log_lines": []
+      }
+    }
+  },
+  "failure_classification": {
+    "function/func_math_floor.test": {
+      "first_difference_row": 96,
+      "categories": [
+        "Thirteen empty-source INSERT SELECT statements retain the independent missing-column/default-value diagnostic gap; the first is row 96.",
+        "One DATE(FLOOR(...)) case retains the independent DECIMAL-to-DATE conversion gap."
+      ]
+    },
+    "dtype/decimal.test": {
+      "first_difference_row": 7,
+      "categories": [
+        "Bare DECIMAL literals still use DOUBLE/scientific notation and retain value/metadata differences.",
+        "UINT/hex assignment, scientific comparison, UNSIGNED DDL, DELETE LIMIT, range diagnostics, nested arithmetic metadata, CAST, aggregate and EXPLAIN gaps remain independent.",
+        "EXP(b) in decimal07 newly passes relative to c1; the file is not strictly accepted."
+      ]
+    }
+  },
+  "acceptance": {
+    "scalar_math_common_overload_subscope_accepted": true,
+    "scalar_math_domain_and_overflow_subscope_accepted": true,
+    "constant_math_scale_validation_subscope_accepted": true,
+    "decimal_scaled_exact_rounding_subscope_accepted": true,
+    "scalar_math_text_parse_float_subscope_accepted": true,
+    "strict_complete_files": [
+      "function/func_math_asin.test",
+      "function/func_math_atan2.test",
+      "function/func_math_ceil.test",
+      "function/func_math_degrees.test",
+      "function/func_math_exp.test",
+      "function/func_math_ln.test",
+      "function/func_math_log.test",
+      "function/func_math_log10.test",
+      "function/func_math_log2.test",
+      "function/func_math_pi.test",
+      "function/func_math_power.test",
+      "function/func_math_radians.test",
+      "function/func_math_sign.test",
+      "function/func_math_sinh.test",
+      "function/func_math_trig.test",
+      "function/func_math_truncate.test",
+      "dtype/decimal_256.test"
+    ],
+    "with_upstream_ignored_passed_files": [
+      "function/func_math_abs.test",
+      "function/func_math_round.test"
+    ],
+    "floor_official_file_strict_accepted": false,
+    "decimal_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_expression_evaluation_support": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false,
+    "real_power_loss_and_disk_full_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --lib scalar_math",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 109
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --lib decimal::",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 107
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --test format_math --test decimal_columns --test numeric_cast --test scalar_division --test scalar_float --test string_numeric_dependencies --test vector_unary --test vector_literal --test sql_prepare --test relation_catalog --test view_ownership --test view_ddl_grants",
+      "passed": 56,
+      "failed": 0,
+      "ignored": 3,
+      "breakdown": {
+        "decimal_columns": 2,
+        "format_math": 12,
+        "numeric_cast": 2,
+        "relation_catalog": 11,
+        "scalar_division": 4,
+        "scalar_float": 3,
+        "sql_prepare": 4,
+        "string_numeric_dependencies": 3,
+        "vector_literal": 4,
+        "vector_unary": 2,
+        "view_ddl_grants": 4,
+        "view_ownership": 5
+      },
+      "note": "Ignored tests require MORS_OLD_BINARY for v48/v32 readers and MORS_V66_BINARY for the frozen v66 reader. vector_unary now asserts MO NULL semantics for scalar sqrt(-1) and sqrt(NULL)."
+    }
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "lint": "Workspace all-target Clippy passed with -D warnings and only four pre-existing allowances: unnecessary_map_or, collapsible_if, items_after_test_module and approx_constant in insert_function tests. The final unallowed make check result is recorded separately.",
+  "inventory": {
+    "code_files": 414,
+    "physical_lines": 115493,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java"
+  ],
+  "tester_status_note": "RSMetaData.java is the pre-existing pinned harness patch; no tester/comparator change was made in this stage.",
+  "known_limits": [
+    "FLOOR and dtype/decimal.test failed; ABS and ROUND passed with upstream ignored statements. The 21-file scope is not accepted as a whole.",
+    "Bare DECIMAL, complete CAST/aggregate/math combinations, SQL mode, unsigned DIV, full subquery and wire metadata remain unaccepted.",
+    "Engine reopen is covered by neighboring guards. Real power loss, disk-full injection, cross-format migration and full persistent recovery were not verified.",
+    "No 1009 suite, historical full-case list, MO container replacement or deployment was run."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:867 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1089 collapsible_if",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "The first full check also found the new manual_is_multiple_of; it was fixed before the final2 replay. The final check contains only the three unchanged baseline diagnostics above."
+  },
+  "evidence_artifact_count": 189,
+  "audit_self_check": {
+    "twenty_one_records_match_runner_summaries": true,
+    "all_records_metadata_compared": true,
+    "all_records_bind_final_binary": true,
+    "all_case_result_hashes_match_current_official_inputs": true,
+    "all_evidence_artifact_hashes_computed": true,
+    "counts_not_added_across_files_or_candidates": true
+  },
+  "post_replay_binary_sha256": "406e06ebc1c677af7af2081cc1942136d7806b3c7009e4495079578b2b5f6fcd"
+}

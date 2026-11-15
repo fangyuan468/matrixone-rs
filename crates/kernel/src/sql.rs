@@ -416,6 +416,7 @@ fn parse_details_with_dialect(
         extracted_index_options = normalize_index_option_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         normalize_parenthesized_in_set_tokens(&mut tokens);
+        normalize_scaled_math_function_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
                 && word.quote_style.is_none()
@@ -609,6 +610,34 @@ fn normalize_parenthesized_in_set_tokens(tokens: &mut Vec<TokenWithSpan>) {
             keyword: Keyword::NoKeyword,
         });
         tokens.insert(index, marker);
+    }
+}
+
+// sqlparser's CEIL/FLOOR AST accepts only an unsigned numeric scale and rejects
+// columns, parameters, NULL and negative literals before binding. Use its
+// ordinary Function AST so MO's overloads and constant-scale checks see all of
+// these forms; quoted identifiers and non-call keywords keep their meaning.
+fn normalize_scaled_math_function_tokens(tokens: &mut [TokenWithSpan]) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    for (n, &index) in positions.iter().enumerate() {
+        if !matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && matches!(word.keyword, Keyword::CEIL | Keyword::FLOOR))
+            || !positions
+                .get(n + 1)
+                .is_some_and(|&next| tokens[next].token == Token::LParen)
+        {
+            continue;
+        }
+        let Token::Word(word) = &mut tokens[index].token else {
+            unreachable!()
+        };
+        word.keyword = Keyword::NoKeyword;
     }
 }
 
@@ -2013,22 +2042,26 @@ fn compile_with_legacy_strings(
         return Err(error);
     }
     if !prepare {
-        struct NullRoundScale;
-        impl Visitor for NullRoundScale {
+        struct NullMathScale;
+        impl Visitor for NullMathScale {
             type Break = Error;
 
             fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
                 let Expr::Function(function) = expr else {
                     return ControlFlow::Continue(());
                 };
-                if !function.name.to_string().eq_ignore_ascii_case("round") {
+                let name = function.name.to_string().to_ascii_lowercase();
+                if !matches!(
+                    name.as_str(),
+                    "round" | "ceil" | "ceiling" | "floor" | "truncate"
+                ) {
                     return ControlFlow::Continue(());
                 }
                 let Ok(values) = crate::bind::args(function) else {
                     return ControlFlow::Continue(());
                 };
                 if values.len() == 2
-                    && let Err(error) = crate::scalar_math::validate_null_scale(values[1])
+                    && let Err(error) = crate::scalar_math::validate_null_scale(&name, values[1])
                 {
                     return ControlFlow::Break(error);
                 }
@@ -2037,7 +2070,7 @@ fn compile_with_legacy_strings(
         }
         // Preparation replaces placeholders with NULL for inference. Check
         // actual statements after binding so empty relations cannot skip it.
-        if let ControlFlow::Break(error) = statement.visit(&mut NullRoundScale) {
+        if let ControlFlow::Break(error) = statement.visit(&mut NullMathScale) {
             return Err(error);
         }
     }
