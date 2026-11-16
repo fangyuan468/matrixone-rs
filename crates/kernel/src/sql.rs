@@ -314,6 +314,14 @@ impl Dialect for MoDialect {
     }
 }
 
+pub(crate) enum AlterOperation {
+    AddColumn(Box<Field>, Option<MySQLColumnPosition>),
+    AddPrimary(Vec<String>),
+    DropPrimary,
+    DropColumn(String),
+    RenameColumn(String, String),
+}
+
 pub(crate) enum Command {
     Begin,
     Commit,
@@ -329,11 +337,7 @@ pub(crate) enum Command {
     Create(CreateTable, Vec<IndexOptions>, Option<Schema>),
     CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
-    AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
-    AlterAddPrimary(ObjectName, Vec<String>, bool),
-    AlterDropPrimary(ObjectName),
-    AlterDropColumn(ObjectName, String),
-    AlterRenameColumn(ObjectName, String, String),
+    Alter(ObjectName, Vec<AlterOperation>),
     CreateView(ObjectName, Query, String),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
@@ -2643,189 +2647,162 @@ fn classify_with_index_options(
             operations,
             location: None,
             on_cluster: None,
-        } if operations.len() == 2 && count == 0 => {
-            let [
-                AlterTableOperation::DropPrimaryKey,
-                AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
-                    columns,
-                    index_type: None,
-                    index_options,
-                    characteristics: None,
-                    ..
-                }),
-            ] = operations.as_slice()
-            else {
-                return Err(Error::unsupported(
-                    "ALTER TABLE operation is not implemented",
-                ));
-            };
-            if !index_options.is_empty() {
-                return Err(Error::unsupported(
-                    "ALTER TABLE primary key options are not implemented",
-                ));
-            }
-            let canonical = format!("ALTER TABLE {name} {}, {}", operations[0], operations[1]);
-            supported(&statement, canonical)?;
-            Ok(Command::AlterAddPrimary(
-                name.clone(),
-                columns.iter().map(|column| column.value.clone()).collect(),
-                true,
-            ))
-        }
-        Statement::AlterTable {
-            name,
-            if_exists: false,
-            only: false,
-            operations,
-            location: None,
-            on_cluster: None,
-        } if operations.len() == 1 && count == 0 => {
+        } if !operations.is_empty() && count == 0 => {
             // As for CREATE, only the cloned shape may lose COMMENT values.
-            // The original column definition below retains its actual text.
+            // The original column definitions below retain their actual text.
             let mut shape = statement.clone();
             if let Statement::AlterTable { operations, .. } = &mut shape {
-                if let AlterTableOperation::AddColumn { column_def, .. } = &mut operations[0] {
-                    clear_comment_values(column_def);
+                for operation in operations {
+                    if let AlterTableOperation::AddColumn { column_def, .. } = operation {
+                        clear_comment_values(column_def);
+                    }
                 }
-                let canonical = format!("ALTER TABLE {name} {}", operations[0]);
-                supported(&shape, canonical)?;
             }
-            let (column_def, column_position) = match &operations[0] {
-                AlterTableOperation::DropPrimaryKey => {
-                    return Ok(Command::AlterDropPrimary(name.clone()));
-                }
-                AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
-                    columns,
-                    index_type: None,
-                    index_options,
-                    characteristics: None,
-                    ..
-                }) if index_options.is_empty() => {
-                    return Ok(Command::AlterAddPrimary(
-                        name.clone(),
-                        columns.iter().map(|column| column.value.clone()).collect(),
-                        false,
+            let Statement::AlterTable {
+                operations: shape_operations,
+                ..
+            } = &shape
+            else {
+                unreachable!()
+            };
+            let canonical = format!(
+                "ALTER TABLE {name} {}",
+                shape_operations
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            supported(&shape, canonical)?;
+            let bind_column = |column_def: &ColumnDef| -> Result<Field> {
+                let Statement::CreateTable(mut create) =
+                    parse("CREATE TABLE __mors_add (__mors_column INT)")?
+                else {
+                    return Err(bad("invalid column definition"));
+                };
+                // Reuse the AST itself: Display can alter string escaping.
+                create.columns = vec![column_def.clone()];
+                let mut parsed = schema(&create, !check_shape, &[])?;
+                let field = parsed.fields.remove(0);
+                if (!field.nullable && field.default.is_none())
+                    || field.auto_increment
+                    || !parsed.primary.is_empty()
+                    || !parsed.indexes.is_empty()
+                {
+                    return Err(Error::unsupported(
+                        "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
                     ));
                 }
-                AlterTableOperation::AddConstraint(TableConstraint::Index {
-                    name: Some(index_name),
-                    index_type,
-                    columns,
-                    ..
-                }) => {
-                    let algorithm = index_type.as_ref().map(ToString::to_string);
-                    let options = crate::schema::bind_index_options(
-                        algorithm.as_deref(),
-                        &[],
-                        Some(extracted_index()?),
-                    )?;
-                    return Ok(Command::CreateIndex(
-                        name.clone(),
-                        ident(&index_name.value)?,
-                        columns.iter().map(|column| column.value.clone()).collect(),
-                        false,
-                        options,
-                    ));
-                }
-                AlterTableOperation::AddConstraint(TableConstraint::FulltextOrSpatial {
-                    fulltext: true,
-                    opt_index_name,
-                    columns,
-                    ..
-                }) => {
-                    let index_name = opt_index_name
-                        .as_ref()
-                        .or_else(|| columns.first())
-                        .ok_or_else(|| Error::unsupported("FULLTEXT index requires a column"))?;
-                    let mut options = crate::schema::bind_fulltext_options(extracted_index()?)?;
-                    options.generated = opt_index_name.is_none();
-                    return Ok(Command::CreateIndex(
-                        name.clone(),
-                        ident(&index_name.value)?,
-                        columns.iter().map(|column| column.value.clone()).collect(),
-                        false,
-                        options,
-                    ));
-                }
-                AlterTableOperation::AddConstraint(TableConstraint::Unique {
-                    index_name: Some(index_name),
-                    index_type,
-                    columns,
-                    index_options,
-                    characteristics: None,
-                    nulls_distinct: NullsDistinctOption::None,
-                    ..
-                }) => {
-                    let algorithm = index_type.as_ref().map(ToString::to_string);
-                    let options = crate::schema::bind_index_options(
-                        algorithm.as_deref(),
+                Ok(field)
+            };
+            let mut bound = Vec::with_capacity(operations.len());
+            for operation in operations {
+                let operation = match operation {
+                    AlterTableOperation::DropPrimaryKey => AlterOperation::DropPrimary,
+                    AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
+                        columns,
+                        index_type: None,
                         index_options,
-                        Some(extracted_index()?),
-                    )?;
-                    return Ok(Command::CreateIndex(
-                        name.clone(),
-                        ident(&index_name.value)?,
+                        characteristics: None,
+                        ..
+                    }) if index_options.is_empty() => AlterOperation::AddPrimary(
                         columns.iter().map(|column| column.value.clone()).collect(),
-                        true,
-                        options,
-                    ));
-                }
-                AlterTableOperation::DropColumn {
-                    column_name,
-                    if_exists: false,
-                    cascade: false,
-                } => {
-                    return Ok(Command::AlterDropColumn(
-                        name.clone(),
-                        crate::schema::column_ident(column_name)?,
-                    ));
-                }
-                AlterTableOperation::RenameColumn {
-                    old_column_name,
-                    new_column_name,
-                } => {
-                    return Ok(Command::AlterRenameColumn(
-                        name.clone(),
+                    ),
+                    AlterTableOperation::AddConstraint(TableConstraint::Index {
+                        name: Some(index_name),
+                        index_type,
+                        columns,
+                        ..
+                    }) if operations.len() == 1 => {
+                        let algorithm = index_type.as_ref().map(ToString::to_string);
+                        let options = crate::schema::bind_index_options(
+                            algorithm.as_deref(),
+                            &[],
+                            Some(extracted_index()?),
+                        )?;
+                        return Ok(Command::CreateIndex(
+                            name.clone(),
+                            ident(&index_name.value)?,
+                            columns.iter().map(|column| column.value.clone()).collect(),
+                            false,
+                            options,
+                        ));
+                    }
+                    AlterTableOperation::AddConstraint(TableConstraint::FulltextOrSpatial {
+                        fulltext: true,
+                        opt_index_name,
+                        columns,
+                        ..
+                    }) if operations.len() == 1 => {
+                        let index_name = opt_index_name
+                            .as_ref()
+                            .or_else(|| columns.first())
+                            .ok_or_else(|| {
+                                Error::unsupported("FULLTEXT index requires a column")
+                            })?;
+                        let mut options = crate::schema::bind_fulltext_options(extracted_index()?)?;
+                        options.generated = opt_index_name.is_none();
+                        return Ok(Command::CreateIndex(
+                            name.clone(),
+                            ident(&index_name.value)?,
+                            columns.iter().map(|column| column.value.clone()).collect(),
+                            false,
+                            options,
+                        ));
+                    }
+                    AlterTableOperation::AddConstraint(TableConstraint::Unique {
+                        index_name: Some(index_name),
+                        index_type,
+                        columns,
+                        index_options,
+                        characteristics: None,
+                        nulls_distinct: NullsDistinctOption::None,
+                        ..
+                    }) if operations.len() == 1 => {
+                        let algorithm = index_type.as_ref().map(ToString::to_string);
+                        let options = crate::schema::bind_index_options(
+                            algorithm.as_deref(),
+                            index_options,
+                            Some(extracted_index()?),
+                        )?;
+                        return Ok(Command::CreateIndex(
+                            name.clone(),
+                            ident(&index_name.value)?,
+                            columns.iter().map(|column| column.value.clone()).collect(),
+                            true,
+                            options,
+                        ));
+                    }
+                    AlterTableOperation::DropColumn {
+                        column_name,
+                        if_exists: false,
+                        cascade: false,
+                    } => AlterOperation::DropColumn(crate::schema::column_ident(column_name)?),
+                    AlterTableOperation::RenameColumn {
+                        old_column_name,
+                        new_column_name,
+                    } => AlterOperation::RenameColumn(
                         crate::schema::column_ident(old_column_name)?,
                         crate::schema::column_ident(new_column_name)?,
-                    ));
-                }
-                AlterTableOperation::AddColumn {
-                    if_not_exists: false,
-                    column_def,
-                    column_position,
-                    ..
-                } => (column_def, column_position),
-                _ => {
-                    return Err(Error::unsupported(
-                        "ALTER TABLE operation is not implemented",
-                    ));
-                }
-            };
-            let Statement::CreateTable(mut create) =
-                parse("CREATE TABLE __mors_add (__mors_column INT)")?
-            else {
-                return Err(bad("invalid column definition"));
-            };
-            // Reuse the AST itself: round-tripping a real string literal through
-            // Display and the parser can alter escaping and default values.
-            create.columns = vec![column_def.clone()];
-            let mut parsed = schema(&create, !check_shape, &[])?;
-            let field = parsed.fields.remove(0);
-            if (!field.nullable && field.default.is_none())
-                || field.auto_increment
-                || !parsed.primary.is_empty()
-                || !parsed.indexes.is_empty()
-            {
-                return Err(Error::unsupported(
-                    "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
-                ));
+                    ),
+                    AlterTableOperation::AddColumn {
+                        if_not_exists: false,
+                        column_def,
+                        column_position,
+                        ..
+                    } => AlterOperation::AddColumn(
+                        Box::new(bind_column(column_def)?),
+                        column_position.clone(),
+                    ),
+                    _ => {
+                        return Err(Error::unsupported(
+                            "ALTER TABLE operation is not implemented",
+                        ));
+                    }
+                };
+                bound.push(operation);
             }
-            Ok(Command::AlterAddColumn(
-                name.clone(),
-                field,
-                column_position.clone(),
-            ))
+            Ok(Command::Alter(name.clone(), bound))
         }
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;

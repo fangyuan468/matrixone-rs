@@ -574,11 +574,7 @@ pub(super) fn authorize(
                     table.split('.').next().unwrap().to_owned(),
                 ))
             }
-            crate::sql::Command::AlterAddColumn(name, ..)
-            | crate::sql::Command::AlterAddPrimary(name, ..)
-            | crate::sql::Command::AlterDropPrimary(name, ..)
-            | crate::sql::Command::AlterDropColumn(name, ..)
-            | crate::sql::Command::AlterRenameColumn(name, ..) => {
+            crate::sql::Command::Alter(name, ..) => {
                 let table = crate::schema::table_name(name, database)?;
                 Some((
                     Privilege::AlterTable,

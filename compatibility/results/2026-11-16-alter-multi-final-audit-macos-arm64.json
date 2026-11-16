@@ -1,0 +1,574 @@
+{
+  "date": "2026-11-16",
+  "scope": "Ordered multi-operation ALTER TABLE with unified schema, row-key, secondary-index and wildcard-view reshape",
+  "conclusion": "Confirmed bounded common mechanism. ADD/DROP/RENAME COLUMN and ADD/DROP PRIMARY KEY are applied in order to one final in-memory plan before redb writes. Final primary-key rows are rekeyed and validated once; dependent wildcard views receive the same ordered changes. index_metadata.sql remains a strict complete 89/0/0 pass. AddDrop_column gains four successes with no lost success; the other two ALTER files retain identical success logs and still fail on independent gaps.",
+  "base_head": "13bfbd8dd6194fefc2a462e292a97aa63b8833aa",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+  "binary_size": 27744018,
+  "binary_mtime": "2026-11-16 13:23:06 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/build_alter_table.go::buildAlterTableCopy applies ordered options to one CopyTableDef and constructs the final copy mapping",
+    "pkg/sql/plan/build_alter_table.go::ResolveAlterTableAlgorithm selects COPY for the mixed column/primary operations covered here",
+    "pkg/sql/plan/build_alter_add_primarykey.go and build_alter_add_column.go validate the final schema and remap primary/index positions",
+    "pkg/sql/plan/build_alter_rename_column.go::RenameColumn/updateRenameColumnInTableDef renames the shared column definition and index references",
+    "pkg/sql/plan/build_ddl.go and pkg/sql/compile/ddl.go perform validation before execution of the ALTER copy plan",
+    "Unchanged official ALTER SQL/result files provide value and display-metadata acceptance inputs"
+  ],
+  "implementation_difference": "Rust parses the supported operations into one Alter command and applies them sequentially to an in-memory Schema and row set. ADD defaults and sequence slots, DROP position remapping, RENAME, final primary-key selection, row keys, serialized rows and secondary-index changes are all planned before the first redb mutation. Pure RENAME avoids row scans; pure ADD/RENAME preserves index entries; DROP or PRIMARY changes use the existing two-phase index reshape. Wildcard-view schemas are propagated breadth-first through dependent views using the same ordered changes. This uses the existing row Cell/Kind evaluators and redb transaction rather than MO CopyTableDef vector batches, distributed copy execution or a second engine.",
+  "official_files": [
+    {
+      "scope": "ddl/alter_table_AddDrop_column.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --binary bin/mors --scope ddl/alter_table_AddDrop_column.sql --label gg-alter-multi54-final-adddrop-column-20261116 --fixture-user fixture",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 312,
+        "failed": 154,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/alter_table_AddDrop_column.sql",
+        "total": 472,
+        "success": 312,
+        "failed": 154,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-alter-multi54-final-adddrop-column-20261116",
+      "record": "compatibility/results/2026-11-16-alter-multi-adddrop-column-regression-macos-arm64.json",
+      "case_sha256": "06d2d8033dc88a0feb7c14d70b1d0cdafbb35aa52b2d2e96be0595b93941523c",
+      "result_sha256": "063b669a579e50f57848216dc9881a8be123d8ca2a8ece8e8836ed972cde21a5",
+      "case_result_sha256": "266aa1283458183263dbd93dc4c93cf19df0924585f06bf522c94943d5369f68",
+      "tester_exit_code": 1,
+      "seconds": 1.833869667723775,
+      "binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "31b2f3ad968b30cb93cef011234f415c1c17d0650202928464729fc93f66e461",
+        "report.txt": "c57a914e4417d3bef3fd36309c004eca4f32707f81d1ee51c0a2a82816739119",
+        "tester.log": "52a15d407a4d9cd0345108cb9bfb3b90376e4da1e909983aee88f066b6e0a772",
+        "error.txt": "3e0968d7ac7484755f422d4a91bc6fbb53553f36292e0f53d9de98bf4ec11c21",
+        "success.txt": "e374957aecc03b0e42b53ce0b987bab09aaebf5ea9e0a8a1134bc7df39a080e9",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "82c6f59e907d4dce23a48a5e69594476c732ad1b1f66245f5bef23a2f085f43f",
+        "first-mismatches.json": "f44f65290f74516a56aeb29123c109074745e859a4a2d2fef56b995db361ffce"
+      }
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --binary bin/mors --scope ddl/alter_table_add_drop_primary_key.sql --label gg-alter-multi54-final-add-drop-primary-key-20261116 --fixture-user fixture",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 265,
+        "success": 239,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/alter_table_add_drop_primary_key.sql",
+        "total": 265,
+        "success": 239,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-alter-multi54-final-add-drop-primary-key-20261116",
+      "record": "compatibility/results/2026-11-16-alter-multi-add-drop-primary-key-regression-macos-arm64.json",
+      "case_sha256": "55b9f430bab4bb60e2f0609a8f890ac692d831d8ac41a0abdfc8d3fb50fcdcef",
+      "result_sha256": "19e5db5c0274051b91aa3132d90d81fde1ca15eaa0d4f4b19ab0c7bada8cc5ce",
+      "case_result_sha256": "0d947b41bdb72fb52982b455a28b8689d24d50ef4b4846bf429db0407dfb6de7",
+      "tester_exit_code": 1,
+      "seconds": 6.697429082356393,
+      "binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "02f0813286ccf703cd53dce32b7854ea89bf1602e4fae47ec7ddae68abf9a047",
+        "report.txt": "d507ac282f399221764f29bf62ace53d61910984c62515ea1db0f634aa56d59b",
+        "tester.log": "26c2e0589f8c1d2a4523b08c40f5780471214311eaa6547d7db1357aa2f392e7",
+        "error.txt": "96984e1544f3cbe4c5e0968d42b5c18b4a6c824aa85d49b7b5d80b28a026b36c",
+        "success.txt": "f4bedcdc76864c8c288f18ff748a60644ac7a85e8880caf8ca3bfc36dc99d6c7",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "9536543574bda11f0a1c7a2c319c997047c5f158be979c5aab9061d9056ca944",
+        "first-mismatches.json": "23a59e1ecf3e2a087431be274473df12b24238348c1cbb449a263944f365019d"
+      }
+    },
+    {
+      "scope": "ddl/alter_table_rename_column.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --binary bin/mors --scope ddl/alter_table_rename_column.sql --label gg-alter-multi54-final-rename-column-20261116 --fixture-user fixture",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 269,
+        "success": 184,
+        "failed": 85,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/alter_table_rename_column.sql",
+        "total": 269,
+        "success": 184,
+        "failed": 85,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-alter-multi54-final-rename-column-20261116",
+      "record": "compatibility/results/2026-11-16-alter-multi-rename-column-regression-macos-arm64.json",
+      "case_sha256": "9256bddf3a7c78a7ee2c90a3def221175c2824c3a6644729eaef005582d3d514",
+      "result_sha256": "78311d927291c05bd8a3c1cdf3fd05998a643061d6921d965ff3a24e643cefed",
+      "case_result_sha256": "95c5f163bfa2a80ad3e5c865578c545a682e3f77a98f71eb194e3383463565ce",
+      "tester_exit_code": 1,
+      "seconds": 1.0291935000568628,
+      "binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "bbe8d01dc895edc277ecec1cc17d7def0d7ab8022267b98795e01c9e0cd3340b",
+        "report.txt": "2b1eddcf435f29f204c557ac72bcf2f07ed9a3454061e9db2588e965293a6feb",
+        "tester.log": "5ad3c8d671b7124945b4dea1f92f46e940ff5cd44149bfccb8486542f6abfb21",
+        "error.txt": "4401b1a3abe38ec0cc31b40339c6ce098d1033a3905d01f33ae5aa1de05d5ced",
+        "success.txt": "d5b6c16dc93f24ac1eea8b8bf5dbb1a74ddda4116a34f2fb271bfc6caebee25b",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "5c258f2f593751c2edea160a00b802e7bf46e6834350b21fea2fec133a696aae",
+        "first-mismatches.json": "972944246cfa64bc669ca882b7c5c49fa357815a66a57151f59013f3c8a7b212"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --binary bin/mors --scope ddl/index_metadata.sql --label gg-alter-multi54-final-index-metadata-20261116 --fixture-user fixture",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/index_metadata.sql",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-alter-multi54-final-index-metadata-20261116",
+      "record": "compatibility/results/2026-11-16-alter-multi-index-metadata-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "tester_exit_code": 0,
+      "seconds": 0.56166479177773,
+      "binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "e7fb0f2abaa5c484011424c5e603fe2cf79ae4c769379f81c274e51dacedb80e",
+        "report.txt": "6b11205e8b95812a3d1ba1bcf7250b2137befb45c3b363b10625919cf27e3c6e",
+        "tester.log": "46702c4fd51444b0ad549d997f2a9a84b88ca1cee656aff8101083f26c4b7749",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "6034c8f414caff80fb2e0f4992189484c4af37d3651179ed0ee3984fb965d6d8",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "ddl/alter_table_AddDrop_column.sql": {
+      "scope": "ddl/alter_table_AddDrop_column.sql",
+      "baseline_evidence": "target/mo-regression/alter-multi-base-13bfbd8-adddrop-column",
+      "final_evidence": "target/mo-regression/gg-alter-multi54-final-adddrop-column-20261116",
+      "baseline_successes": 308,
+      "final_successes": 312,
+      "added_successes": 4,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/ddl/alter_table_AddDrop_column.sql]:alter table add02 add column f4 datetime not null default '2002-02-02',add column f41 date not null default '2002-02-02';",
+        "[cases/ddl/alter_table_AddDrop_column.sql]:alter table drop01 drop column a, add column c text first;",
+        "[cases/ddl/alter_table_AddDrop_column.sql]:select * from drop01;",
+        "[cases/ddl/alter_table_AddDrop_column.sql]:show create table drop01;"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "c4829d568129822e77f77ea27fc1e0e8632b8f0be7a55386f5263f6141074fb8",
+      "final_success_sha256": "e374957aecc03b0e42b53ce0b987bab09aaebf5ea9e0a8a1134bc7df39a080e9",
+      "baseline_error_sha256": "110c3d509602ed7bbdba168a281435953350d1ebd3978ab1fdcdad905e0350b2",
+      "final_error_sha256": "3e0968d7ac7484755f422d4a91bc6fbb53553f36292e0f53d9de98bf4ec11c21",
+      "baseline_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "final_binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 308,
+        "failed": 158,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 312,
+        "failed": 154,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "success_log_identical": false,
+      "error_log_identical": false
+    },
+    "ddl/alter_table_add_drop_primary_key.sql": {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "baseline_evidence": "target/mo-regression/alter-multi-base-13bfbd8-add-drop-primary-key",
+      "final_evidence": "target/mo-regression/gg-alter-multi54-final-add-drop-primary-key-20261116",
+      "baseline_successes": 239,
+      "final_successes": 239,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "baseline_success_sha256": "f4bedcdc76864c8c288f18ff748a60644ac7a85e8880caf8ca3bfc36dc99d6c7",
+      "final_success_sha256": "f4bedcdc76864c8c288f18ff748a60644ac7a85e8880caf8ca3bfc36dc99d6c7",
+      "baseline_error_sha256": "d8171f267cf172d2fb69d7c93acb946a8f027f2d9e6deabf8722680df305ca3b",
+      "final_error_sha256": "96984e1544f3cbe4c5e0968d42b5c18b4a6c824aa85d49b7b5d80b28a026b36c",
+      "baseline_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "final_binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 265,
+        "success": 239,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 265,
+        "success": 239,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "success_log_identical": true,
+      "error_log_identical": false
+    },
+    "ddl/alter_table_rename_column.sql": {
+      "scope": "ddl/alter_table_rename_column.sql",
+      "baseline_evidence": "target/mo-regression/alter-multi-base-13bfbd8-rename-column",
+      "final_evidence": "target/mo-regression/gg-alter-multi54-final-rename-column-20261116",
+      "baseline_successes": 184,
+      "final_successes": 184,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "baseline_success_sha256": "d5b6c16dc93f24ac1eea8b8bf5dbb1a74ddda4116a34f2fb271bfc6caebee25b",
+      "final_success_sha256": "d5b6c16dc93f24ac1eea8b8bf5dbb1a74ddda4116a34f2fb271bfc6caebee25b",
+      "baseline_error_sha256": "2319c76bd99398cadb75272734abff0da9884547e1174f18d3ac5260c2585791",
+      "final_error_sha256": "4401b1a3abe38ec0cc31b40339c6ce098d1033a3905d01f33ae5aa1de05d5ced",
+      "baseline_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "final_binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 269,
+        "success": 184,
+        "failed": 85,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 269,
+        "success": 184,
+        "failed": 85,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "success_log_identical": true,
+      "error_log_identical": false
+    },
+    "ddl/index_metadata.sql": {
+      "scope": "ddl/index_metadata.sql",
+      "baseline_evidence": "target/mo-regression/gg-system-relations53-final2-index-metadata-20261116",
+      "final_evidence": "target/mo-regression/gg-alter-multi54-final-index-metadata-20261116",
+      "baseline_successes": 89,
+      "final_successes": 89,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "baseline_success_sha256": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+      "final_success_sha256": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "final_binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": true,
+      "success_log_identical": true,
+      "error_log_identical": true
+    }
+  },
+  "new_official_successes": [
+    "[cases/ddl/alter_table_AddDrop_column.sql]:alter table add02 add column f4 datetime not null default '2002-02-02',add column f41 date not null default '2002-02-02';",
+    "[cases/ddl/alter_table_AddDrop_column.sql]:alter table drop01 drop column a, add column c text first;",
+    "[cases/ddl/alter_table_AddDrop_column.sql]:select * from drop01;",
+    "[cases/ddl/alter_table_AddDrop_column.sql]:show create table drop01;"
+  ],
+  "failure_classification": {
+    "ddl/alter_table_AddDrop_column.sql": {
+      "first_difference_row": 40,
+      "first_difference": "ADD COLUMN col7 VARCHAR(30) NOT NULL without a literal default remains outside the accepted nullable-or-nonnull-literal-default subset.",
+      "remaining_categories": "NOT NULL without literal default and its cascades, RENAME TABLE, table constraints/foreign keys, ENUM, metadata and other independent DDL gaps remain. MODIFY/CHANGE and multi-operation index changes are outside this stage.",
+      "comparison": "Four statements newly pass and no previous success is lost: two ordered multi-operation ALTER statements plus the DROP+ADD table projection and SHOW CREATE result."
+    },
+    "ddl/alter_table_add_drop_primary_key.sql": {
+      "first_difference_row": 108,
+      "first_difference": "The existing BINARY length conversion failure remains.",
+      "remaining_categories": "BINARY, temporary/external tables, permission SHOW diagnostics, MODIFY/CHANGE mixtures, large-statement ALTER and their cascades remain.",
+      "comparison": "The success log is byte-identical to the baseline. Error text changes at rows 292, 294 and 296 reflect the unified entry and ordered semantic validation; these statements still fail and are not counted as successes."
+    },
+    "ddl/alter_table_rename_column.sql": {
+      "first_difference_row": 13,
+      "first_difference": "The duplicate-column diagnostic text still differs from the official result.",
+      "remaining_categories": "Diagnostic text, name-case/metadata, foreign keys, complex views, RENAME TABLE and independent expression/DDL gaps remain.",
+      "comparison": "The success log is byte-identical to the baseline. Row 111 now reports unknown database instead of no such table after the shared database-exists check; it remains a failed statement."
+    },
+    "ddl/index_metadata.sql": {
+      "comparison": "Strict complete pass; success and empty error logs are byte-identical to the preceding accepted candidate."
+    }
+  },
+  "acceptance": {
+    "ordered_multi_operation_alter_subscope_accepted": true,
+    "final_schema_row_key_and_secondary_index_reshape_subscope_accepted": true,
+    "ordered_wildcard_view_reshape_subscope_accepted": true,
+    "late_validation_explicit_transaction_atomicity_subscope_accepted": true,
+    "index_metadata_official_file_strict_accepted": true,
+    "adddrop_column_official_file_strict_accepted": false,
+    "add_drop_primary_key_official_file_strict_accepted": false,
+    "rename_column_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "multi_operation_alter_support": false,
+    "modify_change_and_multi_operation_index_support": false,
+    "large_statement_alter_support": false,
+    "full_alter_support": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test --locked -p mors-kernel --lib 'write::tests::alter_' -- --test-threads=1",
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 107,
+      "seconds": 62.06
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test --locked -p mors-kernel --test alter_multi_operation --test alter_column_reshape --test composite_primary_key --test column_defaults --test explicit_ddl --test secondary_indexes --test sequence_column_positions --test temporary_tables --test view_ddl_grants -- --test-threads=1",
+      "passed": 44,
+      "failed": 0,
+      "ignored": 4,
+      "seconds": 83.26,
+      "ignored_requirements": [
+        "v52 reader via MORS_OLD_BINARY",
+        "two v58 reader checks via MORS_OLD_BINARY",
+        "v32 reader via MORS_OLD_BINARY"
+      ]
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test --locked -p mors-kernel --test replace_dependencies comment -- --test-threads=1",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 1,
+      "filtered": 2,
+      "seconds": 0.59,
+      "ignored_requirements": [
+        "v61 reader via MORS_V61_BINARY"
+      ]
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test --locked -p mors-kernel --test relation_binding aliased_views_survive_source_changes_restart_and_permission_revocation -- --exact --test-threads=1",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 1,
+      "seconds": 0.16
+    }
+  ],
+  "guard_coverage": "Four new integration tests cover ordered ADD/RENAME/DROP/PRIMARY sequences, ADD AFTER a preceding rename, default and COMMENT preservation, unique and secondary indexes, final composite-primary duplicate rejection, multi-level wildcard views, restart persistence, explicit-transaction late semantic failure and dependent-view conflict atomicity. Existing ALTER failure injection, permissions, temporary tables, sequences, defaults and COMMENT guards also ran.",
+  "pre_existing_guard_failures_not_accepted": [
+    {
+      "test": "relation_binding::single_source_qualifiers_bind_queries_aggregates_and_writes",
+      "observed": "SELECT -x.a AS a ... ORDER BY x.a returns [-20,-10] while the assertion expects [-10,-20]. The old frozen binary returned the same order through the mysql client."
+    },
+    {
+      "test": "replace_dependencies::text_division_reuses_double_conversion_nulls_and_atomic_writes",
+      "observed": "SELECT '3'/1.2 succeeds with 2.5 while the assertion expects an error; the old frozen binary also succeeds. The final guard ran only the COMMENT filter."
+    },
+    {
+      "test": "string_assignments::string_defaults_are_normalized_before_storage_and_alter_backfill",
+      "observed": "The development run had 6 passes and this one failure. The test expects 1e999, 66 nines and 0 plus 39 fractional ones to be rejected; the old candidate accepts the last value. No product or test change was made for this unrelated assertion."
+    }
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "expanded_clippy": {
+    "command": "cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "note": "The first expanded run without the approx_constant allowance stopped on five existing insert_function.rs literals. Re-running with the same four established allowances passed. No product source was changed for these diagnostics."
+  },
+  "inventory": {
+    "code_files": 417,
+    "physical_lines": 116920,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java"
+  ],
+  "tester_status_note": "RSMetaData.java is the pre-existing pinned harness patch. No official case/result/resource, tester or comparator change was made in this stage.",
+  "known_limits": [
+    "Only ADD/DROP/RENAME COLUMN and ADD/DROP PRIMARY KEY participate in the ordered multi-operation subset. MODIFY/CHANGE, RENAME TABLE, multi-operation ADD/DROP INDEX, foreign keys, partitions and AUTO_INCREMENT type conversion remain unsupported.",
+    "The three selected ALTER official files are not accepted as whole files. Their remaining failures include independent type, diagnostic, permission, view, external/temporary table and large-statement gaps.",
+    "Rows, catalog entries and index plans are bounded by the existing local-alpha scan/write budgets. No online large-table COPY, spill, distributed lock or cross-instance transaction is provided.",
+    "No 1009 suite, historical full-case list, workspace-wide test run, full Go race/vet run, MO container replacement or deployment was completed in this stage."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 rtk proxy make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:1056 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1093 collapsible_if",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "The release build, expanded all-target Clippy and version check were run separately before the final replay and report ABI 14 / feature bits 31. The make check aggregate is not marked as passed."
+  },
+  "verification_notes": [
+    "cargo fmt --all and git diff --check passed. make inventory passed and generated 417 files / 116920 physical lines with language-boundary and kernel-cycle checks.",
+    "The frozen candidate SHA256 was unchanged after all four official replays. Results are recorded per file and are not added across files or candidates.",
+    "The three pre-existing guard failures above are retained as explicit verification gaps; the final filtered guards are not represented as full-target passes."
+  ],
+  "evidence_artifact_count": 36,
+  "audit_self_check": {
+    "four_records_match_runner_summaries": true,
+    "all_records_metadata_compared": true,
+    "all_records_bind_final_binary": true,
+    "all_case_result_hashes_match_current_official_inputs": true,
+    "all_evidence_artifact_hashes_computed": true,
+    "counts_not_added_across_files_or_candidates": true
+  },
+  "post_replay_binary_sha256": "23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159"
+}

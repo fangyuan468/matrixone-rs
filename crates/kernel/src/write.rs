@@ -1,7 +1,7 @@
 use crate::context::{EvalContext, OuterColumn};
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
-use crate::sql::{Command, relation};
+use crate::sql::{AlterOperation, Command, relation};
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, RowIdLane, View, next_row_id, row_key};
 use crate::types::*;
 use redb::{ReadableTable, WriteTransaction};
@@ -531,11 +531,11 @@ fn require_unicode_name_format(
     Ok(())
 }
 
-fn alter_primary(
+fn alter(
     tx: &WriteTransaction,
     context: EvalContext<'_>,
     object: &ObjectName,
-    add: Option<(&[String], bool)>,
+    mut operations: Vec<AlterOperation>,
     cancel: &AtomicBool,
     initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
@@ -551,120 +551,370 @@ fn alter_primary(
             "internal error: do not have privilege to execute the statement",
         ));
     }
-    let replace = add.is_some_and(|(_, replace)| replace);
-    if (add.is_none() || replace) && old_schema.primary.is_empty() {
-        return Err(Error::new(
-            1091,
-            "42000",
-            "Can't DROP 'PRIMARY'; check that column/key exists",
-        ));
-    }
-    if add.is_some_and(|(_, replace)| !replace) && !old_schema.primary.is_empty() {
-        return Err(crate::schema::multiple_primary());
-    }
-    let primary = if let Some((columns, _)) = add {
-        let primary = crate::schema::primary_columns(&old_schema.fields, columns)?;
-        crate::schema::validate_primary(&old_schema.fields, &primary)?;
-        primary
+    let needs_rows = operations
+        .iter()
+        .any(|operation| !matches!(operation, AlterOperation::RenameColumn(..)));
+    let old_rows = if needs_rows {
+        view.rows(&name, cancel, None)?
     } else {
         Vec::new()
     };
-    let mut schema = old_schema.clone();
-    schema.primary = primary;
-    for &column in &schema.primary {
-        schema.fields[column].nullable = false;
-    }
-
-    let old_rows = view.rows(&name, cancel, None)?;
-    let mut new_rows = Vec::with_capacity(old_rows.len());
-    let mut keys = HashSet::new();
-    let mut size = 0usize;
-    for (position, (key, row)) in old_rows.iter().enumerate() {
-        check_cancel(cancel)?;
-        if row.len() != schema.fields.len() {
+    for (_, row) in &old_rows {
+        if row.len() != old_schema.fields.len() {
             return Err(storage("row does not match schema"));
         }
-        for &column in &schema.primary {
-            if row[column] == Cell::Null {
-                coerce(Cell::Null, &schema.fields[column])?;
-            }
-        }
-        let new_key = if schema.primary.is_empty() {
-            // MO replaces the dropped primary with its hidden fake identity.
-            // Sequential append-lane IDs preserve scan order and let the next
-            // INSERT derive its identity from the rewritten maximum.
-            row_key(
-                &view.key(&name),
-                i64::try_from(position + 1).map_err(storage)?,
-            )
-        } else {
-            let new_key = primary_row_key(&view.key(&name), &schema, row)?;
-            if !keys.insert(new_key.clone()) {
-                return Err(duplicate_primary(&schema, row)?);
-            }
-            new_key
-        };
-        size = size
-            .saturating_add(key.len())
-            .saturating_add(new_key.len())
-            .saturating_add(serde_json::to_vec(row).map_err(storage)?.len());
-        if size > MAX_SCAN {
-            return Err(Error::resource(
-                "ALTER TABLE exceeds local-alpha write budget",
-            ));
-        }
-        new_rows.push((new_key, row.clone()));
     }
-    let index_changes = crate::indexes::prepare_reshape(
-        tx,
-        &view.key(&name),
-        &old_schema,
+
+    let mut schema = old_schema.clone();
+    let mut rows = old_rows.clone();
+    let mut positions = Vec::with_capacity(operations.len());
+    let mut changed = false;
+    let mut rows_changed = false;
+    let mut primary_changed = false;
+    let mut dropped_column = false;
+    let mut required = 1u64;
+    let mut hyphen = false;
+    let mut unicode = false;
+
+    // MO's COPY planner applies each option to one CopyTableDef. Build the
+    // equivalent final mapping before the first write to an explicit transaction.
+    for operation in &mut operations {
+        let mut position = None;
+        match operation {
+            AlterOperation::AddColumn(field, column_position) => {
+                if schema.fields.iter().any(|old| old.name == field.name) {
+                    return Err(Error::new(1060, "42S21", "duplicate column"));
+                }
+                if schema.fields.len() >= 64 {
+                    return Err(Error::unsupported("table requires 1..64 columns"));
+                }
+                bind_timestamp_default(field, context)?;
+                let index = match column_position {
+                    None => schema.fields.len(),
+                    Some(MySQLColumnPosition::First) => 0,
+                    Some(MySQLColumnPosition::After(column)) => {
+                        field_index(&schema, &column.value)? + 1
+                    }
+                };
+                for (old_index, old) in schema.fields.iter_mut().enumerate().skip(index) {
+                    if old.auto_increment && old.sequence_slot.is_none() {
+                        old.sequence_slot = Some(old_index);
+                        required = required.max(59);
+                    }
+                }
+                for (_, row) in &mut rows {
+                    check_cancel(cancel)?;
+                    row.insert(
+                        index,
+                        if field.default.is_some() {
+                            default_assignment(field, context)?
+                        } else {
+                            Cell::Null
+                        },
+                    );
+                }
+                required = required
+                    .max(match field.kind {
+                        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
+                        Kind::Time(_) => 60,
+                        Kind::Json => 57,
+                        Kind::Uint64 => 56,
+                        Kind::Bool => 55,
+                        Kind::Timestamp(_) => 54,
+                        Kind::DateTime(_) => 52,
+                        Kind::Date => 51,
+                        Kind::Decimal(..) => 49,
+                        Kind::Char(_) => 48,
+                        Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
+                        Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
+                        Kind::Float32 => 6,
+                        Kind::Varchar(_) => 4,
+                        Kind::Vector64(_) => 2,
+                        _ => 1,
+                    })
+                    .max(if field.default.is_some() { 53 } else { 1 })
+                    .max(if field.float_display.is_some() { 64 } else { 1 })
+                    .max(if field.comment.is_empty() { 1 } else { 62 });
+                hyphen |= field.name.contains('-');
+                unicode |= !field.name.is_ascii();
+                schema.fields.insert(index, field.as_ref().clone());
+                for primary in &mut schema.primary {
+                    if *primary >= index {
+                        *primary += 1;
+                    }
+                }
+                for secondary in &mut schema.indexes {
+                    for column in &mut secondary.columns {
+                        if *column >= index {
+                            *column += 1;
+                        }
+                    }
+                }
+                position = Some(index);
+                changed = true;
+                rows_changed = true;
+            }
+            AlterOperation::DropColumn(column) => {
+                let index = schema
+                    .fields
+                    .iter()
+                    .position(|field| field.name == *column)
+                    .ok_or_else(|| {
+                        Error::new(
+                            1091,
+                            "42000",
+                            format!("Can't DROP '{column}'; check that column/key exists"),
+                        )
+                    })?;
+                if schema.fields.len() == 1 {
+                    return Err(Error::new(
+                        1113,
+                        "42000",
+                        "A table must have at least 1 column",
+                    ));
+                }
+                for (old_index, field) in schema.fields.iter_mut().enumerate().skip(index + 1) {
+                    if field.auto_increment && field.sequence_slot.is_none() {
+                        field.sequence_slot = Some(old_index);
+                        required = required.max(59);
+                    }
+                }
+                schema.fields.remove(index);
+                for (_, row) in &mut rows {
+                    check_cancel(cancel)?;
+                    row.remove(index);
+                }
+                if schema.primary.contains(&index) {
+                    primary_changed = true;
+                }
+                schema.primary.retain(|&column| column != index);
+                for primary in &mut schema.primary {
+                    if *primary > index {
+                        *primary -= 1;
+                    }
+                }
+                for secondary in &mut schema.indexes {
+                    secondary.columns.retain(|&column| column != index);
+                    for column in &mut secondary.columns {
+                        if *column > index {
+                            *column -= 1;
+                        }
+                    }
+                }
+                schema
+                    .indexes
+                    .retain(|secondary| !secondary.columns.is_empty());
+                if !schema.fields.iter().any(|field| field.auto_increment) {
+                    schema.sequence = None;
+                }
+                position = Some(index);
+                changed = true;
+                rows_changed = true;
+                dropped_column = true;
+            }
+            AlterOperation::RenameColumn(old, new) => {
+                let index = field_index(&schema, old)?;
+                if old == new {
+                    positions.push(None);
+                    continue;
+                }
+                if schema.fields.iter().any(|field| field.name == *new) {
+                    return Err(Error::new(1060, "42S21", "duplicate column"));
+                }
+                schema.fields[index].name = new.clone();
+                hyphen |= new.contains('-');
+                unicode |= !new.is_ascii();
+                position = Some(index);
+                changed = true;
+            }
+            AlterOperation::AddPrimary(columns) => {
+                if !schema.primary.is_empty() {
+                    return Err(crate::schema::multiple_primary());
+                }
+                let primary = crate::schema::primary_columns(&schema.fields, columns)?;
+                crate::schema::validate_primary(&schema.fields, &primary)?;
+                schema.primary = primary;
+                for &column in &schema.primary {
+                    schema.fields[column].nullable = false;
+                }
+                changed = true;
+                rows_changed = true;
+                primary_changed = true;
+            }
+            AlterOperation::DropPrimary => {
+                if schema.primary.is_empty() {
+                    return Err(Error::new(
+                        1091,
+                        "42000",
+                        "Can't DROP 'PRIMARY'; check that column/key exists",
+                    ));
+                }
+                schema.primary.clear();
+                changed = true;
+                rows_changed = true;
+                primary_changed = true;
+            }
+        }
+        positions.push(position);
+    }
+    if !changed {
+        return Ok(Reply::default());
+    }
+
+    if primary_changed {
+        let mut keys = HashSet::new();
+        for (position, (key, row)) in rows.iter_mut().enumerate() {
+            check_cancel(cancel)?;
+            if schema.primary.is_empty() {
+                *key = row_key(
+                    &view.key(&name),
+                    i64::try_from(position + 1).map_err(storage)?,
+                );
+            } else {
+                for &column in &schema.primary {
+                    if row[column] == Cell::Null {
+                        coerce(Cell::Null, &schema.fields[column])?;
+                    }
+                }
+                let new_key = primary_row_key(&view.key(&name), &schema, row)?;
+                if !keys.insert(new_key.clone()) {
+                    return Err(duplicate_primary(&schema, row)?);
+                }
+                *key = new_key;
+            }
+        }
+    }
+
+    let serialized_rows = if rows_changed {
+        let mut serialized = Vec::with_capacity(rows.len());
+        let mut size = 0usize;
+        for ((old_key, _), (new_key, row)) in old_rows.iter().zip(&rows) {
+            check_cancel(cancel)?;
+            let bytes = serde_json::to_vec(row).map_err(storage)?;
+            size = size
+                .saturating_add(new_key.len())
+                .saturating_add(bytes.len());
+            if primary_changed || dropped_column {
+                size = size.saturating_add(old_key.len());
+            }
+            if size > MAX_SCAN {
+                return Err(Error::resource(
+                    "ALTER TABLE exceeds local-alpha write budget",
+                ));
+            }
+            serialized.push((new_key.clone(), bytes));
+        }
+        serialized
+    } else {
+        Vec::new()
+    };
+    let changes = operations
+        .iter()
+        .zip(positions)
+        .filter_map(|(operation, position)| {
+            let position = position?;
+            match operation {
+                AlterOperation::AddColumn(field, _) => {
+                    Some((position, crate::views::ColumnChange::Add(field)))
+                }
+                AlterOperation::DropColumn(_) => Some((position, crate::views::ColumnChange::Drop)),
+                AlterOperation::RenameColumn(_, new) => {
+                    Some((position, crate::views::ColumnChange::Rename(new)))
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let affected_views = crate::views::altered_column_schemas(
+        &view,
+        context.tenant,
+        &name,
+        &changes,
         &schema,
-        &old_rows,
-        &new_rows,
         cancel,
     )?;
+    let index_changes = if dropped_column || primary_changed {
+        crate::indexes::prepare_reshape(
+            tx,
+            &view.key(&name),
+            &old_schema,
+            &schema,
+            &old_rows,
+            &rows,
+            cancel,
+        )?
+    } else {
+        None
+    };
     crate::object_ids::initialize_schema(
         tx,
         &view.key(name.split('.').next().unwrap()),
         &mut schema,
     )?;
     let data = serde_json::to_vec(&schema).map_err(storage)?;
-    let new_rows = new_rows
-        .into_iter()
-        .map(|(key, row)| Ok((key, serde_json::to_vec(&row).map_err(storage)?)))
-        .collect::<Result<Vec<_>>>()?;
     check_cancel(cancel)?;
-    if schema.extended_primary_format() {
+
+    required = required.max(if schema.extended_primary_format() {
+        65
+    } else {
+        1
+    });
+    if required >= 46 {
         initialize_format(tx, FormatFeature::PersistedType)?;
+    }
+    if required >= 59 {
         crate::indexes::initialize(tx)?;
+    }
+    if required > 1 {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         let version = format
             .get("version")
             .map_err(storage)?
             .map_or(1, |value| value.value());
-        format.insert("version", version.max(65)).map_err(storage)?;
-    }
-    tx.open_table(CATALOG)
-        .map_err(storage)?
-        .insert(view.key(&name).as_str(), data.as_slice())
-        .map_err(storage)?;
-    #[cfg(test)]
-    crate::ownership::checkpoint("alter_catalog_written")?;
-    let mut rows = tx.open_table(ROWS).map_err(storage)?;
-    for (key, _) in old_rows {
-        rows.remove(key.as_str()).map_err(storage)?;
-    }
-    for (key, value) in new_rows {
-        rows.insert(key.as_str(), value.as_slice())
+        format
+            .insert("version", version.max(required))
             .map_err(storage)?;
     }
-    drop(rows);
+    if hyphen {
+        require_hyphen_format(tx, initialize_format)?;
+    }
+    if unicode {
+        require_unicode_name_format(tx, initialize_format)?;
+    }
+
+    let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
+    catalog
+        .insert(view.key(&name).as_str(), data.as_slice())
+        .map_err(storage)?;
+    for (key, value) in affected_views {
+        catalog
+            .insert(key.as_str(), value.as_slice())
+            .map_err(storage)?;
+    }
+    drop(catalog);
     #[cfg(test)]
-    crate::ownership::checkpoint("alter_rows_written")?;
-    crate::indexes::apply(tx, index_changes)?;
-    #[cfg(test)]
-    crate::ownership::checkpoint("alter_indexes_written")?;
+    crate::ownership::checkpoint("alter_catalog_written")?;
+    if rows_changed {
+        let mut table = tx.open_table(ROWS).map_err(storage)?;
+        if primary_changed || dropped_column {
+            for (key, _) in &old_rows {
+                table.remove(key.as_str()).map_err(storage)?;
+            }
+        }
+        for (key, bytes) in serialized_rows {
+            table
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+        }
+        drop(table);
+        #[cfg(test)]
+        crate::ownership::checkpoint("alter_rows_written")?;
+    }
+    if dropped_column || primary_changed {
+        crate::indexes::apply(tx, index_changes)?;
+        #[cfg(test)]
+        crate::ownership::checkpoint("alter_indexes_written")?;
+    }
     Ok(Reply::default())
 }
 
@@ -1045,379 +1295,8 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("index_drop_catalog_written")?;
             Ok(Reply::default())
         }
-        Command::AlterAddPrimary(object, columns, replace) => alter_primary(
-            tx,
-            context,
-            &object,
-            Some((&columns, replace)),
-            cancel,
-            initialize_format,
-        ),
-        Command::AlterDropPrimary(object) => {
-            alter_primary(tx, context, &object, None, cancel, initialize_format)
-        }
-        Command::AlterAddColumn(object, mut field, position) => {
-            let name = table_name(&object, database)?;
-            let hyphen = field.name.contains('-');
-            let unicode = !field.name.is_ascii();
-            protect_system_table(&view, &name)?;
-            let mut schema = view.schema(&name)?;
-            if schema.view {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: do not have privilege to execute the statement",
-                ));
-            }
-            if schema.fields.iter().any(|old| old.name == field.name) {
-                return Err(Error::new(1060, "42S21", "duplicate column"));
-            }
-            if schema.fields.len() >= 64 {
-                return Err(Error::unsupported("table requires 1..64 columns"));
-            }
-            bind_timestamp_default(&mut field, context)?;
-            let index = match position {
-                None => schema.fields.len(),
-                Some(MySQLColumnPosition::First) => 0,
-                Some(MySQLColumnPosition::After(column)) => {
-                    field_index(&schema, &column.value)? + 1
-                }
-            };
-            // Keep the autonomous counter identity stable when positions move.
-            let mut shifted_sequences = false;
-            for (old_index, old) in schema.fields.iter_mut().enumerate().skip(index) {
-                if old.auto_increment && old.sequence_slot.is_none() {
-                    old.sequence_slot = Some(old_index);
-                    shifted_sequences = true;
-                }
-            }
-            let required = match field.kind {
-                Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
-                Kind::Time(_) => 60,
-                Kind::Json => 57,
-                Kind::Uint64 => 56,
-                Kind::Bool => 55,
-                Kind::Timestamp(_) => 54,
-                Kind::DateTime(_) => 52,
-                Kind::Date => 51,
-                Kind::Decimal(..) => 49,
-                Kind::Char(_) => 48,
-                Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
-                Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
-                Kind::Float32 => 6,
-                Kind::Varchar(_) => 4,
-                Kind::Vector64(_) => 2,
-                _ => 1,
-            }
-            .max(if field.default.is_some() { 53 } else { 1 })
-            .max(if field.float_display.is_some() { 64 } else { 1 })
-            .max(if field.comment.is_empty() { 1 } else { 62 })
-            .max(if shifted_sequences { 59 } else { 1 });
-            let affected_views = crate::views::altered_column_schemas(
-                &view,
-                context.tenant,
-                &name,
-                crate::views::ColumnChange::Add(&field),
-                index,
-                cancel,
-            )?;
-            let rows = view.rows(&name, cancel, None)?;
-            let mut changes = Vec::with_capacity(rows.len());
-            let mut size = 0usize;
-            for (key, mut row) in rows {
-                check_cancel(cancel)?;
-                if row.len() != schema.fields.len() {
-                    return Err(storage("row does not match schema"));
-                }
-                row.insert(
-                    index,
-                    if field.default.is_some() {
-                        default_assignment(&field, context)?
-                    } else {
-                        Cell::Null
-                    },
-                );
-                let bytes = serde_json::to_vec(&row).map_err(storage)?;
-                size = size.saturating_add(key.len()).saturating_add(bytes.len());
-                if size > MAX_SCAN {
-                    return Err(Error::resource(
-                        "ALTER TABLE exceeds local-alpha write budget",
-                    ));
-                }
-                changes.push((key, bytes));
-            }
-            schema.fields.insert(index, field);
-            for primary in &mut schema.primary {
-                if *primary >= index {
-                    *primary += 1;
-                }
-            }
-            for secondary in &mut schema.indexes {
-                for column in &mut secondary.columns {
-                    if *column >= index {
-                        *column += 1;
-                    }
-                }
-            }
-            let data = serde_json::to_vec(&schema).map_err(storage)?;
-            check_cancel(cancel)?;
-            if required >= 46 {
-                initialize_format(tx, FormatFeature::PersistedType)?;
-            }
-            if required >= 59 {
-                crate::indexes::initialize(tx)?;
-            }
-            if required > 1 {
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format
-                    .insert("version", version.max(required))
-                    .map_err(storage)?;
-            }
-            if hyphen {
-                require_hyphen_format(tx, initialize_format)?;
-            }
-            if unicode {
-                require_unicode_name_format(tx, initialize_format)?;
-            }
-            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
-            catalog
-                .insert(view.key(&name).as_str(), data.as_slice())
-                .map_err(storage)?;
-            for (key, value) in affected_views {
-                catalog
-                    .insert(key.as_str(), value.as_slice())
-                    .map_err(storage)?;
-            }
-            drop(catalog);
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_catalog_written")?;
-            let mut table = tx.open_table(ROWS).map_err(storage)?;
-            for (key, bytes) in changes {
-                table
-                    .insert(key.as_str(), bytes.as_slice())
-                    .map_err(storage)?;
-            }
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_rows_written")?;
-            Ok(Reply::default())
-        }
-        Command::AlterDropColumn(object, column) => {
-            let name = table_name(&object, database)?;
-            protect_system_table(&view, &name)?;
-            let old_schema = view.schema(&name)?;
-            if old_schema.view {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: do not have privilege to execute the statement",
-                ));
-            }
-            let index = old_schema
-                .fields
-                .iter()
-                .position(|field| field.name == column)
-                .ok_or_else(|| {
-                    Error::new(
-                        1091,
-                        "42000",
-                        format!("Can't DROP '{column}'; check that column/key exists"),
-                    )
-                })?;
-            if old_schema.fields.len() == 1 {
-                return Err(Error::new(
-                    1113,
-                    "42000",
-                    "A table must have at least 1 column",
-                ));
-            }
-            let affected_views = crate::views::altered_column_schemas(
-                &view,
-                context.tenant,
-                &name,
-                crate::views::ColumnChange::Drop,
-                index,
-                cancel,
-            )?;
-            let mut schema = old_schema.clone();
-            let mut shifted_sequences = false;
-            for (old_index, field) in schema.fields.iter_mut().enumerate().skip(index + 1) {
-                if field.auto_increment && field.sequence_slot.is_none() {
-                    field.sequence_slot = Some(old_index);
-                    shifted_sequences = true;
-                }
-            }
-            schema.fields.remove(index);
-            if !schema.fields.iter().any(|field| field.auto_increment) {
-                // The old object remains available if this transaction rolls back.
-                schema.sequence = None;
-            }
-            let rekey = schema.primary.contains(&index);
-            schema.primary.retain(|&column| column != index);
-            for primary in &mut schema.primary {
-                if *primary > index {
-                    *primary -= 1;
-                }
-            }
-            for secondary in &mut schema.indexes {
-                secondary.columns.retain(|&column| column != index);
-                for column in &mut secondary.columns {
-                    if *column > index {
-                        *column -= 1;
-                    }
-                }
-            }
-            schema
-                .indexes
-                .retain(|secondary| !secondary.columns.is_empty());
-
-            let old_rows = view.rows(&name, cancel, None)?;
-            let mut new_rows = Vec::with_capacity(old_rows.len());
-            let mut keys = HashSet::new();
-            let mut size = 0usize;
-            for (position, (key, old)) in old_rows.iter().enumerate() {
-                check_cancel(cancel)?;
-                if old.len() != old_schema.fields.len() {
-                    return Err(storage("row does not match schema"));
-                }
-                let mut row = old.clone();
-                row.remove(index);
-                let new_key = if rekey && schema.primary.is_empty() {
-                    row_key(
-                        &view.key(&name),
-                        i64::try_from(position + 1).map_err(storage)?,
-                    )
-                } else if rekey {
-                    let new_key = primary_row_key(&view.key(&name), &schema, &row)?;
-                    if !keys.insert(new_key.clone()) {
-                        return Err(duplicate_primary(&schema, &row)?);
-                    }
-                    new_key
-                } else {
-                    key.clone()
-                };
-                let data = serde_json::to_vec(&row).map_err(storage)?;
-                size = size
-                    .saturating_add(key.len())
-                    .saturating_add(new_key.len())
-                    .saturating_add(data.len());
-                if size > MAX_SCAN {
-                    return Err(Error::resource(
-                        "ALTER TABLE exceeds local-alpha write budget",
-                    ));
-                }
-                new_rows.push((new_key, row));
-            }
-            let index_changes = crate::indexes::prepare_reshape(
-                tx,
-                &view.key(&name),
-                &old_schema,
-                &schema,
-                &old_rows,
-                &new_rows,
-                cancel,
-            )?;
-            crate::object_ids::initialize_schema(
-                tx,
-                &view.key(name.split('.').next().unwrap()),
-                &mut schema,
-            )?;
-            let data = serde_json::to_vec(&schema).map_err(storage)?;
-            // Serialize all row values before changing an explicit transaction.
-            let new_rows = new_rows
-                .into_iter()
-                .map(|(key, row)| Ok((key, serde_json::to_vec(&row).map_err(storage)?)))
-                .collect::<Result<Vec<_>>>()?;
-            check_cancel(cancel)?;
-            if shifted_sequences {
-                initialize_format(tx, FormatFeature::PersistedType)?;
-                crate::indexes::initialize(tx)?;
-                let mut format = tx.open_table(FORMAT).map_err(storage)?;
-                let version = format
-                    .get("version")
-                    .map_err(storage)?
-                    .map_or(1, |v| v.value());
-                format.insert("version", version.max(59)).map_err(storage)?;
-            }
-            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
-            catalog
-                .insert(view.key(&name).as_str(), data.as_slice())
-                .map_err(storage)?;
-            for (key, value) in affected_views {
-                catalog
-                    .insert(key.as_str(), value.as_slice())
-                    .map_err(storage)?;
-            }
-            drop(catalog);
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_catalog_written")?;
-            let mut rows = tx.open_table(ROWS).map_err(storage)?;
-            for (key, _) in old_rows {
-                rows.remove(key.as_str()).map_err(storage)?;
-            }
-            for (key, value) in new_rows {
-                rows.insert(key.as_str(), value.as_slice())
-                    .map_err(storage)?;
-            }
-            drop(rows);
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_rows_written")?;
-            crate::indexes::apply(tx, index_changes)?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_indexes_written")?;
-            Ok(Reply::default())
-        }
-        Command::AlterRenameColumn(object, old, new) => {
-            let name = table_name(&object, database)?;
-            protect_system_table(&view, &name)?;
-            let mut schema = view.schema(&name)?;
-            if schema.view {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: do not have privilege to execute the statement",
-                ));
-            }
-            let index = field_index(&schema, &old)?;
-            if old == new {
-                return Ok(Reply::default());
-            }
-            if schema.fields.iter().any(|field| field.name == new) {
-                return Err(Error::new(1060, "42S21", "duplicate column"));
-            }
-            let affected_views = crate::views::altered_column_schemas(
-                &view,
-                context.tenant,
-                &name,
-                crate::views::ColumnChange::Rename(&new),
-                index,
-                cancel,
-            )?;
-            schema.fields[index].name = new.clone();
-            let data = serde_json::to_vec(&schema).map_err(storage)?;
-            check_cancel(cancel)?;
-            if new.contains('-') {
-                require_hyphen_format(tx, initialize_format)?;
-            }
-            if !new.is_ascii() {
-                require_unicode_name_format(tx, initialize_format)?;
-            }
-            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
-            catalog
-                .insert(view.key(&name).as_str(), data.as_slice())
-                .map_err(storage)?;
-            for (key, value) in affected_views {
-                catalog
-                    .insert(key.as_str(), value.as_slice())
-                    .map_err(storage)?;
-            }
-            drop(catalog);
-            #[cfg(test)]
-            crate::ownership::checkpoint("alter_catalog_written")?;
-            Ok(Reply::default())
+        Command::Alter(object, operations) => {
+            alter(tx, context, &object, operations, cancel, initialize_format)
         }
         Command::CreateView(object, query, source) => {
             let name = table_name(&object, database)?;

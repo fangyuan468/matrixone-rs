@@ -1,5 +1,28 @@
 # MO 替代能力矩阵
 
+Confirmed（有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑，`23871f24…`）：固定 MO `pkg/sql/plan/build_alter_table.go::buildAlterTableCopy` 在一个 `CopyTableDef` 上顺序应用列与主键操作并生成最终复制映射；混合 COPY 操作由 `ResolveAlterTableAlgorithm` 选择 COPY。ADD/RENAME COLUMN 与 ADD PRIMARY 的独立绑定文件给出位置、索引引用及最终主键语义。
+
+Rust 将 `ADD/DROP/RENAME COLUMN` 和 `ADD/DROP PRIMARY KEY` 绑定为一个有序 `Alter` 命令，在 `write.rs` 先构造最终内存 Schema、必要旧行与写集，再进行首次 redb 修改。ADD 保留默认值、COMMENT、自增槽位及 FIRST/AFTER 顺序；DROP 调整主键和索引数字位置；最终 PRIMARY 只按最终行集重建并校验 NULL/重复。纯 RENAME 不扫描行，纯 ADD/RENAME 不重建索引，DROP/PRIMARY 使用现有两阶段索引重塑。`views.rs` 以同一操作序列逐层更新通配视图，后段语义错误或视图冲突不会留下前序修改。Rust 未引入 MO 向量批次、分布式 COPY 执行器或第二套存储。
+
+最终同一 SHA256 `23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159` 串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_AddDrop_column.sql`](../compatibility/results/2026-11-16-alter-multi-adddrop-column-regression-macos-arm64.json) | 312 | 154 | 6 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-16-alter-multi-add-drop-primary-key-regression-macos-arm64.json) | 239 | 26 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_table_rename_column.sql`](../compatibility/results/2026-11-16-alter-multi-rename-column-regression-macos-arm64.json) | 184 | 85 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-16-alter-multi-index-metadata-regression-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无未报告、上游跳过、文件级超时或结果解析诊断。Add/Drop Column 新增成功 **4**、丢失成功 **0**，覆盖多列默认值 ADD、DROP+ADD 及对应 SELECT/SHOW CREATE；Primary 与 Rename 的成功日志逐字不变，Index 的成功及空错误日志逐字不变。Primary 第 292、294、296 行与 Rename 第 111 行仍有失败，仅实际诊断随统一入口变化。Add/Drop 首差仍为 NOT NULL 无字面量默认值，Primary 首差仍为 BINARY 长度转换，Rename 首差仍为重复列诊断文本。
+
+最终守护分组记录、不相加：库 `write::tests::alter_` **4 通过、107 过滤**；`alter_multi_operation`、`alter_column_reshape`、`composite_primary_key`、`column_defaults`、`explicit_ddl`、`secondary_indexes`、`sequence_column_positions`、`temporary_tables`、`view_ddl_grants` 九目标 **44 通过、0 失败、4 个条件忽略**；COMMENT 过滤 **3 通过、1 个 v61 reader 条件忽略、2 过滤**；视图重启与撤权精确守护 **1 通过、1 过滤**。忽略项需要旧 reader 二进制。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；版本为 ABI 14、feature bits 31，inventory 为 **417 个代码文件、116920 物理行**，内核模块无环。最终完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、make build、Go race/vet 和版本步骤未在该聚合命令内执行，未记为通过。release build 与版本检查已单独完成。既有 relation binding 排序、replace dependencies 文本除法、string assignments 默认值三项断言差异保留，未把过滤后的最终守护宣称为完整目标通过。**36** 个证据产物及前后日志差分见[回归记录](mo-regression.md#2026-11-16-有序多操作-alter-的统一-schema行键索引视图重塑)和[机器审计](../compatibility/results/2026-11-16-alter-multi-final-audit-macos-arm64.json)。
+
+`ordered_multi_operation_alter_subscope_accepted=true`、`final_schema_row_key_and_secondary_index_reshape_subscope_accepted=true`、`ordered_wildcard_view_reshape_subscope_accepted=true`、`late_validation_explicit_transaction_atomicity_subscope_accepted=true` 仅接受上述有界子范围；`index_metadata_official_file_strict_accepted=true`，三份 ALTER 文件严格验收均为 false，`selected_official_files_accepted=false`。`multi_operation_alter_support=false`、`modify_change_and_multi_operation_index_support=false`、`large_statement_alter_support=false`、`full_alter_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。MODIFY/CHANGE、RENAME TABLE、多操作索引、外键、分区、自增类型转换、大语句、事务隔离与锁、协议和真实持久恢复保持缺口。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（系统关系统一 Schema、公开目录投影与 SHOW COLUMNS，`e5a7a499…`）：固定 MO `pkg/util/sysview/{predefined.go,sysview.go}`、`pkg/frontend/{predefined.go,authenticate.go,system_initialize.go}` 及 `pkg/catalog/{types.go,tuplesGen.go}` 的系统关系 DDL、目录名称、视图属性与约束已改编到 `system_relations.rs`。注册表现有 41 个 `mo_catalog` 目录名、24 个 `information_schema` 关系及 6 个 mysql 表；24 个信息模式关系包含 5 个动态投影和 19 个静态 Schema，另有 `mo_data_key/mo_foreign_keys/mo_stages/mo_table_partitions` 四个静态 mo_catalog Schema。41 项目录清单不表示 41 个行源均已实现。
 
 静态 DDL 由 sqlparser MySqlDialect 解析并复用现有 Schema binder，字段、主键、二级索引、默认值及显示类型进入共同元数据路径。`engine/relation_catalog.rs` 与 `engine/system_catalog` 继续从调用者事务 View 生成真实用户、角色、数据库、关系、列和索引行；`RowSource::Empty` 表示真实空目录，`RowSource::Unsupported` 对缺本地运行时来源的执行返回 1235。`SELECT *`、TABLES/COLUMNS/STATISTICS、SHOW TABLES/COLUMNS/INDEX 使用同一 Schema owner；mysql 保留 DDL 显示列名大小写，系统视图可进入既有 JOIN，PREPARE 只绑定 Schema 而不执行 Unsupported 行源。普通租户保留原 mo_catalog 可见范围，逐来源授权和 SHOW INDEX 拒绝保持不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
@@ -1296,7 +1319,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 无前缀系统用户登录子集 | `password_login_test.go`；[原始回归](mo-regression.md#无前缀系统用户连接阶段复测)、[ADR 0063](adr/0063-unqualified-system-user.md) | 无前缀普通用户仅解析到 `sys`，沿用密码、锁定和角色权限；用户名编码、代理标签、其他登录格式及删除用户后错误码等尚未完全对齐；P2 |
 | 库表 OWNERSHIP 授撤子集 | `ownership_grants.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#ownership-授撤阶段复测)、[ADR 0056](adr/0056-ownership-grants.md) | 按具体对象和通配范围向普通角色或 public 授撤库表所有权，支持继承、副角色、有限转授和删除清理；库所有权不包含 CONNECT 或其他角色持有表的数据访问。账户/函数按参考拒绝，视图子集另见 ADR 0076，其他对象未实现；`role.test`、`role3.sql` 仍失败；P2 |
 | 视图数据库级 DDL 权限授撤 | `view_ddl_grants.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#视图数据库权限阶段复测)、[ADR 0062](adr/0062-view-privileges.md) | CREATE/DROP/ALTER VIEW 的库级权限、范围、继承、副角色、有限转授及撤权持久化已实现；两份角色原 case 仍失败；P2 |
-| ALTER TABLE 单列及数据库级授权子集 | `alter_column_reshape.rs`、`write_tests.rs`、`sequence_column_positions.rs`、`view_ddl_grants.rs`；[ADR 0070](adr/0070-alter-table-add-column.md)、[ADR 0107](adr/0107-stable-sequence-columns.md)、[ADR 0108](adr/0108-alter-column-reshape.md) | 支持单列 ADD、DROP COLUMN 和 RENAME COLUMN 的有限子集及数据库级授撤/转授；原子更新行、索引和嵌套通配视图，移动自增列保持计数器身份。删复合唯一索引列时检查剩余键，删主键列重建内部行身份；显式引用旧列的视图可能失效。动态默认值、添加自增/索引约束、多列、MODIFY/CHANGE、外键和大表在线变更仍缺失，受扫描预算限制；首次保存稳定槽位会升级到 v59。完整 DDL 原 case 仍有缺口；P2 |
+| ALTER TABLE 有序列／主键操作及数据库级授权子集 | `alter_multi_operation.rs`、`alter_column_reshape.rs`、`write_tests.rs`、`sequence_column_positions.rs`、`view_ddl_grants.rs`；[最新回归](mo-regression.md#2026-11-16-有序多操作-alter-的统一-schema行键索引视图重塑)、[ADR 0070](adr/0070-alter-table-add-column.md)、[ADR 0107](adr/0107-stable-sequence-columns.md)、[ADR 0108](adr/0108-alter-column-reshape.md) | `ADD/DROP/RENAME COLUMN` 与 `ADD/DROP PRIMARY KEY` 可按序组合，在首次 redb 写入前形成最终 Schema、行键、二级索引和嵌套通配视图写集；后段语义失败不保留前序修改，移动自增列保持计数器身份。动态默认值、添加自增/索引约束、MODIFY/CHANGE、RENAME TABLE、多操作索引、外键和大表在线变更仍缺失，受扫描预算限制；首次保存稳定槽位会升级到 v59。三份 ALTER 官方原文件仍有失败；P2 |
 | 视图对象、SELECT 和所有权子集 | `view_query.rs`、`views.rs`、`view_grant_options.rs`、`view_ownership.rs`；[原始回归](mo-regression.md#视图所有权阶段复测)、[ADR 0064](adr/0064-definer-view-slice.md)、[ADR 0065](adr/0065-invoker-views.md)、[ADR 0075](adr/0075-view-select-grant-option.md)、[ADR 0076](adr/0076-view-ownership.md) | 支持有限视图及 SELECT/OWNERSHIP 的精确与通配授撤、角色继承、副角色和范围内转授；单来源视图按实测检查底表 OWNERSHIP/ALL、定义者或调用者角色。视图 ALL、非管理员撤权、ALTER VIEW、JOIN、完整依赖重绑定及结果元数据未完成；视图原 case 仍有失败；P2 |
 | 视图目录 v34 | `ownership/tests.rs`、`view_query.rs`；[ADR 0064](adr/0064-definer-view-slice.md) | 首次有效创建视图或视图 SELECT 授权升级至 v34；真实 v33 数据升级、重启和旧版拒读已验证，需升级前一致备份；实际断电、磁盘满及通用迁移回退未测；P1/P7 |
 | 调用者视图目录 v35 | `views.rs`、`ownership/tests.rs`；[ADR 0065](adr/0065-invoker-views.md) | 首次有效创建调用者视图升级至 v35；真实 v34 数据回滚、升级、重启及旧版拒读已验证，需升级前一致备份；实际断电、磁盘满及通用迁移回退未测；P1/P7 |

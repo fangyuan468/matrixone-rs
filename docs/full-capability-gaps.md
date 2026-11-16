@@ -1,5 +1,15 @@
 # MO 全功能缺口账本
 
+Confirmed（有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑，`23871f24…`）：固定 MO `buildAlterTableCopy` 的顺序 `CopyTableDef` 改写已改编到现有 Rust 行式事务。`ADD/DROP/RENAME COLUMN` 与 `ADD/DROP PRIMARY KEY` 先形成最终 Schema、行键、二级索引和多层通配视图写集，再做首次 redb 修改；后段语义失败不会留下前序变更。纯 RENAME 不扫描行，DROP/PRIMARY 复用两阶段索引重塑。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+同一最终候选回放四份未改官方原文件：Add/Drop Column **312 成功/154 失败/6 官方忽略/0 异常/0 未执行**，Primary **239/26/0/0/0**，Rename **184/85/0/0/0**，`ddl/index_metadata.sql` **89/0/0/0/0** 严格完整通过。Add/Drop 新增成功 4、丢失成功 0；Primary/Rename 成功日志逐字不变，Index 成功及空错误日志逐字不变。四份均开启元数据比较且无解析或基础设施诊断，结果不加总。[逐文件证据与审计](mo-regression.md#2026-11-16-有序多操作-alter-的统一-schema行键索引视图重塑)。
+
+本块接受 `ordered_multi_operation_alter_subscope_accepted=true`、`final_schema_row_key_and_secondary_index_reshape_subscope_accepted=true`、`ordered_wildcard_view_reshape_subscope_accepted=true`、`late_validation_explicit_transaction_atomicity_subscope_accepted=true`。只有 Index 官方文件严格完整通过，三份 ALTER 文件及合范围未验收：`selected_official_files_accepted=false`、`multi_operation_alter_support=false`、`full_alter_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+MODIFY/CHANGE、RENAME TABLE、多操作索引、外键、分区、自增类型转换、大语句、在线 DDL、事务隔离与锁、协议和真实持久恢复仍是缺口。最终 `make check` 仅在三项既有 Clippy 诊断处 exit 2，后续 workspace/Go 全量步骤未执行；三个既有非 ALTER 测试断言差异保留，未记为通过。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（标量数学共同重载与精确 DECIMAL 取整，`406e06eb…`）：固定 MO 的函数重载、`generalMathMulti` 常量刻度、整数/浮点/DECIMAL 算法和诊断已接入 `scalar_math.rs`、`decimal.rs` 及现有表达式 owner。SIN/COS/TAN/COT/ASIN/ACOS/ATAN/ATAN2、SINH/EXP、LN/LOG/LOG2/LOG10、DEGREES/RADIANS/PI/SIGN/POWER、SQRT 与 ROUND/CEIL/FLOOR/TRUNCATE 共用类型检查、定义域和溢出策略；动态或 NULL 刻度按 MO 拒绝。CEIL/FLOOR 的文本直接采用 ParseFloat 语义，精确 DECIMAL 不经过浮点中间值。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
 
 同一最终候选串行执行 19 份 `func_math_*` 和两份 DECIMAL 官方原文件：17 份零忽略严格完整通过，ABS 与 ROUND 含官方忽略通过；FLOOR 为 **81 成功/14 失败/0 官方忽略/0 异常/0 未执行**，DECIMAL 为 **518/64/8/0/0**。全部 21 份均无未报告、解析或基础设施诊断，结果不加总；相对本块首轮候选新增成功 13 条、丢失成功 0 条。[逐文件证据与审计](mo-regression.md#2026-11-16-标量数学共同重载与精确-decimal-取整)。

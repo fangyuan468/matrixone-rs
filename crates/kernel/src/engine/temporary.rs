@@ -203,11 +203,7 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         | Command::Truncate(name)
         | Command::CreateIndex(name, ..)
         | Command::DropIndex(name, ..)
-        | Command::AlterAddColumn(name, ..)
-        | Command::AlterAddPrimary(name, ..)
-        | Command::AlterDropPrimary(name, ..)
-        | Command::AlterDropColumn(name, ..)
-        | Command::AlterRenameColumn(name, ..)
+        | Command::Alter(name, ..)
         | Command::DropView(name, _) => Some(crate::schema::table_name(name, database)?),
         Command::Insert(..) | Command::Update(..) | Command::Delete(..) => {
             crate::table_privileges::target(command, database)?.map(|(name, _)| name)

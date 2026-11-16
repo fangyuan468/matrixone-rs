@@ -171,13 +171,13 @@ pub(crate) enum ColumnChange<'a> {
     Rename(&'a str),
 }
 
-/// Stage dependent wildcard schemas for the source's column change.
+/// Stage dependent wildcard schemas for an ordered source-column reshape.
 pub(crate) fn altered_column_schemas(
     view: &View<'_>,
     tenant: u64,
     source: &str,
-    change: ColumnChange<'_>,
-    position: usize,
+    changes: &[(usize, ColumnChange<'_>)],
+    final_source: &Schema,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     if version(view)? < 34 {
@@ -255,15 +255,20 @@ pub(crate) fn altered_column_schemas(
         ));
     }
     drop(definitions);
-    let mut queue = VecDeque::from([(source.to_owned(), position)]);
+    let mut queue = VecDeque::from([(source.to_owned(), 0usize)]);
+    let mut final_schemas = HashMap::from([(source.to_owned(), final_source.clone())]);
     let mut visited = HashSet::from([source.to_owned()]);
     let mut result = Vec::new();
-    while let Some((source, position)) = queue.pop_front() {
+    while let Some((source, source_offset)) = queue.pop_front() {
         let Some(targets) = dependencies.get(&source) else {
             continue;
         };
         let original = view.schema(&source)?;
-        for (name, offset, other_columns) in targets {
+        let final_source = final_schemas
+            .get(&source)
+            .ok_or_else(|| storage("missing altered view schema"))?
+            .clone();
+        for (name, wildcard_offset, other_columns) in targets {
             check_cancel(cancel)?;
             if !visited.insert(name.clone()) {
                 return Err(Error::unsupported(
@@ -273,8 +278,8 @@ pub(crate) fn altered_column_schemas(
             let mut schema = view.schema(name)?;
             if !schema.view
                 || schema.fields.len() != original.fields.len() + other_columns
-                || *offset + original.fields.len() > schema.fields.len()
-                || schema.fields[*offset..*offset + original.fields.len()]
+                || *wildcard_offset + original.fields.len() > schema.fields.len()
+                || schema.fields[*wildcard_offset..*wildcard_offset + original.fields.len()]
                     .iter()
                     .zip(&original.fields)
                     .any(|(a, b)| a.name != b.name || a.kind != b.kind || a.nullable != b.nullable)
@@ -283,39 +288,61 @@ pub(crate) fn altered_column_schemas(
                     "view definition no longer matches its source columns",
                 ));
             }
-            let index = offset + position;
-            match &change {
-                ColumnChange::Add(field) => {
-                    if schema.fields.len() >= 64
-                        || schema.fields.iter().any(|old| old.name == field.name)
-                    {
-                        return Err(Error::unsupported(
-                            "added column conflicts with a dependent view",
-                        ));
+            let target_offset = source_offset + wildcard_offset;
+            for (position, change) in changes {
+                let index = target_offset + position;
+                match change {
+                    ColumnChange::Add(field) => {
+                        if schema.fields.len() >= 64
+                            || schema.fields.iter().any(|old| old.name == field.name)
+                        {
+                            return Err(Error::unsupported(
+                                "added column conflicts with a dependent view",
+                            ));
+                        }
+                        let mut view_field = (*field).clone();
+                        view_field.auto_increment = false;
+                        view_field.sequence_slot = None;
+                        view_field.default = None;
+                        view_field.comment.clear();
+                        schema.fields.insert(index, view_field);
                     }
-                    let mut view_field = (*field).clone();
-                    view_field.auto_increment = false;
-                    view_field.sequence_slot = None;
-                    view_field.default = None;
-                    view_field.comment.clear();
-                    schema.fields.insert(index, view_field);
-                }
-                ColumnChange::Drop => {
-                    schema.fields.remove(index);
-                }
-                ColumnChange::Rename(new_name) => {
-                    if schema
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .any(|(i, old)| i != index && old.name == *new_name)
-                    {
-                        return Err(Error::unsupported(
-                            "renamed column conflicts with a dependent view",
-                        ));
+                    ColumnChange::Drop => {
+                        schema.fields.remove(index);
                     }
-                    schema.fields[index].name = (*new_name).to_owned();
+                    ColumnChange::Rename(new_name) => {
+                        if schema
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .any(|(i, old)| i != index && old.name == *new_name)
+                        {
+                            return Err(Error::unsupported(
+                                "renamed column conflicts with a dependent view",
+                            ));
+                        }
+                        schema.fields[index].name = (*new_name).to_owned();
+                    }
                 }
+            }
+            if schema.fields.len() != final_source.fields.len() + other_columns
+                || *wildcard_offset + final_source.fields.len() > schema.fields.len()
+            {
+                return Err(Error::unsupported(
+                    "view definition no longer matches its source columns",
+                ));
+            }
+            for (field, source_field) in schema.fields
+                [*wildcard_offset..*wildcard_offset + final_source.fields.len()]
+                .iter_mut()
+                .zip(&final_source.fields)
+            {
+                if field.name != source_field.name || field.kind != source_field.kind {
+                    return Err(Error::unsupported(
+                        "view definition no longer matches its source columns",
+                    ));
+                }
+                field.nullable = source_field.nullable;
             }
             let value = serde_json::to_vec(&schema).map_err(storage)?;
             bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
@@ -325,7 +352,8 @@ pub(crate) fn altered_column_schemas(
                 ));
             }
             result.push((view.key(name), value));
-            queue.push_back((name.clone(), index));
+            final_schemas.insert(name.clone(), schema);
+            queue.push_back((name.clone(), target_offset));
         }
     }
     Ok(result)

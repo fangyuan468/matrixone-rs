@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑
+
+Confirmed（有界共同机制，`23871f24…`）：固定 MO `pkg/sql/plan/build_alter_table.go::buildAlterTableCopy` 将列和主键操作顺序应用到一个 `CopyTableDef`，再按最终 Schema 构造复制映射；`ResolveAlterTableAlgorithm` 对混合 COPY 操作选择 COPY。`build_alter_add_primarykey.go`、`build_alter_add_column.go` 与 `build_alter_rename_column.go` 给出主键校验、默认值、列位置和索引引用调整，`build_ddl.go`、`pkg/sql/compile/ddl.go` 给出计划校验与执行边界。
+
+Rust 在 `sql.rs` 将五种操作绑定为 `Alter(ObjectName, Vec<AlterOperation>)`，单操作普通/唯一/FULLTEXT INDEX 仍复用 `CreateIndex`，多操作索引与 MODIFY/CHANGE 明确拒绝。`write.rs::alter` 在第一次 redb 写入前完成整个最终计划：读取旧 Schema 和必要旧行，顺序执行 ADD/DROP/RENAME/PRIMARY，调整默认值、自增槽位和数字位置，只按最终主键行集检查 NULL/重复并重建行键，再准备序列化行与二级索引变化。纯 RENAME 不扫描行，纯 ADD/RENAME 保留索引项。`views.rs::altered_column_schemas` 以 BFS 将同一操作序列传播到多层通配视图；依赖冲突、最终主键重复及其他后段语义错误都发生在目录、行和索引写入前。该实现复用现有 Cell/Kind、事务 View 与 redb，不引入 MO 向量批次、分布式 COPY 或第二套引擎，最大格式保持 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `23871f2455140cf1c3c34a915af2b4e24774c9edcebbdb307c8faa97766c9159`（mtime `2026-11-16 13:23:06 +0800`，size 27744018）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_AddDrop_column.sql`](../compatibility/results/2026-11-16-alter-multi-adddrop-column-regression-macos-arm64.json) | 312 | 154 | 6 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-16-alter-multi-add-drop-primary-key-regression-macos-arm64.json) | 239 | 26 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_table_rename_column.sql`](../compatibility/results/2026-11-16-alter-multi-rename-column-regression-macos-arm64.json) | 184 | 85 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-16-alter-multi-index-metadata-regression-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无未报告、未执行、上游跳过、文件级超时、结果解析诊断或基础设施错误。Add/Drop Column 相对同一 HEAD 旧候选新增成功 **4**、丢失成功 **0**：两条有序多操作语句 `add column f4 ..., add column f41 ...` 与 `drop column a, add column c text first`，以及后者的 `SELECT *` 和 `SHOW CREATE TABLE`。Primary 与 Rename 新增、丢失成功均为 **0**，success.txt 与各自旧候选逐字一致；Index 的 success/error 均与上一接受候选逐字一致。完整新增 SQL、前后日志 SHA256 与摘要见机器审计。
+
+Add/Drop 首个差异仍为第 **40** 行 NOT NULL 无字面量默认值，后续保留相关级联、RENAME TABLE、外键/约束、ENUM 和元数据缺口。Primary 首个差异仍为第 **108** 行 BINARY 长度转换，保留临时/外部表、权限 SHOW、MODIFY/CHANGE 混合及大语句类别；其第 **292、294、296** 行实际诊断分别变为统一 unsupported 或未知列，语句仍失败，success 日志未变。Rename 首差仍为第 **13** 行重复列诊断文本，保留名称大小写/元数据、外键、复杂视图与 RENAME TABLE 等类别；第 **111** 行由 `no such table` 改为 `unknown database`，仍是失败。未把这些错误文本变化算作成功或完整诊断对齐。
+
+新增 `alter_multi_operation.rs` 四测覆盖：前序改名供后序 FIRST/AFTER 定位、默认值与 COMMENT、唯一索引、多层通配视图；DROP PRIMARY 后删除旧列并添加最终复合 PRIMARY、重开后的行键唯一性；显式事务内后段主键重复或缺列失败不保留前序变更；依赖视图名称冲突拒绝整条语句。最终守护分组记录、不相加：库 `write::tests::alter_` **4 通过、0 失败、107 过滤**；九个集成目标 **44 通过、0 失败、4 个条件忽略**，分别需要 v52、两项 v58 和 v32 旧 reader；COMMENT 过滤 **3 通过、1 个 v61 reader 条件忽略、2 过滤**；视图重启与撤权精确守护 **1 通过、1 过滤**。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；inventory 为 **417 个代码文件、116920 物理行**，内核模块无环。首次扩大 Clippy 未允许既有 `approx_constant` 时在 `insert_function.rs` 五个 3.14 字面量处退出，补入既有允许项后通过，未修改无关测试。最终完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、make build、Go race/vet 和版本步骤未在该聚合命令内执行，未记为通过。release build 与版本检查已单独完成。
+
+开发期完整守护另确认三项既有断言差异：`relation_binding` 的 `SELECT -x.a ... ORDER BY x.a` 返回 `[-20,-10]` 而断言期望 `[-10,-20]`，旧冻结二进制同序；`replace_dependencies` 的 `SELECT '3'/1.2` 返回 2.5 而断言期望错误，旧冻结二进制同样成功；`string_assignments` 为 6 通过/1 失败，默认值测试对 `0.` 加 39 个 1 的拒绝期望与旧候选实际接受不一致。这些与多操作 ALTER 无关，最终只运行了上述精确或过滤守护，未把完整目标记为通过。
+
+`ordered_multi_operation_alter_subscope_accepted=true`、`final_schema_row_key_and_secondary_index_reshape_subscope_accepted=true`、`ordered_wildcard_view_reshape_subscope_accepted=true`、`late_validation_explicit_transaction_atomicity_subscope_accepted=true` 仅接受上述子范围；`index_metadata_official_file_strict_accepted=true`，三份 ALTER 文件严格验收均为 false，`selected_official_files_accepted=false`。`multi_operation_alter_support=false`、`modify_change_and_multi_operation_index_support=false`、`large_statement_alter_support=false`、`full_alter_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。MODIFY/CHANGE、RENAME TABLE、多操作索引、外键、分区、自增类型转换、在线大表、事务隔离与锁、协议及真实持久恢复保持缺口。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。完整输入、36 个证据产物、前后日志及门禁记录见[机器审计](../compatibility/results/2026-11-16-alter-multi-final-audit-macos-arm64.json)。
+
 ## 2026-11-16 系统关系统一 Schema、公开目录投影与 SHOW COLUMNS
 
 Confirmed（有界共同机制，`e5a7a499…`）：固定 MO `pkg/util/sysview/predefined.go`、`sysview.go` 给出信息模式关系 DDL、视图属性及行来源，`pkg/frontend/predefined.go` 给出 mysql 系统表，`authenticate.go`、`system_initialize.go` 与 `pkg/catalog/types.go`、`tuplesGen.go` 给出 mo_catalog 初始化、列布局和约束。Rust 新增 `system_relations.rs` 作为系统关系名、静态 DDL、Schema、视图属性、行来源和显示覆盖的单一 owner，注册 41 个 mo_catalog 目录名、24 个 information_schema 关系及 6 个 mysql 表。24 个信息模式关系包括 5 个动态投影和 19 个静态 Schema；附加 mo_catalog 静态 Schema 为 `mo_data_key`、`mo_foreign_keys`、`mo_stages`、`mo_table_partitions`。41 项目录清单不表示 41 个行源均已实现。
