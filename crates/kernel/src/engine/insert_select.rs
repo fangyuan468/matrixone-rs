@@ -1,7 +1,7 @@
 //! Materialize INSERT sources in the same authorized transaction as the write.
 use super::*;
 use crate::sql::Command;
-use crate::types::Row;
+use crate::write::WriteInput;
 use sqlparser::ast::{SelectItem, SetExpr};
 
 pub(super) fn source(command: &Command) -> Option<&sqlparser::ast::Query> {
@@ -19,7 +19,13 @@ pub(super) fn materialize(
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
-) -> Result<(Command, Option<Vec<Row>>)> {
+) -> Result<(Command, Option<WriteInput>)> {
+    if let Command::Update(statement, ..) = &command
+        && crate::sql::multi_update(statement)
+    {
+        let update = multi_update::materialize(session, statement, view, context, prepare)?;
+        return Ok((command, Some(WriteInput::Update(Box::new(update)))));
+    }
     let Some(query) = source(&command).cloned() else {
         return Ok((command, None));
     };
@@ -38,7 +44,7 @@ pub(super) fn materialize(
         };
         *inferred = Some(schema.clone());
         if prepare {
-            return Ok((command, Some(Vec::new())));
+            return Ok((command, Some(WriteInput::Rows(Vec::new()))));
         }
         let (reply, actual) =
             derived_query::select_unbounded(session, &query, view, context, false)?;
@@ -55,7 +61,7 @@ pub(super) fn materialize(
                 "CREATE TABLE AS source schema changed during execution",
             ));
         }
-        return Ok((command, Some(reply.rows)));
+        return Ok((command, Some(WriteInput::Rows(reply.rows))));
     }
     let Command::Insert(insert, _) = &command else {
         unreachable!();
@@ -157,7 +163,7 @@ pub(super) fn materialize(
         }
     }
     if prepare {
-        return Ok((command, Some(Vec::new())));
+        return Ok((command, Some(WriteInput::Rows(Vec::new()))));
     }
     let (reply, actual) = derived_query::select_unbounded(session, &query, view, context, false)?;
     if schema.fields.len() != actual.fields.len()
@@ -194,5 +200,5 @@ pub(super) fn materialize(
             }
         }
     }
-    Ok((command, Some(rows)))
+    Ok((command, Some(WriteInput::Rows(rows))))
 }

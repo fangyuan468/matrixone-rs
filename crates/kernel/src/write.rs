@@ -176,6 +176,76 @@ fn assignment(
     eval(expr, schema, row, context)
 }
 
+pub(crate) fn validate_projected_assignment(
+    expression: &Expr,
+    input: &Kind,
+    field: &Field,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    if crate::schema::is_default(expression) {
+        return default_assignment(field, context).map(|_| ());
+    }
+    if field.kind.is_text() || field.kind.is_binary() {
+        crate::string_cast::validate(input, field.kind.clone())?;
+    }
+    if matches!(field.kind, Kind::Decimal(..))
+        && matches!(input, Kind::Float | Kind::Float32)
+        && crate::decimal::literal(expression).is_none()
+    {
+        return Err(Error::unsupported(
+            "DECIMAL assignment from floating expression is not implemented",
+        ));
+    }
+    Ok(())
+}
+
+fn projected_assignment(
+    expression: &Expr,
+    projected: &Cell,
+    input: &Kind,
+    field: &Field,
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    if crate::schema::is_default(expression) {
+        return default_assignment(field, context);
+    }
+    if field.kind.is_binary() || field.kind.is_text() {
+        let value =
+            crate::string_functions::expansion_value(expression, &|_| Ok(projected.clone()))?;
+        let column = crate::bind::validate_expr(expression, None).is_err();
+        return crate::string_cast::convert_assignment(
+            value,
+            input,
+            &field.kind,
+            context.time_zone,
+            column,
+        );
+    }
+    if (field.kind.is_integer() || matches!(field.kind, Kind::Float | Kind::Float32))
+        && let Some(value) = crate::string_functions::binary_number(expression)
+    {
+        return crate::numeric_cast::cast(value?, &field.kind);
+    }
+    if field.kind == Kind::Uint64
+        && let Some(value) = crate::decimal::literal(expression)
+        && !value.contains(['.', 'e', 'E'])
+    {
+        return value.parse().map(Cell::UInt).map_err(|_| {
+            Error::new(
+                1690,
+                "22001",
+                format!("data out of range: data type uint64, value '{value}'"),
+            )
+        });
+    }
+    if matches!(field.kind, Kind::Decimal(..) | Kind::Time(_))
+        && let Some(value) = crate::decimal::literal(expression)
+    {
+        return Ok(Cell::Decimal(value));
+    }
+    Ok(projected.clone())
+}
+
 pub(crate) fn insert_columns(insert: &Insert, schema: &Schema) -> Result<Vec<usize>> {
     let indices = if insert.columns.is_empty() {
         (0..schema.fields.len()).collect::<Vec<_>>()
@@ -262,6 +332,24 @@ fn update_assignments<'a>(
     Ok(bound)
 }
 
+fn apply_on_update(
+    updated: &mut Row,
+    schema: &Schema,
+    assigned: impl Fn(usize) -> bool,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    for (index, field) in schema.fields.iter().enumerate() {
+        let Some(on_update) = &field.on_update else {
+            continue;
+        };
+        if assigned(index) {
+            continue;
+        }
+        updated[index] = current_timestamp_assignment(field, on_update.scale, context)?;
+    }
+    Ok(())
+}
+
 fn updated_row(
     row: &[Cell],
     assignments: &[(usize, &Expr)],
@@ -284,15 +372,12 @@ fn updated_row(
             context,
         )?;
     }
-    for (index, field) in schema.fields.iter().enumerate() {
-        let Some(on_update) = &field.on_update else {
-            continue;
-        };
-        if assignments.iter().any(|(assigned, _)| *assigned == index) {
-            continue;
-        }
-        updated[index] = current_timestamp_assignment(field, on_update.scale, context)?;
-    }
+    apply_on_update(
+        &mut updated,
+        schema,
+        |index| assignments.iter().any(|(assigned, _)| *assigned == index),
+        context,
+    )?;
     Ok(updated)
 }
 
@@ -666,6 +751,9 @@ pub(crate) fn validate_prepare(
     view: &View<'_>,
     context: EvalContext<'_>,
 ) -> Result<()> {
+    if matches!(command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+        return Ok(());
+    }
     if !matches!(
         command,
         Command::Insert(..) | Command::Update(..) | Command::Delete(..)
@@ -1271,8 +1359,195 @@ fn alter(
     Ok(Reply::default())
 }
 
+#[derive(Clone)]
+pub(crate) struct UpdateAssignment {
+    pub column: usize,
+    pub expression: Expr,
+    pub position: usize,
+}
+
+pub(crate) struct UpdateTarget {
+    pub name: String,
+    pub schema: Schema,
+    pub start: usize,
+    pub key: usize,
+    pub assignments: Vec<UpdateAssignment>,
+}
+
+pub(crate) struct MaterializedUpdate {
+    pub targets: Vec<UpdateTarget>,
+    pub output: Schema,
+    pub rows: Vec<Row>,
+}
+
+pub(crate) enum WriteInput {
+    Rows(Vec<Row>),
+    Update(Box<MaterializedUpdate>),
+}
+
+fn execute_multi_update(
+    update: MaterializedUpdate,
+    tx: &WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    let MaterializedUpdate {
+        targets,
+        output,
+        rows,
+    } = update;
+    let view = View::Write(tx, context.tenant, None);
+    let mut prepared = Vec::with_capacity(targets.len());
+    let mut affected = 0u64;
+    let mut changed_bytes = 0usize;
+    let mut requires_variable_vectors = false;
+    for target in targets {
+        protect_system_table(&view, &target.name)?;
+        let table_key = view.key(&target.name);
+        let prefix = format!("{table_key}/");
+        let width = target.schema.fields.len();
+        let mut matched = HashSet::new();
+        let mut old_keys = HashSet::new();
+        let mut new_keys = HashSet::new();
+        let mut staged: Vec<(String, String, Vec<u8>, Row)> = Vec::new();
+        for row in &rows {
+            check_cancel(cancel)?;
+            if row.len() != output.fields.len()
+                || target
+                    .start
+                    .checked_add(width)
+                    .is_none_or(|end| end > row.len())
+                || target.key >= row.len()
+            {
+                return Err(storage("invalid multi-table UPDATE projection row"));
+            }
+            let old_key = match &row[target.key] {
+                Cell::Null => continue,
+                Cell::Text(key) if key.starts_with(&prefix) => key.clone(),
+                _ => return Err(storage("invalid multi-table UPDATE row identity")),
+            };
+            if !matched.insert(old_key.clone()) {
+                continue;
+            }
+            affected = affected.saturating_add(1);
+            let old = &row[target.start..target.start + width];
+            let mut new = old.to_vec();
+            for assignment in &target.assignments {
+                let input = &output.fields[assignment.position].kind;
+                new[assignment.column] = coerce_in_session(
+                    projected_assignment(
+                        &assignment.expression,
+                        &row[assignment.position],
+                        input,
+                        &target.schema.fields[assignment.column],
+                        context,
+                    )?,
+                    &target.schema.fields[assignment.column],
+                    context,
+                )?;
+            }
+            apply_on_update(
+                &mut new,
+                &target.schema,
+                |index| {
+                    target
+                        .assignments
+                        .iter()
+                        .any(|assignment| assignment.column == index)
+                },
+                context,
+            )?;
+            if new == old {
+                continue;
+            }
+            requires_variable_vectors |= has_variable_vector(&new, &target.schema);
+            let bytes = serde_json::to_vec(&new).map_err(storage)?;
+            changed_bytes = changed_bytes.saturating_add(bytes.len());
+            if changed_bytes > MAX_SCAN {
+                return Err(Error::resource("write set exceeds 16 MiB"));
+            }
+            let new_key = if target.schema.primary.is_empty() {
+                old_key.clone()
+            } else {
+                primary_row_key(&table_key, &target.schema, &new)?
+            };
+            if !new_keys.insert(new_key.clone()) {
+                return Err(duplicate_primary(&target.schema, &new)?);
+            }
+            old_keys.insert(old_key.clone());
+            staged.push((old_key, new_key, bytes, new));
+        }
+        let data = tx.open_table(ROWS).map_err(storage)?;
+        let mut replacements = BTreeMap::new();
+        for key in &old_keys {
+            replacements.insert(key.clone(), None);
+        }
+        for (old_key, new_key, bytes, new) in staged {
+            check_cancel(cancel)?;
+            if data.get(old_key.as_str()).map_err(storage)?.is_none() {
+                return Err(storage("multi-table UPDATE source row disappeared"));
+            }
+            if !old_keys.contains(&new_key)
+                && data.get(new_key.as_str()).map_err(storage)?.is_some()
+            {
+                return Err(duplicate_primary(&target.schema, &new)?);
+            }
+            replacements.insert(new_key, Some(bytes));
+        }
+        drop(data);
+        let changes = replacements.into_iter().collect::<Vec<_>>();
+        let indexes = crate::indexes::prepare(tx, &table_key, &target.schema, &changes, cancel)?;
+        prepared.push((table_key, target.schema, changes, indexes));
+    }
+
+    check_cancel(cancel)?;
+    if requires_variable_vectors {
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |value| value.value());
+        format.insert("version", version.max(5)).map_err(storage)?;
+    }
+    for (_, _, changes, indexes) in &prepared {
+        if indexes
+            .as_ref()
+            .is_some_and(crate::indexes::PreparedWrite::is_batched)
+        {
+            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
+        }
+    }
+    {
+        let mut data = tx.open_table(ROWS).map_err(storage)?;
+        for (_, _, changes, _) in &prepared {
+            for (key, value) in changes {
+                if let Some(bytes) = value {
+                    data.insert(key.as_str(), bytes.as_slice())
+                        .map_err(storage)?;
+                } else {
+                    data.remove(key.as_str()).map_err(storage)?;
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    crate::ownership::checkpoint("index_rows_written")?;
+    for (_, _, changes, indexes) in &prepared {
+        if !indexes
+            .as_ref()
+            .is_some_and(crate::indexes::PreparedWrite::is_batched)
+        {
+            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
+        }
+    }
+    Ok(Reply {
+        affected,
+        ..Default::default()
+    })
+}
+
 pub(crate) fn execute(
-    (command, selected_rows): (Command, Option<Vec<Row>>),
+    (command, selected_rows): (Command, Option<WriteInput>),
     tx: &WriteTransaction,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -1283,6 +1558,21 @@ pub(crate) fn execute(
     let database = context.database;
     let role = creator.role;
     let view = View::Write(tx, context.tenant, None);
+    if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+        let Some(WriteInput::Update(update)) = selected_rows else {
+            return Err(storage(
+                "missing materialized multi-table UPDATE projection",
+            ));
+        };
+        return execute_multi_update(*update, tx, context, cancel);
+    }
+    let selected_rows = match selected_rows {
+        Some(WriteInput::Rows(rows)) => Some(rows),
+        None => None,
+        Some(WriteInput::Update(_)) => {
+            return Err(storage("unexpected multi-table UPDATE write input"));
+        }
+    };
     match command {
         Command::DropDatabase(name, if_exists) => {
             if name == "default" {
@@ -1541,7 +1831,10 @@ pub(crate) fn execute(
                 // just as other multi-step DDL finishes its related cleanup.
                 let finish = AtomicBool::new(false);
                 execute(
-                    (Command::Insert(insert, 0), selected_rows),
+                    (
+                        Command::Insert(insert, 0),
+                        selected_rows.map(WriteInput::Rows),
+                    ),
                     tx,
                     context,
                     &finish,

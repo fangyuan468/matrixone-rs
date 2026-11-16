@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（多目标 UPDATE 的隐藏行键与 SELECT/JOIN 物化计划，`84afd17b…`）：固定 MO `pkg/sql/plan/build_update.go::buildTableUpdate/selectUpdateTables` 将 UPDATE 来源组成内部 SELECT，`bind_update.go::bindUpdate` 为实际目标投影旧列、更新表达式和行身份，`pkg/sql/colexec/multi_update` 消费各目标投影并维护主表及索引。
+
+Rust `sql.rs` 将逗号目标规范化为左结合 CROSS JOIN，`engine/multi_update.rs` 绑定目标、只读来源和共享投影，`join.rs` 仅在内部 UPDATE 扫描追加真实 redb key。每个目标投影全部旧列、隐藏行键和赋值表达式，表达式读取同一 JOIN 行的原始值；派生来源复用递归执行与鉴权。隐藏键不参与 wildcard、NATURAL/USING、普通列绑定、outer scope 或客户端元数据。`write.rs` 持有装箱物化输入，按行键去重并复用 DEFAULT、类型转换、主键/唯一索引及 ON UPDATE 写层；所有目标预校验完成后统一应用。具体实现差别见 [ADR 0129](adr/0129-multi-target-update-projection.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `84afd17bfac16de54262e76dc215ccf5fc4e5a29b70f00fd6e4b8d063e08b312`（mtime `2026-11-17 00:45:13 +0800`，size 27925154）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-multi-target-update-update-macos-arm64.json) | 152 | 16 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key.sql`](../compatibility/results/2026-11-17-multi-target-update-main-macos-arm64.json) | 130 | 9 | 8 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-multi-target-update-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-multi-target-update-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无文件级超时、未报告、上游跳过或结果解析诊断。UPDATE 第 10–13、22–23、31–32、42–43 行新增成功 10，覆盖逗号目标、派生只读来源、双目标 JOIN 和主键替换，旧成功丢失 0。其余三份 success/error 与第 59 块逐字一致。edge 与事务 PREPARE 严格守护只接受各自文件，官方忽略不计为通过。
+
+UPDATE 剩余 16 条失败完整分类为 CTE UPDATE 及级联 2、ORDER BY/LIMIT 2、算术默认值及级联 9、自增列更新 2、SELECT FOR UPDATE 1；首差为第 33 行 CTE UPDATE。ODKU 主文件仍是分区及级联 8、独立 SLEEP(1) 1。算术默认值建表失败后的多目标 DEFAULT 语句保持级联失败，常量 DEFAULT 由 Rust 窄测独立验收。
+
+最终 11 个 Rust 集中目标为 **67 通过、0 失败、1 个既有条件忽略**；循环依赖修复后的 `multi_table_update` 单独复验 **5/5**，覆盖后一个目标主键冲突或类型转换失败时两表均保持原值，两组不相加。统一使用既有 `RUST_MIN_STACK=8388608`。make build、版本、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；inventory 为 **425 个代码文件、120496 物理行**，回放后 SHA256 不变。完整 `make check` 在清单、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1062 unnecessary_map_or`、`sql.rs:1208 collapsible_if`、`string_functions.rs:113 items_after_test_module`，后续 workspace/Go 全量步骤未执行。**36** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-multi-target-update-final-audit-macos-arm64.json)。
+
+`multi_target_update_projection_subscope_accepted=true`、`hidden_redb_row_identity_subscope_accepted=true`、`duplicate_match_and_no_primary_key_row_subscope_accepted=true`、`cross_target_original_row_expression_subscope_accepted=true`、`multi_target_write_atomicity_subscope_accepted=true`、`per_target_and_read_only_source_authorization_subscope_accepted=true`、`sql_prepare_multi_target_update_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，另两份为 false，`selected_official_files_accepted=false`。`cte_update_support=false`、`update_from_support=false`、`multi_target_update_limit_support=false`、`auto_increment_update_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`。临时关系/视图写入、同表多 alias 写入、通用大规模多表写、spill 和分布式能力未接受。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（DATETIME／TIMESTAMP 动态默认值与 ON UPDATE 共同时间列，`7ec282af…`）：固定 MO `pkg/sql/plan/build_util.go::buildOnUpdate` 绑定并保存列表达式，`build_update.go`、`bind_update.go` 和 `bind_insert.go` 为未显式赋值的列注入 ON UPDATE 表达式；`build_show_util.go` 与 `pkg/catalog/tuplesGen.go` 给出目录投影。
 
 Rust `schema.rs` 通过 sqlparser 0.53 的 `ColumnOption::OnUpdate` 接受 DATETIME/TIMESTAMP 的 `DEFAULT CURRENT_TIMESTAMP` 与 `ON UPDATE CURRENT_TIMESTAMP`，两者支持 0–6 可选精度。`write.rs::updated_row` 统一普通 UPDATE 和 ODKU：显式赋值读取原始行并抑制该列自动更新，其余 ON UPDATE 列复用 `EvalContext::statement_time`。无显式精度时保留微秒后由目标列统一舍入，TIMESTAMP 保持 UTC，DATETIME 经会话时区转换。SHOW CREATE、SHOW COLUMNS 和 information_schema.columns 使用同一持久元数据。ON UPDATE、显式动态默认精度及 DATETIME 动态默认值要求 v68；旧无精度 TIMESTAMP 默认值保持原序列化形状，真实 v67 reader 拒绝 v68。具体实现差别见 [ADR 0128](adr/0128-automatic-timestamp-columns.md)。无新增依赖、ABI、wire 或 spill，最大格式 v68，ABI 14，feature bits 31。

@@ -2708,6 +2708,14 @@ pub(super) fn authorize(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if let crate::sql::Command::Update(statement, ..) = command
+        && crate::sql::multi_update(statement)
+    {
+        for command in super::multi_update::authorization_commands(statement, view, database)? {
+            authorize(view, identity, &command, database, secondary_roles, cancel)?;
+        }
+        return Ok(());
+    }
     if let crate::sql::Command::DropMany(names, if_exists) = command {
         for name in names {
             authorize(

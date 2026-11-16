@@ -165,6 +165,39 @@ fn parse_mysql_insert_set(parser: &mut Parser) -> std::result::Result<Statement,
     }))
 }
 
+fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+    let mut table = parser.parse_table_and_joins()?;
+    while parser.consume_token(&Token::Comma) {
+        let right = parser.parse_table_and_joins()?;
+        table.joins.push(Join {
+            relation: right.relation,
+            global: false,
+            join_operator: JoinOperator::CrossJoin,
+        });
+        table.joins.extend(right.joins);
+    }
+    parser.expect_keyword(Keyword::SET)?;
+    let assignments = parser.parse_comma_separated(Parser::parse_assignment)?;
+    let selection = if parser.parse_keyword(Keyword::WHERE) {
+        Some(parser.parse_expr()?)
+    } else {
+        None
+    };
+    let returning = if parser.parse_keyword(Keyword::RETURNING) {
+        Some(parser.parse_comma_separated(Parser::parse_select_item)?)
+    } else {
+        None
+    };
+    Ok(Statement::Update {
+        table,
+        assignments,
+        from: None,
+        selection,
+        returning,
+        or: None,
+    })
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -324,7 +357,7 @@ impl Dialect for MoDialect {
         {
             return Some((|| {
                 parser.next_token();
-                let mut statement = parser.parse_update()?;
+                let mut statement = parse_mo_update(parser)?;
                 if let Statement::Update {
                     returning: returning @ None,
                     ..
@@ -1715,6 +1748,22 @@ pub(crate) fn sources(query: &Query) -> Result<Vec<TableWithJoins>> {
     Ok(result)
 }
 
+pub(crate) fn multi_update(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Update { table, from, .. }
+            if from.is_some()
+                || !table.joins.is_empty()
+                || matches!(table.relation, TableFactor::NestedJoin { .. })
+    )
+}
+
+pub(crate) fn update_sources(table: &TableWithJoins) -> Result<Vec<TableWithJoins>> {
+    let mut result = Vec::new();
+    append_sources(table, &mut result)?;
+    Ok(result)
+}
+
 fn pseudo_dual(table: &TableFactor) -> bool {
     matches!(table, TableFactor::Table { name, .. }
         if name.0.len() == 1 && name.0[0].value.eq_ignore_ascii_case("dual"))
@@ -3026,11 +3075,19 @@ fn classify_with_index_options(
         Statement::Update {
             table,
             assignments,
+            from,
             selection,
             returning,
             ..
         } => {
-            relation(table)?;
+            if from.is_some() {
+                return Err(Error::unsupported("UPDATE FROM is not implemented"));
+            }
+            if multi_update(&statement) {
+                validate_from(std::slice::from_ref(table), check_shape)?;
+            } else {
+                relation(table)?;
+            }
             let limit = match returning.as_deref() {
                 None => None,
                 Some([SelectItem::ExprWithAlias { expr, alias }])
@@ -3044,6 +3101,11 @@ fn classify_with_index_options(
                     ));
                 }
             };
+            if multi_update(&statement) && limit.is_some() {
+                return Err(Error::unsupported(
+                    "multi-table UPDATE LIMIT is not implemented",
+                ));
+            }
             let canonical = format!(
                 "UPDATE {table} SET {}{}{}",
                 join(assignments),

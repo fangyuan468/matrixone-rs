@@ -1,7 +1,7 @@
 //! Session-private relations reuse the regular redb schema and write owners.
 use super::*;
 use crate::sql::Command;
-use crate::types::Row;
+
 use redb::{ReadTransaction, ReadableTableMetadata, Savepoint, backends::InMemoryBackend};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -116,7 +116,7 @@ impl Temporary {
     pub(super) fn write(
         &self,
         command: Command,
-        selected_rows: Option<Vec<Row>>,
+        selected_rows: Option<crate::write::WriteInput>,
         context: EvalContext<'_>,
         versions: &BTreeMap<String, u64>,
     ) -> Result<Reply> {
@@ -178,6 +178,12 @@ impl Temporary {
 
 /// Determine the write owner before acquiring a durable writer or mutating data.
 pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Result<bool> {
+    if let Command::Update(statement, ..) = command
+        && crate::sql::multi_update(statement)
+    {
+        super::multi_update::reject_temporary(statement, view, database)?;
+        return Ok(false);
+    }
     if let Command::DropMany(names, _) = command {
         let mut temporary = None;
         for name in names {

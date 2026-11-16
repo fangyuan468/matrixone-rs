@@ -319,6 +319,9 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
 }
 
 pub(crate) fn write(mut command: Command) -> Result<Command> {
+    if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+        return Ok(command);
+    }
     match &mut command {
         // CREATE VIEW uses this same binding before persistence. Reject its
         // unsupported subqueries at prepare time as well as at execution.

@@ -25,6 +25,7 @@ mod bootstrap;
 mod derived_query;
 mod insert_select;
 mod login_control;
+pub(crate) mod multi_update;
 mod password_history;
 mod password_policy;
 mod privilege_cache;

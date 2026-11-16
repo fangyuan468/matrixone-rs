@@ -1,5 +1,36 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-17 多目标 UPDATE 的隐藏行键与 SELECT/JOIN 物化计划
+
+Confirmed（有界共同机制，`84afd17b…`）：固定 MO `pkg/sql/plan/build_update.go::buildTableUpdate/selectUpdateTables` 将 UPDATE 来源组成内部 SELECT，`bind_update.go::bindUpdate` 为每个实际目标投影全部旧列和更新表达式，`build_constraint_util.go` 与 `pkg/sql/colexec/multi_update` 负责目标约束及主表/索引写入。Rust 以 `engine/multi_update.rs` 构造共享 SELECT/JOIN 投影，每个目标依次包含全部旧列、真实 redb key 和赋值表达式；逗号目标在 `sql.rs` 规范化为左结合 CROSS JOIN，派生和其他只读来源保留在 JOIN 输入。具体差别见 [ADR 0129](adr/0129-multi-target-update-projection.md)，最大格式 v68，ABI 14，feature bits 31。
+
+隐藏键使用用户输入无法生成的方括号内部引用，只进入 UPDATE 投影；wildcard、NATURAL/USING、普通用户列、outer scope 和客户端元数据仍只遍历可见字段。跨表表达式读取同一 JOIN 行的原始值，DEFAULT 在写阶段按目标 Schema 求值，主键替换、类型转换和 ON UPDATE 复用既有写层。`write.rs` 持有装箱物化输入并按真实行键去重，所有目标先完成转换、主键冲突及索引预校验，再统一应用行和索引，避免 `engine` 与 `write` 循环依赖。无新增依赖、ABI、wire、spill 或格式变化。
+
+最终同一 SHA256 `84afd17bfac16de54262e76dc215ccf5fc4e5a29b70f00fd6e4b8d063e08b312`（mtime `2026-11-17 00:45:13 +0800`，size 27925154）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-multi-target-update-update-macos-arm64.json) | 152 | 16 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key.sql`](../compatibility/results/2026-11-17-multi-target-update-main-macos-arm64.json) | 130 | 9 | 8 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-multi-target-update-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-multi-target-update-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无文件级超时、未报告、上游跳过、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **36** 个，逐文件命令、输入/tester 哈希和产物哈希见[机器审计](../compatibility/results/2026-11-17-multi-target-update-final-audit-macos-arm64.json)。
+
+`update.test` 第 **10–13、22–23、31–32、42–43** 行新增成功 **10**，覆盖逗号双目标、派生只读来源、双目标 JOIN 及主键替换；相对第 59 块旧成功丢失 **0**。首差移至第 **33** 行 CTE UPDATE。剩余 **16** 条失败完整分类为：CTE UPDATE 及后续 SELECT **2**（33–34）、ORDER BY/LIMIT 及后续 SELECT **2**（88–89）、算术默认值建表及级联 **9**（117–125）、自增列更新 **2**（133、135）、SELECT FOR UPDATE **1**（199）。第 121 行多目标 DEFAULT 因第 117–120 行算术默认值表未创建而保持级联失败，没有把该结果归为 DEFAULT 机制通过；常量 DEFAULT 由 Rust 窄测覆盖。
+
+ODKU 主文件仍为分区及级联 **8**、独立 SLEEP(1) **1**。edge **66/0/0** 和事务 PREPARE **101/0/0** 严格完整通过；这两份及 ODKU 主文件的 success/error 均与第 59 块逐字一致，新增、丢失成功均为 **0**。它们只守护各自文件，不扩张为完整 ODKU、预编译协议或 wire 元数据验收。
+
+新增 `multi_table_update.rs` 覆盖逗号/JOIN 双目标、跨表原始值表达式、DEFAULT、派生只读来源、NATURAL/USING、主键替换、唯一索引、ON UPDATE、无主键重复行、JOIN 重复命中去重、SQL PREPARE、逐表权限及临时表拒绝。原子性用例分别让第一个目标先暂存，再由后一个目标的主键冲突或 INT 转换失败终止，两表都保持原值。最终 11 个集中目标为 **67 通过、0 失败、1 个既有条件忽略**；修复物化输入所有权后单独复验 `multi_table_update` **5/5**，两组不相加。统一使用既有 8 MiB 栈，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；扩大 Clippy 用时约 562 秒。inventory 为 **425 个代码文件、120496 物理行**，内核模块无环，回放后二进制 SHA256 不变。初次 inventory 检出 `engine ↔ write` 循环依赖，初次扩大 Clippy 检出 `WriteInput::Update` 的 `large_enum_variant`；目标元数据和物化输入移至写层并将该变体装箱后，窄测、inventory 和扩大 Clippy 均重新执行通过。
+
+完整 `RUST_MIN_STACK=8388608 rtk proxy make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1062 unnecessary_map_or`、`sql.rs:1208 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、全量 Go race/vet 等步骤未执行，未记为通过。release build、版本、扩大 Clippy 和定向 Rust 测试已单独完成。
+
+`multi_target_update_projection_subscope_accepted=true`、`hidden_redb_row_identity_subscope_accepted=true`、`duplicate_match_and_no_primary_key_row_subscope_accepted=true`、`cross_target_original_row_expression_subscope_accepted=true`、`multi_target_write_atomicity_subscope_accepted=true`、`per_target_and_read_only_source_authorization_subscope_accepted=true`、`sql_prepare_multi_target_update_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，另两份为 false，`selected_official_files_accepted=false`。`cte_update_support=false`、`update_from_support=false`、`multi_target_update_limit_support=false`、`auto_increment_update_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`。
+
+本块不扩展 CTE UPDATE、UPDATE FROM、多目标 LIMIT、自增列更新、临时关系或视图写入及同表多 alias 写入。内部 SELECT/JOIN 继续受既有 4 MiB 物化预算约束，多目标写集共享 16 MiB 序列化预算，没有 spill 或完整流式 UPDATE。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；真实断电、满盘和跨格式迁移未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。
+
 ## 2026-11-16 DATETIME／TIMESTAMP 动态默认值与 ON UPDATE 共同时间列
 
 Confirmed（有界共同机制，`7ec282af…`）：固定 MO `pkg/sql/plan/build_util.go::buildOnUpdate` 给出列表达式绑定，`build_update.go`、`bind_update.go` 与 `bind_insert.go` 给普通 UPDATE 和 ODKU 的未显式赋值列注入 ON UPDATE；`build_show_util.go`、`pkg/catalog/tuplesGen.go` 给出目录展示。Rust 以 `schema.rs` 的受限时间表达式元数据和 `write.rs::updated_row` 统一两条写路径，显式赋值读取原始行并抑制该列自动更新，其余时间列使用同一 `statement_time`。支持 DATETIME/TIMESTAMP 的 DEFAULT/ON UPDATE CURRENT_TIMESTAMP 及 0–6 精度、SQL/二进制 PREPARE、ALTER ADD、SHOW/目录和重启。无显式精度时保留微秒后由目标列统一舍入，避免与显式 `CURRENT_TIMESTAMP()` 在半秒边界的相位差。具体差别见 [ADR 0128](adr/0128-automatic-timestamp-columns.md)。

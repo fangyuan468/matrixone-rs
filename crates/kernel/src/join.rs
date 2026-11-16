@@ -16,6 +16,27 @@ const MAX_STATS_SCAN_ROWS: usize = 1024;
 struct Source {
     alias: String,
     fields: Vec<Field>,
+    row_key: bool,
+}
+
+impl Source {
+    fn visible_fields(&self) -> usize {
+        self.fields.len() - usize::from(self.row_key)
+    }
+}
+
+fn row_key_field() -> Field {
+    Field {
+        name: "__mors_row_key".into(),
+        kind: Kind::Text,
+        nullable: true,
+        float_display: None,
+        auto_increment: false,
+        sequence_slot: None,
+        default: None,
+        on_update: None,
+        comment: String::new(),
+    }
 }
 
 struct Binder<'a> {
@@ -28,6 +49,24 @@ struct Binder<'a> {
 }
 impl Binder<'_> {
     fn column(&self, qualifier: Option<&Ident>, column: &Ident) -> Result<Option<Expr>> {
+        if column.quote_style == Some('[') && column.value == "__mors_update_row_key" {
+            let Some(qualifier) = qualifier else {
+                return Ok(None);
+            };
+            let mut offset = 0;
+            for source in &self.sources[self.base..self.end] {
+                if source.row_key && crate::schema::name_eq(&source.alias, &qualifier.value) {
+                    return Ok(Some(Expr::Identifier(Ident::new(format!(
+                        "__mors_join_{}",
+                        offset + source.fields.len() - 1
+                    )))));
+                }
+                offset += source.fields.len();
+            }
+            return Err(Error::unsupported(
+                "UPDATE target row identity is unavailable",
+            ));
+        }
         if qualifier.is_none()
             && self.alias_first
             && self
@@ -63,7 +102,12 @@ impl Binder<'_> {
         for source in &self.sources[self.base..self.end] {
             if qualifier.is_none_or(|q| crate::schema::name_eq(&source.alias, &q.value)) {
                 seen_source = true;
-                for (i, field) in source.fields.iter().enumerate() {
+                for (i, field) in source
+                    .fields
+                    .iter()
+                    .take(source.visible_fields())
+                    .enumerate()
+                {
                     if crate::schema::name_eq(&field.name, &column.value) {
                         matches.push(offset + i);
                     }
@@ -237,6 +281,7 @@ impl Node {
                 let matches = sources[*index]
                     .fields
                     .iter()
+                    .take(sources[*index].visible_fields())
                     .enumerate()
                     .filter(|(_, field)| crate::schema::name_eq(&field.name, name))
                     .map(|(field, _)| ColumnRef {
@@ -303,11 +348,12 @@ fn using_expr(arms: &[ColumnRef], sources: &[Source], base: usize) -> Expr {
 fn natural_columns(left: &Node, right: &Node, sources: &[Source]) -> Vec<String> {
     let mut columns = Vec::new();
     for source in &sources[right.start..right.end] {
-        for field in &source.fields {
+        for field in source.fields.iter().take(source.visible_fields()) {
             if sources[left.start..left.end].iter().any(|source| {
                 source
                     .fields
                     .iter()
+                    .take(source.visible_fields())
                     .any(|left| crate::schema::name_eq(&left.name, &field.name))
             }) {
                 columns.push(field.name.clone());
@@ -498,7 +544,12 @@ fn unfold_star(
     projection: &mut Vec<SelectItem>,
 ) {
     if let NodeKind::Leaf(index) = &node.kind {
-        for (field_index, field) in sources[*index].fields.iter().enumerate() {
+        for (field_index, field) in sources[*index]
+            .fields
+            .iter()
+            .take(sources[*index].visible_fields())
+            .enumerate()
+        {
             if visited
                 .iter()
                 .any(|name| crate::schema::name_eq(name, &field.name))
@@ -572,7 +623,7 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
     Ok(())
 }
 enum Input<'a> {
-    Stored(String),
+    Stored(String, bool),
     Derived(&'a Query),
     Generated(Option<crate::series::Plan>),
     Applied(crate::series::Source<'a>),
@@ -604,7 +655,7 @@ fn scan_with(
         return Ok(completed);
     }
     let rows = match input {
-        Input::Stored(name) => match execute_system(name)? {
+        Input::Stored(name, _) => match execute_system(name)? {
             Some(rows) => rows,
             None => view.rows(name, cancel, None)?,
         },
@@ -628,8 +679,12 @@ fn scan_with(
         Input::Generated(_) => unreachable!(),
         Input::Applied(_) => return Err(bad("correlated source requires its left row")),
     };
-    for (_, row) in rows {
+    let include_key = matches!(input, Input::Stored(_, true));
+    for (key, mut row) in rows {
         check_cancel(cancel)?;
+        if include_key {
+            row.push(Cell::Text(key));
+        }
         if !emit((String::new(), row))? {
             return Ok(false);
         }
@@ -811,7 +866,7 @@ fn stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<usize> {
     let NodeKind::Leaf(index) = &node.kind else {
         return None;
     };
-    matches!(inputs[*index], Input::Stored(_)).then_some(*index)
+    matches!(inputs[*index], Input::Stored(..)).then_some(*index)
 }
 
 fn prepare_hash_join_stats(
@@ -839,7 +894,7 @@ fn prepare_hash_join_stats(
     {
         for index in [left_index, right_index] {
             if stats[index].is_none() {
-                let Input::Stored(name) = &inputs[index] else {
+                let Input::Stored(name, _) = &inputs[index] else {
                     unreachable!()
                 };
                 stats[index] = Some(view.scan_stats(name, cancel, MAX_STATS_SCAN_ROWS)?);
@@ -1119,6 +1174,55 @@ pub(crate) fn select(
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
 ) -> Result<(Reply, Schema)> {
+    select_impl(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        depth,
+        execute_derived,
+        execute_system,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn update(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
+) -> Result<(Reply, Schema)> {
+    select_impl(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        depth,
+        execute_derived,
+        execute_system,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_impl(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
+    update_keys: bool,
+) -> Result<(Reply, Schema)> {
     let apply = crate::series::is_apply(query);
     let tables = crate::sql::sources(query)?;
     let bound_apply = if apply {
@@ -1140,6 +1244,7 @@ pub(crate) fn select(
         let left_sources = [Source {
             alias,
             fields: left_schema.fields,
+            row_key: false,
         }];
         let binder = Binder {
             sources: &left_sources,
@@ -1218,7 +1323,11 @@ pub(crate) fn select(
                 .as_ref()
                 .map(|a| a.name.value.clone())
                 .unwrap_or_else(|| object.0.last().unwrap().value.clone());
-            (alias, source_schema, Input::Stored(name))
+            let mut source_schema = source_schema;
+            if update_keys {
+                source_schema.fields.push(row_key_field());
+            }
+            (alias, source_schema, Input::Stored(name, update_keys))
         };
         if !alias.is_empty()
             && sources
@@ -1231,17 +1340,24 @@ pub(crate) fn select(
                 format!("invalid input: table '{alias}' specified more than once"),
             ));
         }
+        let row_key = matches!(input, Input::Stored(_, true));
         sources.push(Source {
             alias,
             fields: source_schema.fields,
+            row_key,
         });
         inputs.push(input);
     }
     let combined = schema(&sources);
     let mut scope_columns = Vec::with_capacity(combined.fields.len());
+    let mut source_offset = 0;
     for source in &sources {
-        for field in &source.fields {
-            let index = scope_columns.len();
+        for (field, index) in source
+            .fields
+            .iter()
+            .take(source.visible_fields())
+            .zip(source_offset..)
+        {
             scope_columns.push(OuterColumn {
                 qualifier: Some(source.alias.clone()),
                 name: field.name.clone(),
@@ -1249,6 +1365,7 @@ pub(crate) fn select(
                 index,
             });
         }
+        source_offset += source.fields.len();
     }
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
@@ -1306,7 +1423,12 @@ pub(crate) fn select(
                 for source in &sources {
                     if qualifier.is_none_or(|q| crate::schema::name_eq(&source.alias, &q.value)) {
                         found = true;
-                        for (i, field) in source.fields.iter().enumerate() {
+                        for (i, field) in source
+                            .fields
+                            .iter()
+                            .take(source.visible_fields())
+                            .enumerate()
+                        {
                             projection.push(SelectItem::ExprWithAlias {
                                 expr: Expr::Identifier(Ident::new(format!(
                                     "__mors_join_{}",
@@ -1477,6 +1599,7 @@ pub(crate) fn select(
                 source
                     .fields
                     .iter()
+                    .take(source.visible_fields())
                     .map(|field| format!("{}.{}", source.alias, field.name))
             })
             .collect::<Vec<_>>();
