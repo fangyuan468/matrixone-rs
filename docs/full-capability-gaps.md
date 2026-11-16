@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（读已提交语句快照与单写者等待，`b146818e…`）：固定 MO 的 RC 每语句快照推进和锁等待后重读已改编到 ADR 0124 的 redb 两态事务。RC 在每条命令刷新未升级快照，首次持久写等待活跃写者并响应取消与超时；SI 保留稳定快照和 20619。`SET TRANSACTION` 按 MO 只接受语法，实际隔离由显式服务配置或会话变量控制。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+同一最终候选回放五份未改官方原文件：悲观 FLUSH **35 成功/0 失败/0 官方忽略/0 异常/0 未执行**，悲观 WW conflict **59/0/0/0/0**，SET TRANSACTION **4/0/0/0/0**，乐观 FLUSH **35/0/0/0/0**，事务 PREPARE **101/0/0/0/0**，五份均严格完整通过且开启元数据比较，无解析或基础设施诊断，结果不加总。[逐文件证据与审计](mo-regression.md#2026-11-16-读已提交语句快照与单写者等待)。
+
+本块接受 `read_committed_statement_refresh_subscope_accepted=true`、`read_committed_single_writer_wait_subscope_accepted=true`、`set_transaction_frontend_noop_subscope_accepted=true`，`selected_official_files_accepted=true` 仅限这五份文件。`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_deadlock_detection_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。自动提交及内部权限写仍立即冲突；行/表/范围锁、锁 owner 图、死锁检测、持久事务 ID、多写者语句合并、分布式事务、完整协议和真实持久恢复仍是缺口。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑，`23871f24…`）：固定 MO `buildAlterTableCopy` 的顺序 `CopyTableDef` 改写已改编到现有 Rust 行式事务。`ADD/DROP/RENAME COLUMN` 与 `ADD/DROP PRIMARY KEY` 先形成最终 Schema、行键、二级索引和多层通配视图写集，再做首次 redb 修改；后段语义失败不会留下前序变更。纯 RENAME 不扫描行，DROP/PRIMARY 复用两阶段索引重塑。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
 
 同一最终候选回放四份未改官方原文件：Add/Drop Column **312 成功/154 失败/6 官方忽略/0 异常/0 未执行**，Primary **239/26/0/0/0**，Rename **184/85/0/0/0**，`ddl/index_metadata.sql` **89/0/0/0/0** 严格完整通过。Add/Drop 新增成功 4、丢失成功 0；Primary/Rename 成功日志逐字不变，Index 成功及空错误日志逐字不变。四份均开启元数据比较且无解析或基础设施诊断，结果不加总。[逐文件证据与审计](mo-regression.md#2026-11-16-有序多操作-alter-的统一-schema行键索引视图重塑)。

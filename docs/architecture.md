@@ -148,7 +148,7 @@ VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不
 
 隔离级别、锁/乐观冲突规则、死锁处理、autocommit、savepoint 和 DDL 提交语义必须通过 MO 并发历史验证后固化。
 当前不能仅凭 MO 包名或 README 判定其所有隔离行为，标记 **Unverified**。
-2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定 redb 快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。当前没有行/表/范围锁协议；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
+2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定 redb 快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。显式 RC 会话在每条命令刷新未升级快照，首次持久写可等待活跃写者并响应取消与 `lock_wait_timeout`；SI 保持稳定快照和 20619，见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。当前仍是全局单写者，没有行/表/范围锁或完整死锁矩阵；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
 [PostgreSQL WAL 原理](https://www.postgresql.org/docs/18/wal-intro.html)是持久化顺序参考，不是本项目已实现恢复能力的证据。
 
 ## 7. 向量、全文与融合查询

@@ -223,6 +223,7 @@ def run(args):
                 "tester_builtin_databases": builtin_databases,
                 "java": "see java-version.txt", "fixture_user": args.fixture_user,
                 "fixture_password_source": "case-session" if password_from_session else "synthetic",
+                "transaction_isolation": args.transaction_isolation,
                 "driver_timezone": "UTC", "socket_timeout_ms": 6000}
     compiled = hashlib.sha256()
     for artifact in sorted((tester / "target/classes").rglob("*.class")) + sorted((tester / "lib").glob("*.jar")):
@@ -242,8 +243,10 @@ def run(args):
         copy_fixture_tree(source / "test/distributed/resources", workspace / "resources")
         (workspace / "log").mkdir()
         server_log = (output / "server.log").open("w")
-        server = subprocess.Popen([str(binary), "serve", "--data", str(workspace / "data"),
-                                   "--listen", "127.0.0.1:0", "--user", args.fixture_user],
+        server_command = [str(binary), "serve", "--data", str(workspace / "data"),
+                          "--listen", "127.0.0.1:0", "--user", args.fixture_user,
+                          "--transaction-isolation", args.transaction_isolation]
+        server = subprocess.Popen(server_command,
                                   env=dict(os.environ, MORS_PASSWORD=fixture_password),
                                   stdout=subprocess.DEVNULL, stderr=server_log, text=True,
                                   start_new_session=True)
@@ -348,6 +351,8 @@ if __name__ == "__main__":
                         help="bootstrap identity in the disposable server")
     parser.add_argument("--fixture-password-from-session", action="store_true",
                         help="for one case file, use its explicit root/dump session fixture password")
+    parser.add_argument("--transaction-isolation", choices=["REPEATABLE-READ", "READ-COMMITTED"],
+                        default="REPEATABLE-READ")
     parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))
     parser.add_argument("--timeout", type=int, default=180)
     raise SystemExit(run(parser.parse_args()))

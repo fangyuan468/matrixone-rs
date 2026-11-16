@@ -97,6 +97,10 @@ type Session struct {
 }
 
 func Open(path string) (*Engine, error) {
+	return OpenWithTransactionIsolation(path, "")
+}
+
+func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error) {
 	info, err := Info()
 	if err != nil {
 		return nil, err
@@ -104,10 +108,17 @@ func Open(path string) (*Engine, error) {
 	if info.FeatureBits&31 != 31 {
 		return nil, errors.New("local SQL/vector kernel is unavailable")
 	}
+	if isolation != "" && isolation != "READ-COMMITTED" && isolation != "REPEATABLE-READ" {
+		return nil, errors.New("transaction isolation must be READ-COMMITTED or REPEATABLE-READ")
+	}
+	request := map[string]any{"op": "engine_open", "path": path}
+	if isolation != "" {
+		request["transaction_isolation"] = isolation
+	}
 	var result struct {
 		Handle uint64 `json:"handle"`
 	}
-	err = call(map[string]any{"op": "engine_open", "path": path}, &result)
+	err = call(request, &result)
 	if err != nil {
 		return nil, err
 	}

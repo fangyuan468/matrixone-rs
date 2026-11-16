@@ -1,5 +1,29 @@
 # MO 替代能力矩阵
 
+Confirmed（读已提交语句快照与单写者等待，`b146818e…`）：固定 MO `pkg/vm/engine/disttae/types.go::IncrStatementID/handleRCSnapshot` 在每条语句前推进 RC 快照并读取最新已提交 Schema/数据，`pkg/sql/colexec/lockop/lock_op.go::performLock` 在锁等待后推进 RC 快照并重检变化，`pkg/txn/client/client.go` 默认 RC；`pkg/frontend/self_handle.go` 对 `SetTransaction` 只有 TODO，没有语义动作。
+
+Rust 在 ADR 0124 的两态事务上增加显式 `READ-COMMITTED` 与 `REPEATABLE-READ` 会话状态。RC 每条命令替换尚未升级的 redb 快照，目录与行共享语句快照；首次持久写遇活跃写者时通过 `Mutex + Condvar` 等待，响应 1317 取消及会话 `lock_wait_timeout`，取得写事务后按最新 Schema/行重新绑定，不沿用旧写纪元报 20619。SI 保留稳定快照、立即 1205 和升级前写纪元变化 20619。`SET [GLOBAL|SESSION] TRANSACTION` 按 MO 只校验语法且不改变状态；真正生效的是服务 `--transaction-isolation` 配置或事务外 `SET SESSION transaction_isolation/tx_isolation`。自动提交和内部权限写仍走立即冲突路径，详见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `b146818e85d6713ceaa4360eb06323353bd15f254c4e7ff084704a267b994ad2` 串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 隔离配置 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-transaction-isolation-pessimistic-flush-regression-macos-arm64.json) | RC | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/ww_conflict.sql`](../compatibility/results/2026-11-16-transaction-isolation-ww-conflict-regression-macos-arm64.json) | RC | 59 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-16-transaction-isolation-set-transaction-regression-macos-arm64.json) | RC | 4 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-transaction-isolation-optimistic-flush-regression-macos-arm64.json) | SI | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-transaction-isolation-prepare-transaction-regression-macos-arm64.json) | SI | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；均无超时、未报告、上游跳过、结果解析诊断或基础设施错误。悲观 FLUSH 已包含另一会话提交的 100，第 55 块的 `a[12,0,0]`/`a[4,32,0]` 元数据差也未再出现；`ww_conflict.sql` 的等待后最新列名、唯一键重检和提交结果均匹配。SI 两份 `success.txt` 与第 55 块逐字一致。五份 case/result 组合哈希与当前固定输入一致，tester 仍只有既有 `RSMetaData.java` 补丁。
+
+新增 `transaction_isolation.rs` 五测覆盖 RC 行/目录逐语句刷新、SI 稳定快照、等待后最新 Schema、1205 超时、1317 取消及 SET TRANSACTION 空操作；最终八个 Rust 目标合计 **43 通过、0 失败、2 个既有条件忽略**，真实 Go/MySQL race 守护 **3 通过**，Go 配置/取消守护 **2 通过**，分组不相加，统一使用既有 `RUST_MIN_STACK=8388608`。
+
+make build、版本、workspace check、18 项 Python 单测、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、inventory 和 diff check 通过；inventory 为 **419 个代码文件、117734 物理行**，最终重建及回放后 SHA256 均不变。完整 `make check` 在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module` 处 exit 2，后续 workspace/Go 全量步骤未执行，未记为通过。**45** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-16-transaction-isolation-final-audit-macos-arm64.json)。
+
+`read_committed_statement_refresh_subscope_accepted=true`、`read_committed_single_writer_wait_subscope_accepted=true`、`set_transaction_frontend_noop_subscope_accepted=true`，五份所选官方文件严格验收均为 true，`selected_official_files_accepted=true`。这只接受上述共同机制和文件范围；`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_deadlock_detection_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。当前没有行/表/范围锁、锁 owner 图、持久事务 ID、多写者语句合并或分布式事务；真实断电、满盘及完整持久恢复未验证。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（只读事务稳定快照与首次持久写升级，`3fa512a1…`）：固定 MO `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot` 在事务创建时确定快照，`pkg/txn/client/operator.go` 提供 `SnapshotTS`，`pkg/sql/colexec/lockop/lock_op.go::performLock` 处理写入加锁与冲突，`pkg/common/moerr/error.go` 定义 `20619/HY000/w-w conflict`。原实现从 `BEGIN` 起持有唯一写许可，只读事务因此阻止其他会话写入。
 
 Rust 复用 redb 4.5.0 的本地 COW 快照，将事务分为 `Snapshot { tx, write_epoch }` 与 `Write(Box<WriteTransaction>)`。`BEGIN` 先读进程内写纪元再建立快照，只读事务不占写许可，目录和行读取共享该快照。首次真实持久写才取得现有单写许可；活跃写者返回 1205，取得许可后发现纪元变化返回 20619，原快照仍可读取或回滚。`Permit::drop` 在释放写许可前推进纪元；PREPARE 和会话私有临时表写不升级主库事务。Snapshot 状态下每条命令另用最新提交快照检查 tenant/user/role，旧快照不能延续已删除账号的身份。写纪元只提供进程内冲突检测，完整事务身份、锁表、读水位和分布式提交协议保持后续工作，详见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。

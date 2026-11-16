@@ -107,6 +107,26 @@ func TestNativeInvalidInputAndCancellation(t *testing.T) {
 	}
 }
 
+func TestOpenWithTransactionIsolation(t *testing.T) {
+	engine, err := OpenWithTransactionIsolation(t.TempDir(), "READ-COMMITTED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	reply, err := session.Execute(context.Background(), "SELECT @@transaction_isolation")
+	if err != nil || len(reply.Rows) != 1 || string(reply.Rows[0][0].Value) != `"READ-COMMITTED"` {
+		t.Fatalf("configured isolation: %+v %v", reply, err)
+	}
+	if _, err := OpenWithTransactionIsolation(t.TempDir(), "READ-UNCOMMITTED"); err == nil {
+		t.Fatal("unsupported isolation accepted")
+	}
+}
+
 func TestNativeVector64ParameterContract(t *testing.T) {
 	engine, err := Open(t.TempDir())
 	if err != nil {

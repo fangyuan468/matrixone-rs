@@ -1,0 +1,58 @@
+{
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "scope": "pessimistic_transaction/ww_conflict.sql",
+  "case_files": 1,
+  "case_result_sha256": "61e93b2f9b554b91043ef28dc226dda46807442159dd1ca5dae58283a0e38642",
+  "metadata_compared": true,
+  "known_issue_blocks_ignored": true,
+  "binary_sha256": "b146818e85d6713ceaa4360eb06323353bd15f254c4e7ff084704a267b994ad2",
+  "tester_builtin_databases": [
+    "default",
+    "mo_catalog",
+    "mo_task",
+    "information_schema",
+    "mysql",
+    "system_metrics",
+    "system",
+    "query_result",
+    "mo_debug"
+  ],
+  "java": "see java-version.txt",
+  "fixture_user": "fixture",
+  "fixture_password_source": "synthetic",
+  "transaction_isolation": "READ-COMMITTED",
+  "driver_timezone": "UTC",
+  "socket_timeout_ms": 6000,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "timed_out": false,
+  "tester_exit_code": 0,
+  "seconds": 8.93991308286786,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 59,
+    "success": 59,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "files": [
+    {
+      "file": "cases/pessimistic_transaction/ww_conflict.sql",
+      "total": 59,
+      "success": 59,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "status": "passed",
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": []
+}

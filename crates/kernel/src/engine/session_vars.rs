@@ -10,6 +10,64 @@ fn word(token: Option<&Token>, value: &str) -> bool {
     matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(value))
 }
 
+// MO's frontend accepts these characteristics and deliberately performs no
+// semantic action. Session transaction_isolation is the separate live switch.
+fn set_transaction(tokens: &[Token]) -> Result<()> {
+    let mut index = 1;
+    let mut characteristics = 0;
+    while index < tokens.len() {
+        characteristics += 1;
+        if word(tokens.get(index), "isolation") {
+            if !word(tokens.get(index + 1), "level") {
+                return Err(Error::unsupported("invalid transaction isolation level"));
+            }
+            index += 2;
+            if word(tokens.get(index), "read") {
+                if !word(tokens.get(index + 1), "committed")
+                    && !word(tokens.get(index + 1), "uncommitted")
+                {
+                    return Err(Error::unsupported("invalid transaction isolation level"));
+                }
+                index += 2;
+            } else if word(tokens.get(index), "repeatable") {
+                if !word(tokens.get(index + 1), "read") {
+                    return Err(Error::unsupported("invalid transaction isolation level"));
+                }
+                index += 2;
+            } else if word(tokens.get(index), "serializable") {
+                index += 1;
+            } else {
+                return Err(Error::unsupported("invalid transaction isolation level"));
+            }
+        } else if word(tokens.get(index), "read") {
+            if !word(tokens.get(index + 1), "write") && !word(tokens.get(index + 1), "only") {
+                return Err(Error::unsupported("invalid transaction access mode"));
+            }
+            index += 2;
+        } else {
+            return Err(Error::unsupported("invalid transaction characteristic"));
+        }
+        if index == tokens.len() {
+            break;
+        }
+        if tokens.get(index) != Some(&Token::Comma) {
+            return Err(Error::unsupported(
+                "invalid transaction characteristic list",
+            ));
+        }
+        index += 1;
+        if index == tokens.len() {
+            return Err(Error::unsupported(
+                "invalid transaction characteristic list",
+            ));
+        }
+    }
+    if characteristics == 0 || index != tokens.len() {
+        return Err(Error::unsupported("empty transaction characteristic list"));
+    }
+    Ok(())
+}
+
 pub(super) fn execute(
     session: &mut Session,
     sql: &str,
@@ -63,6 +121,16 @@ pub(super) fn execute(
         }
         index += 1;
     }
+    if word(tokens.get(index), "transaction") {
+        if prepare || !params.is_empty() {
+            return Err(Error::unsupported("SET TRANSACTION cannot be prepared"));
+        }
+        set_transaction(&tokens[index..])?;
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
+    }
     let view_security = word(tokens.get(index), "view_security_type")
         || word(tokens.get(index), "@@view_security_type");
     let time_zone = word(tokens.get(index), "time_zone") || word(tokens.get(index), "@@time_zone");
@@ -72,15 +140,105 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@ft_relevancy_algorithm");
     let experimental_fulltext = word(tokens.get(index), "experimental_fulltext_index")
         || word(tokens.get(index), "@@experimental_fulltext_index");
+    let isolation = word(tokens.get(index), "transaction_isolation")
+        || word(tokens.get(index), "@@transaction_isolation")
+        || word(tokens.get(index), "tx_isolation")
+        || word(tokens.get(index), "@@tx_isolation");
+    let lock_wait = word(tokens.get(index), "lock_wait_timeout")
+        || word(tokens.get(index), "@@lock_wait_timeout");
     if !view_security
         && !time_zone
         && !aes_mode
         && !relevancy
         && !experimental_fulltext
+        && !isolation
+        && !lock_wait
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if isolation {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "transaction isolation assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "GLOBAL transaction isolation assignment is not implemented",
+            ));
+        }
+        if session.transaction.is_some() {
+            return Err(Error::unsupported(
+                "transaction isolation cannot change during a transaction",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value.as_str(),
+            _ => return Err(Error::unsupported("invalid transaction isolation value")),
+        };
+        session.isolation = match value.to_ascii_uppercase().as_str() {
+            "READ-COMMITTED" => super::TransactionIsolation::ReadCommitted,
+            "REPEATABLE-READ" | "DEFAULT" => super::TransactionIsolation::Snapshot,
+            _ => {
+                return Err(Error::unsupported(
+                    "transaction isolation requires READ-COMMITTED or REPEATABLE-READ",
+                ));
+            }
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
+    }
+    if lock_wait {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "lock_wait_timeout assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "GLOBAL lock_wait_timeout assignment is not implemented",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+            Token::Number(value, _)
+            | Token::SingleQuotedString(value)
+            | Token::DoubleQuotedString(value) => value.as_str(),
+            _ => return Err(Error::unsupported("invalid lock_wait_timeout value")),
+        };
+        let timeout = if value.eq_ignore_ascii_case("DEFAULT") {
+            31_536_000
+        } else {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| (1..=31_536_000).contains(value))
+                .ok_or_else(|| {
+                    Error::new(
+                        1232,
+                        "42000",
+                        "Incorrect argument type to variable 'lock_wait_timeout'",
+                    )
+                })?
+        };
+        session.lock_wait_timeout = timeout;
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if relevancy || experimental_fulltext {
         if prepare

@@ -195,6 +195,8 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             tenant: session.tenant,
                             last_insert_id: session.last_insert_id,
                             autocommit: session.autocommit,
+                            transaction_isolation: session.isolation.name(),
+                            lock_wait_timeout: session.lock_wait_timeout,
                             privilege_cache_enabled: session.privilege_cache_enabled,
                             privilege_cache_global: session
                                 .engine

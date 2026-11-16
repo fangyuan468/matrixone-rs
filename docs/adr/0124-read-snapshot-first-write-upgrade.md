@@ -3,6 +3,8 @@
 - 日期：2026-11-16
 - 状态：有界单机机制已实现；验收证据见当日兼容性与官方回归记录。
 
+> 后续 [ADR 0125](0125-read-committed-snapshot-and-writer-wait.md) 增加显式 RC 语句快照和 RC 写升级等待；本文末尾“未实现 RC 刷新、锁等待”只描述本块交付时的边界，SI 机制继续有效。
+
 ## 依据与问题
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot` 在事务创建时确定快照，`pkg/txn/client/operator.go` 保存并提供 `SnapshotTS`；`pkg/sql/colexec/lockop/lock_op.go::performLock` 在写入路径获取锁并处理冲突。`pkg/common/moerr/error.go` 定义 `ErrTxnWWConflict=20619`，默认 SQLSTATE 为 `HY000`、消息为 `w-w conflict`。

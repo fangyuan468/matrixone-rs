@@ -7,14 +7,16 @@ use redb::{
     Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
     WriteTransaction,
 };
+use serde::Deserialize;
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc, RwLock,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 mod account_sql;
@@ -42,10 +44,30 @@ pub use accounts::InternalAccountIdentity;
 pub use login_control::AuthAttempt;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub enum TransactionIsolation {
+    #[serde(rename = "READ-COMMITTED")]
+    ReadCommitted,
+    #[serde(rename = "REPEATABLE-READ")]
+    Snapshot,
+}
+
+impl TransactionIsolation {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "READ-COMMITTED",
+            Self::Snapshot => "REPEATABLE-READ",
+        }
+    }
+}
+
 pub struct Engine {
     db: Database,
     sequences: Sequences,
+    default_isolation: TransactionIsolation,
     writing: AtomicBool,
+    write_gate: Mutex<()>,
+    write_available: Condvar,
     // Advances before every write permit is released. Snapshot upgrades use
     // it to prove that no other writer finished since their read began.
     write_epoch: AtomicU64,
@@ -66,7 +88,13 @@ impl Drop for Permit {
             .0
             .write_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        let _gate = self
+            .0
+            .write_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.0.writing.store(false, Ordering::Release);
+        self.0.write_available.notify_all();
     }
 }
 
@@ -97,6 +125,8 @@ pub struct Session {
     dropped_databases: Vec<String>,
     permit: Option<Permit>,
     autocommit: bool,
+    isolation: TransactionIsolation,
+    lock_wait_timeout: u64,
     pub cancel: Arc<AtomicBool>,
     last_insert_id: u64,
     sql_prepared: BTreeMap<String, (String, usize, String)>,
@@ -108,6 +138,12 @@ impl Engine {
         self.stopped.store(true, Ordering::Release);
     }
     pub fn open(path: &Path) -> Result<Arc<Self>> {
+        Self::open_with_isolation(path, TransactionIsolation::Snapshot)
+    }
+    pub fn open_with_isolation(
+        path: &Path,
+        default_isolation: TransactionIsolation,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(path).map_err(storage)?;
         let db = Database::builder()
             .set_cache_size(8 * 1024 * 1024)
@@ -165,7 +201,10 @@ impl Engine {
         Ok(Arc::new(Self {
             db,
             sequences,
+            default_isolation,
             writing: AtomicBool::new(false),
+            write_gate: Mutex::new(()),
+            write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
             privilege_cache_globals: RwLock::new(privilege_cache_globals),
@@ -196,6 +235,8 @@ impl Engine {
             dropped_databases: Vec::new(),
             permit: None,
             autocommit: true,
+            isolation: self.default_isolation,
+            lock_wait_timeout: 31_536_000,
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
@@ -295,7 +336,10 @@ impl Engine {
         Ok(self.new_session(tenant))
     }
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
-        // ponytail: one immediate writer; return contention instead of blocking native cancellation.
+        let gate = self
+            .write_gate
+            .lock()
+            .map_err(|_| storage("write gate lock poisoned"))?;
         self.writing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| {
@@ -305,6 +349,52 @@ impl Engine {
                     "another write transaction is active; retry the transaction",
                 )
             })?;
+        drop(gate);
+        self.open_write()
+    }
+
+    fn write_wait(
+        self: &Arc<Self>,
+        cancel: &AtomicBool,
+        timeout_seconds: u64,
+    ) -> Result<(WriteTransaction, Permit)> {
+        let started = Instant::now();
+        let timeout = Duration::from_secs(timeout_seconds);
+        let mut gate = self
+            .write_gate
+            .lock()
+            .map_err(|_| storage("write gate lock poisoned"))?;
+        loop {
+            check_cancel(cancel)?;
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(storage("engine stopped; reopen after storage failure"));
+            }
+            if self
+                .writing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                drop(gate);
+                return self.open_write();
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= timeout {
+                return Err(Error::new(
+                    1205,
+                    "HY000",
+                    "Lock wait timeout exceeded; try restarting transaction",
+                ));
+            }
+            let slice = (timeout - elapsed).min(Duration::from_millis(10));
+            let (next, _) = self
+                .write_available
+                .wait_timeout(gate, slice)
+                .map_err(|_| storage("write gate lock poisoned"))?;
+            gate = next;
+        }
+    }
+
+    fn open_write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
@@ -534,6 +624,7 @@ impl Session {
     }
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
+        self.refresh_read_committed_snapshot()?;
         if let Some(reply) = session_roles::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -637,6 +728,8 @@ impl Session {
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
+            transaction_isolation: self.isolation.name(),
+            lock_wait_timeout: self.lock_wait_timeout,
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
             view_security_invoker: self.view_security_invoker,
@@ -1371,6 +1464,19 @@ impl Session {
         self.with_view(|_| Ok(()))
     }
 
+    fn refresh_read_committed_snapshot(&mut self) -> Result<()> {
+        if self.isolation != TransactionIsolation::ReadCommitted
+            || !matches!(self.transaction, Some(Transaction::Snapshot { .. }))
+        {
+            return Ok(());
+        }
+        let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
+        let tx = self.engine.db.begin_read().map_err(storage)?;
+        View::Read(&tx, self.tenant, None).check_tenant()?;
+        self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
+        Ok(())
+    }
+
     fn begin_transaction(&mut self) -> Result<()> {
         // Reading the epoch before creating the snapshot is conservative: a
         // concurrent finish can cause a retry, but can never be missed by the
@@ -1391,8 +1497,15 @@ impl Session {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             None => return Ok(()),
         };
-        let (tx, permit) = self.engine.write()?;
-        if self.engine.write_epoch.load(Ordering::Acquire) != write_epoch {
+        let (tx, permit) = if self.isolation == TransactionIsolation::ReadCommitted {
+            self.engine
+                .write_wait(&self.cancel, self.lock_wait_timeout)?
+        } else {
+            self.engine.write()?
+        };
+        if self.isolation == TransactionIsolation::Snapshot
+            && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
+        {
             drop(tx);
             drop(permit);
             return Err(Error::new(20619, "HY000", "w-w conflict"));

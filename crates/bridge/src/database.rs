@@ -1,5 +1,6 @@
 use mors_kernel::engine::{
-    AuthAttempt, Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, UserSessionIdentity,
+    AuthAttempt, Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, TransactionIsolation,
+    UserSessionIdentity,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,6 +59,8 @@ impl Registry {
 enum Request {
     EngineOpen {
         path: String,
+        #[serde(default)]
+        transaction_isolation: Option<TransactionIsolation>,
     },
     EngineClose {
         handle: u64,
@@ -184,11 +187,17 @@ fn invoke(request: Request) -> Result<Value> {
             params: vec![],
             prepare: false,
         }),
-        Request::EngineOpen { path } => {
+        Request::EngineOpen {
+            path,
+            transaction_isolation,
+        } => {
             if path.is_empty() || path.len() > 4096 {
                 return Err(internal("invalid data directory"));
             }
-            let engine = Engine::open(Path::new(&path))?;
+            let engine = match transaction_isolation {
+                Some(isolation) => Engine::open_with_isolation(Path::new(&path), isolation)?,
+                None => Engine::open(Path::new(&path))?,
+            };
             let mut registry = registry()?;
             if registry.engines.len() >= 8 {
                 return Err(internal("too many open engines"));
@@ -488,6 +497,7 @@ mod tests {
         ));
         let opened = invoke(Request::EngineOpen {
             path: path.to_str().unwrap().to_owned(),
+            transaction_isolation: None,
         })
         .unwrap();
         let handle = opened["handle"].as_u64().unwrap();

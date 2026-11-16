@@ -52,7 +52,7 @@ bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解�
 
 | 操作 | 输入 | 结果 / 生命周期 |
 |---|---|---|
-| engine_open / engine_close | 独立目录 / 句柄 | redb 独占目录；关闭公开句柄后拒绝新会话 |
+| engine_open / engine_close | 独立目录、可选 `READ-COMMITTED`/`REPEATABLE-READ` 默认隔离 / 句柄 | redb 独占目录；缺省隔离保持 Snapshot；关闭公开句柄后拒绝新会话 |
 | session_open / session_close | 引擎及可选 `no_database` / 会话句柄 | Arc 保活引擎；关闭取消并等待，未提交事务回滚 |
 | tenant_session_open | 引擎句柄、受信任的非零租户 ID、可选 `no_database` | 空间必须存在；读取后重新核验引擎句柄，绑定不可变空间；不是认证或账号创建接口 |
 | account_admin_lookup | 引擎句柄、账号和管理员名称 | 仅受信任进程内；返回非零空间 ID 和敏感摘要或空，读取后重新核验引擎句柄；不是授权接口 |

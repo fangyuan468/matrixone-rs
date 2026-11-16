@@ -31,13 +31,14 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(info)
 	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		return errors.New("usage: mors version | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--max-connections 32]; set MORS_PASSWORD")
+		return errors.New("usage: mors version | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--max-connections 32] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := flags.String("data", "", "required, independent data directory")
 	listen := flags.String("listen", "127.0.0.1:16001", "loopback TCP address")
 	user := flags.String("user", "local", "single local principal")
 	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–64)")
+	transactionIsolation := flags.String("transaction-isolation", "REPEATABLE-READ", "default transaction isolation (REPEATABLE-READ or READ-COMMITTED)")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		return err
 	}
@@ -58,7 +59,7 @@ func run() error {
 	if !addr.IP.IsLoopback() {
 		return errors.New("local-alpha listens on loopback only")
 	}
-	engine, err := kernel.Open(*data)
+	engine, err := kernel.OpenWithTransactionIsolation(*data, *transactionIsolation)
 	if err != nil {
 		return err
 	}

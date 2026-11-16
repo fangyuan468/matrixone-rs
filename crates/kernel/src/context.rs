@@ -163,6 +163,8 @@ pub(crate) struct EvalContext<'a> {
     pub tenant: u64,
     pub last_insert_id: u64,
     pub autocommit: bool,
+    pub transaction_isolation: &'a str,
+    pub lock_wait_timeout: u64,
     pub privilege_cache_enabled: bool,
     pub privilege_cache_global: bool,
     pub view_security_invoker: bool,

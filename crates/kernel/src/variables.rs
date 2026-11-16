@@ -196,6 +196,11 @@ pub(crate) fn read(
         }
         "max_allowed_packet" => Cell::Int(MAX_REQUEST as i64),
         "interactive_timeout" | "wait_timeout" | "net_write_timeout" => Cell::Int(30),
+        "lock_wait_timeout" => Cell::Int(if global {
+            31_536_000
+        } else {
+            context.map_or(31_536_000, |context| context.lock_wait_timeout) as i64
+        }),
         "query_cache_size" | "query_cache_type" | "transaction_read_only" | "tx_read_only" => {
             Cell::Int(0)
         }
@@ -229,7 +234,14 @@ pub(crate) fn read(
         ),
         "experimental_fulltext_index" => Cell::Int(0),
         "system_time_zone" => Cell::Text("UTC".into()),
-        "transaction_isolation" | "tx_isolation" => Cell::Text("SERIALIZABLE".into()),
+        "transaction_isolation" | "tx_isolation" => Cell::Text(
+            if global {
+                "REPEATABLE-READ"
+            } else {
+                context.map_or("REPEATABLE-READ", |context| context.transaction_isolation)
+            }
+            .into(),
+        ),
         "license" => Cell::Text("Apache-2.0".into()),
         "version" => Cell::Text("8.0.30-mo-rust-local-alpha".into()),
         "version_comment" => Cell::Text("mo-rust local-alpha".into()),

@@ -2,7 +2,7 @@
 
 日期：2026-11-14。状态：有界审查与取舍记录；接续 ADR 0002、0003、0004、0007、0014、0060、0095，本次仍不改变现有实现。
 
-> 2026-11-16 实现续记：只读事务已改为稳定快照并在首次持久写时升级，见 [ADR 0124](0124-read-snapshot-first-write-upgrade.md)。下文 `Option<WriteTransaction>`、BEGIN 即持有写许可等描述是本次审查时的事实；分布式演进、锁、恢复和持久性约束继续有效。
+> 2026-11-16 实现续记：只读事务已改为稳定快照并在首次持久写时升级，见 [ADR 0124](0124-read-snapshot-first-write-upgrade.md)；显式 RC 语句快照、真实隔离变量和 RC 单写者等待见 [ADR 0125](0125-read-committed-snapshot-and-writer-wait.md)。下文 `Option<WriteTransaction>`、BEGIN 即持有写许可、固定 `SERIALIZABLE`、所有竞争立即 1205 及没有等待队列等描述是本次审查时的事实；分布式演进、细粒度锁、恢复和持久性约束继续有效。
 
 ## 范围与结论
 

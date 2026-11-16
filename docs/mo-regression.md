@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 读已提交语句快照与单写者等待
+
+Confirmed（有界共同机制，`b146818e…`）：固定 MO `pkg/vm/engine/disttae/types.go::IncrStatementID/handleRCSnapshot` 每条语句执行前调用 `advanceSnapshot`，要求 RC 读取最新已提交 Schema/数据；`pkg/sql/colexec/lockop/lock_op.go::performLock` 等待后推进 RC 快照并重检变化。Rust 在 ADR 0124 的 `Snapshot`/`Write` 两态上增加显式 RC/SI 会话状态：RC 每条命令替换未升级的 redb 快照，首次持久写用 `Mutex + Condvar` 等待活跃写者，响应取消及 `lock_wait_timeout`，取得写事务后使用最新目录与行；SI 保留稳定快照、立即 1205 和写纪元 20619。`SET TRANSACTION` 按固定 MO `pkg/frontend/self_handle.go` 只做语法接受，不执行语义动作；实际隔离由服务参数或事务外会话变量控制。实现差别与后续锁/分布式边界见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `b146818e85d6713ceaa4360eb06323353bd15f254c4e7ff084704a267b994ad2`（最终重建 mtime `2026-11-16 15:24:54 +0800`，size 27763842）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 隔离配置 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | runner / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---|
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-transaction-isolation-pessimistic-flush-regression-macos-arm64.json) | RC | 35 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/ww_conflict.sql`](../compatibility/results/2026-11-16-transaction-isolation-ww-conflict-regression-macos-arm64.json) | RC | 59 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-16-transaction-isolation-set-transaction-regression-macos-arm64.json) | RC | 4 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-transaction-isolation-optimistic-flush-regression-macos-arm64.json) | SI | 35 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-transaction-isolation-prepare-transaction-regression-macos-arm64.json) | SI | 101 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；均无超时、未报告、上游跳过、结果解析诊断或基础设施错误。RC 三份使用 `--transaction-isolation READ-COMMITTED`，SI 两份使用 `REPEATABLE-READ`，只改变服务配置，不改 case/result/tester。悲观 FLUSH 第 33 行已返回 `1,4,5,6,100`，此前同语句的整数显示元数据差也消失；写写冲突文件的等待、RENAME 后新列绑定、PRIMARY KEY 唯一检查和后续读取全部匹配。SI 两份成功日志与第 55 块逐字一致。每份证据目录各 9 个产物，共 **45** 个，逐文件命令、case/result/tester 哈希与产物哈希见[机器审计](../compatibility/results/2026-11-16-transaction-isolation-final-audit-macos-arm64.json)。
+
+新增五测覆盖 RC 行/目录刷新、SI 稳定性、等待后最新 Schema、1205 超时、1317 取消及 SET TRANSACTION 空操作。最终八个 Rust 目标 **43 通过、0 失败、2 个既有条件忽略**；真实 Go/MySQL race **3 通过**，Go 配置/取消 **2 通过**，分组不相加，统一使用既有 8 MiB 栈。候选 make build、`./bin/mors version`、workspace check、18 项 Python 单测、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；inventory 为 **419 个代码文件、117734 物理行**，内核模块无环。bridge 测试构造器补齐可选字段后的最终重建 SHA256 不变，回放后哈希也不变。
+
+完整 `RUST_MIN_STACK=8388608 rtk make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、全量 Go race/vet 等步骤未在该聚合命令内执行，未记为通过。第一次扩大 Clippy 发现的 bridge 测试构造器缺字段已修正并复验，未改无关 lint。
+
+`read_committed_statement_refresh_subscope_accepted=true`、`read_committed_single_writer_wait_subscope_accepted=true`、`set_transaction_frontend_noop_subscope_accepted=true`，五份文件严格验收均为 true，`selected_official_files_accepted=true`。自动提交及内部权限写仍立即冲突；`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_deadlock_detection_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。当前没有行/表/范围锁、锁 owner 图、持久事务 ID、多写者语句合并或分布式事务；真实断电、满盘及完整持久恢复未验证。未跑 1009 或历史长清单，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-16 只读事务稳定快照与首次持久写升级
 
 Confirmed（有界共同机制，`3fa512a1…`）：固定 MO `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot` 在创建事务时确定快照，`pkg/txn/client/operator.go` 保存 `SnapshotTS`，`pkg/sql/colexec/lockop/lock_op.go::performLock` 在写路径处理锁和冲突，`pkg/common/moerr/error.go` 定义 `ErrTxnWWConflict=20619`。Rust 将原来自 `BEGIN` 持有 `WriteTransaction` 和唯一写许可的实现改为 `Snapshot { tx, write_epoch }` / `Write(Box<WriteTransaction>)` 两态。`BEGIN` 先读纪元再创建 redb 读快照；首次持久写在 `EvalContext` 借用前按目标升级，活跃写者保持 1205，并发收尾后的升级返回固定 MO 的 20619。`Permit::drop` 先推进纪元再释放许可，提交、回滚和升级失败采用保守冲突。目录与行使用同一快照，Snapshot 下每条命令以最新提交快照检查身份撤销；PREPARE 和临时表写不升级主库事务。写纪元不是持久事务 ID、锁、fencing token、提交水位或分布式协议，最大格式保持 v67，ABI 14，feature bits 31。
