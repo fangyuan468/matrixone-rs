@@ -1,4 +1,4 @@
-use mors_kernel::engine::{Engine, Reply, Session};
+use mors_kernel::engine::{Engine, Reply, Session, TransactionIsolation};
 use std::{
     path::PathBuf,
     sync::{
@@ -14,6 +14,10 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
+        Self::new_with_isolation(TransactionIsolation::Snapshot)
+    }
+    #[allow(dead_code)]
+    pub fn new_with_isolation(isolation: TransactionIsolation) -> Self {
         let path = std::env::temp_dir().join(format!(
             "mors-sql-{}-{}-{}",
             std::process::id(),
@@ -24,7 +28,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         Self {
-            engine: Some(Engine::open(&path).unwrap()),
+            engine: Some(Engine::open_with_isolation(&path, isolation).unwrap()),
             path,
         }
     }

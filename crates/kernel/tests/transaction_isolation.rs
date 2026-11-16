@@ -1,6 +1,6 @@
 mod common;
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Error, Session};
+use mors_kernel::engine::{Cell, Error, Session, TransactionIsolation};
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Duration;
 
@@ -200,5 +200,115 @@ fn set_transaction_matches_the_frontend_noop_and_live_variables_are_explicit() {
                 false
             )
             .is_err()
+    );
+}
+
+#[test]
+fn read_committed_autocommit_writes_wait_and_honor_the_session_timeout() {
+    let f = Fixture::new();
+    let mut holder = f.session();
+    let mut si = f.session();
+    let mut rc = f.session();
+    read_committed(&mut rc);
+    sql(&mut holder, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut holder, "BEGIN");
+    sql(&mut holder, "INSERT INTO t VALUES(1)");
+
+    let immediate = si
+        .execute("INSERT INTO t VALUES(10)", &[], false)
+        .unwrap_err();
+    assert_eq!(immediate.code, 1205);
+    assert_eq!(
+        immediate.message,
+        "another write transaction is active; retry the transaction"
+    );
+
+    sql(&mut rc, "SET lock_wait_timeout=5");
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = rc.execute("INSERT INTO t VALUES(2)", &[], false);
+        finished_tx.send((result, rc)).unwrap();
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(finished_rx.try_recv().is_err());
+    sql(&mut holder, "COMMIT");
+    let (result, mut rc) = finished_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    result.unwrap();
+    waiter.join().unwrap();
+
+    sql(&mut holder, "BEGIN");
+    sql(&mut holder, "INSERT INTO t VALUES(3)");
+    sql(&mut rc, "SET lock_wait_timeout=1");
+    let timeout = rc
+        .execute("INSERT INTO t VALUES(4)", &[], false)
+        .unwrap_err();
+    assert_eq!(timeout.code, 1205);
+    assert_eq!(
+        timeout.message,
+        "Lock wait timeout exceeded; try restarting transaction"
+    );
+    sql(&mut holder, "COMMIT");
+    sql(&mut rc, "INSERT INTO t VALUES(4)");
+    assert_eq!(
+        sql(&mut rc, "SELECT id FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)],
+        ]
+    );
+}
+
+#[test]
+fn service_default_isolation_controls_internal_account_write_waits() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut holder = f.session();
+    sql(&mut holder, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut holder, "BEGIN");
+    sql(&mut holder, "INSERT INTO t VALUES(1)");
+
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let result = engine.create_internal_account("waited", "admin", [7; 20]);
+        finished_tx.send(result).unwrap();
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(finished_rx.try_recv().is_err());
+    sql(&mut holder, "COMMIT");
+    let tenant = finished_rx
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    waiter.join().unwrap();
+    assert!(tenant > 0);
+    f.engine
+        .as_ref()
+        .unwrap()
+        .session_for_tenant(tenant)
+        .unwrap();
+
+    let f = Fixture::new();
+    let mut holder = f.session();
+    sql(&mut holder, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut holder, "BEGIN");
+    sql(&mut holder, "INSERT INTO t VALUES(1)");
+    let conflict = f
+        .engine
+        .as_ref()
+        .unwrap()
+        .create_internal_account("immediate", "admin", [7; 20])
+        .unwrap_err();
+    assert_eq!(conflict.code, 1205);
+    assert_eq!(
+        conflict.message,
+        "another write transaction is active; retry the transaction"
     );
 }

@@ -61,6 +61,8 @@ impl TransactionIsolation {
     }
 }
 
+const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 31_536_000;
+
 pub struct Engine {
     db: Database,
     sequences: Sequences,
@@ -236,7 +238,7 @@ impl Engine {
             permit: None,
             autocommit: true,
             isolation: self.default_isolation,
-            lock_wait_timeout: 31_536_000,
+            lock_wait_timeout: DEFAULT_LOCK_WAIT_TIMEOUT,
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
@@ -336,6 +338,26 @@ impl Engine {
         Ok(self.new_session(tenant))
     }
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
+        self.write_with_policy(
+            self.default_isolation,
+            &AtomicBool::new(false),
+            DEFAULT_LOCK_WAIT_TIMEOUT,
+        )
+    }
+
+    fn write_with_policy(
+        self: &Arc<Self>,
+        isolation: TransactionIsolation,
+        cancel: &AtomicBool,
+        timeout_seconds: u64,
+    ) -> Result<(WriteTransaction, Permit)> {
+        match isolation {
+            TransactionIsolation::ReadCommitted => self.write_wait(cancel, timeout_seconds),
+            TransactionIsolation::Snapshot => self.write_nowait(),
+        }
+    }
+
+    fn write_nowait(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         let gate = self
             .write_gate
             .lock()
@@ -1226,7 +1248,11 @@ impl Session {
                         initialize_format,
                     )
                 } else {
-                    let (tx, _permit) = self.engine.write()?;
+                    let (tx, _permit) = self.engine.write_with_policy(
+                        self.isolation,
+                        &self.cancel,
+                        self.lock_wait_timeout,
+                    )?;
                     self.invalidate_temporary()?;
                     let temporary = self
                         .temporary
@@ -1497,12 +1523,9 @@ impl Session {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             None => return Ok(()),
         };
-        let (tx, permit) = if self.isolation == TransactionIsolation::ReadCommitted {
+        let (tx, permit) =
             self.engine
-                .write_wait(&self.cancel, self.lock_wait_timeout)?
-        } else {
-            self.engine.write()?
-        };
+                .write_with_policy(self.isolation, &self.cancel, self.lock_wait_timeout)?;
         if self.isolation == TransactionIsolation::Snapshot
             && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
         {

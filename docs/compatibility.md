@@ -1,5 +1,31 @@
 # MO 替代能力矩阵
 
+Confirmed（RC 自动提交与服务内部写的统一有界等待，`17f032e1…`）：固定 MO `pkg/frontend/mysql_cmd_executor.go::executeStmtWithWorkspace` 为自动提交语句创建同类事务，`pkg/sql/colexec/lockop/lock_op.go::doLock/lockWithRetry` 在悲观写路径等待冲突锁，`pkg/lockservice/waiter_queue.go` 管理等待者，`pkg/frontend/variables.go` 定义 `lock_wait_timeout` 的范围与默认值。
+
+Rust 以 `Engine::write_with_policy` 统一写策略：RC 自动提交 SQL、显式事务首次写升级和服务内部账号/权限目录写复用 ADR 0125 的有界等待；SI 复用拆分出的立即冲突入口。自动提交使用当前会话隔离、取消和 `lock_wait_timeout`，内部写使用服务默认隔离、默认超时及不可由客户端取消的标记，引擎停止仍参与等待退出。现有 `Engine::open` 默认保持 Snapshot，RC 服务继续由 `--transaction-isolation` 选择。实现差别与多写者演进边界见 [ADR 0126](adr/0126-autocommit-and-internal-writer-wait.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `17f032e19137fb51fd6617f7907d76af905073e37161dd5a31c08ff719a771e6` 串行回放七份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 隔离配置 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| [`pessimistic_transaction/autocommit_isolation.sql`](../compatibility/results/2026-11-16-autocommit-writer-wait-rc-autocommit-isolation-macos-arm64.json) | RC | 201 | 7 | 13 | 0 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/autocommit_isolation_1.sql`](../compatibility/results/2026-11-16-autocommit-writer-wait-rc-autocommit-isolation-1-macos-arm64.json) | RC | 230 | 11 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-autocommit-writer-wait-rc-flush-macos-arm64.json) | RC | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/ww_conflict.sql`](../compatibility/results/2026-11-16-autocommit-writer-wait-rc-ww-conflict-macos-arm64.json) | RC | 59 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`optimistic/autocommit.test`](../compatibility/results/2026-11-16-autocommit-writer-wait-si-autocommit-macos-arm64.json) | SI | 50 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-autocommit-writer-wait-si-flush-macos-arm64.json) | SI | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-autocommit-writer-wait-si-prepare-transaction-macos-arm64.json) | SI | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+七份分别记录，不加总；均无文件级超时、未报告、上游跳过、结果解析诊断或基础设施错误。两份 RC 自动提交文件仍失败：首份第 115 行、第二份第 97/105/134 行的不同主键 INSERT 等待全局写许可后被 6000 ms 客户端取消，后续 SELECT 保留缺行及 `c/d[12,0,0]` 与 `[4,32,0]` 元数据差。四份第 56 块守护的 success/error 日志逐字一致。三份主文件相对 2026-11-12 历史证据分别新增成功 **29、27、2**，旧成功丢失均为 **0**；历史基线跨越此前多个能力块，该差分不全归因于本块。
+
+新增两测覆盖 RC 自动提交等待、会话超时、SI 立即冲突，以及 RC/SI 服务默认隔离对内部账号写的作用。最终 `transaction_isolation`、`transaction_snapshots`、`autocommit` 三目标 **15 通过、0 失败、0 忽略**，统一使用既有 `RUST_MIN_STACK=8388608`。开发期 `account_directory` 为 4 通过、1 个旧 v1 格式断言失败（当前实际 v67）、1 个条件忽略，未修改旧断言，也不纳入上述通过组。
+
+make build、版本、允许四项既有诊断的扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；inventory 为 **419 个代码文件、117871 物理行**，回放后 SHA256 不变。完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module`，后续 workspace/Go 全量步骤未执行。**63** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-16-autocommit-writer-wait-final-audit-macos-arm64.json)。
+
+`autocommit_writer_wait_subscope_accepted=true`、`internal_directory_writer_wait_subscope_accepted=true`、`snapshot_immediate_writer_conflict_preserved=true`，五份守护文件严格验收均为 true，两份 RC 自动提交文件为 false，`selected_official_files_accepted=false`。`multi_writer_support=false`、`full_read_committed_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_deadlock_detection_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。当前没有行/表/范围锁、锁 owner 图、持久事务 ID、多写者语句合并或分布式事务；真实断电、满盘及完整持久恢复未验证。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（读已提交语句快照与单写者等待，`b146818e…`）：固定 MO `pkg/vm/engine/disttae/types.go::IncrStatementID/handleRCSnapshot` 在每条语句前推进 RC 快照并读取最新已提交 Schema/数据，`pkg/sql/colexec/lockop/lock_op.go::performLock` 在锁等待后推进 RC 快照并重检变化，`pkg/txn/client/client.go` 默认 RC；`pkg/frontend/self_handle.go` 对 `SetTransaction` 只有 TODO，没有语义动作。
 
 Rust 在 ADR 0124 的两态事务上增加显式 `READ-COMMITTED` 与 `REPEATABLE-READ` 会话状态。RC 每条命令替换尚未升级的 redb 快照，目录与行共享语句快照；首次持久写遇活跃写者时通过 `Mutex + Condvar` 等待，响应 1317 取消及会话 `lock_wait_timeout`，取得写事务后按最新 Schema/行重新绑定，不沿用旧写纪元报 20619。SI 保留稳定快照、立即 1205 和升级前写纪元变化 20619。`SET [GLOBAL|SESSION] TRANSACTION` 按 MO 只校验语法且不改变状态；真正生效的是服务 `--transaction-isolation` 配置或事务外 `SET SESSION transaction_isolation/tx_isolation`。自动提交和内部权限写仍走立即冲突路径，详见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
