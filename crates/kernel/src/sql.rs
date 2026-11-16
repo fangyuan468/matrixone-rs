@@ -165,6 +165,32 @@ fn parse_mysql_insert_set(parser: &mut Parser) -> std::result::Result<Statement,
     }))
 }
 
+fn nested_update_source(table: TableWithJoins) -> TableFactor {
+    if table.joins.is_empty() {
+        table.relation
+    } else {
+        TableFactor::NestedJoin {
+            table_with_joins: Box::new(table),
+            alias: None,
+        }
+    }
+}
+
+fn parse_mo_update_from(parser: &mut Parser) -> std::result::Result<TableWithJoins, ParserError> {
+    let mut table = parser.parse_table_and_joins()?;
+    while parser.consume_token(&Token::Comma) {
+        // Comma has lower precedence than the explicit JOIN to its right.
+        // Preserve that tree instead of flattening it into the preceding FROM.
+        let right = parser.parse_table_and_joins()?;
+        table.joins.push(Join {
+            relation: nested_update_source(right),
+            global: false,
+            join_operator: JoinOperator::CrossJoin,
+        });
+    }
+    Ok(table)
+}
+
 fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
     let mut table = parser.parse_table_and_joins()?;
     while parser.consume_token(&Token::Comma) {
@@ -178,6 +204,11 @@ fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, Parser
     }
     parser.expect_keyword(Keyword::SET)?;
     let assignments = parser.parse_comma_separated(Parser::parse_assignment)?;
+    let from = if parser.parse_keyword(Keyword::FROM) {
+        Some(parse_mo_update_from(parser)?)
+    } else {
+        None
+    };
     let selection = if parser.parse_keyword(Keyword::WHERE) {
         Some(parser.parse_expr()?)
     } else {
@@ -191,7 +222,7 @@ fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, Parser
     Ok(Statement::Update {
         table,
         assignments,
-        from: None,
+        from,
         selection,
         returning,
         or: None,
@@ -360,8 +391,10 @@ impl Dialect for MoDialect {
                 let mut statement = parse_mo_update(parser)?;
                 if let Statement::Update {
                     returning: returning @ None,
+                    from,
                     ..
                 } = &mut statement
+                    && from.is_none()
                     && parser.parse_keyword(Keyword::LIMIT)
                 {
                     // sqlparser 0.53 has no UPDATE LIMIT field. Carry the real
@@ -1758,6 +1791,24 @@ pub(crate) fn multi_update(statement: &Statement) -> bool {
     )
 }
 
+pub(crate) fn update_query_table(
+    table: &TableWithJoins,
+    from: Option<&TableWithJoins>,
+) -> TableWithJoins {
+    let mut query = table.clone();
+    if let Some(from) = from {
+        // The complete FROM tree is the right operand of the target CROSS JOIN.
+        // In particular, target CROSS (b LEFT JOIN c) must not become
+        // (target CROSS b) LEFT JOIN c.
+        query.joins.push(Join {
+            relation: nested_update_source(from.clone()),
+            global: false,
+            join_operator: JoinOperator::CrossJoin,
+        });
+    }
+    query
+}
+
 pub(crate) fn update_sources(table: &TableWithJoins) -> Result<Vec<TableWithJoins>> {
     let mut result = Vec::new();
     append_sources(table, &mut result)?;
@@ -3080,11 +3131,9 @@ fn classify_with_index_options(
             returning,
             ..
         } => {
-            if from.is_some() {
-                return Err(Error::unsupported("UPDATE FROM is not implemented"));
-            }
             if multi_update(&statement) {
-                validate_from(std::slice::from_ref(table), check_shape)?;
+                let query = update_query_table(table, from.as_ref());
+                validate_from(std::slice::from_ref(&query), check_shape)?;
             } else {
                 relation(table)?;
             }
@@ -3106,9 +3155,13 @@ fn classify_with_index_options(
                     "multi-table UPDATE LIMIT is not implemented",
                 ));
             }
+            let from_clause = from
+                .as_ref()
+                .map_or_else(String::new, |from| format!(" FROM {from}"));
             let canonical = format!(
-                "UPDATE {table} SET {}{}{}",
+                "UPDATE {table} SET {}{}{}{}",
                 join(assignments),
+                from_clause,
                 where_clause(selection),
                 limit.map_or_else(String::new, |limit| format!(" LIMIT {limit}"))
             );

@@ -1,5 +1,28 @@
 # MO 替代能力矩阵
 
+Confirmed（PostgreSQL 风格 UPDATE FROM 的只读来源与 JOIN 结合性，`36db66d4…`）：固定 MO `pkg/sql/parsers/tree/update.go` 独立保存目标和 FROM，`pkg/sql/plan/build_update.go::selectUpdateTables` 将它们组成内部 SELECT，`build_constraint_util.go::getUpdateTableInfo` 只从目标树确定可写列并处理重复命中。
+
+Rust `sql.rs` 在 assignments 后读取 FROM，将目标与完整 FROM 树组成 `target CROSS (FROM tree)`；逗号右侧的显式 JOIN 保持 NestedJoin，避免改变 `target CROSS (b LEFT JOIN c)` 的结合性。`engine/multi_update.rs` 分别展开目标与只读来源，SET 左列跳过 FROM 来源，表达式和 WHERE 在全部来源上绑定。自连接允许一个 alias 写入、另一个只读，重复命中由第 60 块的真实 redb 行键首次命中去重处理。内部 UPDATE 的 stored view 经 owned 查询输入复用 `derived_query → view_query` 和 DEFINER/INVOKER 鉴权；普通 SELECT JOIN 视图仍拒绝。每个目标要求 UPDATE 权限，每个 FROM 来源要求 SELECT 权限。具体差别见 [ADR 0130](adr/0130-update-from-read-only-sources.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `36db66d442aad6a78501e6c85e8fe905b982c5fa2a43285bd4a3e04d10f15848`（mtime `2026-11-17 01:56:07 +0800`，size 27926258）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-17-update-from-main-macos-arm64.json) | 78 | 19 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-update-from-update-macos-arm64.json) | 152 | 16 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-update-from-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-update-from-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无文件级超时、未报告、上游跳过或结果解析诊断。主文件没有同 HEAD 前置回放，只报告最终候选计数。其余 78 项覆盖基本 FROM、多来源、LEFT JOIN、视图、自连接和官方 ORDER BY/LIMIT 预期错误；这些预期错误不构成 ORDER BY/LIMIT 执行能力。三份守护相对第 60 块的 success/error 逐字一致，新增、丢失成功均为 0；edge 与事务 PREPARE 只严格接受各自文件。
+
+主文件 19 条失败完整分类为 CTE UPDATE 及后续 SELECT **2**（63–64）、`gen_t` 生成列 DDL 及缺表级联 **6**（108、109、115、118、119、121）、`fk_child` 生成列及外键 DDL 与缺表级联 **6**（137、138、143、147、148、149）、`dup_t` 外键表约束 DDL 及缺表级联 **5**（189、190、193、194、195）。UPDATE 守护仍是 CTE 2、ORDER BY/LIMIT 2、算术 DEFAULT 及级联 9、自增更新 2、SELECT FOR UPDATE 1，17 条官方忽略不计为通过。
+
+最终 14 个 Rust 集中目标为 **83 通过、0 失败、2 个既有 reader 条件忽略**；两个忽略分别需要 v67 和 v32 reader。普通 SELECT JOIN 视图拒绝、FROM 只读绑定、来源权限、自连接、重复命中、逗号结合性和 SQL PREPARE 均有窄测。加入 `relation_binding` 的 15 目标命令在 `single_source_qualifiers_bind_queries_aggregates_and_writes` 的既有排序断言处 exit 101，实际 `[[Int(-20)], [Int(-10)]]`、期望 `[[Int(-10)], [Int(-20)]]`，未纳入通过组。统一使用既有 `RUST_MIN_STACK=8388608`。
+
+make build、版本、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；inventory 为 **425 个代码文件、120812 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-update-from-final-audit-macos-arm64.json)。
+
+`update_from_read_only_source_subscope_accepted=true`、`update_from_target_assignment_binding_subscope_accepted=true`、`update_from_join_associativity_subscope_accepted=true`、`update_from_self_join_and_duplicate_match_subscope_accepted=true`、`update_from_stored_view_source_subscope_accepted=true`、`update_from_per_source_authorization_subscope_accepted=true`、`sql_prepare_update_from_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，主文件和 UPDATE 守护为 false，`selected_official_files_accepted=false`。`full_update_from_support=false`、`cte_update_support=false`、`generated_column_support=false`、`foreign_key_constraint_support=false`、`update_from_order_by_limit_execution_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`。内部 SELECT/JOIN 保持 4 MiB 物化预算，多目标写集保持 16 MiB；临时关系/视图目标、spill 和分布式能力未接受。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（多目标 UPDATE 的隐藏行键与 SELECT/JOIN 物化计划，`84afd17b…`）：固定 MO `pkg/sql/plan/build_update.go::buildTableUpdate/selectUpdateTables` 将 UPDATE 来源组成内部 SELECT，`bind_update.go::bindUpdate` 为实际目标投影旧列、更新表达式和行身份，`pkg/sql/colexec/multi_update` 消费各目标投影并维护主表及索引。
 
 Rust `sql.rs` 将逗号目标规范化为左结合 CROSS JOIN，`engine/multi_update.rs` 绑定目标、只读来源和共享投影，`join.rs` 仅在内部 UPDATE 扫描追加真实 redb key。每个目标投影全部旧列、隐藏行键和赋值表达式，表达式读取同一 JOIN 行的原始值；派生来源复用递归执行与鉴权。隐藏键不参与 wildcard、NATURAL/USING、普通列绑定、outer scope 或客户端元数据。`write.rs` 持有装箱物化输入，按行键去重并复用 DEFAULT、类型转换、主键/唯一索引及 ON UPDATE 写层；所有目标预校验完成后统一应用。具体实现差别见 [ADR 0129](adr/0129-multi-target-update-projection.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

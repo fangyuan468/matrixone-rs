@@ -625,6 +625,7 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
 enum Input<'a> {
     Stored(String, bool),
     Derived(&'a Query),
+    View(Box<Query>),
     Generated(Option<crate::series::Plan>),
     Applied(crate::series::Source<'a>),
 }
@@ -659,7 +660,12 @@ fn scan_with(
             Some(rows) => rows,
             None => view.rows(name, cancel, None)?,
         },
-        Input::Derived(query) => {
+        Input::Derived(..) | Input::View(..) => {
+            let query = match input {
+                Input::Derived(query) => *query,
+                Input::View(query) => query.as_ref(),
+                _ => unreachable!(),
+            };
             let rows = execute_derived
                 .ok_or_else(|| bad("derived source execution is unavailable"))?(
                 query,
@@ -1308,7 +1314,8 @@ fn select_impl(
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
-            if source_schema.view && view.virtual_system_table(&name)?.is_none() {
+            let stored_view = source_schema.view && view.virtual_system_table(&name)?.is_none();
+            if stored_view && !update_keys {
                 return Err(Error::unsupported("joining views is not implemented"));
             }
             let TableFactor::Table {
@@ -1323,11 +1330,25 @@ fn select_impl(
                 .as_ref()
                 .map(|a| a.name.value.clone())
                 .unwrap_or_else(|| object.0.last().unwrap().value.clone());
-            let mut source_schema = source_schema;
-            if update_keys {
-                source_schema.fields.push(row_key_field());
+            if stored_view {
+                // Keep view expansion and its DEFINER/INVOKER checks in the
+                // existing single-source executor. JOIN only supplies the
+                // relation and alias; it does not reconstruct a view definition.
+                let Statement::Query(mut query) = crate::sql::parse("SELECT *")? else {
+                    unreachable!()
+                };
+                let SetExpr::Select(select) = query.body.as_mut() else {
+                    unreachable!()
+                };
+                select.from = vec![table.clone()];
+                (alias, source_schema, Input::View(query))
+            } else {
+                let mut source_schema = source_schema;
+                if update_keys {
+                    source_schema.fields.push(row_key_field());
+                }
+                (alias, source_schema, Input::Stored(name, update_keys))
             }
-            (alias, source_schema, Input::Stored(name, update_keys))
         };
         if !alias.is_empty()
             && sources

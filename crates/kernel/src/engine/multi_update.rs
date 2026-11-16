@@ -11,6 +11,7 @@ struct Source {
     alias: String,
     name: Option<String>,
     schema: Option<Schema>,
+    read_only: bool,
     target: Option<usize>,
 }
 
@@ -62,6 +63,7 @@ impl Plan {
         let Statement::Update {
             table,
             assignments,
+            from,
             selection,
             ..
         } = statement
@@ -69,9 +71,12 @@ impl Plan {
             unreachable!()
         };
         assert!(multi_update(statement));
-        let tables = crate::sql::update_sources(table)?;
+        let query_table = crate::sql::update_query_table(table, from.as_ref());
+        let tables = crate::sql::update_sources(&query_table)?;
+        let target_sources = crate::sql::update_sources(table)?.len();
         let mut sources = Vec::with_capacity(tables.len());
-        for table in tables {
+        for (source_index, table) in tables.into_iter().enumerate() {
+            let read_only = from.is_some() && source_index >= target_sources;
             if let Some((_, alias)) = crate::sql::derived_source(&table)? {
                 let alias = alias
                     .as_ref()
@@ -82,6 +87,7 @@ impl Plan {
                     alias,
                     name: None,
                     schema: None,
+                    read_only,
                     target: None,
                 });
                 continue;
@@ -93,6 +99,7 @@ impl Plan {
                     alias,
                     name: None,
                     schema: None,
+                    read_only,
                     target: None,
                 });
                 continue;
@@ -118,6 +125,7 @@ impl Plan {
                 alias,
                 name: Some(name),
                 schema: Some(schema),
+                read_only,
                 target: None,
             });
         }
@@ -139,6 +147,12 @@ impl Plan {
             let qualifier = (name.0.len() > 1).then(|| &name.0[name.0.len() - 2]);
             let mut matches = Vec::new();
             for (index, source) in sources.iter().enumerate() {
+                // PostgreSQL-style FROM sources are read-only. The SET LHS
+                // resolves against target tables only, even when a source
+                // exposes a column with the same name.
+                if source.read_only {
+                    continue;
+                }
                 if qualifier.is_some_and(|qualifier| {
                     !crate::schema::name_eq(&source.alias, &qualifier.value)
                 }) {
@@ -257,7 +271,7 @@ impl Plan {
 
         let query = crate::sql::bare_query(SetExpr::Select(Box::new(Select {
             projection,
-            from: vec![table.clone()],
+            from: vec![query_table],
             selection: selection.clone(),
             ..empty_select()
         })));

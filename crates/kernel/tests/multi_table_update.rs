@@ -278,6 +278,40 @@ fn privileges_cover_every_target_and_read_only_source() {
         sql(&mut admin, "SELECT value FROM a").rows,
         vec![vec![Cell::Int(90)]]
     );
+
+    sql(
+        &mut actor,
+        "UPDATE a SET value=b.value FROM b WHERE a.id=b.id",
+    );
+    assert!(
+        actor
+            .execute(
+                "UPDATE a SET b.value=100 FROM b WHERE a.id=b.id",
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    sql(&mut admin, "CREATE TABLE d(id INT,value INT)");
+    sql(&mut admin, "INSERT INTO d VALUES(1,120)");
+    assert!(
+        actor
+            .execute(
+                "UPDATE a SET value=d.value FROM d WHERE a.id=d.id",
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    sql(&mut admin, "GRANT SELECT ON TABLE default.d TO writer");
+    sql(
+        &mut actor,
+        "UPDATE a SET value=d.value FROM d WHERE a.id=d.id",
+    );
+    assert_eq!(
+        sql(&mut admin, "SELECT value FROM a").rows,
+        vec![vec![Cell::Int(120)]]
+    );
 }
 
 #[test]
@@ -300,5 +334,199 @@ fn temporary_targets_are_rejected_before_any_write() {
     assert_eq!(
         sql(&mut s, "SELECT value FROM b").rows,
         vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn update_from_binds_only_target_assignments_and_read_only_sources() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE dst(id INT PRIMARY KEY,company_id INT,remark VARCHAR(100))",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE company(id INT PRIMARY KEY,remark VARCHAR(100),region_id INT)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE region(id INT PRIMARY KEY,name VARCHAR(20))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO dst VALUES(1,101,'init'),(2,102,'init'),(3,103,'init')",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO company VALUES(101,'BJ',1),(102,'SH',1),(103,'GZ',NULL)",
+    );
+    sql(&mut s, "INSERT INTO region VALUES(1,'east'),(2,'south')");
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst SET remark=company.remark FROM company WHERE company.id=dst.company_id",
+        )
+        .affected,
+        3
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT remark FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("BJ".into())],
+            vec![Cell::Text("SH".into())],
+            vec![Cell::Text("GZ".into())],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "UPDATE dst t SET remark=COALESCE(r.name,'no-region') FROM company c LEFT JOIN region r ON c.region_id=r.id WHERE c.id=t.company_id",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT remark FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("east".into())],
+            vec![Cell::Text("east".into())],
+            vec![Cell::Text("no-region".into())],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE VIEW v_company AS SELECT id,remark FROM company",
+    );
+    sql(
+        &mut s,
+        "UPDATE dst t SET remark=v.remark FROM v_company v WHERE v.id=t.company_id",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT remark FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("BJ".into())],
+            vec![Cell::Text("SH".into())],
+            vec![Cell::Text("GZ".into())],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "UPDATE dst t SET remark=input.remark FROM (SELECT id,remark FROM company) AS input WHERE input.id=t.company_id",
+    );
+    sql(
+        &mut s,
+        "PREPARE change FROM 'UPDATE dst t SET remark=? FROM company c WHERE c.id=t.company_id'",
+    );
+    sql(&mut s, "SET @value='prepared'");
+    assert_eq!(sql(&mut s, "EXECUTE change USING @value").affected, 3);
+    assert_eq!(
+        sql(&mut s, "SELECT DISTINCT remark FROM dst").rows,
+        vec![vec![Cell::Text("prepared".into())]]
+    );
+
+    assert!(
+        s.execute(
+            "UPDATE dst SET company.remark='invalid' FROM company WHERE company.id=dst.company_id",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "UPDATE dst SET remark=company.remark FROM company WHERE company.id=dst.company_id LIMIT 1",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn update_from_self_join_and_duplicate_matches_use_original_rows_once() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE sj(id INT PRIMARY KEY,parent_id INT,v VARCHAR(20))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO sj VALUES(1,NULL,'root'),(2,1,'child2'),(3,1,'child3'),(4,2,'leaf')",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE sj t SET v=p.v FROM sj p WHERE t.parent_id=p.id"
+        )
+        .affected,
+        3
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,v FROM sj ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("root".into())],
+            vec![Cell::Int(2), Cell::Text("root".into())],
+            vec![Cell::Int(3), Cell::Text("root".into())],
+            vec![Cell::Int(4), Cell::Text("child2".into())],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE dup_t(id INT PRIMARY KEY,v VARCHAR(20))",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE dup_s(id INT PRIMARY KEY,t_id INT,v VARCHAR(20))",
+    );
+    sql(&mut s, "INSERT INTO dup_t VALUES(1,'a'),(2,'b')");
+    sql(
+        &mut s,
+        "INSERT INTO dup_s VALUES(10,1,'s1-first'),(11,1,'s1-second'),(20,2,'s2')",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dup_t SET v=s.v FROM dup_s s WHERE s.t_id=dup_t.id",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,v FROM dup_t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("s1-first".into())],
+            vec![Cell::Int(2), Cell::Text("s2".into())],
+        ]
+    );
+}
+
+#[test]
+fn update_from_comma_preserves_the_right_join_tree() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE target(id INT PRIMARY KEY,v INT)");
+    sql(&mut s, "CREATE TABLE b(id INT PRIMARY KEY)");
+    sql(&mut s, "CREATE TABLE c(id INT PRIMARY KEY)");
+    sql(&mut s, "CREATE TABLE d(id INT PRIMARY KEY,v INT)");
+    sql(&mut s, "INSERT INTO target VALUES(1,0)");
+    sql(&mut s, "INSERT INTO b VALUES(1)");
+    sql(&mut s, "INSERT INTO d VALUES(1,99)");
+
+    // b CROSS (c LEFT JOIN d) has no rows because c is empty. Flattening this
+    // into (b CROSS c) LEFT JOIN d would incorrectly expose d and update target.
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE target SET v=d.v FROM b,c LEFT JOIN d ON c.id=d.id WHERE d.id=1",
+        )
+        .affected,
+        0
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM target").rows,
+        vec![vec![Cell::Int(0)]]
     );
 }
