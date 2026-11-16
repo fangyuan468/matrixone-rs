@@ -1,0 +1,229 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine};
+
+#[test]
+fn insert_set_and_sql_prepare_evaluate_values_from_the_candidate_row() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, amount INT, label VARCHAR(20))",
+    );
+    assert_eq!(
+        sql(&mut s, "INSERT INTO t SET id=1,amount=10,label='old'",).affected,
+        1
+    );
+    sql(
+        &mut s,
+        "PREPARE ins FROM 'INSERT INTO t SET id=?,amount=?,label=? ON DUPLICATE KEY UPDATE amount=amount+VALUES(amount),label=VALUES(label)'",
+    );
+    sql(&mut s, "SET @id=1,@amount=5,@label='new'");
+    assert_eq!(
+        sql(&mut s, "EXECUTE ins USING @id,@amount,@label").affected,
+        1
+    );
+    sql(&mut s, "SET @amount=2,@label='latest'");
+    sql(&mut s, "EXECUTE ins USING @id,@amount,@label");
+    assert_eq!(
+        sql(&mut s, "SELECT id,amount,label FROM t").rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(17),
+            Cell::Text("latest".into())
+        ]]
+    );
+    sql(&mut s, "DEALLOCATE PREPARE ins");
+}
+
+#[test]
+fn sequential_conflicts_share_one_atomic_staged_state() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut s, "INSERT INTO t VALUES(1,10)");
+    assert_eq!(
+        sql(
+            &mut s,
+            "INSERT INTO t VALUES(1,2),(2,5),(1,3) ON DUPLICATE KEY UPDATE v=v+VALUES(v)",
+        )
+        .affected,
+        3
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(15)],
+            vec![Cell::Int(2), Cell::Int(5)]
+        ]
+    );
+
+    let error = s
+        .execute(
+            "INSERT INTO t VALUES(3,8),(1,20) ON DUPLICATE KEY UPDATE v=1/0",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_ne!(error.code, 0);
+    assert_eq!(
+        sql(&mut s, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(15)],
+            vec![Cell::Int(2), Cell::Int(5)]
+        ]
+    );
+}
+
+#[test]
+fn unique_conflicts_follow_primary_key_rules_and_preserve_indexes() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE implicit_pk(a INT UNIQUE, v INT)");
+    sql(
+        &mut s,
+        "INSERT INTO implicit_pk VALUES(1,1),(NULL,20),(NULL,30)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO implicit_pk VALUES(1,2),(3,3) ON DUPLICATE KEY UPDATE v=VALUES(v)+10",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT a,v FROM implicit_pk ORDER BY a").rows,
+        vec![
+            vec![Cell::Null, Cell::Int(20)],
+            vec![Cell::Null, Cell::Int(30)],
+            vec![Cell::Int(1), Cell::Int(12)],
+            vec![Cell::Int(3), Cell::Int(3)],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE cross_unique(a INT UNIQUE, b INT UNIQUE, v INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO cross_unique VALUES(10,100,0),(20,200,0)",
+    );
+    assert_eq!(
+        s.execute(
+            "INSERT INTO cross_unique VALUES(10,200,1) ON DUPLICATE KEY UPDATE v=v+1",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT a,b,v FROM cross_unique ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(100), Cell::Int(0)],
+            vec![Cell::Int(20), Cell::Int(200), Cell::Int(0)],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE explicit_pk(id INT PRIMARY KEY, u INT UNIQUE, v INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO explicit_pk VALUES(1,10,100),(2,20,200)",
+    );
+    let duplicate = s
+        .execute(
+            "INSERT INTO explicit_pk VALUES(3,10,300) ON DUPLICATE KEY UPDATE v=v+1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(duplicate.code, 1062);
+    assert_eq!(duplicate.message, "Duplicate entry '10' for key 'u'");
+    sql(
+        &mut s,
+        "INSERT INTO explicit_pk VALUES(1,30,300) ON DUPLICATE KEY UPDATE v=VALUES(v)",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,u,v FROM explicit_pk ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10), Cell::Int(300)],
+            vec![Cell::Int(2), Cell::Int(20), Cell::Int(200)],
+        ]
+    );
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        s.execute("INSERT INTO implicit_pk VALUES(1,99)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn insert_select_and_nested_values_expressions_share_the_conflict_path() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE dst(id INT PRIMARY KEY, v INT, label VARCHAR(50))",
+    );
+    sql(&mut s, "CREATE TABLE src(id INT, v INT, label VARCHAR(20))");
+    sql(&mut s, "INSERT INTO dst VALUES(1,10,'old')");
+    sql(&mut s, "INSERT INTO src VALUES(1,5,'new'),(2,7,'seven')");
+    assert_eq!(
+        sql(
+            &mut s,
+            "INSERT INTO dst(id,v,label) SELECT id,v,label FROM src ON DUPLICATE KEY UPDATE v=IF(v>VALUES(v),v,VALUES(v)),label=CONCAT(label,':',VALUES(label))",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,v,label FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10), Cell::Text("old:new".into()),],
+            vec![Cell::Int(2), Cell::Int(7), Cell::Text("seven".into())],
+        ]
+    );
+}
+
+#[test]
+fn primary_and_unique_update_targets_are_rejected_during_prepare() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE, v INT)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,10,100)");
+    for statement in [
+        "INSERT INTO t VALUES(1,20,200) ON DUPLICATE KEY UPDATE id=id+1",
+        "INSERT INTO t VALUES(2,10,200) ON DUPLICATE KEY UPDATE u=VALUES(u)",
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1105);
+        assert_eq!(
+            error.message,
+            "internal error: do not support update primary key/unique key for on duplicate key update"
+        );
+    }
+    let error = s
+        .execute(
+            "PREPARE bad FROM 'INSERT INTO t VALUES(?, ?, ?) ON DUPLICATE KEY UPDATE u=VALUES(u)'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1105);
+    assert_eq!(
+        sql(&mut s, "SELECT id,u,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10), Cell::Int(100)]]
+    );
+}

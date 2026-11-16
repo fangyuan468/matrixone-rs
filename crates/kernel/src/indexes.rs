@@ -58,23 +58,18 @@ struct Entry {
     duplicate: String,
 }
 
-fn entry(
+pub(crate) struct UniqueKey {
+    pub(crate) prefix: String,
+    pub(crate) duplicate: String,
+}
+
+fn key_parts(
     table: &str,
     index: &Index,
     schema: &Schema,
-    row_key: &str,
     row: &[Cell],
-) -> Result<Entry> {
-    let row_id = row_key
-        .strip_prefix(&format!("{table}/"))
-        .ok_or_else(|| storage("invalid indexed row key"))?;
-    let legacy_identity = row_id.len() == 16 && row_id.bytes().all(|b| b.is_ascii_hexdigit());
-    let encoded_identity = row_id.strip_prefix('k').is_some_and(|encoded| {
-        !encoded.is_empty()
-            && encoded.len() % 2 == 0
-            && encoded.bytes().all(|b| b.is_ascii_hexdigit())
-    });
-    if (!legacy_identity && !encoded_identity) || row.len() != schema.fields.len() {
+) -> Result<(String, bool, String)> {
+    if row.len() != schema.fields.len() {
         return Err(storage("invalid indexed row"));
     }
     let values = index
@@ -127,12 +122,77 @@ fn entry(
             format!("({})", columns.join(",")),
         )
     };
+    Ok((
+        prefix,
+        unique,
+        format!("Duplicate entry '{value}' for key '{columns}'"),
+    ))
+}
+
+pub(crate) fn unique_key(
+    table: &str,
+    index: &Index,
+    schema: &Schema,
+    row: &[Cell],
+) -> Result<Option<UniqueKey>> {
+    let (prefix, unique, duplicate) = key_parts(table, index, schema, row)?;
+    Ok(unique.then_some(UniqueKey { prefix, duplicate }))
+}
+
+fn entry(
+    table: &str,
+    index: &Index,
+    schema: &Schema,
+    row_key: &str,
+    row: &[Cell],
+) -> Result<Entry> {
+    let row_id = row_key
+        .strip_prefix(&format!("{table}/"))
+        .ok_or_else(|| storage("invalid indexed row key"))?;
+    let legacy_identity = row_id.len() == 16 && row_id.bytes().all(|b| b.is_ascii_hexdigit());
+    let encoded_identity = row_id.strip_prefix('k').is_some_and(|encoded| {
+        !encoded.is_empty()
+            && encoded.len() % 2 == 0
+            && encoded.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    if !legacy_identity && !encoded_identity {
+        return Err(storage("invalid indexed row"));
+    }
+    let (prefix, unique, duplicate) = key_parts(table, index, schema, row)?;
     Ok(Entry {
         key: format!("{prefix}{row_id}"),
         prefix,
         unique,
-        duplicate: format!("Duplicate entry '{value}' for key '{columns}'"),
+        duplicate,
     })
+}
+
+pub(crate) fn find_unique(
+    tx: &WriteTransaction,
+    table: &str,
+    key: &UniqueKey,
+) -> Result<Vec<String>> {
+    if version(tx)? < VERSION {
+        return Err(storage("index definition predates its storage format"));
+    }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let end = format!("{}\x7f", key.prefix);
+    let mut rows = Vec::new();
+    for found in entries
+        .range(key.prefix.as_str()..end.as_str())
+        .map_err(storage)?
+    {
+        let (entry, _) = found.map_err(storage)?;
+        let entry = entry.value();
+        let suffix = entry
+            .strip_prefix(&key.prefix)
+            .ok_or_else(|| storage("invalid secondary index range"))?;
+        if suffix.is_empty() || suffix.contains('/') {
+            return Err(storage("invalid secondary index row identity"));
+        }
+        rows.push(format!("{table}/{suffix}"));
+    }
+    Ok(rows)
 }
 
 pub(crate) struct Changes {

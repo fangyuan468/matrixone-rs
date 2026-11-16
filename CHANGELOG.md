@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-16 — INSERT 冲突更新的顺序暂存与唯一键共同语义
+
+- Added/Changed：对照固定 MO `build_constraint_util.go`、`build_insert.go`、`on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 与 `multi_update`，在既有 redb 写事务内实现 `INSERT ... ON DUPLICATE KEY UPDATE` 顺序冲突状态机。普通列读取冲突旧行，`VALUES(column)` 读取当前候选行；持久行和本语句新行共享暂存状态，多行可连续命中同一行，不同旧行唯一冲突保持 1062。覆盖显式/隐式主键、普通及复合唯一索引、NULL、INSERT SET/SELECT、SQL/二进制 PREPARE、回滚和语句原子性；主键或唯一键目标列在绑定期拒绝。受影响行数按 MO 每个新插入或冲突替换行计 1，包括 no-op。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。详见 [ADR 0127](docs/adr/0127-insert-on-duplicate-key-update.md)。
+- Validation：同一 SHA256 `a78fcb69…` 串行回放五份未改官方原文件，`dml/insert/on_duplicate_key.sql` **125 成功/14 失败/8 官方忽略/0 异常/0 未执行**，`on_duplicate_key_edge.sql` **66/0/0/0/0** 严格完整通过，`insert_duplicate.sql` **411/159/0/0/0**，`prepare/prepare.test` **305/77/0/126/0**，`prepare/prepare_transaction.sql` **101/0/0/0/0** 严格完整通过。五份均 `metadata_compared=true`，0 未执行、解析及基础设施诊断，结果不加总。三份 INSERT 文件相对 2026-11-12 历史证据新增成功 95、50、241，旧成功丢失均为 0，该差分跨多个交付块；事务 PREPARE success/error 与第 57 块逐字一致。五个 Rust 目标 **29 通过/0 失败/0 忽略**，两个真实 Go 协议测试通过，使用既有 8 MiB 栈。make build、版本、扩大全目标 Clippy、fmt、inventory 和 diff check 通过，inventory 为 421 个代码文件、118699 行；45 个证据产物纳入[机器审计](compatibility/results/2026-11-16-on-duplicate-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-16-insert-冲突更新的顺序暂存与唯一键共同语义)。
+- Limitations：`selected_official_files_accepted=false`；主文件保留分区、`ON UPDATE CURRENT_TIMESTAMP` 与 SLEEP 失败，`insert_duplicate.sql` 的 159 条失败已分为动态 SQL 变量/prepared 级联 115、分区 18、默认值 9、外键 8、users/ON UPDATE/SLEEP 7、EXPLAIN 1、TINYINT 范围诊断 1。`prepare.test` 的大插入仍有 6000 ms 客户端异常、29 条单写者级联及 125 条无有效连接异常；两份严格通过不代表完整冲突语法、预编译协议或 wire 元数据验收。完整 `make check` 在三项既有 Clippy 诊断处 exit 2，后续 workspace/Go 全量步骤未执行；扩大 Clippy 仅允许四项既有诊断后通过。开发期 `replace_dependencies` 保留既有文本除法断言差异，未纳入最终通过组。未跑 1009，默认 8 MiB 栈绕过仍是风险；真实断电、满盘及完整持久恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-16 — RC 自动提交与服务内部写的统一有界等待
 
 - Added/Changed：对照固定 MO `pkg/frontend/mysql_cmd_executor.go::executeStmtWithWorkspace` 的自动提交语句事务，以及 `pkg/sql/colexec/lockop/lock_op.go::doLock/lockWithRetry` 和 `pkg/lockservice/waiter_queue.go` 的悲观写等待，将 RC 自动提交 SQL、显式事务首次写升级和服务内部账号/权限目录写集中到 `write_with_policy`。自动提交使用真实会话隔离、取消及 `lock_wait_timeout`；内部写使用服务默认隔离和默认超时；SI 保持立即 1205。复用既有 `Mutex + Condvar` 与 redb 4.5.0 唯一写事务，无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。

@@ -1,5 +1,39 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 INSERT 冲突更新的顺序暂存与唯一键共同语义
+
+Confirmed（有界共同机制，`a78fcb69…`）：固定 MO `pkg/sql/plan/build_constraint_util.go` 和 `build_insert.go::buildInsertOnDuplicateUpdatePlans` 给出冲突计划与键目标列拒绝，`pkg/sql/colexec/onduplicatekey/on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 给出输入顺序、批内暂存行复用和不同旧行冲突，`pkg/sql/colexec/multi_update/types.go::addInsertAffectRows` 给出每个主表替换行的 affected-rows 语义。Rust 在既有 redb 写事务中以 `DuplicateState` 统一持久行和本语句暂存行，全部输入成功后才序列化最终行，并复用既有二级索引校验和写预算；普通 INSERT 路径保持不变。实现与 MO 向量计划、隐藏唯一索引关系的具体差别见 [ADR 0127](adr/0127-insert-on-duplicate-key-update.md)，最大格式 v67，ABI 14，feature bits 31。
+
+普通列表达式读取冲突旧行，`VALUES(column)` 通过现有 `OuterScope` 读取候选行；UPDATE 与冲突更新共用目标列和表达式绑定。INSERT SET 构造真实单行 VALUES AST，INSERT SELECT 复用来源物化，SQL 和二进制 PREPARE 都提前绑定更新表达式。显式主键存在时，主键未冲突而二级唯一键冲突返回 1062；无显式主键时允许唯一键冲突更新。多个唯一键指向不同旧行返回 1062，任一唯一键列含 NULL 不产生该键冲突，禁止更新任何主键或唯一键目标列。自增仍在冲突处理前分配。新插入、冲突更新及 no-op 冲突更新各计 1，与 MO `MultiUpdate` 一致。
+
+最终同一 SHA256 `a78fcb69d7ca4e39b7905b9dd6527f9ef6e0c006903e03243f8463a161277199`（mtime `2026-11-16 19:48:37 +0800`，size 27848146）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/insert/on_duplicate_key.sql`](../compatibility/results/2026-11-16-on-duplicate-main-macos-arm64.json) | 125 | 14 | 8 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-16-on-duplicate-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/insert_duplicate.sql`](../compatibility/results/2026-11-16-on-duplicate-duplicate-macos-arm64.json) | 411 | 159 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`prepare/prepare.test`](../compatibility/results/2026-11-16-on-duplicate-prepare-macos-arm64.json) | 305 | 77 | 0 | 126 | 0 | 0 | 1 / failed |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-on-duplicate-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；均无文件级超时、未报告、上游跳过、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个，逐文件命令、输入/tester 哈希和产物哈希见[机器审计](../compatibility/results/2026-11-16-on-duplicate-final-audit-macos-arm64.json)。五份 final2 success/error 均与 lint 参数形状修正前的开发候选逐字一致；该比较只确认修正未改变所选 SQL 结果，验收不沿用旧二进制或跨候选加总。
+
+主文件第 **134–137、139–142** 行是两种分区表建表及级联，共 8 条；第 **154–156、158–159** 行是 `ON UPDATE CURRENT_TIMESTAMP` 建表及 users 级联，共 5 条；第 **157** 行是独立 `SLEEP(1)`。其余冲突更新语句均通过，整份仍为失败。`insert_duplicate.sql` 的 159 条失败全部归类：动态 SQL 变量来源及 prepared 级联 **115**（20 SET、20 PREPARE、75 EXECUTE）、分区 **18**、默认值表及级联 **9**、外键 **8**、users/ON UPDATE/SLEEP **7**、EXPLAIN DML **1**、TINYINT 150 溢出诊断 **1**。未把这些独立能力缺口全部归为 ODKU 缺陷或通过。
+
+`prepare/prepare.test` 第 **383** 行 20,000,000 行 INSERT SELECT 达到 tester 6000 ms socket 超时，计 1 条异常；第 **384** 行起共有 **29** 条 `another write transaction is active` 失败，包含第 457–458 行账号 drop/create 级联。随后 **125** 条异常为 tester 无有效连接；其余 48 条失败是既有 prepared/SQL 差异。异常合计为 1 条 socket 超时加 125 条无连接，共 126；文件级 `timed_out=false`、基础设施诊断为 0 不改变其失败状态。`prepare/prepare_transaction.sql` 以 101/0/0 严格通过，success.txt SHA256 为 `2931a1bf…`，空 error.txt 与第 57 块逐字一致，但不扩张为完整预编译协议或 wire 元数据验收。
+
+三份 INSERT 主文件相对 `cj-full-bool-final-r2-20261112-012` 历史证据分别由 **30→125、16→66、170→411** 成功，新增 **95、50、241**，旧成功丢失均为 **0**。逐语句多重集、added/lost 列表及日志哈希见机器审计；历史记录中的每份 case/result SHA256 与当前固定输入一致。该差分跨多个已交付能力块，只证明这些旧成功未丢失，不把全部增量归因于本块。
+
+新增 `on_duplicate_key.rs` 五测覆盖 INSERT SET、SQL PREPARE、候选行 VALUES、多行连续冲突、错误原子性、无显式主键、NULL、多唯一键、显式主键规则、重启索引、INSERT SELECT、IF/CONCAT 及普通/PREPARE 阶段拒绝键目标列。最终五个 Rust 目标 **29 通过、0 失败、0 忽略**：`on_duplicate_key` 5、`secondary_indexes` 9、`sql_prepare` 4、`insert_select` 8、`insert_function` 3。两个真实 Go 协议测试覆盖 COM_STMT_PREPARE、参数执行、普通二级索引列更新、事务回滚、主键目标 prepare error 和 no-op affected=1。统一使用既有 8 MiB 栈，默认测试线程栈问题未关闭。
+
+开发期较宽守护 `replace_dependencies::text_division_reuses_double_conversion_nulls_and_atomic_writes` 仍在 `SELECT '3'/1.2` 的既有断言处失败，当前实际 2.5，第 54 块已记录旧冻结二进制同样成功；未修改该无关断言、未重复失败命令，也不纳入上述 29 项通过组。
+
+候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；inventory 为 **421 个代码文件、118699 物理行**，内核模块无环，回放后二进制 SHA256 不变。首次扩大 Clippy 发现本块 `write.rs::apply too_many_arguments (8/7)`，将行键和候选行合成一个参数后重建并重放全部五份。一次续跑因主机写 `.rmeta` 时 `No space left on device` exit 101；未清理 target，交换文件回收后以两路并发续跑成功。该宿主事件不是产品满盘恢复验证。
+
+完整 `RUST_MIN_STACK=8388608 rtk proxy make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1175 collapsible_if`（同一旧 ALTER 分支因新增 parser 代码移行）、`string_functions.rs:113 items_after_test_module`；后续 workspace test、全量 Go race/vet 等步骤未执行，未记为通过。release build、版本、扩大 Clippy和定向 Rust/Go 测试已单独完成。
+
+`insert_on_duplicate_key_update_subscope_accepted=true`、`insert_set_subscope_accepted=true`、`candidate_row_values_expression_subscope_accepted=true`、`sequential_primary_and_unique_conflict_state_subscope_accepted=true`、`sql_and_binary_prepare_conflict_update_subscope_accepted=true`、`statement_atomicity_and_rollback_subscope_accepted=true`、`mo_affected_rows_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，其余三份为 false，`selected_official_files_accepted=false`。`full_insert_conflict_syntax_support=false`、`full_secondary_index_maintenance_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`。分区、外键、完整 EXPLAIN、动态 SQL 变量来源、完整预编译协议、多写者事务锁及完整持久恢复保持缺口；真实断电、满盘和跨格式恢复未验证。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。
+
 ## 2026-11-16 RC 自动提交与服务内部写的统一有界等待
 
 Confirmed（有界共同机制，`17f032e1…`）：固定 MO `pkg/frontend/mysql_cmd_executor.go::executeStmtWithWorkspace` 为自动提交语句创建同类事务，`pkg/sql/colexec/lockop/lock_op.go::doLock/lockWithRetry` 在悲观写路径等待冲突锁，`pkg/lockservice/waiter_queue.go` 管理等待者与唤醒。Rust 将 RC 自动提交 SQL、显式事务首次写升级和服务内部账号/权限目录写集中到 `Engine::write_with_policy`，复用 ADR 0125 的 `Mutex + Condvar`、取消/停止轮询和 redb 唯一写事务。自动提交使用会话 `lock_wait_timeout`，内部写使用服务默认隔离与默认超时；SI 保持立即 1205。具体差别和后续多写者边界见 [ADR 0126](adr/0126-autocommit-and-internal-writer-wait.md)，最大格式 v67，ABI 14，feature bits 31。

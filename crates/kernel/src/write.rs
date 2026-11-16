@@ -1,4 +1,4 @@
-use crate::context::{EvalContext, OuterColumn};
+use crate::context::{EvalContext, OuterColumn, OuterScope};
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
@@ -7,8 +7,9 @@ use crate::types::*;
 use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
+    ops::ControlFlow,
     sync::atomic::AtomicBool,
 };
 
@@ -246,6 +247,316 @@ fn update_assignments<'a>(
     Ok(bound)
 }
 
+const INSERT_VALUES_QUALIFIER: &str = "__mors_insert_values";
+
+fn insert_value_columns(schema: &Schema) -> Vec<OuterColumn> {
+    schema
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| OuterColumn {
+            qualifier: Some(INSERT_VALUES_QUALIFIER.into()),
+            name: field.name.clone(),
+            storage_name: field.name.clone(),
+            index,
+        })
+        .collect()
+}
+
+fn bind_insert_values(expression: &mut Expr) -> Result<()> {
+    struct Binder;
+    impl VisitorMut for Binder {
+        type Break = Error;
+
+        fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Error> {
+            let Expr::Function(function) = expression else {
+                return ControlFlow::Continue(());
+            };
+            if function.name.0.len() != 1
+                || function.name.0[0].quote_style.is_some()
+                || !function.name.0[0].value.eq_ignore_ascii_case("values")
+            {
+                return ControlFlow::Continue(());
+            }
+            let FunctionArguments::List(arguments) = &function.args else {
+                return ControlFlow::Break(Error::unsupported(
+                    "VALUES in conflict update requires one column",
+                ));
+            };
+            let valid_shape = function.parameters == FunctionArguments::None
+                && function.filter.is_none()
+                && function.over.is_none()
+                && function.within_group.is_empty()
+                && function.null_treatment.is_none()
+                && arguments.duplicate_treatment.is_none()
+                && arguments.clauses.is_empty()
+                && arguments.args.len() == 1;
+            let column = valid_shape
+                .then_some(&arguments.args[0])
+                .and_then(|argument| match argument {
+                    FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(column))) => {
+                        Some(column.clone())
+                    }
+                    _ => None,
+                });
+            let Some(column) = column else {
+                return ControlFlow::Break(Error::unsupported(
+                    "VALUES in conflict update requires one column",
+                ));
+            };
+            *expression = Expr::CompoundIdentifier(vec![
+                Ident::with_quote('[', INSERT_VALUES_QUALIFIER),
+                column,
+            ]);
+            ControlFlow::Continue(())
+        }
+    }
+    match expression.visit(&mut Binder) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(error) => Err(error),
+    }
+}
+
+fn duplicate_assignments(
+    insert: &Insert,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Vec<Assignment>> {
+    let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &insert.on else {
+        return Ok(Vec::new());
+    };
+    let mut assignments = assignments.clone();
+    for assignment in &assignments {
+        let AssignmentTarget::ColumnName(name) = &assignment.target else {
+            continue;
+        };
+        if name.0.len() != 1 {
+            continue;
+        }
+        let index = field_index(schema, &name.0[0].value)?;
+        let unique = schema.primary.contains(&index)
+            || schema
+                .indexes
+                .iter()
+                .any(|unique| unique.unique && unique.columns.contains(&index));
+        if unique {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "internal error: do not support update primary key/unique key for on duplicate key update",
+            ));
+        }
+    }
+    for assignment in &mut assignments {
+        bind_insert_values(&mut assignment.value)?;
+    }
+    let columns = insert_value_columns(schema);
+    let correlated = std::cell::Cell::new(false);
+    let values = OuterScope {
+        schema: Some(schema),
+        columns: &columns,
+        row: None,
+        parent: None,
+        correlated: &correlated,
+    };
+    update_assignments(
+        &assignments,
+        schema,
+        EvalContext {
+            outer: Some(&values),
+            ..context
+        },
+    )?;
+    Ok(assignments)
+}
+
+struct DuplicateConflict {
+    key: String,
+    row: Row,
+    duplicate: Error,
+}
+
+#[derive(Default)]
+struct DuplicateState {
+    rows: BTreeMap<String, Row>,
+    unique: HashMap<String, String>,
+}
+
+impl DuplicateState {
+    fn current_row(&self, tx: &WriteTransaction, key: &str) -> Result<Option<Row>> {
+        if let Some(row) = self.rows.get(key) {
+            return Ok(Some(row.clone()));
+        }
+        tx.open_table(ROWS)
+            .map_err(storage)?
+            .get(key)
+            .map_err(storage)?
+            .map(|value| serde_json::from_slice(value.value()).map_err(storage))
+            .transpose()
+    }
+
+    fn primary_conflict(
+        &self,
+        tx: &WriteTransaction,
+        schema: &Schema,
+        key: &str,
+        candidate: &[Cell],
+    ) -> Result<Option<DuplicateConflict>> {
+        if schema.primary.is_empty() {
+            return Ok(None);
+        }
+        match self.current_row(tx, key)? {
+            Some(row) => Ok(Some(DuplicateConflict {
+                key: key.into(),
+                row,
+                duplicate: duplicate_primary(schema, candidate)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    fn unique_conflicts(
+        &self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        candidate: &[Cell],
+    ) -> Result<Vec<DuplicateConflict>> {
+        let mut conflicts: Vec<DuplicateConflict> = Vec::new();
+        for index in schema
+            .indexes
+            .iter()
+            .filter(|index| index.unique && !index.is_fulltext())
+        {
+            let Some(unique) = crate::indexes::unique_key(table, index, schema, candidate)? else {
+                continue;
+            };
+            let mut keys = Vec::new();
+            if let Some(key) = self.unique.get(&unique.prefix) {
+                keys.push(key.clone());
+            }
+            for key in crate::indexes::find_unique(tx, table, &unique)? {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            for key in keys {
+                if conflicts.iter().any(|conflict| conflict.key == key) {
+                    continue;
+                }
+                let Some(row) = self.current_row(tx, &key)? else {
+                    continue;
+                };
+                conflicts.push(DuplicateConflict {
+                    key,
+                    row,
+                    duplicate: Error::new(1062, "23000", &unique.duplicate),
+                });
+            }
+        }
+        Ok(conflicts)
+    }
+
+    fn insert(&mut self, table: &str, schema: &Schema, key: String, row: Row) -> Result<()> {
+        for index in schema
+            .indexes
+            .iter()
+            .filter(|index| index.unique && !index.is_fulltext())
+        {
+            if let Some(unique) = crate::indexes::unique_key(table, index, schema, &row)?
+                && let Some(previous) = self.unique.insert(unique.prefix, key.clone())
+                && previous != key
+            {
+                return Err(Error::new(1062, "23000", unique.duplicate));
+            }
+        }
+        self.rows.insert(key, row);
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        conflict: DuplicateConflict,
+        candidate: &[Cell],
+        assignments: &[Assignment],
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> Result<u64> {
+        let columns = insert_value_columns(schema);
+        let correlated = std::cell::Cell::new(false);
+        let values = OuterScope {
+            schema: Some(schema),
+            columns: &columns,
+            row: Some(candidate),
+            parent: None,
+            correlated: &correlated,
+        };
+        let context = EvalContext {
+            outer: Some(&values),
+            ..context
+        };
+        let assignments = update_assignments(assignments, schema, context)?;
+        let mut updated = conflict.row.clone();
+        for (index, expression) in assignments {
+            updated[index] = coerce_in_session(
+                assignment(
+                    expression,
+                    &schema.fields[index],
+                    Some(schema),
+                    &conflict.row,
+                    context,
+                )?,
+                &schema.fields[index],
+                context,
+            )?;
+        }
+        self.rows.insert(conflict.key, updated);
+        // MO's MultiUpdate counts the replacement row once, including a
+        // conflict update whose projected values are unchanged.
+        Ok(1)
+    }
+
+    fn apply(
+        &mut self,
+        tx: &WriteTransaction,
+        table: &str,
+        schema: &Schema,
+        candidate: (String, Row),
+        assignments: &[Assignment],
+        context: EvalContext<'_>,
+    ) -> Result<u64> {
+        let (key, candidate) = candidate;
+        let primary = self.primary_conflict(tx, schema, &key, &candidate)?;
+        let unique = self.unique_conflicts(tx, table, schema, &candidate)?;
+        let conflict = if schema.primary.is_empty() {
+            if unique.iter().skip(1).any(|conflict| {
+                unique
+                    .first()
+                    .is_some_and(|first| first.key != conflict.key)
+            }) {
+                let mut unique = unique;
+                return Err(unique.remove(1).duplicate);
+            }
+            unique.into_iter().next()
+        } else {
+            if let Some(conflict) = unique.into_iter().find(|conflict| {
+                primary
+                    .as_ref()
+                    .is_none_or(|primary| primary.key != conflict.key)
+            }) {
+                return Err(conflict.duplicate);
+            }
+            primary
+        };
+        if let Some(conflict) = conflict {
+            self.update(conflict, &candidate, assignments, schema, context)
+        } else {
+            self.insert(table, schema, key, candidate)?;
+            Ok(1)
+        }
+    }
+}
+
 fn dml_schema<'a>(
     command: &'a Command,
     view: &View<'_>,
@@ -337,6 +648,7 @@ pub(crate) fn validate_prepare(
     match command {
         Command::Insert(insert, _) => {
             insert_assignments(insert, &schema, context)?;
+            duplicate_assignments(insert, &schema, context)?;
         }
         Command::Update(Statement::Update { assignments, .. }, limit, _) => {
             update_assignments(assignments, &schema, context)?;
@@ -1550,6 +1862,7 @@ pub(crate) fn execute(
             match &command {
                 Command::Insert(insert, _) => {
                     let indices = insert_assignments(insert, &schema, context)?;
+                    let conflict_assignments = duplicate_assignments(insert, &schema, context)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();
                     let batch_rows = match insert.source.as_ref().unwrap().body.as_ref() {
                         SetExpr::Values(values) => values.rows.len(),
@@ -1645,36 +1958,75 @@ pub(crate) fn execute(
                     }
                     check_cancel(cancel)?;
                     insert_id = sequences.fill(&schema, &mut rows)?;
-                    let data = tx.open_table(ROWS).map_err(storage)?;
-                    let mut keys = HashSet::new();
-                    for (row_index, row) in rows.into_iter().enumerate() {
-                        check_cancel(cancel)?;
-                        let key = if schema.primary.is_empty() {
-                            let id = hidden
-                                .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
-                            if row_index + 1 < batch_rows {
-                                hidden = Some(row_lane.advance(id)?);
-                            }
-                            row_key(&view.key(&name), id)
-                        } else {
-                            primary_row_key(&view.key(&name), &schema, &row)?
-                        };
-                        if !keys.insert(key.clone())
-                            || data.get(key.as_str()).map_err(storage)?.is_some()
-                        {
-                            if schema.primary.is_empty() {
-                                return Err(Error::new(1062, "23000", "duplicate primary key"));
-                            }
-                            return Err(duplicate_primary(&schema, &row)?);
+                    if matches!(&insert.on, Some(OnInsert::DuplicateKeyUpdate(_))) {
+                        let mut state = DuplicateState::default();
+                        let mut affected = 0;
+                        for (row_index, row) in rows.into_iter().enumerate() {
+                            check_cancel(cancel)?;
+                            let key = if schema.primary.is_empty() {
+                                let id = hidden.ok_or_else(|| {
+                                    Error::resource("hidden row identity exhausted")
+                                })?;
+                                if row_index + 1 < batch_rows {
+                                    hidden = Some(row_lane.advance(id)?);
+                                }
+                                row_key(&view.key(&name), id)
+                            } else {
+                                primary_row_key(&view.key(&name), &schema, &row)?
+                            };
+                            affected += state.apply(
+                                tx,
+                                &view.key(&name),
+                                &schema,
+                                (key, row),
+                                &conflict_assignments,
+                                context,
+                            )?;
                         }
-                        let bytes = serde_json::to_vec(&row).map_err(storage)?;
-                        if !selected_source {
-                            changed_bytes += bytes.len();
-                            if changed_bytes > MAX_SCAN {
-                                return Err(Error::resource("write set exceeds 16 MiB"));
+                        for (key, row) in state.rows {
+                            let bytes = serde_json::to_vec(&row).map_err(storage)?;
+                            if !selected_source {
+                                changed_bytes += bytes.len();
+                                if changed_bytes > MAX_SCAN {
+                                    return Err(Error::resource("write set exceeds 16 MiB"));
+                                }
                             }
+                            changes.push((key, Some(bytes)));
                         }
-                        changes.push((key, Some(bytes)));
+                        matched_update = Some(affected);
+                    } else {
+                        let data = tx.open_table(ROWS).map_err(storage)?;
+                        let mut keys = HashSet::new();
+                        for (row_index, row) in rows.into_iter().enumerate() {
+                            check_cancel(cancel)?;
+                            let key = if schema.primary.is_empty() {
+                                let id = hidden.ok_or_else(|| {
+                                    Error::resource("hidden row identity exhausted")
+                                })?;
+                                if row_index + 1 < batch_rows {
+                                    hidden = Some(row_lane.advance(id)?);
+                                }
+                                row_key(&view.key(&name), id)
+                            } else {
+                                primary_row_key(&view.key(&name), &schema, &row)?
+                            };
+                            if !keys.insert(key.clone())
+                                || data.get(key.as_str()).map_err(storage)?.is_some()
+                            {
+                                if schema.primary.is_empty() {
+                                    return Err(Error::new(1062, "23000", "duplicate primary key"));
+                                }
+                                return Err(duplicate_primary(&schema, &row)?);
+                            }
+                            let bytes = serde_json::to_vec(&row).map_err(storage)?;
+                            if !selected_source {
+                                changed_bytes += bytes.len();
+                                if changed_bytes > MAX_SCAN {
+                                    return Err(Error::resource("write set exceeds 16 MiB"));
+                                }
+                            }
+                            changes.push((key, Some(bytes)));
+                        }
                     }
                 }
                 Command::Update(Statement::Update { assignments, .. }, limit, _) => {

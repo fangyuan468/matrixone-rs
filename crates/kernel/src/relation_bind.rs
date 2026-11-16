@@ -80,6 +80,33 @@ impl Source {
         self.expression_with_policy(expression, true, true)
     }
 
+    fn assignments(&self, assignments: &mut [Assignment]) -> Result<()> {
+        for assignment in assignments {
+            if let AssignmentTarget::ColumnName(name) = &mut assignment.target
+                && name.0.len() > 1
+            {
+                let [.., table, column] = name.0.as_slice() else {
+                    unreachable!()
+                };
+                if name.0.len() > 3 {
+                    return Err(Error::unsupported(
+                        "qualified assignment is not implemented",
+                    ));
+                }
+                if !self.matches(table) {
+                    return Err(Error::new(
+                        1146,
+                        "42S02",
+                        format!("no such table .{}", table.value),
+                    ));
+                }
+                name.0 = vec![column.clone()];
+            }
+            self.expression(&mut assignment.value, false)?;
+        }
+        Ok(())
+    }
+
     fn expression_with_policy(
         &self,
         expression: &mut Expr,
@@ -309,31 +336,17 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
             _,
         ) => {
             let source = Source::new(Some(table))?;
-            for assignment in assignments {
-                if let AssignmentTarget::ColumnName(name) = &mut assignment.target
-                    && name.0.len() > 1
-                {
-                    let [.., table, column] = name.0.as_slice() else {
-                        unreachable!()
-                    };
-                    if name.0.len() > 3 {
-                        return Err(Error::unsupported(
-                            "qualified assignment is not implemented",
-                        ));
-                    }
-                    if !source.matches(table) {
-                        return Err(Error::new(
-                            1146,
-                            "42S02",
-                            format!("no such table .{}", table.value),
-                        ));
-                    }
-                    name.0 = vec![column.clone()];
-                }
-                source.expression(&mut assignment.value, false)?;
-            }
+            source.assignments(assignments)?;
             if let Some(selection) = selection {
                 source.write_selection(selection)?;
+            }
+        }
+        Command::Insert(insert, _) => {
+            if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &mut insert.on {
+                let source = Source {
+                    name: insert.table_name.0.last().map(|part| part.value.clone()),
+                };
+                source.assignments(assignments)?;
             }
         }
         Command::Delete(delete, _) => {

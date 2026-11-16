@@ -86,6 +86,85 @@ fn parse_mo_interval(parser: &mut Parser) -> std::result::Result<Expr, ParserErr
     }))
 }
 
+fn mysql_insert_set_ahead(parser: &mut Parser) -> bool {
+    if !matches!(parser.peek_token().token, Token::Word(ref word)
+        if word.keyword == Keyword::INSERT && word.quote_style.is_none())
+    {
+        return false;
+    }
+    // sqlparser 0.53 has no INSERT SET node. Recognize only the statement
+    // prefix; ordinary INSERT ... (columns) / SELECT / VALUES stays upstream.
+    for index in 1..16 {
+        match parser.peek_nth_token(index).token {
+            Token::Word(ref word) if word.keyword == Keyword::SET && word.quote_style.is_none() => {
+                return true;
+            }
+            Token::Word(ref word) if matches!(word.keyword, Keyword::SELECT | Keyword::VALUES) => {
+                return false;
+            }
+            Token::LParen | Token::EOF => return false,
+            _ => (),
+        }
+    }
+    false
+}
+
+fn parse_mysql_insert_set(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+    parser.expect_keyword(Keyword::INSERT)?;
+    let into = parser.parse_keyword(Keyword::INTO);
+    let table = parser.parse_keyword(Keyword::TABLE);
+    let table_name = parser.parse_object_name(false)?;
+    parser.expect_keyword(Keyword::SET)?;
+    let assignments = parser.parse_comma_separated(Parser::parse_assignment)?;
+    let mut columns = Vec::with_capacity(assignments.len());
+    let mut values = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let AssignmentTarget::ColumnName(name) = assignment.target else {
+            return Err(ParserError::ParserError(
+                "INSERT SET requires column assignments".into(),
+            ));
+        };
+        let [column] = name.0.as_slice() else {
+            return Err(ParserError::ParserError(
+                "INSERT SET requires unqualified column names".into(),
+            ));
+        };
+        columns.push(column.clone());
+        values.push(assignment.value);
+    }
+    let on = if parser.parse_keyword(Keyword::ON) {
+        parser.expect_keyword(Keyword::DUPLICATE)?;
+        parser.expect_keyword(Keyword::KEY)?;
+        parser.expect_keyword(Keyword::UPDATE)?;
+        Some(OnInsert::DuplicateKeyUpdate(
+            parser.parse_comma_separated(Parser::parse_assignment)?,
+        ))
+    } else {
+        None
+    };
+    Ok(Statement::Insert(Insert {
+        or: None,
+        ignore: false,
+        into,
+        table_name,
+        table_alias: None,
+        columns,
+        overwrite: false,
+        source: Some(Box::new(bare_query(SetExpr::Values(Values {
+            explicit_row: false,
+            rows: vec![values],
+        })))),
+        partitioned: None,
+        after_columns: vec![],
+        table,
+        on,
+        returning: None,
+        replace_into: false,
+        priority: None,
+        insert_alias: None,
+    }))
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -237,6 +316,9 @@ impl Dialect for MoDialect {
         &self,
         parser: &mut Parser,
     ) -> Option<std::result::Result<Statement, ParserError>> {
+        if mysql_insert_set_ahead(parser) {
+            return Some(parse_mysql_insert_set(parser));
+        }
         if matches!(parser.peek_token().token, Token::Word(ref word)
             if word.keyword == Keyword::UPDATE && word.quote_style.is_none())
         {
@@ -2919,10 +3001,21 @@ fn classify_with_index_options(
                 }
                 _ => return Err(Error::unsupported("INSERT source is not implemented")),
             };
+            let on_duplicate = match &insert.on {
+                None => String::new(),
+                Some(OnInsert::DuplicateKeyUpdate(assignments)) => {
+                    format!(" ON DUPLICATE KEY UPDATE {}", join(assignments))
+                }
+                _ => {
+                    return Err(Error::unsupported(
+                        "INSERT conflict clause is not implemented",
+                    ));
+                }
+            };
             supported(
                 &statement,
                 format!(
-                    "INSERT {}{}{} {source_sql}",
+                    "INSERT {}{}{} {source_sql}{on_duplicate}",
                     if insert.into { "INTO " } else { "" },
                     insert.table_name,
                     cols
