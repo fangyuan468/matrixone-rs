@@ -31,7 +31,7 @@
 | [crates/kernel/src/date.rs](../crates/kernel/src/date.rs) | 174 |
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1125 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 1499 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 1592 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 754 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
@@ -105,14 +105,14 @@
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 1425 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
-| [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 194 |
+| [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 221 |
 | [crates/kernel/tests/account_management_grants.rs](../crates/kernel/tests/account_management_grants.rs) | 265 |
 | [crates/kernel/tests/account_management_options.rs](../crates/kernel/tests/account_management_options.rs) | 270 |
 | [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 641 |
 | [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 395 |
 | [crates/kernel/tests/alter_multi_operation.rs](../crates/kernel/tests/alter_multi_operation.rs) | 215 |
 | [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 253 |
-| [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 252 |
+| [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 256 |
 | [crates/kernel/tests/batch_roles.rs](../crates/kernel/tests/batch_roles.rs) | 76 |
 | [crates/kernel/tests/batch_users.rs](../crates/kernel/tests/batch_users.rs) | 102 |
 | [crates/kernel/tests/between.rs](../crates/kernel/tests/between.rs) | 118 |
@@ -216,6 +216,7 @@
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 325 |
 | [crates/kernel/tests/time_columns.rs](../crates/kernel/tests/time_columns.rs) | 223 |
 | [crates/kernel/tests/timestamp_columns.rs](../crates/kernel/tests/timestamp_columns.rs) | 217 |
+| [crates/kernel/tests/transaction_snapshots.rs](../crates/kernel/tests/transaction_snapshots.rs) | 152 |
 | [crates/kernel/tests/truncate.rs](../crates/kernel/tests/truncate.rs) | 103 |
 | [crates/kernel/tests/unicode_identifiers.rs](../crates/kernel/tests/unicode_identifiers.rs) | 394 |
 | [crates/kernel/tests/unsigned_bigint.rs](../crates/kernel/tests/unsigned_bigint.rs) | 220 |
@@ -424,6 +425,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 417 个代码文件，116920 行。
+合计 418 个代码文件，117196 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

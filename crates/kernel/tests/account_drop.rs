@@ -156,6 +156,33 @@ fn deletion_revokes_old_sessions_and_isolates_recreated_account() {
 }
 
 #[test]
+fn read_only_snapshot_does_not_delay_account_revocation() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap().clone();
+    let mut system = engine.session();
+    sql(
+        &mut system,
+        "CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'a'",
+    );
+    let tenant_id = engine
+        .internal_account_admin("alpha", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut tenant = engine.session_for_tenant(tenant_id).unwrap();
+    sql(&mut tenant, "BEGIN");
+    sql(&mut tenant, "SELECT 1");
+
+    // A stable data snapshot keeps no writer permit. Identity is checked
+    // against the latest commit so the dropped tenant cannot keep using it.
+    sql(&mut system, "DROP ACCOUNT alpha");
+    assert_eq!(
+        tenant.execute("SELECT 1", &[], false).unwrap_err().code,
+        1045
+    );
+}
+
+#[test]
 #[ignore = "requires MORS_OLD_BINARY pointing at a v8 reader"]
 fn previous_reader_refuses_v9_after_last_account_deleted() {
     let old_binary = std::env::var("MORS_OLD_BINARY").unwrap();

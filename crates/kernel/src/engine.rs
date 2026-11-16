@@ -3,7 +3,10 @@ use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Result};
 use crate::types::{Kind, check_cancel, storage};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableHandle, WriteTransaction};
+use redb::{
+    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
+    WriteTransaction,
+};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -43,6 +46,9 @@ pub struct Engine {
     db: Database,
     sequences: Sequences,
     writing: AtomicBool,
+    // Advances before every write permit is released. Snapshot upgrades use
+    // it to prove that no other writer finished since their read began.
+    write_epoch: AtomicU64,
     cache_epoch: AtomicU64,
     privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
     // Transient generations prevent session aliases surviving DROP/recreate.
@@ -56,9 +62,22 @@ impl Drop for Permit {
             .0
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        let _ = self
+            .0
+            .write_epoch
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         self.0.writing.store(false, Ordering::Release);
     }
 }
+
+enum Transaction {
+    Snapshot {
+        tx: ReadTransaction,
+        write_epoch: u64,
+    },
+    Write(Box<WriteTransaction>),
+}
+
 pub struct Session {
     engine: Arc<Engine>,
     tenant: u64,
@@ -73,7 +92,7 @@ pub struct Session {
     #[cfg(test)]
     privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
-    transaction: Option<WriteTransaction>,
+    transaction: Option<Transaction>,
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<String>,
     permit: Option<Permit>,
@@ -147,6 +166,7 @@ impl Engine {
             db,
             sequences,
             writing: AtomicBool::new(false),
+            write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
             privilege_cache_globals: RwLock::new(privilege_cache_globals),
             temporary_database_versions: RwLock::new(BTreeMap::new()),
@@ -520,7 +540,7 @@ impl Session {
         // A dropped tenant may still have an open wire connection. Recheck on
         // every command; writes and reads also check inside their transaction.
         if self.tenant != 0 || self.principal.is_some() {
-            self.with_view(|_| Ok(()))?;
+            self.check_session_identity()?;
         }
         if let Some(reply) = password_policy::execute(self, sql, params, prepare)? {
             return Ok(reply);
@@ -576,6 +596,32 @@ impl Session {
             }
             self.temporary = Some(temporary);
         }
+        let write_temporary = if matches!(
+            &command,
+            crate::sql::Command::Create(..)
+                | crate::sql::Command::CreateIndex(..)
+                | crate::sql::Command::DropIndex(..)
+                | crate::sql::Command::Alter(..)
+                | crate::sql::Command::CreateView(..)
+                | crate::sql::Command::CreateDatabase(..)
+                | crate::sql::Command::DropDatabase(..)
+                | crate::sql::Command::Drop(..)
+                | crate::sql::Command::DropMany(..)
+                | crate::sql::Command::DropView(..)
+                | crate::sql::Command::Truncate(..)
+                | crate::sql::Command::Insert(..)
+                | crate::sql::Command::Update(..)
+                | crate::sql::Command::Delete(..)
+        ) {
+            let temporary =
+                self.with_view(|view| temporary::target(&command, &view, &self.database))?;
+            if !prepare && !temporary {
+                self.ensure_write_transaction()?;
+            }
+            Some(temporary)
+        } else {
+            None
+        };
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
         let context = EvalContext {
@@ -947,6 +993,8 @@ impl Session {
                 }
             }
             command => {
+                let is_temporary =
+                    write_temporary.expect("write commands classify their target before execution");
                 let context = EvalContext {
                     division_by_zero_is_error: matches!(
                         command,
@@ -956,8 +1004,6 @@ impl Session {
                     ),
                     ..context
                 };
-                let is_temporary =
-                    self.with_view(|view| temporary::target(&command, &view, &self.database))?;
                 if prepare {
                     if let Some(principal) = &self.principal {
                         self.with_view(|view| {
@@ -1037,7 +1083,10 @@ impl Session {
                             .expect("temporary create initializes session storage")
                             .write(command, selected_rows, context, &versions)
                     })
-                } else if let Some(tx) = &self.transaction {
+                } else if self.transaction.is_some() {
+                    let Some(Transaction::Write(tx)) = &self.transaction else {
+                        unreachable!("write upgrade must install a write transaction")
+                    };
                     let temporary = self
                         .temporary
                         .as_ref()
@@ -1272,7 +1321,16 @@ impl Session {
             .map(temporary::Temporary::read)
             .transpose()?;
         match &self.transaction {
-            Some(tx) => {
+            Some(Transaction::Snapshot { tx, .. }) => {
+                let view = View::Read(tx, self.tenant, temporary.as_ref());
+                drop(versions);
+                view.check_tenant()?;
+                if let Some(principal) = &self.principal {
+                    roles::check(&view, principal, false, false, &self.cancel)?;
+                }
+                f(view, None)
+            }
+            Some(Transaction::Write(tx)) => {
                 let view = View::Write(tx, self.tenant, temporary.as_ref());
                 drop(versions);
                 view.check_tenant()?;
@@ -1298,13 +1356,49 @@ impl Session {
         }
     }
 
+    fn check_session_identity(&self) -> Result<()> {
+        if matches!(self.transaction, Some(Transaction::Snapshot { .. })) {
+            // Data reads retain the transaction snapshot. Authentication and
+            // tenant revocation still use the latest committed identity.
+            let tx = self.engine.db.begin_read().map_err(storage)?;
+            let view = View::Read(&tx, self.tenant, None);
+            view.check_tenant()?;
+            if let Some(principal) = &self.principal {
+                roles::check(&view, principal, false, false, &self.cancel)?;
+            }
+            return Ok(());
+        }
+        self.with_view(|_| Ok(()))
+    }
+
     fn begin_transaction(&mut self) -> Result<()> {
-        let (tx, permit) = self.engine.write()?;
-        View::Write(&tx, self.tenant, None).check_tenant()?;
+        // Reading the epoch before creating the snapshot is conservative: a
+        // concurrent finish can cause a retry, but can never be missed by the
+        // later write upgrade.
+        let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
+        let tx = self.engine.db.begin_read().map_err(storage)?;
+        View::Read(&tx, self.tenant, None).check_tenant()?;
         if let Some(temporary) = &mut self.temporary {
             temporary.begin()?;
         }
-        self.transaction = Some(tx);
+        self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
+        Ok(())
+    }
+
+    fn ensure_write_transaction(&mut self) -> Result<()> {
+        let write_epoch = match &self.transaction {
+            Some(Transaction::Write(_)) => return Ok(()),
+            Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
+            None => return Ok(()),
+        };
+        let (tx, permit) = self.engine.write()?;
+        if self.engine.write_epoch.load(Ordering::Acquire) != write_epoch {
+            drop(tx);
+            drop(permit);
+            return Err(Error::new(20619, "HY000", "w-w conflict"));
+        }
+        View::Write(&tx, self.tenant, None).check_tenant()?;
+        self.transaction = Some(Transaction::Write(Box::new(tx)));
         self.permit = Some(permit);
         Ok(())
     }
@@ -1336,8 +1430,8 @@ impl Session {
 
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         let result =
-            (|| {
-                if let Some(tx) = self.transaction.take() {
+            (|| match self.transaction.take() {
+                Some(Transaction::Write(tx)) => {
                     if commit {
                         #[cfg(test)]
                         crate::ownership::checkpoint("transaction_before_commit")?;
@@ -1362,9 +1456,8 @@ impl Session {
                     } else {
                         tx.abort().map_err(storage)
                     }
-                } else {
-                    Ok(())
                 }
+                Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
         self.dropped_databases.clear();
         self.permit.take();

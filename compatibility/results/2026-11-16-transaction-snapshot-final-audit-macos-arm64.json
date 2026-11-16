@@ -1,0 +1,482 @@
+{
+  "date": "2026-11-16",
+  "scope": "Read-only transaction stable redb snapshots with first-persistent-write upgrade and process-local write-epoch conflict detection",
+  "conclusion": "Confirmed bounded common mechanism. BEGIN retains a stable redb snapshot without reserving the sole writer. The first durable write acquires the existing writer permit and rejects an intervening writer finish with MO error 20619. Catalog and row reads share the snapshot; tenant/user/role revocation is checked against the latest committed identity. optimistic/flush.test and prepare/prepare_transaction.sql are strict complete passes. pessimistic FLUSH retains its row-visibility and integer display-metadata difference; set_transaction.sql remains unsupported syntax.",
+  "base_head": "cc26168da5dafac8f4b1dfa4fdc61aa64082041f",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+  "binary_size": 27744530,
+  "binary_mtime": "2026-11-16 14:16:03 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot determines the transaction snapshot at creation",
+    "pkg/txn/client/operator.go stores and exposes SnapshotTS",
+    "pkg/sql/colexec/lockop/lock_op.go::performLock acquires locks and handles write-path conflicts",
+    "pkg/common/moerr/error.go defines ErrTxnWWConflict=20619 with SQLSTATE HY000 and message w-w conflict",
+    "Unchanged official FLUSH, transaction PREPARE and SET TRANSACTION case/result files provide behavior and display-metadata acceptance inputs"
+  ],
+  "implementation_difference": "Rust uses the existing redb 4.5.0 local COW ReadTransaction and WriteTransaction. Snapshot and Write are explicit session transaction states. The process-local write epoch is read before BEGIN creates its snapshot and is advanced before Permit::drop releases the writer. First persistent write upgrades after target classification and before EvalContext borrows session fields. An active writer retains error 1205; an epoch change after acquiring the writer returns 20619 and leaves the original snapshot readable or rollbackable. PREPARE and session-private temporary writes do not upgrade the durable transaction. This does not port MO distributed timestamp waiting, transaction metadata, lock tables or retry state machines.",
+  "official_files": [
+    {
+      "scope": "optimistic/flush.test",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope optimistic/flush.test --label gg-transaction-snapshot-final-optimistic-flush-20261116",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 35,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/optimistic/flush.test",
+        "total": 35,
+        "success": 35,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-transaction-snapshot-final-optimistic-flush-20261116",
+      "record": "compatibility/results/2026-11-16-transaction-snapshot-optimistic-flush-regression-macos-arm64.json",
+      "case_sha256": "48be7e70541925ac86853ffdecf02d604d9cb1d65185fa128a233833a900432a",
+      "result_sha256": "7ec8ce6ab15edfb4250621648eb5b8a563155878df6dd724d3723e5194fdc128",
+      "case_result_sha256": "4c1bc555cde2800debf130cf7df463d7cf3490215dd9039977d8562da662ecdb",
+      "tester_exit_code": 0,
+      "seconds": 0.5018733749166131,
+      "binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "4204eaebd365f2a301908d3771137dad4d1f55c6794a874aec18e13a77817b6e",
+        "report.txt": "803d661c4d91647b6723c4d89a416e76c9141fdd776c79d9d63544b854c9faee",
+        "tester.log": "46691da960154a235483153c5b219df425b4936f00b7fa547e0c0bba73de97c0",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "645c84b870c7589c4ba54cb96966813790aabebc7f4d389461cf2f4a8e9d4b15",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "67d8a741d300538aebd3312942350cac415014325d5603cb3cec1b5396d4962c",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+      }
+    },
+    {
+      "scope": "pessimistic_transaction/flush.test",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope pessimistic_transaction/flush.test --label gg-transaction-snapshot-final-pessimistic-flush-20261116",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/pessimistic_transaction/flush.test",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-transaction-snapshot-final-pessimistic-flush-20261116",
+      "record": "compatibility/results/2026-11-16-transaction-snapshot-pessimistic-flush-regression-macos-arm64.json",
+      "case_sha256": "48be7e70541925ac86853ffdecf02d604d9cb1d65185fa128a233833a900432a",
+      "result_sha256": "25859f30d3ae09f432f4f41879b8dd7f8f093980f8de8fa31b15979d4c5fae81",
+      "case_result_sha256": "b86354c25656a5949c4dbe0b9a03933a1a13043e0de595504876e5835eebc05a",
+      "tester_exit_code": 1,
+      "seconds": 0.7731441669166088,
+      "binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "aa548a81d280b1103d5330645aace16d0f4aa30c44aecdd60e6f4257369a2553",
+        "report.txt": "dbb087f802cde8937f7c4ab0239beae95e7e5d6caa9f4afe2da1ae1066b425a9",
+        "tester.log": "9ca5f75a89dc05021303920e9765e5823b80d63707b39f9503b10ea79414d5fd",
+        "error.txt": "15f838be3ac50f383fa6fa75c31770d67239502fc9202fc346462332eb751686",
+        "success.txt": "cd2b0370f8ce1dc32de1a7c9d1b13e1f9592498e2aa4118afeec30217c2f2068",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "58766b3fb238cc1505d9e286d983263f8646f478a1e239d0d33405f48b57c9ed",
+        "first-mismatches.json": "338c703af7fa5e92bf76de0bc1d2348ff609b8a2adf8f01e5834b7e0bbc54a70"
+      }
+    },
+    {
+      "scope": "prepare/prepare_transaction.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope prepare/prepare_transaction.sql --label gg-transaction-snapshot-final-prepare-transaction-20261116",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/prepare/prepare_transaction.sql",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-transaction-snapshot-final-prepare-transaction-20261116",
+      "record": "compatibility/results/2026-11-16-transaction-snapshot-prepare-transaction-regression-macos-arm64.json",
+      "case_sha256": "c681f1895d49b9699fb20169adceb045eb05d8518a797eca1634a2f8e04e4301",
+      "result_sha256": "336c9c6186df0187f6d1fb581844aa95126bbd1992ac61bd1d80e902d4f8b8d8",
+      "case_result_sha256": "c2929ea0e8c79d9b83812bad602772dc960bab1282b7eefbd611c51c97bd1af4",
+      "tester_exit_code": 0,
+      "seconds": 0.6246747085824609,
+      "binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "46d041a03fd80b90c5a7fb358c3b996454d41376a2139e687065a6220b91d35a",
+        "report.txt": "d3c02e0fe0454cb26112037c3ac65a576c543f744edd90d8293a3abab16902cc",
+        "tester.log": "ff8d44049da93515df5245245e9a62e2103e943bb423be3e93f38f9b1efb4a2a",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "9651a334120106ac0b6f70a0a9f7e6dd73e3c99712c94ab4c32c859747cb8041",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+      }
+    },
+    {
+      "scope": "set/set_transaction.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope set/set_transaction.sql --label gg-transaction-snapshot-final-set-transaction-20261116",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 4,
+        "success": 0,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/set/set_transaction.sql",
+        "total": 4,
+        "success": 0,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-transaction-snapshot-final-set-transaction-20261116",
+      "record": "compatibility/results/2026-11-16-transaction-snapshot-set-transaction-regression-macos-arm64.json",
+      "case_sha256": "bdbbae56b08cdb4fc7bdec773f66b90f7e8dcb8eb17fccb369ffc300d2c18250",
+      "result_sha256": "8fb91deaef50a8943cf9c0e32e07a6843aa7cc3047386e4b31bf5db7ef8ff896",
+      "case_result_sha256": "cea2faedc8fa7a6230781da1e1cc65508bbae2c56b52314264af20d83d2daa54",
+      "tester_exit_code": 1,
+      "seconds": 0.2900540418922901,
+      "binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "summary.json": "63f2ca917cf27653cc8e810fdbc66f33ac2744fd8fb8297e5d44ebffa35d4e7b",
+        "report.txt": "89826fd5b53f6b67465f0dff60666f8995c371e20139287838d79cb56a04aef5",
+        "tester.log": "02c800853ddc0bbafe0bad938151565a40411e0384086783ac51937aae7aa634",
+        "error.txt": "4d27b78c7aabe940af14c8e82f3de5a0043afc01c56a66bc0bc123fe746d1537",
+        "success.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "server.log": "9909887fefc20653a1b1159f554f2709b42beab04a23ac5db3034676db224281",
+        "first-mismatches.json": "f6f259d5a339379922ef8007cfcba78c493b2c9ee7ba5ff46ed34f5647919d9b"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "optimistic/flush.test": {
+      "scope": "optimistic/flush.test",
+      "baseline_evidence": "target/mo-regression/gg-control-barrier-final3-optimistic-flush-20261116",
+      "final_evidence": "target/mo-regression/gg-transaction-snapshot-final-optimistic-flush-20261116",
+      "baseline_note": "Previous delivered FLUSH candidate; intervening stages did not rerun this file.",
+      "baseline_successes": 34,
+      "final_successes": 35,
+      "added_successes": 1,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/optimistic/flush.test]:insert into db1.t values (100); -- this row is invisible for begin"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "37844343a31fc8e51de776948abac7ea33ca2c29453ef46135198d65943b924e",
+      "final_success_sha256": "645c84b870c7589c4ba54cb96966813790aabebc7f4d389461cf2f4a8e9d4b15",
+      "baseline_error_sha256": "d56b2c6ec8b3e1694dde51dd2d7040768d19f85897d28242b122649ef3ef0036",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "final_binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 35,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "success_log_identical": false,
+      "error_log_identical": false
+    },
+    "pessimistic_transaction/flush.test": {
+      "scope": "pessimistic_transaction/flush.test",
+      "baseline_evidence": "target/mo-regression/gg-control-barrier-final3-pessimistic-flush-20261116",
+      "final_evidence": "target/mo-regression/gg-transaction-snapshot-final-pessimistic-flush-20261116",
+      "baseline_note": "Previous delivered FLUSH candidate; intervening stages did not rerun this file.",
+      "baseline_successes": 33,
+      "final_successes": 34,
+      "added_successes": 1,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/pessimistic_transaction/flush.test]:insert into db1.t values (100); -- this row is invisible for begin"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "c929b9d7774eb7381556ccf33174831dddad07684449d31a8c8b4bf61aaca22c",
+      "final_success_sha256": "cd2b0370f8ce1dc32de1a7c9d1b13e1f9592498e2aa4118afeec30217c2f2068",
+      "baseline_error_sha256": "07f07498d27de6ddda73d4e3ba5f21a9864ffe4ab694fc9e232df9233ce310fd",
+      "final_error_sha256": "15f838be3ac50f383fa6fa75c31770d67239502fc9202fc346462332eb751686",
+      "baseline_binary_sha256": "21abb9075c5f283286385b289e52aab9d9a25803c5ada6217399b0ba5fc4be64",
+      "final_binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 33,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 35,
+        "success": 34,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "success_log_identical": false,
+      "error_log_identical": false
+    }
+  },
+  "official_comparison_scope": "The two FLUSH files were compared statement-by-statement with their previous delivered evidence. prepare_transaction.sql and set_transaction.sql have final results only in this stage; no added-success claim is made for them.",
+  "new_official_successes_relative_to_previous_flush_records": [
+    "[cases/optimistic/flush.test]:insert into db1.t values (100); -- this row is invisible for begin",
+    "[cases/pessimistic_transaction/flush.test]:insert into db1.t values (100); -- this row is invisible for begin"
+  ],
+  "failure_classification": {
+    "optimistic/flush.test": {
+      "comparison": "Strict complete 35/35 pass. The other-session INSERT of 100 newly succeeds relative to the previous FLUSH record, no previous success is lost, and error.txt is empty."
+    },
+    "pessimistic_transaction/flush.test": {
+      "first_difference_row": 33,
+      "first_difference": "SELECT * FROM t returns the stable snapshot rows 1,4,5,6 without the later committed 100. The same result also differs in integer display metadata: expected a[12,0,0], actual a[4,32,0]. Both differences remain.",
+      "comparison": "The other-session INSERT newly succeeds and no previous success is lost. The file remains failed at 34/35."
+    },
+    "prepare/prepare_transaction.sql": {
+      "comparison": "Strict complete 101/101 pass with compared metadata. This accepts the selected official file, not the complete prepared-statement protocol."
+    },
+    "set/set_transaction.sql": {
+      "failed_rows": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "first_difference": "The parser rejects SET TRANSACTION ISOLATION LEVEL and its GLOBAL/SESSION multi-option forms. All four statements fail with syntax errors; the file is 0/4 and is not accepted."
+    }
+  },
+  "acceptance": {
+    "read_only_stable_snapshot_subscope_accepted": true,
+    "first_persistent_write_upgrade_subscope_accepted": true,
+    "write_epoch_ww_conflict_subscope_accepted": true,
+    "latest_identity_revocation_subscope_accepted": true,
+    "optimistic_flush_official_file_strict_accepted": true,
+    "prepare_transaction_official_file_strict_accepted": true,
+    "pessimistic_flush_official_file_strict_accepted": false,
+    "set_transaction_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "set_transaction_syntax_support": false,
+    "read_committed_statement_refresh_support": false,
+    "multi_writer_support": false,
+    "full_transaction_isolation_and_lock_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false,
+    "real_power_loss_and_disk_full_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test --locked -p mors-kernel --test transaction_snapshots --test autocommit --test account_drop --test local_sql --test control_barriers --test sql_prepare --test temporary_tables -- --test-threads=1",
+      "passed": 38,
+      "failed": 0,
+      "ignored": 2,
+      "suites": 7,
+      "seconds": 37.34,
+      "note": "The two ignored tests are existing conditional old-reader/helper cases. This group does not include the separately recorded tenant_namespaces failures."
+    }
+  ],
+  "go_guards": [
+    {
+      "command": "CGO_ENABLED=1 CGO_CFLAGS=\"${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$(python3 -c 'import hashlib,pathlib; h=hashlib.file_digest(open(\"target/release/libmors_bridge.a\",\"rb\"),\"sha256\"); h.update(pathlib.Path(\"api/native/mors.h\").read_bytes()); print(h.hexdigest())')\" rtk go test -race -count=1 ./internal/gateway -run '^(TestAutocommitWireStatusAndDisconnect|TestMySQLClientTransactionsVectorsAndRestart|TestSyncCommitSnapshotAndTransactionBoundary)$'",
+      "passed": 3,
+      "failed": 0,
+      "packages": 1
+    }
+  ],
+  "guard_coverage": "Four new integration tests cover stable read-only snapshots sharing the writer, first-write upgrade without an intervening writer, active-writer 1205 and intervening-finish 20619 ordering, post-conflict snapshot reads and rollback, PREPARE and temporary-write non-upgrade, and identical catalog/row snapshots. account_drop adds latest-identity revocation after DROP ACCOUNT. autocommit retains its wire/status checks while allowing another session to write during a read-only implicit transaction. Existing local SQL, FLUSH control barrier, SQL PREPARE and temporary-table guards also ran.",
+  "unmodified_guard_failures_not_accepted": [
+    {
+      "test": "tenant_namespaces::namespaces_isolate_catalog_rows_transactions_sequences_and_restart",
+      "observed": "SHOW DATABASES at line 50 includes mysql while the unchanged assertion omits it. The failure occurs before the new BEGIN path."
+    },
+    {
+      "test": "tenant_namespaces::namespace_creation_upgrades_only_when_needed",
+      "observed": "The format assertion at line 287 reads 67 while the unchanged assertion expects 1. The failure occurs before the new BEGIN path."
+    }
+  ],
+  "unmodified_guard_failure_note": "The development group reported 1 passed, 2 failed and 1 ignored for tenant_namespaces. No HEAD baseline replay or unrelated assertion change was made. These remain explicit verification gaps and are not included in the final 38-pass group.",
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "expanded_clippy": {
+    "command": "rtk cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "note": "The new large_enum_variant diagnostic was fixed by boxing WriteTransaction. The rerun passed with only the four established allowances; no lint was added to product code."
+  },
+  "inventory": {
+    "code_files": 418,
+    "physical_lines": 117196,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java"
+  ],
+  "tester_status_note": "RSMetaData.java is the pre-existing pinned harness patch. No official case/result/resource, tester or comparator change was made in this stage.",
+  "known_limits": [
+    "The transaction remains single-writer. The process-local epoch is not a persistent transaction ID, lock, fencing token, commit watermark or distributed protocol.",
+    "Stable snapshots do not implement MO read-committed statement refresh, lock waiting, deadlock handling, the complete isolation matrix or distributed transactions.",
+    "pessimistic_transaction/flush.test remains failed on both snapshot visibility and integer display metadata. set_transaction.sql remains parser-unsupported.",
+    "The two strict official passes apply only to their unchanged files. Full prepared-statement wire metadata and the complete MySQL protocol remain unverified.",
+    "No 1009 suite, historical full-case list, workspace-wide test run, full Go race/vet run, MO container replacement or deployment was completed in this stage.",
+    "Real power loss, disk-full injection and full persistent recovery were not verified; these unsimulated items are explicit limits rather than delivery blockers for this bounded stage."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 rtk make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "fixed_stage_errors": [
+      "crates/kernel/src/engine.rs:73 large_enum_variant; fixed by Box<WriteTransaction> and checked by the expanded Clippy rerun"
+    ],
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:1056 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1093 collapsible_if",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "The aggregate ran before the boxing fix and was not rerun. Release build, version check, focused Rust/Go tests and expanded all-target Clippy ran separately afterward. The make check aggregate is not marked as passed."
+  },
+  "verification_notes": [
+    "cargo fmt --all -- --check and git diff --check passed. make inventory passed and generated 418 files / 117196 physical lines with language-boundary and kernel-cycle checks.",
+    "The frozen candidate SHA256 was unchanged after all four official replays. Results are recorded per file and are not added across files or candidates.",
+    "FLUSH added/lost successes were computed as statement multisets from success.txt, with unchanged case/result hashes. Pessimistic visibility and metadata differences are both retained.",
+    "The two tenant_namespaces assertion failures above are retained as explicit verification gaps; the final filtered guards are not represented as full-target or workspace-wide passes."
+  ],
+  "evidence_artifact_count": 36,
+  "audit_self_check": {
+    "four_records_match_runner_summaries": true,
+    "all_records_metadata_compared": true,
+    "all_records_bind_final_binary": true,
+    "all_case_result_hashes_match_current_official_inputs": true,
+    "all_evidence_artifact_hashes_computed": true,
+    "flush_success_differences_compared_as_statement_multisets": true,
+    "counts_not_added_across_files_or_candidates": true
+  },
+  "post_replay_binary_sha256": "3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96"
+}

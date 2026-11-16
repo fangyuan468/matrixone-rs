@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-16 — 只读事务稳定快照与首次持久写升级
+
+- Added/Changed：对照固定 MO `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot`、`operator.go::SnapshotTS`、`lock_op.go::performLock` 与 `ErrTxnWWConflict=20619`，将 `BEGIN` 即持有唯一写许可改为稳定 redb 只读快照，首次真实持久写才升级。`BEGIN` 先读进程内写纪元再建快照；活跃写者保持 1205，取得许可后发现并发收尾返回 20619，原快照仍可读取或回滚。目录和行共享快照，Snapshot 下每条命令以最新提交快照检查 tenant/user/role 撤销；PREPARE 和会话私有临时表写不升级主库事务。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+- Validation：同一 SHA256 `3fa512a1…` 串行回放四份未改官方原文件，`optimistic/flush.test` **35 成功/0 失败/0 官方忽略/0 异常/0 未执行**、`prepare/prepare_transaction.sql` **101/0/0/0/0**，两份严格完整通过；`pessimistic_transaction/flush.test` **34/1/0/0/0**，`set/set_transaction.sql` **0/4/0/0/0**，两份失败。四份均 `metadata_compared=true`，0 超时、未报告、解析及基础设施诊断，结果不加总。两份 FLUSH 相对第 50 块记录均只新增另一会话 INSERT 成功，丢失成功 0；pessimistic 仍缺后来提交的 100，并有 `a[12,0,0]` 与 `a[4,32,0]` 元数据差。七个 Rust 目标 **38 通过/0 失败/2 个既有条件忽略**，真实 Go/MySQL race 守护 **3 通过**，使用既有 8 MiB 栈。make build、版本、扩大全目标 Clippy、fmt、inventory 和 diff check 通过，inventory 为 418 个代码文件、117196 行；36 个证据产物纳入[机器审计](compatibility/results/2026-11-16-transaction-snapshot-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-16-只读事务稳定快照与首次持久写升级)。
+- Limitations：只接受稳定只读快照、首次写升级、写纪元冲突和最新身份撤销子范围；`selected_official_files_accepted=false`、`set_transaction_syntax_support=false`、`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。完整 RC、锁等待、死锁处理、多写者、分布式事务及 SET TRANSACTION 语法保持缺口，真实断电和满盘未验证。完整 `make check` 曾在三项既有 Clippy 诊断及本块 `large_enum_variant` 处 exit 2；本块诊断已装箱修复并经扩大 Clippy 复验，聚合命令未通过，后续 workspace/Go 全量步骤未执行。`tenant_namespaces` 两项未改断言仍与实际 `mysql` 目录和 v67 格式不符，未做 HEAD 基线复跑，不计通过。未跑 1009，默认 8 MiB 栈绕过仍是风险；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-16 — 有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑
 
 - Added/Changed：对照固定 MO `pkg/sql/plan/build_alter_table.go::buildAlterTableCopy` 及 ADD/RENAME COLUMN、ADD PRIMARY 计划绑定，将 `ADD/DROP/RENAME COLUMN` 与 `ADD/DROP PRIMARY KEY` 合并为一个有序 `Alter` 命令。所有操作先顺序改写内存中的最终 Schema 和必要旧行，再统一计算默认值、自增槽位、行键、序列化行、二级索引与多层通配视图变化；语义校验和最终主键 NULL/重复检查先于 redb 写入。纯 RENAME 不扫描行，纯 ADD/RENAME 保留索引项，DROP/PRIMARY 复用两阶段索引重塑。显式事务后半段校验失败不会保留前半段修改。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。

@@ -1,5 +1,28 @@
 # MO 替代能力矩阵
 
+Confirmed（只读事务稳定快照与首次持久写升级，`3fa512a1…`）：固定 MO `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot` 在事务创建时确定快照，`pkg/txn/client/operator.go` 提供 `SnapshotTS`，`pkg/sql/colexec/lockop/lock_op.go::performLock` 处理写入加锁与冲突，`pkg/common/moerr/error.go` 定义 `20619/HY000/w-w conflict`。原实现从 `BEGIN` 起持有唯一写许可，只读事务因此阻止其他会话写入。
+
+Rust 复用 redb 4.5.0 的本地 COW 快照，将事务分为 `Snapshot { tx, write_epoch }` 与 `Write(Box<WriteTransaction>)`。`BEGIN` 先读进程内写纪元再建立快照，只读事务不占写许可，目录和行读取共享该快照。首次真实持久写才取得现有单写许可；活跃写者返回 1205，取得许可后发现纪元变化返回 20619，原快照仍可读取或回滚。`Permit::drop` 在释放写许可前推进纪元；PREPARE 和会话私有临时表写不升级主库事务。Snapshot 状态下每条命令另用最新提交快照检查 tenant/user/role，旧快照不能延续已删除账号的身份。写纪元只提供进程内冲突检测，完整事务身份、锁表、读水位和分布式提交协议保持后续工作，详见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96` 串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-transaction-snapshot-optimistic-flush-regression-macos-arm64.json) | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-transaction-snapshot-pessimistic-flush-regression-macos-arm64.json) | 34 | 1 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-transaction-snapshot-prepare-transaction-regression-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-16-transaction-snapshot-set-transaction-regression-macos-arm64.json) | 0 | 4 | 0 | 0 | 0 | 0 | 1 / failed |
+
+四份分别记录，不加总；均无未报告、上游跳过、文件级超时、结果解析诊断或基础设施错误。两份 FLUSH 相对第 50 块最终记录均只新增另一会话 `INSERT ... 100` 成功，既有成功丢失均为 **0**。optimistic 的 error.txt 已为空；pessimistic 第 **33** 行仍缺后来提交的 100，且列元数据期望 `a[12,0,0]`、实际 `a[4,32,0]`，该文件未通过。事务 PREPARE 严格完整通过仅覆盖所选文件。`set_transaction.sql` 第 **2–5** 行均因 `SET [GLOBAL|SESSION] TRANSACTION ISOLATION LEVEL ...` 及多选项语法未接受而失败。
+
+新增 `transaction_snapshots.rs` 四测覆盖稳定快照、1205/20619 时序、冲突后读取与回滚、PREPARE/临时表边界和目录与行的一致快照；`account_drop.rs` 新增只读快照下 DROP ACCOUNT 后 1045 撤销守护。最终七个 Rust 目标合计 **38 通过、0 失败、2 个既有条件忽略**，真实 Go/MySQL race 守护 **3 通过**，分组不相加，统一使用既有 `RUST_MIN_STACK=8388608`。开发期 `tenant_namespaces` 另有两项未改断言差异：SHOW DATABASES 实际含 `mysql`，格式实际为 v67 而旧断言期望 v1；两项均在本块 BEGIN 路径前失败，未做 HEAD 基线复跑，也未纳入上述通过组。
+
+候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；inventory 为 **418 个代码文件、117196 物理行**，内核模块无环。完整 `make check` 曾在三处既有诊断及本块 `large_enum_variant` 处以 exit 2 停止；本块诊断已通过装箱修复并由扩大 Clippy 复验，既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module` 保持未改。聚合命令未通过，后续 workspace test、全量 Go race/vet 等步骤未在其中执行。**36** 个证据产物及逐语句差分见[回归记录](mo-regression.md#2026-11-16-只读事务稳定快照与首次持久写升级)和[机器审计](../compatibility/results/2026-11-16-transaction-snapshot-final-audit-macos-arm64.json)。
+
+`read_only_stable_snapshot_subscope_accepted=true`、`first_persistent_write_upgrade_subscope_accepted=true`、`write_epoch_ww_conflict_subscope_accepted=true`、`latest_identity_revocation_subscope_accepted=true` 仅接受上述有界子范围；optimistic FLUSH 与事务 PREPARE 文件严格验收为 true，另两份为 false，`selected_official_files_accepted=false`。`set_transaction_syntax_support=false`、`read_committed_statement_refresh_support=false`、`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。当前仍是单写者，完整 RC、锁等待、死锁处理和分布式事务保持缺口；真实断电、满盘及完整持久恢复未验证。未跑 1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑，`23871f24…`）：固定 MO `pkg/sql/plan/build_alter_table.go::buildAlterTableCopy` 在一个 `CopyTableDef` 上顺序应用列与主键操作并生成最终复制映射；混合 COPY 操作由 `ResolveAlterTableAlgorithm` 选择 COPY。ADD/RENAME COLUMN 与 ADD PRIMARY 的独立绑定文件给出位置、索引引用及最终主键语义。
 
 Rust 将 `ADD/DROP/RENAME COLUMN` 和 `ADD/DROP PRIMARY KEY` 绑定为一个有序 `Alter` 命令，在 `write.rs` 先构造最终内存 Schema、必要旧行与写集，再进行首次 redb 修改。ADD 保留默认值、COMMENT、自增槽位及 FIRST/AFTER 顺序；DROP 调整主键和索引数字位置；最终 PRIMARY 只按最终行集重建并校验 NULL/重复。纯 RENAME 不扫描行，纯 ADD/RENAME 不重建索引，DROP/PRIMARY 使用现有两阶段索引重塑。`views.rs` 以同一操作序列逐层更新通配视图，后段语义错误或视图冲突不会留下前序修改。Rust 未引入 MO 向量批次、分布式 COPY 执行器或第二套存储。

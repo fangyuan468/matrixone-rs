@@ -92,6 +92,7 @@ crates/kernel/src/
   types.rs                      值、schema、错误、预算与取消的共享类型
   bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
+crates/kernel/tests/transaction_snapshots.rs 只读稳定快照、首次持久写升级、写纪元冲突与临时/PREPARE 边界
 crates/kernel/tests/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算
 crates/kernel/tests/expression_labels.rs 普通、聚合、派生、JOIN 与 PREPARE 的 MO 自动列名
 crates/kernel/tests/string_search.rs 字符串搜索、替换、切分、计数转换及 ISNULL 边界

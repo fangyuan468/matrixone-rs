@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 只读事务稳定快照与首次持久写升级
+
+Confirmed（有界共同机制，`3fa512a1…`）：固定 MO `pkg/txn/client/client.go::doCreateTxn/determineTxnSnapshot` 在创建事务时确定快照，`pkg/txn/client/operator.go` 保存 `SnapshotTS`，`pkg/sql/colexec/lockop/lock_op.go::performLock` 在写路径处理锁和冲突，`pkg/common/moerr/error.go` 定义 `ErrTxnWWConflict=20619`。Rust 将原来自 `BEGIN` 持有 `WriteTransaction` 和唯一写许可的实现改为 `Snapshot { tx, write_epoch }` / `Write(Box<WriteTransaction>)` 两态。`BEGIN` 先读纪元再创建 redb 读快照；首次持久写在 `EvalContext` 借用前按目标升级，活跃写者保持 1205，并发收尾后的升级返回固定 MO 的 20619。`Permit::drop` 先推进纪元再释放许可，提交、回滚和升级失败采用保守冲突。目录与行使用同一快照，Snapshot 下每条命令以最新提交快照检查身份撤销；PREPARE 和临时表写不升级主库事务。写纪元不是持久事务 ID、锁、fencing token、提交水位或分布式协议，最大格式保持 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `3fa512a1ed671314b13aa1fda308cca04ba424c81d60f99609bc4ce49d824e96`（mtime `2026-11-16 14:16:03 +0800`，size 27744530）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`optimistic/flush.test`](../compatibility/results/2026-11-16-transaction-snapshot-optimistic-flush-regression-macos-arm64.json) | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-16-transaction-snapshot-pessimistic-flush-regression-macos-arm64.json) | 34 | 1 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-transaction-snapshot-prepare-transaction-regression-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-16-transaction-snapshot-set-transaction-regression-macos-arm64.json) | 0 | 4 | 0 | 0 | 0 | 0 | 1 / failed |
+
+四份分别记录，不加总；均无未报告、未执行、上游跳过、文件级超时、结果解析诊断或基础设施错误。以第 50 块 `21abb907…` 的 FLUSH 记录为各自旧证据，optimistic 从 **34/35** 到 **35/35**，pessimistic 从 **33/35** 到 **34/35**；逐语句多重集比较均只新增 `insert into db1.t values (100); -- this row is invisible for begin`，丢失成功 **0**，case/result 组合哈希不变。中间阶段未重跑这两份文件，该比较只绑定各自前后证据，不跨候选加总。
+
+optimistic 的 success.txt 包含全部 35 条，error.txt 为空。pessimistic 的另一会话 INSERT 已成功，第 **33** 行 `SELECT * FROM t` 仍按稳定快照返回 `1,4,5,6`，官方期望还包含后来提交的 `100`；同一差异还包含官方 `a[12,0,0]` 与实际 `a[4,32,0]` 的整数显示元数据差，不能只归因于可见性。`prepare/prepare_transaction.sql` 的 101 条全部通过，只接受该官方文件及其元数据比较，不扩张为完整预编译协议。`set/set_transaction.sql` 第 **2–5** 行均被 parser 拒绝，覆盖无作用域、GLOBAL、SESSION 和多选项事务隔离/读写语法，0/4 未接受。
+
+新增 `transaction_snapshots.rs` 四测覆盖：多个只读事务共享稳定快照且不占写许可；无并发收尾时首次写升级；活跃写者 1205 与快照后收尾 20619 的时序、冲突后原快照读取和 ROLLBACK；PREPARE/临时表不升级持久事务；目录和行读取一致。`account_drop.rs` 新增 DROP ACCOUNT 后旧只读会话下一条命令返回 1045。`autocommit.rs` 保留隐式事务原快照，同时允许另一会话提交写入。最终七个 Rust 目标 `transaction_snapshots`、`autocommit`、`account_drop`、`local_sql`、`control_barriers`、`sql_prepare`、`temporary_tables` 合计 **38 通过、0 失败、2 个既有条件忽略**；真实 Go/MySQL `TestAutocommitWireStatusAndDisconnect`、`TestMySQLClientTransactionsVectorsAndRestart`、`TestSyncCommitSnapshotAndTransactionBoundary` 以 race 模式 **3 通过**。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+开发期较宽守护中的 `tenant_namespaces` 为 1 通过、2 失败、1 条件忽略：第 **50** 行 SHOW DATABASES 实际包含 `mysql`，第 **287** 行格式实际为 67 而旧断言期望 1。两项都在本块 BEGIN 路径之前失败，未修改无关断言，也未做 HEAD 基线复现；最终通过组不含该目标，不将上述 38 通过写成 workspace 或全目标通过。
+
+候选 make build、`./bin/mors version`、扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；inventory 为 **418 个代码文件、117196 物理行**，内核模块无环。完整 `RUST_MIN_STACK=8388608 rtk make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在 Clippy：既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1093 collapsible_if`、`string_functions.rs:113 items_after_test_module`，以及本块 `engine.rs large_enum_variant`。写变体已最小装箱，随后七目标和仅允许四项既有诊断的扩大全目标 Clippy 通过；聚合 `make check` 未复跑，后续 workspace test、全量 Go race/vet 等步骤未在其中执行，未记为通过。
+
+`read_only_stable_snapshot_subscope_accepted=true`、`first_persistent_write_upgrade_subscope_accepted=true`、`write_epoch_ww_conflict_subscope_accepted=true`、`latest_identity_revocation_subscope_accepted=true` 仅接受上述子范围；`optimistic_flush_official_file_strict_accepted=true`、`prepare_transaction_official_file_strict_accepted=true`，另两份严格验收为 false，`selected_official_files_accepted=false`。`set_transaction_syntax_support=false`、`read_committed_statement_refresh_support=false`、`multi_writer_support=false`、`full_transaction_isolation_and_lock_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`real_power_loss_and_disk_full_recovery_verified=false`。完整 RC、锁等待、死锁处理、多写者和分布式事务仍是缺口；真实断电、满盘及跨格式恢复未验证。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。完整输入、36 个证据产物、前后日志及门禁记录见[机器审计](../compatibility/results/2026-11-16-transaction-snapshot-final-audit-macos-arm64.json)。
+
 ## 2026-11-16 有序多操作 ALTER 的统一 Schema／行键／索引／视图重塑
 
 Confirmed（有界共同机制，`23871f24…`）：固定 MO `pkg/sql/plan/build_alter_table.go::buildAlterTableCopy` 将列和主键操作顺序应用到一个 `CopyTableDef`，再按最终 Schema 构造复制映射；`ResolveAlterTableAlgorithm` 对混合 COPY 操作选择 COPY。`build_alter_add_primarykey.go`、`build_alter_add_column.go` 与 `build_alter_rename_column.go` 给出主键校验、默认值、列位置和索引引用调整，`build_ddl.go`、`pkg/sql/compile/ddl.go` 给出计划校验与执行边界。

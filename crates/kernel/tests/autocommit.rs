@@ -59,12 +59,16 @@ fn session_implicit_transactions_commit_rollback_and_repeated_begin() {
     assert_eq!(expr.columns[0].kind, "system_bool");
     assert_eq!(expr.columns[1].kind, "int");
     assert_eq!(expr.rows, vec![vec![Cell::Int(0), Cell::Int(1)]]);
+    // The implicit transaction has only read variables, so B can commit while
+    // A retains its earlier empty-table snapshot.
+    sql(&mut b, "INSERT INTO t VALUES(100)");
+    assert!(sql(&mut a, "SELECT * FROM t").rows.is_empty());
     assert_eq!(
-        b.execute("INSERT INTO t VALUES(100)", &[], false)
-            .unwrap_err()
-            .code,
-        1205
+        sql(&mut b, "SELECT * FROM t").rows,
+        vec![vec![Cell::Int(100)]]
     );
+    sql(&mut a, "ROLLBACK");
+    sql(&mut b, "DELETE FROM t");
     sql(&mut a, "INSERT INTO t VALUES(1)");
     assert!(sql(&mut b, "SELECT * FROM t").rows.is_empty());
     let repeated = sql(&mut a, "SET autocommit=0");
