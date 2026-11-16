@@ -256,6 +256,7 @@ impl Binder<'_, '_> {
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            on_update: None,
             float_display: None,
             comment: String::new(),
         });

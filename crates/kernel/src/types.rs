@@ -133,6 +133,14 @@ pub(crate) struct ColumnDefault {
     pub value: Cell,
     pub sql: String,
     pub display: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_scale: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ColumnOnUpdate {
+    pub sql: String,
+    pub scale: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -156,6 +164,8 @@ pub(crate) struct Field {
     pub sequence_slot: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<ColumnDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_update: Option<ColumnOnUpdate>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
 }
@@ -291,6 +301,15 @@ pub struct Column {
     pub scale: Option<usize>,
 }
 impl Field {
+    pub(crate) fn requires_automatic_timestamp_v68(&self) -> bool {
+        self.on_update.is_some()
+            || self.default.as_ref().is_some_and(|default| {
+                default.timestamp_scale.is_some()
+                    || (default.sql == "current_timestamp"
+                        && matches!(self.kind, Kind::DateTime(_)))
+            })
+    }
+
     pub(crate) fn result_column(&self, name: String) -> Column {
         let mut column = Column::new(name, &self.kind);
         if let Some(display) = self.float_display {

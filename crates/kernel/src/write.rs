@@ -28,19 +28,30 @@ pub(crate) fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
+fn current_timestamp_assignment(
+    field: &Field,
+    expression_scale: Option<usize>,
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    if !matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_)) {
+        return Err(storage("invalid CURRENT_TIMESTAMP column"));
+    }
+    // Keep microseconds when the expression has no explicit FSP. The target
+    // assignment performs the same rounding as an explicit CURRENT_TIMESTAMP().
+    let Cell::DateTime(utc) = crate::temporal_conversion::utc_timestamp(
+        context.statement_time,
+        expression_scale.unwrap_or(6),
+    )?
+    else {
+        unreachable!()
+    };
+    coerce_in_session(Cell::Timestamp(utc), field, context)
+}
+
 fn default_assignment(field: &Field, context: EvalContext<'_>) -> Result<Cell> {
     match &field.default {
         Some(default) if default.sql == "current_timestamp" => {
-            let Kind::Timestamp(scale) = field.kind else {
-                return Err(storage("invalid CURRENT_TIMESTAMP default"));
-            };
-            let Cell::DateTime(utc) =
-                crate::temporal_conversion::utc_timestamp(context.statement_time, scale)?
-            else {
-                unreachable!()
-            };
-            let local = crate::timestamp::display(&utc, context.time_zone)?;
-            crate::timestamp::assignment(Cell::Text(local), scale, context.time_zone)
+            current_timestamp_assignment(field, default.timestamp_scale, context)
         }
         Some(default) => Ok(default.value.clone()),
         None if field.nullable || field.auto_increment => Ok(Cell::Null),
@@ -56,12 +67,16 @@ fn default_assignment(field: &Field, context: EvalContext<'_>) -> Result<Cell> {
 }
 
 fn coerce_in_session(value: Cell, field: &Field, context: EvalContext<'_>) -> Result<Cell> {
-    if let Kind::Timestamp(scale) = field.kind
-        && value != Cell::Null
-    {
-        crate::timestamp::assignment(value, scale, context.time_zone)
-    } else {
-        coerce(value, field)
+    match (value, &field.kind) {
+        (Cell::Null, _) => coerce(Cell::Null, field),
+        (value, Kind::Timestamp(scale)) => {
+            crate::timestamp::assignment(value, *scale, context.time_zone)
+        }
+        (Cell::Timestamp(utc), Kind::DateTime(scale)) => {
+            let local = crate::timestamp::display(&utc, context.time_zone)?;
+            crate::datetime::assignment(Cell::Text(local), *scale)
+        }
+        (value, _) => coerce(value, field),
     }
 }
 
@@ -245,6 +260,40 @@ fn update_assignments<'a>(
         bound.push((index, &assignment.value));
     }
     Ok(bound)
+}
+
+fn updated_row(
+    row: &[Cell],
+    assignments: &[(usize, &Expr)],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Row> {
+    let mut updated = row.to_vec();
+    // Explicit and automatic assignments all read the original row, matching
+    // MO's update projection rather than observing assignment order.
+    for (index, expression) in assignments {
+        updated[*index] = coerce_in_session(
+            assignment(
+                expression,
+                &schema.fields[*index],
+                Some(schema),
+                row,
+                context,
+            )?,
+            &schema.fields[*index],
+            context,
+        )?;
+    }
+    for (index, field) in schema.fields.iter().enumerate() {
+        let Some(on_update) = &field.on_update else {
+            continue;
+        };
+        if assignments.iter().any(|(assigned, _)| *assigned == index) {
+            continue;
+        }
+        updated[index] = current_timestamp_assignment(field, on_update.scale, context)?;
+    }
+    Ok(updated)
 }
 
 const INSERT_VALUES_QUALIFIER: &str = "__mors_insert_values";
@@ -496,20 +545,7 @@ impl DuplicateState {
             ..context
         };
         let assignments = update_assignments(assignments, schema, context)?;
-        let mut updated = conflict.row.clone();
-        for (index, expression) in assignments {
-            updated[index] = coerce_in_session(
-                assignment(
-                    expression,
-                    &schema.fields[index],
-                    Some(schema),
-                    &conflict.row,
-                    context,
-                )?,
-                &schema.fields[index],
-                context,
-            )?;
-        }
+        let updated = updated_row(&conflict.row, &assignments, schema, context)?;
         self.rows.insert(conflict.key, updated);
         // MO's MultiUpdate counts the replacement row once, including a
         // conflict update whose projected values are unchanged.
@@ -945,6 +981,11 @@ fn alter(
                         _ => 1,
                     })
                     .max(if field.default.is_some() { 53 } else { 1 })
+                    .max(if field.requires_automatic_timestamp_v68() {
+                        68
+                    } else {
+                        1
+                    })
                     .max(if field.float_display.is_some() { 64 } else { 1 })
                     .max(if field.comment.is_empty() { 1 } else { 62 });
                 hyphen |= field.name.contains('-');
@@ -1394,6 +1435,17 @@ pub(crate) fn execute(
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
                 .max(if schema.created_time.is_some() { 67 } else { 1 })
+                .max(
+                    if schema
+                        .fields
+                        .iter()
+                        .any(Field::requires_automatic_timestamp_v68)
+                    {
+                        68
+                    } else {
+                        1
+                    },
+                )
                 .max(
                     if schema
                         .fields
@@ -2060,21 +2112,7 @@ pub(crate) fn execute(
                             continue;
                         }
                         matched += 1;
-                        let mut new = row.clone();
-                        // MO projects all assignments from the original row.
-                        for (index, expr) in &assignments {
-                            new[*index] = coerce_in_session(
-                                assignment(
-                                    expr,
-                                    &schema.fields[*index],
-                                    Some(&schema),
-                                    &row,
-                                    context,
-                                )?,
-                                &schema.fields[*index],
-                                context,
-                            )?;
-                        }
+                        let new = updated_row(&row, &assignments, &schema, context)?;
                         if new != row {
                             requires_variable_vectors |= has_variable_vector(&new, &schema);
                             let bytes = serde_json::to_vec(&new).map_err(storage)?;

@@ -72,6 +72,27 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             return Err(storage("Unicode schema name requires storage format v63"));
         }
         for field in &schema.fields {
+            if field.requires_automatic_timestamp_v68() && version < 68 {
+                return Err(storage(
+                    "automatic timestamp metadata requires storage format v68",
+                ));
+            }
+            if let Some(on_update) = &field.on_update
+                && (!matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_))
+                    || on_update.scale.is_some_and(|scale| scale > 6)
+                    || on_update.sql.is_empty())
+            {
+                return Err(storage("invalid persisted ON UPDATE metadata"));
+            }
+            if field.default.as_ref().is_some_and(|default| {
+                default.timestamp_scale.is_some_and(|scale| {
+                    scale > 6
+                        || default.sql != "current_timestamp"
+                        || !matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_))
+                })
+            }) {
+                return Err(storage("invalid persisted CURRENT_TIMESTAMP precision"));
+            }
             if field.float_display.is_some() && version < 64 {
                 return Err(storage(
                     "floating display metadata requires storage format v64",

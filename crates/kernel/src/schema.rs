@@ -378,6 +378,7 @@ pub(crate) fn schema(
         let mut nullable = true;
         let mut auto_increment = false;
         let mut default_expr = None;
+        let mut on_update_expr = None;
         let mut comment = String::new();
         for option in &column.options {
             if option.name.is_some() {
@@ -419,6 +420,11 @@ pub(crate) fn schema(
                         default_expr = Some(expr);
                     }
                 }
+                ColumnOption::OnUpdate(expr) => {
+                    if on_update_expr.is_none() {
+                        on_update_expr = Some(expr);
+                    }
+                }
                 ColumnOption::NotNull => nullable = false,
                 ColumnOption::Unique {
                     is_primary: true,
@@ -445,6 +451,7 @@ pub(crate) fn schema(
             float_display: float.and_then(|(_, display)| display),
             sequence_slot: None,
             default: None,
+            on_update: None,
             comment,
         };
         if let Some(expr) = default_expr {
@@ -454,6 +461,23 @@ pub(crate) fn schema(
                     "AUTO_INCREMENT with a default is not implemented",
                 ));
             }
+        }
+        if let Some(expr) = on_update_expr {
+            let Some((sql, scale)) = current_timestamp_expression(expr)? else {
+                return Err(Error::new(
+                    1294,
+                    "HY000",
+                    format!("Invalid ON UPDATE clause for '{}' column", field.name),
+                ));
+            };
+            if !matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_)) {
+                return Err(Error::new(
+                    1294,
+                    "HY000",
+                    format!("Invalid ON UPDATE clause for '{}' column", field.name),
+                ));
+            }
+            field.on_update = Some(ColumnOnUpdate { sql, scale });
         }
         fields.push(field);
     }
@@ -795,12 +819,90 @@ fn is_null_literal(expr: &Expr) -> bool {
     }
 }
 
+fn current_timestamp_function(expr: &Expr) -> Option<&Function> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    (function.name.0.len() == 1
+        && function.name.0[0].quote_style.is_none()
+        && function.name.0[0]
+            .value
+            .eq_ignore_ascii_case("current_timestamp"))
+    .then_some(function)
+}
+
 fn current_timestamp_default(expr: &Expr) -> bool {
-    matches!(expr, Expr::Function(function)
-        if function.name.0.len() == 1
-            && function.name.0[0].value.eq_ignore_ascii_case("current_timestamp")
-            && (matches!(&function.args, FunctionArguments::None)
-                || matches!(&function.args, FunctionArguments::List(list) if list.args.is_empty())))
+    current_timestamp_function(expr).is_some()
+}
+
+fn current_timestamp_expression(expr: &Expr) -> Result<Option<(String, Option<usize>)>> {
+    let Some(function) = current_timestamp_function(expr) else {
+        return Ok(None);
+    };
+    if function.parameters != FunctionArguments::None
+        || function.filter.is_some()
+        || function.over.is_some()
+        || !function.within_group.is_empty()
+        || function.null_treatment.is_some()
+    {
+        return Err(Error::unsupported(
+            "CURRENT_TIMESTAMP modifiers are not implemented in column definitions",
+        ));
+    }
+    let values = match &function.args {
+        FunctionArguments::None => Vec::new(),
+        FunctionArguments::List(list)
+            if list.duplicate_treatment.is_none() && list.clauses.is_empty() =>
+        {
+            list.args
+                .iter()
+                .map(|argument| match argument {
+                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
+                    _ => Err(Error::unsupported(
+                        "CURRENT_TIMESTAMP precision must be an integer literal",
+                    )),
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "CURRENT_TIMESTAMP arguments are not implemented in column definitions",
+            ));
+        }
+    };
+    let scale = match values.as_slice() {
+        [] => None,
+        [Expr::Value(Value::Number(value, false))] => {
+            let scale = value.parse::<u64>().map_err(|_| {
+                Error::unsupported("CURRENT_TIMESTAMP precision must be an integer literal")
+            })?;
+            if scale > 6 {
+                return Err(Error::new(
+                    20205,
+                    "42000",
+                    format!(
+                        "Too-big precision {scale} specified for 'current_timestamp'. Maximum is 6."
+                    ),
+                ));
+            }
+            Some(scale as usize)
+        }
+        [_] => {
+            return Err(Error::unsupported(
+                "CURRENT_TIMESTAMP precision must be an integer literal",
+            ));
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "CURRENT_TIMESTAMP accepts at most one precision argument",
+            ));
+        }
+    };
+    let sql = scale.map_or_else(
+        || "current_timestamp()".to_string(),
+        |scale| format!("current_timestamp({scale})"),
+    );
+    Ok(Some((sql, scale)))
 }
 
 fn literal_default_shape(expr: &Expr) -> bool {
@@ -854,24 +956,27 @@ fn literal_default(
             value: Cell::Null,
             sql: String::new(),
             display: String::new(),
+            timestamp_scale: None,
         }));
     }
     let mut inner = expr;
     while let Expr::Nested(nested) = inner {
         inner = nested;
     }
-    let (value, sql, display) = if current_timestamp_default(inner) {
-        if !matches!(field.kind, Kind::Timestamp(_)) {
+    if let Some((display, scale)) = current_timestamp_expression(inner)? {
+        if !matches!(field.kind, Kind::Timestamp(_) | Kind::DateTime(_)) {
             return Err(Error::unsupported(
-                "CURRENT_TIMESTAMP default requires a TIMESTAMP column",
+                "CURRENT_TIMESTAMP default requires a TIMESTAMP or DATETIME column",
             ));
         }
-        (
-            Cell::Null,
-            "current_timestamp".into(),
-            "current_timestamp".into(),
-        )
-    } else if let Some(number) = crate::decimal::literal(expr) {
+        return Ok(Some(ColumnDefault {
+            value: Cell::Null,
+            sql: "current_timestamp".into(),
+            display,
+            timestamp_scale: scale,
+        }));
+    }
+    let (value, sql, display) = if let Some(number) = crate::decimal::literal(expr) {
         let sql = if matches!(expr, Expr::UnaryOp { .. }) {
             format!("({expr})")
         } else {
@@ -988,6 +1093,7 @@ fn literal_default(
         value,
         sql,
         display,
+        timestamp_scale: None,
     }))
 }
 

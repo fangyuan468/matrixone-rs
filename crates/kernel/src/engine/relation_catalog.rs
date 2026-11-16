@@ -900,6 +900,7 @@ fn hidden_primary_field(schema: &Schema) -> Option<Field> {
         auto_increment: schema.primary.is_empty(),
         sequence_slot: None,
         default: None,
+        on_update: None,
         float_display: None,
         comment: String::new(),
     })
@@ -921,7 +922,13 @@ fn push_information_column(
         None => None,
     }
     .unwrap_or_else(|| field.name.clone());
-    let default = field.default.as_ref().map(|default| default.sql.clone());
+    let default = field.default.as_ref().map(|default| {
+        if default.sql == "current_timestamp" {
+            default.display.clone()
+        } else {
+            default.sql.clone()
+        }
+    });
     let data_type = if system.is_some_and(|system| {
         system.qualified() == "mo_catalog.mo_data_key" && field.name == "key_id"
     }) {
@@ -984,14 +991,13 @@ fn push_information_column(
             },
             Cell::Text(column_type),
             Cell::Text(column_key),
-            Cell::Text(
-                if field.auto_increment {
-                    "auto_increment"
-                } else {
-                    ""
-                }
-                .into(),
-            ),
+            Cell::Text(if field.auto_increment {
+                "auto_increment".into()
+            } else if let Some(on_update) = &field.on_update {
+                format!("on update {}", on_update.sql)
+            } else {
+                String::new()
+            }),
             Cell::Text("select,insert,update,references".into()),
             Cell::Text(field.comment.clone()),
             Cell::Text(String::new()),

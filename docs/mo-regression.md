@@ -1,5 +1,48 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 DATETIME／TIMESTAMP 动态默认值与 ON UPDATE 共同时间列
+
+Confirmed（有界共同机制，`7ec282af…`）：固定 MO `pkg/sql/plan/build_util.go::buildOnUpdate` 给出列表达式绑定，`build_update.go`、`bind_update.go` 与 `bind_insert.go` 给普通 UPDATE 和 ODKU 的未显式赋值列注入 ON UPDATE；`build_show_util.go`、`pkg/catalog/tuplesGen.go` 给出目录展示。Rust 以 `schema.rs` 的受限时间表达式元数据和 `write.rs::updated_row` 统一两条写路径，显式赋值读取原始行并抑制该列自动更新，其余时间列使用同一 `statement_time`。支持 DATETIME/TIMESTAMP 的 DEFAULT/ON UPDATE CURRENT_TIMESTAMP 及 0–6 精度、SQL/二进制 PREPARE、ALTER ADD、SHOW/目录和重启。无显式精度时保留微秒后由目标列统一舍入，避免与显式 `CURRENT_TIMESTAMP()` 在半秒边界的相位差。具体差别见 [ADR 0128](adr/0128-automatic-timestamp-columns.md)。
+
+ON UPDATE、显式动态默认精度和 DATETIME 动态默认值要求格式 v68；旧无精度 TIMESTAMP 默认值保持原有序列化形状。CREATE/ALTER 在提交时升级，失败、空操作及回滚不升级；存储打开时校验最低版本和元数据，真实 v67 reader 拒绝 v68。行格式、索引、redb 写事务、ABI 14 和 feature bits 31 保持，未引入通用目录表达式求值器、向量计划、分布式锁或事务。
+
+最终同一 SHA256 `7ec282af5e2876e4e11024267bbc10e4c760dae2ac31661945cb531af9e4b841`（mtime `2026-11-16 21:47:41 +0800`，size 27867842）串行回放十份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-16-on-update-update-macos-arm64.json) | 142 | 26 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key.sql`](../compatibility/results/2026-11-16-on-update-main-macos-arm64.json) | 130 | 9 | 8 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-16-on-update-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/insert_duplicate.sql`](../compatibility/results/2026-11-16-on-update-duplicate-macos-arm64.json) | 426 | 144 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-16-on-update-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/show/show.test`](../compatibility/results/2026-11-16-on-update-show-macos-arm64.json) | 130 | 59 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dtype/datetime.test`](../compatibility/results/2026-11-16-on-update-datetime-macos-arm64.json) | 123 | 25 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dtype/datetime_precision_comprehensive.sql`](../compatibility/results/2026-11-16-on-update-datetime-precision-macos-arm64.json) | 89 | 1 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dtype/timestamp.test`](../compatibility/results/2026-11-16-on-update-timestamp-macos-arm64.json) | 101 | 25 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dtype/timestamp_precision_comprehensive.sql`](../compatibility/results/2026-11-16-on-update-timestamp-precision-macos-arm64.json) | 61 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+十份分别记录，不加总；均无文件级超时、未报告、上游跳过、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **90** 个，逐文件命令、输入/tester 哈希和产物哈希见[机器审计](../compatibility/results/2026-11-16-on-update-final-audit-macos-arm64.json)。
+
+`update.test` 第 **138–148、191–194** 行的 DATETIME DEFAULT/ON UPDATE、自动更新、显式赋值抑制及空值判断全部成功；整份首差仍是第 **10** 行多表 UPDATE，另有 26 条失败和 17 条官方忽略，忽略不计为通过。ODKU 主文件第 **154–156、158–159** 行 users 时间列 5 条全部新增成功，剩余第 **134–137、139–142** 行分区及级联 8 条和第 **157** 行独立 SLEEP(1) 1 条，整份未通过。
+
+`insert_duplicate.sql` 相对第 58 块新增成功 **15**：DATETIME 动态默认值表及级联 9 条，users 时间列及 DROP 6 条；旧成功丢失 **0**。剩余 **144** 条失败完整归类为动态 SQL 变量来源及 prepared 级联 **115**、分区 **18**、外键 **8**、EXPLAIN DML **1**、TINYINT 150 范围诊断 **1**、独立 SLEEP **1**。主文件新增 **5**、旧成功丢失 **0**。逐语句多重集、added/lost 和日志哈希见机器审计。
+
+edge **66/0/0**、事务 PREPARE **101/0/0** 和 TIMESTAMP 精度 **61/0/0** 严格完整通过，三份 success/error 分别与上一接受候选逐字一致。它们只守护各自文件，不扩张为完整 ODKU、预编译协议或时间类型验收。
+
+SHOW 文件首差为第 **17** 行表目录元数据；第 **120** 行含 ON UPDATE 的宽表仍被同句 UUID 拒绝，第 **121** 行 SHOW CREATE 为缺表层联，整份 59 条失败未接受。Rust 目录测试独立核对 `timestamp NULL DEFAULT NULL ON UPDATE current_timestamp()`、带精度默认值、SHOW COLUMNS Extra 和 information_schema。DATETIME 文件首差为第 **16** 行 DATETIME 算术；DATETIME 精度唯一失败是第 **241** 行 STR_TO_DATE 的秒/微秒显示和结果元数据；TIMESTAMP 文件首差为第 **58** 行数值比较。这些独立缺口未按值特判或修改官方结果。
+
+新增 `automatic_timestamp_columns.rs` 覆盖普通 UPDATE、SQL/二进制参数 PREPARE、ODKU、显式赋值抑制、语句原子性、精度、目录、ALTER ADD、重启以及失败/空操作/回滚不升级。最终相关 Rust 分组记录、不相加：六个完整目标 `automatic_timestamp_columns` 4、`timestamp_columns` 3、`datetime_columns` 1、`column_defaults` 3、`on_duplicate_key` 5、`sql_prepare` 4，共 **20 通过、0 失败、4 个旧 reader 条件忽略**；`string_functions` 的语句时钟精确过滤 **1 通过、21 过滤**。新增目标在补入 SQL PREPARE 后以最终源码复跑为 **4 通过、1 忽略**。统一使用既有 8 MiB 栈，默认测试线程栈问题未关闭。
+
+真实 `/tmp/mors-v67-305ebd4`（SHA256 `a78fcb69…`）执行 v67 reader 忽略测试 **1 通过、4 过滤**，内部四个 fixture 分别验证 DATETIME DEFAULT、DATETIME ON UPDATE、ALTER ADD TIMESTAMP ON UPDATE 和显式 CURRENT_TIMESTAMP(3) 均以 `unsupported storage format` 拒读。ownership 故障注入/强杀父测试 **1 通过、110 过滤**，新 `on_update_table` 仅在提交后升级 v68，重开后 UPDATE 自动填时间。真实断电、满盘和跨格式迁移未验证。
+
+真实 Go/MySQL race **3 通过**：新增 COM_STMT_PREPARE、参数执行、普通 UPDATE、ODKU、同语句时间相等、affected rows 和显式赋值抑制，以及两项既有 ODKU 协议守护。候选 make build、`./bin/mors version`、允许四项既有诊断的扩大全目标 Clippy、Rust/Go fmt、make inventory 和 diff check 通过；inventory 为 **423 个代码文件、119300 物理行**，内核模块无环，回放后二进制 SHA256 不变。扩大 Clippy 用时约 757 秒。
+
+完整 `RUST_MIN_STACK=8388608 rtk proxy make check` 在 inventory、18 项 Python 单测和 fmt 后以 exit 2 停在既有 `relation_catalog.rs:1062 unnecessary_map_or`、`sql.rs:1175 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、全量 Go race/vet 等步骤未执行，未记为通过。release build、版本、扩大 Clippy和定向 Rust/Go 测试已单独完成。
+
+`automatic_timestamp_column_subscope_accepted=true`、`ordinary_update_and_odku_on_update_subscope_accepted=true`、`sql_and_binary_prepare_automatic_timestamp_subscope_accepted=true`、`automatic_timestamp_catalog_alter_restart_subscope_accepted=true`、`automatic_timestamp_v68_reader_gate_subscope_accepted=true` 仅接受上述有界子范围；edge、事务 PREPARE、TIMESTAMP 精度三份严格验收为 true，其余七份为 false，`selected_official_files_accepted=false`。`generic_on_update_expression_support=false`、`full_alter_support=false`、`full_insert_conflict_syntax_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`。
+
+通用 ON UPDATE 表达式、UUID、分区、SLEEP、多表 UPDATE、完整 SHOW、STR_TO_DATE 元数据、完整 DATETIME/TIMESTAMP、多写者事务锁及真实持久恢复保持缺口。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。
+
 ## 2026-11-16 INSERT 冲突更新的顺序暂存与唯一键共同语义
 
 Confirmed（有界共同机制，`a78fcb69…`）：固定 MO `pkg/sql/plan/build_constraint_util.go` 和 `build_insert.go::buildInsertOnDuplicateUpdatePlans` 给出冲突计划与键目标列拒绝，`pkg/sql/colexec/onduplicatekey/on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 给出输入顺序、批内暂存行复用和不同旧行冲突，`pkg/sql/colexec/multi_update/types.go::addInsertAffectRows` 给出每个主表替换行的 affected-rows 语义。Rust 在既有 redb 写事务中以 `DuplicateState` 统一持久行和本语句暂存行，全部输入成功后才序列化最终行，并复用既有二级索引校验和写预算；普通 INSERT 路径保持不变。实现与 MO 向量计划、隐藏唯一索引关系的具体差别见 [ADR 0127](adr/0127-insert-on-duplicate-key-update.md)，最大格式 v67，ABI 14，feature bits 31。

@@ -451,6 +451,7 @@ where
                         float_display: field.float_display,
                         sequence_slot: None,
                         default: field.default.clone(),
+                        on_update: None,
                         comment: String::new(),
                     });
                 }
@@ -494,6 +495,7 @@ where
                     float_display: source_field.and_then(|field| field.float_display),
                     sequence_slot: None,
                     default: source_field.and_then(|field| field.default.clone()),
+                    on_update: None,
                     comment: String::new(),
                 };
                 let mut column = match heading {

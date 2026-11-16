@@ -22,6 +22,7 @@ pub(crate) fn show_names(
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            on_update: None,
             float_display: None,
             comment: String::new(),
         }],
@@ -339,14 +340,13 @@ pub(crate) fn describe(
                             |table| crate::system_relations::default_display(table, default),
                         ))
                     }),
-                    Cell::Text(
-                        if field.auto_increment {
-                            "auto_increment"
-                        } else {
-                            ""
-                        }
-                        .into(),
-                    ),
+                    Cell::Text(if field.auto_increment {
+                        "auto_increment".into()
+                    } else if let Some(on_update) = &field.on_update {
+                        format!("on update {}", on_update.sql)
+                    } else {
+                        String::new()
+                    }),
                 ]);
                 if full {
                     row.push(Cell::Text("select,insert,update,references".into()));
@@ -407,9 +407,20 @@ pub(crate) fn show_create(
                     }
                     if let Some(default) = &field.default {
                         definition.push_str(" DEFAULT ");
-                        definition.push_str(&default.sql);
+                        if default.sql == "current_timestamp" {
+                            definition.push_str(&default.display);
+                        } else {
+                            definition.push_str(&default.sql);
+                        }
                     } else if field.nullable {
+                        if matches!(field.kind, Kind::Timestamp(_)) {
+                            definition.push_str(" NULL");
+                        }
                         definition.push_str(" DEFAULT NULL");
+                    }
+                    if let Some(on_update) = &field.on_update {
+                        definition.push_str(" ON UPDATE ");
+                        definition.push_str(&on_update.sql);
                     }
                 }
                 definition.push_str(&comment_sql(&field.comment));

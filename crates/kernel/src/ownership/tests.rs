@@ -41,6 +41,9 @@ fn fault_child() {
         Ok("timestamp_table") => {
             "CREATE TABLE mine.t(id TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00')"
         }
+        Ok("on_update_table") => {
+            "CREATE TABLE mine.t(id INT, updated DATETIME ON UPDATE CURRENT_TIMESTAMP)"
+        }
         Ok("default_table") => "CREATE TABLE mine.t(id INT NOT NULL DEFAULT 9)",
         Ok("date_view") => {
             "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATE) AS id FROM mine.t"
@@ -81,6 +84,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "time_table",
         "time_view",
         "timestamp_table",
+        "on_update_table",
         "default_table",
         "datetime_view",
         "hyphen_database",
@@ -201,6 +205,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "time_table"
                     || object == "time_view"
                     || object == "timestamp_table"
+                    || object == "on_update_table"
                     || object == "default_table"
                     || object == "datetime_view"
                     || matches!(
@@ -266,6 +271,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "time_table"
                         | "time_view"
                         | "timestamp_table"
+                        | "on_update_table"
                         | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
@@ -459,6 +465,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "datetime_table"
                         | "time_table"
                         | "timestamp_table"
+                        | "on_update_table"
                         | "default_table"
                 ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
@@ -490,6 +497,16 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         )]]
                     );
                 }
+                if object == "on_update_table" && stage == "after_commit" {
+                    sql(&mut user, "INSERT INTO mine.t VALUES(1,NULL)");
+                    sql(&mut user, "UPDATE mine.t SET id=2");
+                    assert_eq!(
+                        user.execute("SELECT updated IS NOT NULL FROM mine.t", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![crate::types::Cell::Int(1)]]
+                    );
+                }
                 if object == "time_table" && stage == "after_commit" {
                     sql(&mut user, "INSERT INTO mine.t VALUES(DEFAULT)");
                     assert_eq!(
@@ -518,6 +535,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "time_table"
                         | "time_view"
                         | "timestamp_table"
+                        | "on_update_table"
                         | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
@@ -534,7 +552,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     assert_eq!(
                         version,
                         if stage == "after_commit" {
-                            67
+                            if object == "on_update_table" { 68 } else { 67 }
                         } else {
                             previous_version
                         }

@@ -603,6 +603,7 @@ pub(crate) fn schema(
                         float_display: field.float_display,
                         sequence_slot: None,
                         default: None,
+                        on_update: None,
                         comment: String::new(),
                     });
                 }
@@ -637,6 +638,7 @@ pub(crate) fn schema(
                     float_display,
                     sequence_slot: None,
                     default: None,
+                    on_update: None,
                     comment: String::new(),
                 });
             }
