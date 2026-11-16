@@ -354,6 +354,15 @@ pub(crate) fn virtual_system_rows(
             sequences,
             cancel,
         )?,
+        crate::storage::SystemTable::Static(relation) => match relation.rows {
+            crate::system_relations::RowSource::Empty => Vec::new(),
+            crate::system_relations::RowSource::Unsupported => {
+                return Err(Error::unsupported(format!(
+                    "system relation row source is not implemented: {}",
+                    relation.qualified()
+                )));
+            }
+        },
     }))
 }
 
@@ -787,6 +796,13 @@ impl Session {
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::ShowIndex(name) => self.with_view(|view| {
+                if self.principal.is_some()
+                    && view
+                        .virtual_system_table(&crate::schema::table_name(&name, &self.database)?)?
+                        .is_some()
+                {
+                    return Err(roles::denied());
+                }
                 crate::catalog_query::show_index(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::Select(query, parameters) => {

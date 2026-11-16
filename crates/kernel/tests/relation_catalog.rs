@@ -65,10 +65,9 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
             vec![Cell::Int(1), text("mo_user")],
         ]
     );
-    assert!(
-        sys.execute("SELECT * FROM mo_catalog.mo_tables", &[], false)
-            .is_err()
-    );
+    let wildcard = sql(&mut sys, "SELECT * FROM mo_catalog.mo_tables");
+    assert_eq!(wildcard.columns.len(), 19);
+    assert!(wildcard.rows.iter().all(|row| row.len() == 19));
     assert_eq!(
         sql(
             &mut sys,
@@ -453,28 +452,28 @@ fn information_columns_projects_mo_metadata_in_the_current_account() {
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>(),
         vec![
-            "TABLE_CATALOG",
-            "TABLE_SCHEMA",
-            "TABLE_NAME",
-            "COLUMN_NAME",
-            "ORDINAL_POSITION",
-            "COLUMN_DEFAULT",
-            "IS_NULLABLE",
-            "DATA_TYPE",
-            "CHARACTER_MAXIMUM_LENGTH",
-            "CHARACTER_OCTET_LENGTH",
-            "NUMERIC_PRECISION",
-            "NUMERIC_SCALE",
-            "DATETIME_PRECISION",
-            "CHARACTER_SET_NAME",
-            "COLLATION_NAME",
-            "COLUMN_TYPE",
-            "COLUMN_KEY",
-            "EXTRA",
-            "PRIVILEGES",
-            "COLUMN_COMMENT",
-            "GENERATION_EXPRESSION",
-            "SRS_ID",
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "column_name",
+            "ordinal_position",
+            "column_default",
+            "is_nullable",
+            "data_type",
+            "character_maximum_length",
+            "character_octet_length",
+            "numeric_precision",
+            "numeric_scale",
+            "datetime_precision",
+            "character_set_name",
+            "collation_name",
+            "column_type",
+            "column_key",
+            "extra",
+            "privileges",
+            "column_comment",
+            "generation_expression",
+            "srs_id",
         ]
     );
     assert_eq!(reply.rows.len(), 5);
@@ -1050,15 +1049,41 @@ fn information_schema_relations_project_metadata_in_the_current_account() {
         .rows,
         vec![vec![text("acct_d")]]
     );
+    let information_tables = [
+        ("character_sets", "BASE TABLE"),
+        ("collations", "BASE TABLE"),
+        ("column_privileges", "BASE TABLE"),
+        ("columns", "SYSTEM VIEW"),
+        ("engines", "BASE TABLE"),
+        ("events", "BASE TABLE"),
+        ("files", "BASE TABLE"),
+        ("key_column_usage", "BASE TABLE"),
+        ("keywords", "BASE TABLE"),
+        ("parameters", "BASE TABLE"),
+        ("partitions", "SYSTEM VIEW"),
+        ("processlist", "SYSTEM VIEW"),
+        ("profiling", "BASE TABLE"),
+        ("referential_constraints", "SYSTEM VIEW"),
+        ("routines", "BASE TABLE"),
+        ("schema_privileges", "BASE TABLE"),
+        ("schemata", "SYSTEM VIEW"),
+        ("statistics", "SYSTEM VIEW"),
+        ("table_constraints", "SYSTEM VIEW"),
+        ("table_privileges", "BASE TABLE"),
+        ("tables", "SYSTEM VIEW"),
+        ("triggers", "BASE TABLE"),
+        ("user_privileges", "BASE TABLE"),
+        ("views", "SYSTEM VIEW"),
+    ];
     assert_eq!(
         sql(
             &mut sys,
             "SELECT table_name,table_type FROM information_schema.tables WHERE table_schema='information_schema' ORDER BY table_name"
         )
         .rows,
-        ["columns", "schemata", "statistics", "tables", "views"]
+        information_tables
             .into_iter()
-            .map(|name| vec![text(name), text("SYSTEM VIEW")])
+            .map(|(name, kind)| vec![text(name), text(kind)])
             .collect::<Vec<_>>()
     );
     assert_eq!(
@@ -1071,9 +1096,9 @@ fn information_schema_relations_project_metadata_in_the_current_account() {
     );
     assert_eq!(
         sql(&mut sys, "SHOW TABLES FROM information_schema").rows,
-        ["columns", "schemata", "statistics", "tables", "views"]
+        information_tables
             .into_iter()
-            .map(|name| vec![text(name)])
+            .map(|(name, _)| vec![text(name)])
             .collect::<Vec<_>>()
     );
 

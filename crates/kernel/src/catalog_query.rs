@@ -67,17 +67,17 @@ pub(crate) fn show_names(
     })
 }
 
-fn resolve(view: &View<'_>, name: &ObjectName, database: &str) -> Result<(String, Schema)> {
+fn resolve(
+    view: &View<'_>,
+    name: &ObjectName,
+    database: &str,
+) -> Result<(String, Schema, Option<crate::storage::SystemTable>)> {
     let qualified = table_name(name, database)?;
     view.check_system_table_visibility(&qualified)?;
-    if view.virtual_system_table(&qualified)?.is_some() {
-        return Err(Error::unsupported(
-            "complete system table metadata is not implemented",
-        ));
-    }
+    let system = view.virtual_system_table(&qualified)?;
     let (database, table) = qualified.split_once('.').expect("validated table name");
     view.database_exists(database)?;
-    Ok((table.into(), view.schema(&qualified)?))
+    Ok((table.into(), view.schema(&qualified)?, system))
 }
 
 fn description_columns(names: &[&str]) -> Vec<Column> {
@@ -104,7 +104,7 @@ pub(crate) fn show_index(
     database: &str,
     prepare: bool,
 ) -> Result<Reply> {
-    let (table, schema) = resolve(view, name, database)?;
+    let (table, schema, _) = resolve(view, name, database)?;
     let columns = [
         ("Table", Kind::Varchar(65535)),
         ("Non_unique", Kind::Int),
@@ -267,7 +267,15 @@ pub(crate) fn describe(
     full: bool,
     prepare: bool,
 ) -> Result<Reply> {
-    let (_, schema) = resolve(view, name, database)?;
+    let (_, schema, system) = resolve(view, name, database)?;
+    let display_names = system
+        .map(|table| {
+            (0..schema.fields.len())
+                .map(|index| crate::system_relations::display_column_name(table, index))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
     let mut names = vec!["Field", "Type"];
     if full {
         names.push("Collation");
@@ -285,10 +293,14 @@ pub(crate) fn describe(
             .iter()
             .enumerate()
             .map(|(index, field)| {
-                let mut row = vec![
-                    Cell::Text(field.name.clone()),
-                    Cell::Text(type_name(field, false)),
-                ];
+                let name = display_names
+                    .get(index)
+                    .and_then(Clone::clone)
+                    .unwrap_or_else(|| field.name.clone());
+                let displayed_type = system
+                    .and_then(|table| crate::system_relations::describe_type(table, field))
+                    .unwrap_or_else(|| type_name(field, false));
+                let mut row = vec![Cell::Text(name), Cell::Text(displayed_type)];
                 if full {
                     row.push(Cell::Null);
                 }
@@ -321,10 +333,12 @@ pub(crate) fn describe(
                         }
                         .into(),
                     ),
-                    field
-                        .default
-                        .as_ref()
-                        .map_or(Cell::Null, |default| Cell::Text(default.display.clone())),
+                    field.default.as_ref().map_or(Cell::Null, |default| {
+                        Cell::Text(system.map_or_else(
+                            || default.display.clone(),
+                            |table| crate::system_relations::default_display(table, default),
+                        ))
+                    }),
                     Cell::Text(
                         if field.auto_increment {
                             "auto_increment"
@@ -366,7 +380,12 @@ pub(crate) fn show_create(
     database: &str,
     prepare: bool,
 ) -> Result<Reply> {
-    let (table, schema) = resolve(view, name, database)?;
+    let (table, schema, system) = resolve(view, name, database)?;
+    if system.is_some() {
+        return Err(Error::unsupported(
+            "SHOW CREATE for virtual system relations is not implemented",
+        ));
+    }
     if schema.view {
         return Err(Error::unsupported(
             "SHOW CREATE TABLE for views is not implemented",

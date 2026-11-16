@@ -1,0 +1,556 @@
+{
+  "date": "2026-11-16",
+  "scope": "Unified MO system relation schemas, public catalog projections and SHOW COLUMNS",
+  "conclusion": "Confirmed bounded common mechanism: one registry drives system relation schemas, SELECT projections, information_schema tables/columns/statistics and SHOW TABLES/COLUMNS. index_metadata.sql is a strict complete pass; system_table.sql passes with one upstream ignored statement; information_schema.sql has both SQL statements matched but one tester cleanup infrastructure diagnostic; inner_object.sql retains 28 failures.",
+  "base_head": "f760eaed4da614889c6edb049f4c6853b44389b9",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+  "binary_size": 27740802,
+  "binary_mtime": "2026-11-16 11:18:03 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/util/sysview/predefined.go and sysview.go information_schema relation DDL, view properties and row sources",
+    "pkg/frontend/predefined.go mysql system table definitions",
+    "pkg/frontend/authenticate.go and system_initialize.go mo_catalog initialization and catalog ownership",
+    "pkg/catalog/types.go and tuplesGen.go mo_catalog column layouts, constraints and directory names",
+    "Unchanged official SQL/result files for information_schema, system_table, inner_object and index_metadata result and display metadata"
+  ],
+  "implementation_difference": "Rust owns static and dynamic system relation metadata in system_relations.rs. Static DDL is parsed with sqlparser MySqlDialect and bound by the existing schema binder; rows are produced through the existing redb transaction View and row Cell/Kind evaluators. Dynamic account, role, index and relation rows remain in engine/system_catalog and engine/relation_catalog. RowSource::Empty represents a real empty source; RowSource::Unsupported returns 1235 when no local runtime source exists. PREPARE binds schema without executing an unsupported row source. No MO vector batch, table-function runtime, distributed session runtime or second persistent catalog is introduced.",
+  "registered_inventory": {
+    "mo_catalog_directory_names": 41,
+    "information_schema_relation_names": 24,
+    "information_schema_dynamic_projections": 5,
+    "information_schema_static_schemas": 19,
+    "mysql_static_tables": 6,
+    "additional_static_mo_catalog_schemas": [
+      "mo_data_key",
+      "mo_foreign_keys",
+      "mo_stages",
+      "mo_table_partitions"
+    ],
+    "note": "The 41-name mo_catalog directory inventory does not claim 41 implemented row sources. Non-sys accounts retain the prior restricted mo_catalog visibility."
+  },
+  "official_files": [
+    {
+      "scope": "metadata/information_schema.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope metadata/information_schema.sql --label gg-system-relations53-final2-information-schema-20261116 --fixture-user dump",
+      "status": "blocked",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/metadata/information_schema.sql",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 1,
+      "file_infrastructure_errors": {
+        "metadata/information_schema.sql": [
+          "2026-11-16 11:29:18 ERROR Executor:710 - Failed to execute sql drop database IF EXISTS `information_schema`;, cause: internal error: do not have privilege to execute the statement"
+        ]
+      },
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-system-relations53-final2-information-schema-20261116",
+      "record": "compatibility/results/2026-11-16-system-relations-information-schema-regression-macos-arm64.json",
+      "case_sha256": "c0f19f156d611ab3b26ea170db268396bd0e0f046939d79ca670b49048b6933a",
+      "result_sha256": "8b3a8032cb5e10008f4fddf95fe2502d872a69ebdddbf96ffc30eb1ecb0c6fc1",
+      "case_result_sha256": "542bb38d143bedbe5ed4fd66398237382e594ebdb24ac1c6eec5e117d5865ebf",
+      "tester_exit_code": 0,
+      "seconds": 0.3342927498742938,
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "f84f0ce0c54242af4025b7030230b62de530c2fff1b764c93c50b52b3f6f9818",
+        "server.log": "154b0ffdf61686f2efc01083edd983031b7eb12f35fda3465f9c12a306fc8dcd",
+        "success.txt": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+        "summary.json": "c30269f65b3c10c19045baf403575bf1339165530e9d8eaf6b33945f92455120",
+        "tester.log": "2ded868ea2b4221140d316bac38565c183ff80385e3324bccd5b5f2afccca14e",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "database/system_table.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope database/system_table.sql --label gg-system-relations53-final2-system-table-20261116 --fixture-user dump",
+      "status": "passed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": true,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 41,
+        "success": 40,
+        "failed": 0,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/database/system_table.sql",
+        "total": 41,
+        "success": 40,
+        "failed": 0,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-system-relations53-final2-system-table-20261116",
+      "record": "compatibility/results/2026-11-16-system-relations-system-table-regression-macos-arm64.json",
+      "case_sha256": "5fdc961210e25b431795cf47d2b5f6c412412593848b11eedb0cc488205b0b2b",
+      "result_sha256": "d8005fbd885bbc4e01abe92dea4e6d48071e05aff5295185ca2827e0bf998094",
+      "case_result_sha256": "a8948cbe105b77401c87ba2323b3b8f6065251da191f7fd8c1e6deb612035f75",
+      "tester_exit_code": 0,
+      "seconds": 0.3951009167358279,
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "26a670b544161d72dd389fedefed4707536022c8014220c21ae819e7ce4f205a",
+        "server.log": "dab34809fbeb050abd31c4fbca12a4c587f5aa634036943cf7f3e38782d96f34",
+        "success.txt": "046df6dbbe112ed70855aa4cd1a5bb172d6fefd2ad41d9b820dbb18ff0029495",
+        "summary.json": "17271a07fa51f88dce60e10c3f972732c6c837aea2f5ad357fa0d31402a1b260",
+        "tester.log": "598b491e42b92e2df765f2f98c5f3c9ebbb04ef83b33c718dfcc07b9ce60001c",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope zz_accesscontrol/inner_object.sql --label gg-system-relations53-final2-inner-object-20261116 --fixture-user dump",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 136,
+        "failed": 28,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/zz_accesscontrol/inner_object.sql",
+        "total": 180,
+        "success": 136,
+        "failed": 28,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-system-relations53-final2-inner-object-20261116",
+      "record": "compatibility/results/2026-11-16-system-relations-inner-object-regression-macos-arm64.json",
+      "case_sha256": "9b4f6b3e557b4f3c754fb467a62b829b8ac2065a3f14660c03a2a2ff4e96760f",
+      "result_sha256": "a917ba41b6982fced815165cba1923dc858543ab57cfeef776af67d75c38d5a0",
+      "case_result_sha256": "fd7b44db08871bfe990ef4b294eaf57e3f2cce285593f26b1387ef4cfe16732f",
+      "tester_exit_code": 1,
+      "seconds": 0.8757580406963825,
+      "artifact_sha256": {
+        "error.txt": "ef3380b3cd5eb6f9afbdc82d1b58ce9cece702eab2f45e3c65cc54eff82f36d4",
+        "first-mismatches.json": "7a696be16c2f778dd50f33e8d8d2bc6c31e295fe74b819153d4efba9aa201f52",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "8e0bc13ecf0fbf301889d29a7c69bd0e1d6eb474aeb2c5f57299a4e2fd3f6b6a",
+        "server.log": "98e0ee531b5e6aed07475ae93668a1ee0f13c4a6decac027abb09b67d22c3ce9",
+        "success.txt": "29d12529c445830d7c07a1119c05666f8f39854d0796684ffcf6eb2fbdeb2078",
+        "summary.json": "79a1eb4c777289ed1d888769874ca9254f17eeae79c3e7eb72b910e07d8eeadf",
+        "tester.log": "cf8f44d801df6bef47d2cfaaf7761c0facb2f098c4322bf9be46e80a59777e83",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope ddl/index_metadata.sql --label gg-system-relations53-final2-index-metadata-20261116 --fixture-user fixture",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/index_metadata.sql",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "evidence": "target/mo-regression/gg-system-relations53-final2-index-metadata-20261116",
+      "record": "compatibility/results/2026-11-16-system-relations-index-metadata-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "tester_exit_code": 0,
+      "seconds": 1.2653787909075618,
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "2188548297da8f728894dcdb667253a03e637fb3118af1af8202e570ad980f5f",
+        "server.log": "d5481576dc8e1b1c54217f01278403fb60da76520954a331c71fa29f2ac11caf",
+        "success.txt": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+        "summary.json": "a624f91a598ff1e1aa77e63a1ceff081149b95e4f45a360d603b54275018a64a",
+        "tester.log": "3815e7d97fcb727c67394772e3075e804fb9f1aa5871a045ce0b2368c352f9ae",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "metadata/information_schema.sql": {
+      "scope": "metadata/information_schema.sql",
+      "baseline_evidence": "target/mo-regression/gg-information-relations-final2-information-schema-20261115",
+      "final_evidence": "target/mo-regression/gg-system-relations53-final2-information-schema-20261116",
+      "baseline_successes": 0,
+      "final_successes": 2,
+      "added_successes": 2,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/metadata/information_schema.sql]:select information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_SCHEMA, information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_NAME, information_schema.REFERENTIAL_CONSTRAINTS.TABLE_NAME, information_schema.REFERENTIAL_CONSTRAINTS.REFERENCED_TABLE_NAME, information_schema.REFERENTIAL_CONSTRAINTS.UNIQUE_CONSTRAINT_NAME, information_schema.REFERENTIAL_CONSTRAINTS.UNIQUE_CONSTRAINT_SCHEMA, information_schema.KEY_COLUMN_USAGE.COLUMN_NAME from information_schema.REFERENTIAL_CONSTRAINTS join information_schema.KEY_COLUMN_USAGE on (information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_SCHEMA = information_schema.KEY_COLUMN_USAGE.CONSTRAINT_SCHEMA and information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_NAME = information_schema.KEY_COLUMN_USAGE.CONSTRAINT_NAME and information_schema.REFERENTIAL_CONSTRAINTS.TABLE_NAME = information_schema.KEY_COLUMN_USAGE.TABLE_NAME) where (information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_SCHEMA in ('plat_content') or information_schema.REFERENTIAL_CONSTRAINTS.CONSTRAINT_SCHEMA in ('plat_content')) order by information_schema.KEY_COLUMN_USAGE.CONSTRAINT_SCHEMA asc, information_schema.KEY_COLUMN_USAGE.CONSTRAINT_NAME asc, information_schema.KEY_COLUMN_USAGE.ORDINAL_POSITION asc;",
+        "[cases/metadata/information_schema.sql]:select table_catalog, table_schema, table_name, table_type, engine from information_schema.tables where table_schema = 'mo_catalog' and table_type = 'BASE TABLE' order by table_name;"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_success_sha256": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+      "baseline_error_sha256": "0754fc6dde8369a1e185d16e1cbe7e54bff7c9d0b01e7df43e6d72c5faa7944d",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_binary_sha256": "2310f4d342f961656abb22b33d0cf632d05b1f7cbd63120cbf15f742a298e1d4",
+      "final_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 0,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "pre_lint_and_final_replay_success_error_logs_identical": true
+    },
+    "database/system_table.sql": {
+      "scope": "database/system_table.sql",
+      "baseline_evidence": "target/mo-regression/gg-information-relations-final2-system-table-20261115",
+      "final_evidence": "target/mo-regression/gg-system-relations53-final2-system-table-20261116",
+      "baseline_successes": 12,
+      "final_successes": 40,
+      "added_successes": 28,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`character_sets` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`columns` where TABLE_NAME = 'mo_tables' order by ORDINAL_POSITION LIMIT 2;",
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`key_column_usage` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`profiling` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`triggers` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `information_schema`.`user_privileges` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT TABLE_SCHEMA AS TABLE_CAT, NULL AS TABLE_SCHEM, TABLE_NAME, NON_UNIQUE, NULL AS INDEX_QUALIFIER, INDEX_NAME,3 AS TYPE, SEQ_IN_INDEX AS ORDINAL_POSITION, COLUMN_NAME,COLLATION AS ASC_OR_DESC, CARDINALITY, 0 AS PAGES, NULL AS FILTER_CONDITION FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = 'mysql' AND TABLE_NAME = 'procs_priv' ORDER BY NON_UNIQUE, INDEX_NAME, SEQ_IN_INDEX limit 1;",
+        "[cases/database/system_table.sql]:SELECT * FROM `mysql`.`columns_priv` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `mysql`.`db` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `mysql`.`procs_priv` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `mysql`.`tables_priv` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:SELECT * FROM `mysql`.`user` LIMIT 0,1000;",
+        "[cases/database/system_table.sql]:use mysql;",
+        "[cases/database/system_table.sql]:show tables;",
+        "[cases/database/system_table.sql]:show columns from `db`;",
+        "[cases/database/system_table.sql]:show columns from `procs_priv`;",
+        "[cases/database/system_table.sql]:show columns from `columns_priv`;",
+        "[cases/database/system_table.sql]:show columns from `tables_priv`;",
+        "[cases/database/system_table.sql]:show tables;",
+        "[cases/database/system_table.sql]:show columns from `KEY_COLUMN_USAGE`;",
+        "[cases/database/system_table.sql]:show columns from `COLUMNS`;",
+        "[cases/database/system_table.sql]:show columns from `PROFILING`;",
+        "[cases/database/system_table.sql]:show columns from `USER_PRIVILEGES`;",
+        "[cases/database/system_table.sql]:show columns from `SCHEMATA`;",
+        "[cases/database/system_table.sql]:show columns from `CHARACTER_SETS`;",
+        "[cases/database/system_table.sql]:show columns from `TRIGGERS`;",
+        "[cases/database/system_table.sql]:show columns from `TABLES`;",
+        "[cases/database/system_table.sql]:show columns from `mo_data_key`;"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "5b5743bd158d481743fa61478177c3b30a1602a112480949be8181b396815998",
+      "final_success_sha256": "046df6dbbe112ed70855aa4cd1a5bb172d6fefd2ad41d9b820dbb18ff0029495",
+      "baseline_error_sha256": "45506c01dde97ffa1dc8015d0c14a0b825b8c1f51572a1207c15cca1ab4744f3",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_binary_sha256": "2310f4d342f961656abb22b33d0cf632d05b1f7cbd63120cbf15f742a298e1d4",
+      "final_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 41,
+        "success": 12,
+        "failed": 28,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 41,
+        "success": 40,
+        "failed": 0,
+        "ignored": 1,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "pre_lint_and_final_replay_success_error_logs_identical": true
+    },
+    "zz_accesscontrol/inner_object.sql": {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "baseline_evidence": "target/mo-regression/gg-expression-headings-final-inner-object-20261115",
+      "final_evidence": "target/mo-regression/gg-system-relations53-final2-inner-object-20261116",
+      "baseline_successes": 131,
+      "final_successes": 136,
+      "added_successes": 5,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/zz_accesscontrol/inner_object.sql]:show columns from mo_tables;",
+        "[cases/zz_accesscontrol/inner_object.sql]:select relname from mo_tables where relname=\"tables\";",
+        "[cases/zz_accesscontrol/inner_object.sql]:desc mo_catalog.mo_indexes;",
+        "[cases/zz_accesscontrol/inner_object.sql]:desc mo_catalog.mo_indexes;",
+        "[cases/zz_accesscontrol/inner_object.sql]:desc mo_catalog.mo_stages;"
+      ],
+      "lost_statements": [],
+      "baseline_success_sha256": "59f1f04228cee329d734c11e7f5c02696771426a1b50cf80f47c2e820f6528ea",
+      "final_success_sha256": "29d12529c445830d7c07a1119c05666f8f39854d0796684ffcf6eb2fbdeb2078",
+      "baseline_error_sha256": "e8f5c19f80d9e132e18b81386debd22c61c652396ac78fb0a161161414330fb7",
+      "final_error_sha256": "ef3380b3cd5eb6f9afbdc82d1b58ce9cece702eab2f45e3c65cc54eff82f36d4",
+      "baseline_binary_sha256": "4f02b7352b3f643cb82d2ef79e54e9544d58da3be0f250b13993aa76232cd373",
+      "final_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 131,
+        "failed": 33,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 136,
+        "failed": 28,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": false,
+      "pre_lint_and_final_replay_success_error_logs_identical": true
+    },
+    "ddl/index_metadata.sql": {
+      "scope": "ddl/index_metadata.sql",
+      "baseline_evidence": "target/mo-regression/gg-fulltext51-index-metadata-20261116",
+      "final_evidence": "target/mo-regression/gg-system-relations53-final2-index-metadata-20261116",
+      "baseline_successes": 89,
+      "final_successes": 89,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "baseline_success_sha256": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+      "final_success_sha256": "07b78fa925a43406c74aac05c24556189518162a757d7d82059f80a07385acb7",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_binary_sha256": "6ddc7bb01234a2517b32dd8e2902de1ef345c04acfb6cf0c659f526eb5f311b7",
+      "final_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd",
+      "same_case_result_sha256": true,
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 89,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_and_error_logs_identical": true,
+      "pre_lint_and_final_replay_success_error_logs_identical": true
+    }
+  },
+  "failure_classification": {
+    "metadata/information_schema.sql": {
+      "sql_summary": "Both statements match official values and metadata, including the empty foreign-key JOIN and 41-name mo_catalog TABLES projection.",
+      "infrastructure_diagnostic": "The pinned tester derives a temporary database name from the file name and unconditionally runs DROP DATABASE IF EXISTS information_schema during cleanup. Built-in database protection rejects it; the SQL statements themselves have zero failures.",
+      "tester_sources": [
+        "src/main/java/io/mo/cases/TestScript.java::setFileName",
+        "src/main/java/io/mo/db/Executor.java::dropTestDB"
+      ]
+    },
+    "zz_accesscontrol/inner_object.sql": {
+      "first_difference_row": 8,
+      "first_difference": "select user_name,owner from mo_catalog.mo_user still lacks the full mo_user.owner column; 28 failures and 16 upstream ignored statements remain.",
+      "comparison": "Five statements newly pass relative to the expression-headings candidate and no prior success is lost. This guard file is not accepted as a whole."
+    }
+  },
+  "acceptance": {
+    "system_relation_schema_registry_subscope_accepted": true,
+    "system_relation_public_projection_and_show_columns_subscope_accepted": true,
+    "mysql_static_system_table_schema_subscope_accepted": true,
+    "mo_catalog_41_name_inventory_subscope_accepted": true,
+    "foreign_key_empty_catalog_schema_and_join_subscope_accepted": true,
+    "index_metadata_official_file_strict_accepted": true,
+    "system_table_official_file_with_upstream_ignored_accepted": true,
+    "system_table_official_file_strict_accepted": false,
+    "information_schema_official_file_strict_accepted": false,
+    "inner_object_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_information_schema_support": false,
+    "full_mo_catalog_support": false,
+    "full_mysql_system_catalog_support": false,
+    "foreign_key_constraints_and_row_projection_support": false,
+    "runtime_processlist_and_missing_row_sources_support": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --lib system_relations -- --test-threads=1",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 110,
+      "seconds": 0.03
+    },
+    {
+      "command": "RUST_MIN_STACK=8388608 cargo test --locked -p mors-kernel --test system_relations --test relation_catalog --test catalog_queries --test show_catalog_filter --test show_index --test joins --test sql_prepare --test system_roles -- --test-threads=1",
+      "passed": 36,
+      "failed": 0,
+      "ignored": 2,
+      "seconds": 195.63,
+      "breakdown": {
+        "system_relations": 3,
+        "relation_catalog": 11,
+        "catalog_queries": 1,
+        "show_catalog_filter": 2,
+        "show_index": 2,
+        "joins": 11,
+        "sql_prepare": 4,
+        "system_roles": 2
+      },
+      "note": "The ignored relation_catalog test requires MORS_V66_BINARY for the frozen v66 reader; the ignored system_roles test requires MORS_OLD_BINARY for a v11 reader. Counts are not added to the separate library guard."
+    }
+  ],
+  "guard_coverage": "Six mysql tables and 51-column mysql.user; static and dynamic SHOW COLUMNS; STATISTICS; empty information_schema sources; empty foreign-key JOIN; 41-name mo_catalog inventory; mo_tables/mo_database widths; UUID/default display; unsupported processlist execution; PREPARE schema-only binding; non-sys static mo_catalog rejection; tenant, grant, JOIN and index neighbors.",
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "expanded_clippy": {
+    "command": "cargo fmt --all && RUST_MIN_STACK=8388608 cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "note": "The expanded check passed after fixing new unused_mut test diagnostics. The subsequent unallowed complete check exposed one new relation_catalog.rs:416 collapsible_if; that condition was collapsed, the release binary was rebuilt with an identical SHA256, all four official files were replayed into final2 evidence directories, and the final complete check contains only the three baseline diagnostics below."
+  },
+  "inventory": {
+    "code_files": 416,
+    "physical_lines": 116840,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/309a0ca650e0c55e90292767fd61e4976818d66d"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java"
+  ],
+  "tester_status_note": "RSMetaData.java is the pre-existing pinned harness patch. No official case/result/resource, tester or comparator change was made in this stage.",
+  "known_limits": [
+    "The registry provides schemas and directory metadata; it does not claim rows or runtime support for every registered relation.",
+    "mysql static tables and the foreign-key catalogs currently have real empty row sources. Foreign-key DDL enforcement and constraint rows are not implemented.",
+    "processlist, keywords and table_constraints retain explicit unsupported execution errors when no local runtime source exists; PREPARE only returns their schema.",
+    "inner_object.sql retains 28 failures, including the full mo_user schema gap. Full information_schema, mo_catalog, mysql catalogs, protocol metadata and persistent recovery remain unaccepted.",
+    "No 1009 suite, historical full-case list, workspace-wide test run, full Go race/vet run, MO container replacement or deployment was completed in this stage."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py' (18 tests)",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:1056 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1089 collapsible_if",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "The release build and version check were run separately before the final replay and report ABI 14 / feature bits 31. The make check aggregate is not marked as passed."
+  },
+  "verification_notes": [
+    "An attempted replay with the original information-schema evidence label exited before running SQL because the evidence directory already existed. No files were deleted; the final replay used new final2 labels.",
+    "A sample diagnostic command during the earlier long JOIN run exited 255 and produced no sample file. The JOIN guard subsequently completed successfully; the later final guard also completed successfully.",
+    "The lint-only source cleanup rebuilt to the same binary SHA256. Final2 success.txt and error.txt are byte-identical to the preceding replay for all four scopes."
+  ],
+  "evidence_artifact_count": 36,
+  "audit_self_check": {
+    "four_records_match_runner_summaries": true,
+    "all_records_metadata_compared": true,
+    "all_records_bind_final_binary": true,
+    "all_case_result_hashes_match_current_official_inputs": true,
+    "all_evidence_artifact_hashes_computed": true,
+    "pre_lint_and_final_replay_logs_identical": true,
+    "counts_not_added_across_files_or_candidates": true
+  },
+  "post_replay_binary_sha256": "e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd"
+}

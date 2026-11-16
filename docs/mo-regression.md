@@ -1,5 +1,34 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-16 系统关系统一 Schema、公开目录投影与 SHOW COLUMNS
+
+Confirmed（有界共同机制，`e5a7a499…`）：固定 MO `pkg/util/sysview/predefined.go`、`sysview.go` 给出信息模式关系 DDL、视图属性及行来源，`pkg/frontend/predefined.go` 给出 mysql 系统表，`authenticate.go`、`system_initialize.go` 与 `pkg/catalog/types.go`、`tuplesGen.go` 给出 mo_catalog 初始化、列布局和约束。Rust 新增 `system_relations.rs` 作为系统关系名、静态 DDL、Schema、视图属性、行来源和显示覆盖的单一 owner，注册 41 个 mo_catalog 目录名、24 个 information_schema 关系及 6 个 mysql 表。24 个信息模式关系包括 5 个动态投影和 19 个静态 Schema；附加 mo_catalog 静态 Schema 为 `mo_data_key`、`mo_foreign_keys`、`mo_stages`、`mo_table_partitions`。41 项目录清单不表示 41 个行源均已实现。
+
+Rust 没有照搬 MO 的表函数和向量执行管线。静态 DDL 直接由 sqlparser MySqlDialect 解析，复用 `schema::schema` 绑定字段、约束、索引与默认值；静态虚拟关系和索引 ID 按注册表 ordinal 生成。`storage.rs::View::schema` 统一取该 owner，`engine/relation_catalog.rs` 与 `engine/system_catalog` 继续从同一 redb 事务 View 的真实目录生成动态行。`RowSource::Empty` 返回真实空集，`RowSource::Unsupported` 在执行时返回 1235；`view_query.rs` 在 PREPARE 时只绑定 Schema，不读取 Unsupported 行源。外键目录只有 Schema 和真实空来源，未伪造外键行或约束；`processlist`、`keywords`、`table_constraints` 等无本地运行时来源的关系保留明确错误。
+
+`SELECT *`、`information_schema.tables/columns/statistics`、`SHOW TABLES/COLUMNS/INDEX` 复用统一 Schema；mysql 从 DDL AST 恢复 `Host` 等显示列名大小写，信息模式通配字段保持官方小写。`mo_database` 共同行扩展为 9 列，`mo_tables` 为 19 列，SCHEMATA 使用同一数据库行投影。已注册系统视图可进入现有 JOIN，普通持久视图限制不变；普通租户静态 mo_catalog 防护、逐来源鉴权和 SHOW INDEX 拒绝保持。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67，ABI 14，feature bits 31。
+
+最终同一 SHA256 `e5a7a499a5e5824aeb5fc72fc0e3f9c945ede045a56f3965d7606ab4bae7f9fd`（mtime `2026-11-16 11:18:03 +0800`，size 27740802）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`metadata/information_schema.sql`](../compatibility/results/2026-11-16-system-relations-information-schema-regression-macos-arm64.json) | 2 | 0 | 0 | 0 | 0 | 1 | 1 / blocked（tester 0，SQL 全匹配） |
+| [`database/system_table.sql`](../compatibility/results/2026-11-16-system-relations-system-table-regression-macos-arm64.json) | 40 | 0 | 1 | 0 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-16-system-relations-inner-object-regression-macos-arm64.json) | 136 | 28 | 16 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-16-system-relations-index-metadata-regression-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无未报告、未执行、上游跳过、文件级超时或结果解析诊断。相对各自上一候选，information schema 新增成功 **2**、system table 新增 **28**、inner object 新增 **5**、index metadata 新增 **0**，四份均丢失成功 **0**。index metadata 的 success/error SHA256 与第 51 块候选完全一致。完整新增 SQL、前后 success/error 哈希及摘要见机器审计，不把四份或不同候选计数相加。
+
+information schema 的两条 SQL 均已严格匹配：外键空目录 JOIN 返回官方空行集，TABLES 返回 41 个 mo_catalog 名称及预期元数据。固定 tester `TestScript.setFileName` 以文件名派生临时数据库，`Executor::dropTestDB` 在结束无条件执行 `DROP DATABASE IF EXISTS information_schema`，内置库保护拒绝并形成唯一基础设施诊断；runner 因此为 blocked，SQL 本身 0 失败。未修改 tester、案例或删除权限来隐藏该诊断。
+
+system table 覆盖 mysql 六表通配及 SHOW COLUMNS、信息模式静态 Schema、STATISTICS 和 mo_data_key 等目录展示，40 条成功、1 条官方忽略，属于含官方忽略通过。index metadata 为 89/0/0 严格完整通过。inner object 首个差异仍为第 **8** 行 `select user_name,owner from mo_catalog.mo_user`，完整 `mo_user.owner` 尚未投影；新增通过的是 `mo_tables`、`mo_indexes`、`mo_stages` 等 SHOW/目录项，剩余 28 个失败和 16 条官方忽略继续保留，整份不验收。
+
+最终 Rust 守护分组记录、不相加：`--lib system_relations` **1 通过、0 失败、110 过滤**；`system_relations`、`relation_catalog`、`catalog_queries`、`show_catalog_filter`、`show_index`、`joins`、`sql_prepare`、`system_roles` 八目标 **36 通过、0 失败、2 个既有条件忽略**，分别需要 `MORS_V66_BINARY` 的 v66 reader 和 `MORS_OLD_BINARY` 的 v11 reader。覆盖 mysql 51 列 user 与六表、SHOW COLUMNS/STATISTICS、空外键 JOIN、41 项目录、mo_tables/mo_database 行宽、UUID/default、processlist 错误、PREPARE、普通租户静态 mo_catalog 拒绝以及 JOIN/授权/索引邻域。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、扩大全目标 Clippy、fmt、make inventory 和 diff check 通过；inventory 为 **416 个代码文件、116840 物理行**，内核模块无环。首次完整 `make check` 另发现本块 `relation_catalog.rs:416 collapsible_if`，合并条件后重建，二进制 SHA256 保持 `e5a7a499…`，四份 final2 回放 success/error 日志均与此前逐字一致，最小守护复跑结果不变。最终完整 `make check` 在 inventory、18 项 Python 单测和 fmt 后仅以 exit 2 停在既有 `relation_catalog.rs:1056 unnecessary_map_or`、`sql.rs:1089 collapsible_if`、`string_functions.rs:113 items_after_test_module`；后续 workspace test、make build、Go race/vet 和版本步骤未在该聚合命令内执行，未记为通过。release build 与版本检查已在回放前单独完成。一次复跑沿用已有 evidence 标签而在 SQL 前以 `FileExistsError` 退出，保留旧证据并改用 final2 标签完成；一次早期 JOIN `sample` 诊断 exit 255 且未生成文件，JOIN 测试随后正常完成，未据此判定产品故障。
+
+`system_relation_schema_registry_subscope_accepted=true`、`system_relation_public_projection_and_show_columns_subscope_accepted=true`、`mysql_static_system_table_schema_subscope_accepted=true`、`mo_catalog_41_name_inventory_subscope_accepted=true`、`foreign_key_empty_catalog_schema_and_join_subscope_accepted=true` 仅接受上述子范围；`index_metadata_official_file_strict_accepted=true`，system table 仅含官方忽略通过，information schema 与 inner object 严格验收为 false，`selected_official_files_accepted=false`。`full_information_schema_support=false`、`full_mo_catalog_support=false`、`full_mysql_system_catalog_support=false`、`foreign_key_constraints_and_row_projection_support=false`、`runtime_processlist_and_missing_row_sources_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。外键约束及真实行、mysql 动态行、运行时 processlist、完整系统目录、协议和真实持久恢复保持缺口。未跑 1009、历史长清单、workspace 全量测试或全量 Go race/vet；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 仅有既有 `.worktrees/309a…`，tester 仅保留既有 `RSMetaData.java` 补丁。完整输入、36 个 final2 证据产物、前后日志及门禁记录见[机器审计](../compatibility/results/2026-11-16-system-relations-final-audit-macos-arm64.json)。
+
 ## 2026-11-16 标量数学共同重载与精确 DECIMAL 取整
 
 Confirmed（有界共同机制，`406e06eb…`）：固定 MO `pkg/sql/plan/function/func_binary.go::generalMathMulti`、`func_builtin.go`、`func_unary.go`、`function.go`、`list_builtIn.go`、`base_binder.go` 与 `pkg/vectorize/momath/math.go`、`pkg/container/types/decimal.go` 是本块行为基准。标量函数族覆盖 SIN/COS/TAN/COT/ASIN/ACOS/ATAN/ATAN2、SINH/EXP、LN/LOG/LOG2/LOG10、DEGREES/RADIANS/PI/SIGN/POWER、SQRT 和 ROUND/CEIL/CEILING/FLOOR/TRUNCATE。ACOS/ASIN/COT/LN/LOG/LOG2/LOG10/SQRT 定义域错误返回 NULL，EXP/SINH 溢出报错；LOG 双参数为 `ln(x)/ln(base)`，ATAN(y,x) 与 ATAN2 共用入口。

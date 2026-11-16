@@ -233,8 +233,12 @@ fn execute(
                     .map(|row| (String::new(), row))
                     .collect(),
             )
-        } else if let Some(rows) = virtual_system_rows(view, name, sequences, cancel)? {
-            Some(rows)
+        } else if view.virtual_system_table(name)?.is_some() {
+            if prepare {
+                None
+            } else {
+                virtual_system_rows(view, name, sequences, cancel)?
+            }
         } else {
             let schema = view.schema(name).map_err(|error| {
                 if error.code != 1146 {

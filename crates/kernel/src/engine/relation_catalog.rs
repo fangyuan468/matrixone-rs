@@ -97,6 +97,35 @@ fn database_identity(table: &impl ReadableTable<&'static str, u64>, key: &str) -
         .ok_or_else(|| storage("missing persistent database identity"))
 }
 
+fn database_row(id: u64, name: &str, tenant: u64, system: bool) -> Result<Row> {
+    Ok(vec![
+        Cell::UInt(id),
+        Cell::Text(name.into()),
+        Cell::Text(
+            if name == "mo_catalog" {
+                "mo_catalog"
+            } else {
+                "def"
+            }
+            .into(),
+        ),
+        if system {
+            Cell::Text(if name == "mo_catalog" {
+                String::new()
+            } else {
+                format!("create database {name};")
+            })
+        } else {
+            Cell::Null
+        },
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        account_id(tenant)?,
+        Cell::Text(String::new()),
+    ])
+}
+
 fn database_rows(
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
@@ -125,37 +154,30 @@ fn database_rows(
         }
         budget.push(
             &mut rows,
-            vec![
-                Cell::UInt(database_identity(database_ids, key.value())?),
-                Cell::Text(name.into()),
-                account_id(tenant)?,
-            ],
+            database_row(
+                database_identity(database_ids, key.value())?,
+                name,
+                tenant,
+                false,
+            )?,
         )?;
     }
     // The shared system database belongs to account 0; a physical legacy
     // system database already supplies its own row in the system scan.
     if requested != 0 || databases.get("mo_catalog").map_err(storage)?.is_none() {
         budget.charge("mo_catalog".len())?;
-        budget.push(
-            &mut rows,
-            vec![Cell::UInt(1), Cell::Text("mo_catalog".into()), Cell::Int(0)],
-        )?;
+        budget.push(&mut rows, database_row(1, "mo_catalog", 0, true)?)?;
     }
     for &tenant in tenants {
         check_cancel(cancel)?;
-        let key = tenant_key(tenant, "information_schema");
-        if databases.get(key.as_str()).map_err(storage)?.is_some() {
-            continue;
+        for (id, name) in [(2, "information_schema"), (3, "mysql")] {
+            let key = tenant_key(tenant, name);
+            if databases.get(key.as_str()).map_err(storage)?.is_some() {
+                continue;
+            }
+            budget.charge(key.len())?;
+            budget.push(&mut rows, database_row(id, name, tenant, true)?)?;
         }
-        budget.charge(key.len())?;
-        budget.push(
-            &mut rows,
-            vec![
-                Cell::UInt(2),
-                Cell::Text("information_schema".into()),
-                account_id(tenant)?,
-            ],
-        )?;
     }
     Ok(rows)
 }
@@ -173,7 +195,7 @@ fn information_schemata_rows(
     let mut rows = Vec::with_capacity(databases.len());
     for (_, row) in databases {
         check_cancel(cancel)?;
-        let [_, Cell::Text(name), account] = row.as_slice() else {
+        let [_, Cell::Text(name), _, _, _, _, _, account, _] = row.as_slice() else {
             return Err(storage("invalid database catalog projection"));
         };
         if account != &current_account && !(name == "mo_catalog" && account == &Cell::Int(0)) {
@@ -384,65 +406,131 @@ fn information_relation_rows(
             .map_err(storage)?
             .is_some())
     };
-    if !physical("mo_catalog")? {
-        for table in if requested == 0 {
-            &[
-                "mo_account",
-                "mo_columns",
-                "mo_database",
-                "mo_indexes",
-                "mo_role",
-                "mo_tables",
-                "mo_user",
-            ][..]
-        } else {
-            &["mo_indexes", "mo_role", "mo_user"][..]
-        } {
-            budget.charge(table.len() + 512)?;
-            budget.push(
-                &mut rows,
-                information_table_row("mo_catalog", table, false, None, None),
-            )?;
+    for database in ["mo_catalog", "information_schema", "mysql"] {
+        if physical(database)? {
+            continue;
         }
-    }
-    if !physical("information_schema")? {
-        for table in ["columns", "schemata", "statistics", "tables", "views"] {
-            budget.charge(table.len() + 512)?;
+        for table in crate::system_relations::table_names(database)
+            .ok_or_else(|| storage("invalid virtual system database"))?
+        {
+            if requested != 0
+                && database == "mo_catalog"
+                && (table == "mo_account"
+                    || !matches!(
+                        table.as_str(),
+                        "mo_columns"
+                            | "mo_database"
+                            | "mo_indexes"
+                            | "mo_role"
+                            | "mo_tables"
+                            | "mo_user"
+                    ))
+            {
+                continue;
+            }
+            let view = crate::system_relations::lookup(&format!("{database}.{table}"))
+                .is_some_and(|relation| relation.view());
+            budget.charge(database.len() + table.len() + 512)?;
             budget.push(
                 &mut rows,
-                information_table_row("information_schema", table, true, None, None),
+                information_table_row(database, &table, view, None, None),
             )?;
         }
     }
     Ok(rows)
 }
 
-fn system_table_id(name: &str) -> Cell {
-    match name {
-        "mo_database" => Cell::UInt(1),
-        "mo_tables" => Cell::UInt(2),
-        "mo_columns" => Cell::UInt(3),
-        _ => Cell::Null,
-    }
+fn system_table_id(database: &str, name: &str) -> Cell {
+    let id = match (database, name) {
+        ("mo_catalog", "mo_database") => 1,
+        ("mo_catalog", "mo_tables") => 2,
+        ("mo_catalog", "mo_columns") => 3,
+        ("mo_catalog", _) => {
+            100 + crate::system_relations::MO_CATALOG_TABLES
+                .iter()
+                .position(|candidate| *candidate == name)
+                .unwrap_or(0) as u64
+        }
+        ("information_schema", _) => {
+            1_000
+                + crate::system_relations::table_names(database)
+                    .and_then(|names| names.iter().position(|candidate| candidate == name))
+                    .unwrap_or(0) as u64
+        }
+        ("mysql", _) => {
+            2_000
+                + crate::system_relations::table_names(database)
+                    .and_then(|names| names.iter().position(|candidate| candidate == name))
+                    .unwrap_or(0) as u64
+        }
+        _ => 0,
+    };
+    Cell::UInt(id)
+}
+
+fn system_database_id(database: &str) -> Cell {
+    Cell::UInt(match database {
+        "mo_catalog" => 1,
+        "information_schema" => 2,
+        "mysql" => 3,
+        _ => 0,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn catalog_table_row(
+    id: Cell,
+    database: &str,
+    table: &str,
+    database_id: Cell,
+    view: bool,
+    tenant: u64,
+    created_time: Option<&str>,
+) -> Result<Row> {
+    Ok(vec![
+        id.clone(),
+        Cell::Text(table.into()),
+        Cell::Text(database.into()),
+        database_id,
+        Cell::Text(String::new()),
+        Cell::Text(if view { "v" } else { "r" }.into()),
+        Cell::Null,
+        Cell::Null,
+        created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into())),
+        Cell::Null,
+        Cell::Null,
+        account_id(tenant)?,
+        Cell::Int(0),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        id,
+    ])
 }
 
 fn push_system_table(
     rows: &mut Vec<(String, Row)>,
     budget: &mut Budget,
     tenant: u64,
+    database: &str,
     name: &str,
 ) -> Result<()> {
-    budget.charge(32 + name.len())?;
+    budget.charge(64 + database.len() + name.len())?;
+    let view = crate::system_relations::lookup(&format!("{database}.{name}"))
+        .is_some_and(|relation| relation.view());
     budget.push(
         rows,
-        vec![
-            system_table_id(name),
-            Cell::Text(name.into()),
-            Cell::Text("mo_catalog".into()),
-            Cell::UInt(1),
-            Cell::Text("r".into()),
-            account_id(tenant)?,
-        ],
+        catalog_table_row(
+            system_table_id(database, name),
+            database,
+            name,
+            system_database_id(database),
+            view,
+            tenant,
+            None,
+        )?,
     )
 }
 
@@ -483,46 +571,46 @@ fn table_rows(
         if database_identity(database_ids, database_key)? != database_id {
             return Err(storage("relation database identity mismatch"));
         }
+        let id = persistent_id(schema.id, "relation")?;
         budget.push(
             &mut rows,
-            vec![
-                Cell::UInt(persistent_id(schema.id, "relation")?),
-                Cell::Text(table.into()),
-                Cell::Text(database.into()),
+            catalog_table_row(
+                Cell::UInt(id),
+                database,
+                table,
                 Cell::UInt(database_id),
-                Cell::Text(if schema.view { "v" } else { "r" }.into()),
-                account_id(tenant)?,
-            ],
+                schema.view,
+                tenant,
+                schema.created_time.as_deref(),
+            )?,
         )?;
     }
     for &tenant in tenants {
         check_cancel(cancel)?;
-        if databases
-            .get(tenant_key(tenant, "mo_catalog").as_str())
-            .map_err(storage)?
-            .is_some()
-        {
-            continue;
-        }
-        for name in if tenant == 0 {
-            &[
-                "mo_account",
-                "mo_columns",
-                "mo_database",
-                "mo_indexes",
-                "mo_role",
-                "mo_tables",
-                "mo_user",
-            ][..]
-        } else {
-            &["mo_indexes", "mo_role", "mo_user"][..]
-        } {
-            push_system_table(&mut rows, budget, tenant, name)?;
+        for database in ["mo_catalog", "information_schema", "mysql"] {
+            if databases
+                .get(tenant_key(tenant, database).as_str())
+                .map_err(storage)?
+                .is_some()
+            {
+                continue;
+            }
+            for name in crate::system_relations::table_names(database)
+                .ok_or_else(|| storage("invalid virtual system database"))?
+            {
+                if database == "mo_catalog"
+                    && tenant != 0
+                    && !matches!(name.as_str(), "mo_indexes" | "mo_role" | "mo_user")
+                {
+                    continue;
+                }
+                push_system_table(&mut rows, budget, tenant, database, &name)?;
+            }
         }
     }
     if requested != 0 {
         for name in ["mo_columns", "mo_database", "mo_tables"] {
-            push_system_table(&mut rows, budget, 0, name)?;
+            push_system_table(&mut rows, budget, 0, "mo_catalog", name)?;
         }
     }
     Ok(rows)
@@ -535,6 +623,7 @@ struct IndexColumn<'a> {
     algorithm: &'a str,
     comment: &'a str,
     column: &'a str,
+    column_index: usize,
     position: usize,
     nullable: bool,
     alias: bool,
@@ -558,6 +647,7 @@ fn visit_index_columns(
                 algorithm: "",
                 comment: "",
                 column: &field.name,
+                column_index: column,
                 position,
                 nullable: field.nullable,
                 alias: false,
@@ -590,6 +680,7 @@ fn visit_index_columns(
                 algorithm: &index.algorithm,
                 comment: &index.comment,
                 column: &field.name,
+                column_index: column,
                 position,
                 nullable: field.nullable,
                 alias: false,
@@ -609,6 +700,7 @@ fn visit_index_columns(
                 algorithm: &index.algorithm,
                 comment: &index.comment,
                 column: &alias,
+                column_index: usize::MAX,
                 position: index.columns.len(),
                 nullable: true,
                 alias: true,
@@ -813,8 +905,113 @@ fn hidden_primary_field(schema: &Schema) -> Option<Field> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn push_information_column(
+    rows: &mut Vec<(String, Row)>,
+    budget: &mut Budget,
+    database: &str,
+    table: &str,
+    field: &Field,
+    position: usize,
+    column_key: String,
+    system: Option<crate::system_relations::SystemTable>,
+) -> Result<()> {
+    let column_name = match system {
+        Some(system) => crate::system_relations::display_column_name(system, position)?,
+        None => None,
+    }
+    .unwrap_or_else(|| field.name.clone());
+    let default = field.default.as_ref().map(|default| default.sql.clone());
+    let data_type = if system.is_some_and(|system| {
+        system.qualified() == "mo_catalog.mo_data_key" && field.name == "key_id"
+    }) {
+        "UUID"
+    } else {
+        information_data_type(&field.kind)
+    };
+    let column_type = system
+        .and_then(|system| crate::system_relations::information_type(system, field))
+        .unwrap_or_else(|| information_column_type(field));
+    let character_width = information_character_width(field);
+    let character_set = matches!(
+        field.kind,
+        Kind::Text | Kind::Blob | Kind::Char(_) | Kind::Varchar(_)
+    );
+    budget.charge(
+        database.len()
+            + table.len()
+            + column_name.len()
+            + default.as_ref().map_or(0, String::len)
+            + data_type.len()
+            + column_type.len()
+            + field.comment.len()
+            + 256,
+    )?;
+    budget.push(
+        rows,
+        vec![
+            Cell::Text("def".into()),
+            Cell::Text(database.into()),
+            Cell::Text(table.into()),
+            Cell::Text(column_name),
+            Cell::Int((position + 1) as i64),
+            default.map_or(Cell::Null, Cell::Text),
+            Cell::Text(if field.nullable { "YES" } else { "NO" }.into()),
+            Cell::Text(data_type.into()),
+            character_width.map_or(Cell::Null, Cell::Int),
+            character_width.map_or(Cell::Null, |width| Cell::Int(width * 24)),
+            match field.kind {
+                Kind::Decimal(precision, _) => Cell::Int(precision as i64),
+                _ => Cell::Null,
+            },
+            match field.kind {
+                Kind::Decimal(_, scale) => Cell::Int(scale as i64),
+                _ => Cell::Null,
+            },
+            match field.kind {
+                Kind::DateTime(scale) => Cell::Int(scale as i64),
+                _ => Cell::Null,
+            },
+            if character_set {
+                Cell::Text("utf8".into())
+            } else {
+                Cell::Null
+            },
+            if character_set {
+                Cell::Text("utf8_bin".into())
+            } else {
+                Cell::Null
+            },
+            Cell::Text(column_type),
+            Cell::Text(column_key),
+            Cell::Text(
+                if field.auto_increment {
+                    "auto_increment"
+                } else {
+                    ""
+                }
+                .into(),
+            ),
+            Cell::Text("select,insert,update,references".into()),
+            Cell::Text(field.comment.clone()),
+            Cell::Text(String::new()),
+            Cell::Null,
+        ],
+    )
+}
+
+fn visible_system_relation(relation: crate::system_relations::SystemTable, requested: u64) -> bool {
+    requested == 0
+        || relation.database() != "mo_catalog"
+        || matches!(
+            relation.name(),
+            "mo_columns" | "mo_database" | "mo_indexes" | "mo_role" | "mo_tables" | "mo_user"
+        )
+}
+
 fn information_column_rows(
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    databases: &impl ReadableTable<&'static str, u8>,
     tenants: &BTreeSet<u64>,
     requested: u64,
     budget: &mut Budget,
@@ -856,14 +1053,6 @@ fn information_column_rows(
                 Some(position) => &schema.fields[position],
                 None => hidden.as_ref().expect("hidden column count"),
             };
-            let default = field.default.as_ref().map(|default| default.sql.clone());
-            let data_type = information_data_type(&field.kind);
-            let column_type = information_column_type(field);
-            let character_width = information_character_width(field);
-            let character_set = matches!(
-                field.kind,
-                Kind::Text | Kind::Blob | Kind::Char(_) | Kind::Varchar(_)
-            );
             let primary = user_column.map_or(true, |position| schema.primary.contains(&position));
             let unique = user_column.is_some_and(|position| {
                 schema
@@ -871,83 +1060,115 @@ fn information_column_rows(
                     .iter()
                     .any(|index| index.unique && index.columns.contains(&position))
             });
-            budget.charge(
-                database.len()
-                    + table.len()
-                    + field.name.len()
-                    + default.as_ref().map_or(0, String::len)
-                    + data_type.len()
-                    + column_type.len()
-                    + field.comment.len()
-                    + 256,
-            )?;
-            budget.push(
+            push_information_column(
                 &mut rows,
-                vec![
-                    Cell::Text("def".into()),
-                    Cell::Text(database.into()),
-                    Cell::Text(table.into()),
-                    Cell::Text(field.name.clone()),
-                    Cell::Int((position + 1) as i64),
-                    default.map_or(Cell::Null, Cell::Text),
-                    Cell::Text(if field.nullable { "YES" } else { "NO" }.into()),
-                    Cell::Text(data_type.into()),
-                    character_width.map_or(Cell::Null, Cell::Int),
-                    character_width.map_or(Cell::Null, |width| Cell::Int(width * 24)),
-                    match field.kind {
-                        Kind::Decimal(precision, _) => Cell::Int(precision as i64),
-                        _ => Cell::Null,
-                    },
-                    match field.kind {
-                        Kind::Decimal(_, scale) => Cell::Int(scale as i64),
-                        _ => Cell::Null,
-                    },
-                    match field.kind {
-                        Kind::DateTime(scale) => Cell::Int(scale as i64),
-                        _ => Cell::Null,
-                    },
-                    if character_set {
-                        Cell::Text("utf8".into())
-                    } else {
-                        Cell::Null
-                    },
-                    if character_set {
-                        Cell::Text("utf8_bin".into())
-                    } else {
-                        Cell::Null
-                    },
-                    Cell::Text(column_type),
-                    Cell::Text(
-                        if primary {
-                            "PRI"
-                        } else if unique {
-                            "UNI"
-                        } else {
-                            ""
-                        }
-                        .into(),
-                    ),
-                    Cell::Text(
-                        if field.auto_increment {
-                            "auto_increment"
-                        } else {
-                            ""
-                        }
-                        .into(),
-                    ),
-                    Cell::Text("select,insert,update,references".into()),
-                    Cell::Text(field.comment.clone()),
-                    Cell::Text(String::new()),
-                    Cell::Null,
-                ],
+                budget,
+                database,
+                table,
+                field,
+                position,
+                if primary {
+                    "PRI"
+                } else if unique {
+                    "UNI"
+                } else {
+                    ""
+                }
+                .into(),
+                None,
             )?;
+        }
+    }
+    for database in ["mo_catalog", "information_schema", "mysql"] {
+        if databases
+            .get(tenant_key(requested, database).as_str())
+            .map_err(storage)?
+            .is_some()
+        {
+            continue;
+        }
+        for relation in crate::system_relations::known_relations(database) {
+            check_cancel(cancel)?;
+            if !visible_system_relation(relation, requested) {
+                continue;
+            }
+            let schema = relation.schema()?;
+            for (position, field) in schema.fields.iter().enumerate() {
+                let column_key =
+                    crate::system_relations::information_column_key(relation, &schema, position);
+                push_information_column(
+                    &mut rows,
+                    budget,
+                    database,
+                    relation.name(),
+                    field,
+                    position,
+                    column_key,
+                    Some(relation),
+                )?;
+            }
         }
     }
     Ok(rows)
 }
 
+fn push_statistics_row(
+    rows: &mut Vec<(String, Row)>,
+    budget: &mut Budget,
+    database: &str,
+    table: &str,
+    index: IndexColumn<'_>,
+    system: Option<crate::system_relations::SystemTable>,
+) -> Result<()> {
+    if index.alias {
+        return Ok(());
+    }
+    let column = match system {
+        Some(system) => crate::system_relations::display_column_name(system, index.column_index)?,
+        None => None,
+    }
+    .unwrap_or_else(|| index.column.into());
+    budget.charge(
+        database.len()
+            + table.len()
+            + index.name.len()
+            + index.algorithm.len()
+            + index.comment.len()
+            + column.len()
+            + 64,
+    )?;
+    budget.push(
+        rows,
+        vec![
+            Cell::Text("def".into()),
+            Cell::Text(database.into()),
+            Cell::Text(table.into()),
+            Cell::Int(if matches!(index.kind, "PRIMARY" | "UNIQUE") {
+                0
+            } else {
+                1
+            }),
+            Cell::Text(database.into()),
+            Cell::Text(index.name.into()),
+            Cell::Int((index.position + 1) as i64),
+            Cell::Text(column),
+            Cell::Text("A".into()),
+            Cell::Int(0),
+            Cell::Null,
+            Cell::Null,
+            Cell::Text(if index.nullable { "YES" } else { "" }.into()),
+            Cell::Text(index.algorithm.into()),
+            Cell::Text(String::new()),
+            Cell::Text(index.comment.into()),
+            Cell::Text("YES".into()),
+            Cell::Null,
+        ],
+    )
+}
+
 fn statistics_rows(
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    databases: &impl ReadableTable<&'static str, u8>,
     tenants: &BTreeSet<u64>,
     requested: u64,
     budget: &mut Budget,
@@ -976,51 +1197,39 @@ fn statistics_rows(
         let (database, table) = name
             .split_once('.')
             .ok_or_else(|| storage("invalid relation catalog entry"))?;
-        if !tenants.contains(&tenant) || database.is_empty() || table.is_empty() {
+        if database.is_empty() || table.is_empty() {
             return Err(storage("invalid relation catalog entry"));
         }
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
         visit_index_columns(&schema, &mut |index| {
-            if index.alias {
-                return Ok(());
-            }
-            budget.charge(
-                database.len()
-                    + table.len()
-                    + index.name.len()
-                    + index.algorithm.len()
-                    + index.comment.len()
-                    + index.column.len()
-                    + 64,
-            )?;
-            budget.push(
-                &mut rows,
-                vec![
-                    Cell::Text("def".into()),
-                    Cell::Text(database.into()),
-                    Cell::Text(table.into()),
-                    Cell::Int(if matches!(index.kind, "PRIMARY" | "UNIQUE") {
-                        0
-                    } else {
-                        1
-                    }),
-                    Cell::Text(database.into()),
-                    Cell::Text(index.name.into()),
-                    Cell::Int((index.position + 1) as i64),
-                    Cell::Text(index.column.into()),
-                    Cell::Text("A".into()),
-                    Cell::Int(0),
-                    Cell::Null,
-                    Cell::Null,
-                    Cell::Text(if index.nullable { "YES" } else { "" }.into()),
-                    Cell::Text(index.algorithm.into()),
-                    Cell::Text(String::new()),
-                    Cell::Text(index.comment.into()),
-                    Cell::Text("YES".into()),
-                    Cell::Null,
-                ],
-            )
+            push_statistics_row(&mut rows, budget, database, table, index, None)
         })?;
+    }
+    for database in ["mo_catalog", "information_schema", "mysql"] {
+        if databases
+            .get(tenant_key(requested, database).as_str())
+            .map_err(storage)?
+            .is_some()
+        {
+            continue;
+        }
+        for relation in crate::system_relations::known_relations(database) {
+            check_cancel(cancel)?;
+            if !visible_system_relation(relation, requested) {
+                continue;
+            }
+            let schema = relation.schema()?;
+            visit_index_columns(&schema, &mut |index| {
+                push_statistics_row(
+                    &mut rows,
+                    budget,
+                    database,
+                    relation.name(),
+                    index,
+                    Some(relation),
+                )
+            })?;
+        }
     }
     Ok(rows)
 }
@@ -1106,9 +1315,14 @@ macro_rules! collect {
                     column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }
                 Relation::Indexes => index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel),
-                Relation::InformationColumns => {
-                    information_column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
-                }
+                Relation::InformationColumns => information_column_rows(
+                    &catalog,
+                    &databases,
+                    &tenants,
+                    *$tenant,
+                    &mut budget,
+                    $cancel,
+                ),
                 Relation::InformationTables | Relation::InformationViews => {
                     information_relation_rows(
                         $view,
@@ -1122,9 +1336,14 @@ macro_rules! collect {
                         $cancel,
                     )
                 }
-                Relation::Statistics => {
-                    statistics_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
-                }
+                Relation::Statistics => statistics_rows(
+                    &catalog,
+                    &databases,
+                    &tenants,
+                    *$tenant,
+                    &mut budget,
+                    $cancel,
+                ),
                 Relation::Databases | Relation::InformationSchemata => unreachable!(),
             }
         }

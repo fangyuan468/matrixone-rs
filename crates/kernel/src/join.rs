@@ -1203,7 +1203,7 @@ pub(crate) fn select(
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
-            if source_schema.view {
+            if source_schema.view && view.virtual_system_table(&name)?.is_none() {
                 return Err(Error::unsupported("joining views is not implemented"));
             }
             let TableFactor::Table {

@@ -39,6 +39,7 @@ mod storage;
 mod string_cast;
 mod string_codecs;
 mod string_functions;
+mod system_relations;
 mod table_privileges;
 mod temporal_components;
 mod temporal_conversion;

@@ -2732,27 +2732,10 @@ pub(super) fn authorize(
         // still checks the real principal/tenant and every durable source.
         return Ok(());
     }
-    let public_information_table = match target.as_deref() {
-        Some(crate::storage::SYSTEM_INFORMATION_COLUMNS_TABLE) => {
-            Some(crate::storage::SystemTable::InformationColumns)
-        }
-        Some(crate::storage::SYSTEM_INFORMATION_SCHEMATA_TABLE) => {
-            Some(crate::storage::SystemTable::InformationSchemata)
-        }
-        Some(crate::storage::SYSTEM_INFORMATION_TABLES_TABLE) => {
-            Some(crate::storage::SystemTable::InformationTables)
-        }
-        Some(crate::storage::SYSTEM_INFORMATION_VIEWS_TABLE) => {
-            Some(crate::storage::SystemTable::InformationViews)
-        }
-        Some(crate::storage::SYSTEM_STATISTICS_TABLE) => {
-            Some(crate::storage::SystemTable::Statistics)
-        }
-        _ => None,
-    };
-    if let (Some(name), Some(table)) = (target.as_deref(), public_information_table)
+    if let Some(name) = target.as_deref()
         && matches!(command, crate::sql::Command::Select(..))
-        && view.virtual_system_table(name)? == Some(table)
+        && let Some(table) = view.virtual_system_table(name)?
+        && table.database() == crate::storage::INFORMATION_SCHEMA_DATABASE
     {
         return Ok(());
     }
