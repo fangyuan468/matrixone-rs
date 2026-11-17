@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（自增耗尽的分配后校验与自治高水位，`ea6f75bf…`，2026-11-18）：固定 MO `pkg/incrservice/column_cache.go::insertAutoValues/applyAutoValues` 先调用 `ranges.next()`，再在回调中校验目标整数范围；失败也消费序号，并以 1690/22001 报告具体 SQL 类型和实际越界值。
+
+Rust 在现有 `Sequences::fill` 保存 `allocated`、推进下一值后校验列上限，耗尽错误暂存到 Immediate sidecar 提交后返回。失败语句及业务 ROLLBACK 不回退高水位，主行、主键和索引仍由原业务事务原子失败，`LAST_INSERT_ID()` 保持最后成功生成值。持久表和临时表共用该机制；`BIGINT UNSIGNED` 失败批次也提交零耗尽哨兵。详见 [ADR 0139](adr/0139-auto-increment-exhaustion.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `ea6f75bf63b2219c0d25612edf9c258dcb653762860cb7f26026d0f47b5ccf28`（mtime `2026-11-18 04:34:32 +0800`，size 28061458）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-auto-macos-arm64.json) | 297 | 24 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-auto-columns-macos-arm64.json) | 276 | 10 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；tester exit 为 **1、1、0、0、0**，均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个。比较复用第 69 块交付代码、同输入、同 REPEATABLE-READ 的最终证据及冻结二进制 `bfa5ea30…`。主文件新增成功 **5**、columns 新增成功 **11**，旧成功丢失、新增失败及共同错误块变化均为 **0**；解除行号分别为 **86、100、122、304、305** 和 **68、92、189、214、378、384、390、396、402、408、414**。其余三份 success/error 逐字一致，不把既有通过归因于本块。
+
+`auto_increment.sql` 保留 **24** 条独立失败：BIGINT 大起始值及级联 **14**、signed TINYINT 起始值 254 及级联 **7**、显式小数值转换 **3**。`auto_increment_columns.sql` 保留 **10** 条失败：整数字面量超界诊断差 **2**、LOAD DATA 及级联 **4**、AUTO_INCREMENT DEFAULT 校验诊断差 **4**；完整行号见逐文件记录。
+
+最终 18 个 Rust 集中目标为 **90 通过、0 失败、4 个既有旧 reader 条件忽略**，`auto_increment_exhaustion` 为 **4/4**；忽略项需要 v45、v46、v55 或 v58 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，集中回归用时 **672.46 秒**。序号提交故障与强杀守卫另为 **2/2**。候选 make build、版本、扩大全目标 Clippy（630.14 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **431 个代码文件、123329 物理行**，回放后 SHA256 不变。首次完整回归发现四处旧 1264 断言，按新共同语义修正并重跑相关目标及完整 18 目标。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-auto-increment-exhaustion-final-audit-macos-arm64.json)。
+
+`integer_auto_increment_allocate_before_range_check_subscope_accepted=true`、`auto_increment_exhaustion_type_and_value_diagnostic_subscope_accepted=true`、`autonomous_exhaustion_high_water_rollback_restart_subscope_accepted=true`、`persistent_and_temporary_exhaustion_subscope_accepted=true`、`unsigned_bigint_failed_batch_exhausted_sentinel_subscope_accepted=true` 仅接受上述有界子范围；索引元数据、ODKU edge 和事务 PREPARE 三份严格验收为 true，两份 AUTO_INCREMENT 文件为 false，`selected_official_files_accepted=false`。`full_auto_increment_support=false`、`odku_auto_increment_update_support=false`、`no_auto_value_on_zero_support=false`、`distributed_sequence_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-18-自增耗尽的分配后校验与自治高水位)。
+
 Confirmed（会话 auto_increment_offset 与建表起始序号，`bfa5ea30…`，2026-11-18）：固定 MO `variables.go` 将该变量定义为动态整数，默认 1、范围 1–65535；`build_ddl.go::getAutoIncrementOffsetFromVariables` 在建表时读取会话值，非零表级 `AUTO_INCREMENT` 随后覆盖。MO 内部保存 `value - 1`，Rust 的 `Sequences::create` 直接接受首个可分配值，因此写入相同起点而不复制内部表示。
 
 Rust `Session` 保存独立偏移，经 `EvalContext` 接入普通 DDL、SQL PREPARE/EXECUTE 和会话临时表。支持无作用域、SESSION、LOCAL 的直接字面量赋值、DEFAULT、合法值校验及 SESSION readback；非法值保持原会话值并返回 20101/HY000。非零表选项优先，零选项回退到会话值；已有表保留自治 `sequences.redb` 高水位，后续 SET 不重写。GLOBAL 赋值继续拒绝，GLOBAL readback 与 `auto_increment_increment` 保持默认 1。详见 [ADR 0138](adr/0138-auto-increment-offset.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

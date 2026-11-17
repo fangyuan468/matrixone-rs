@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — 自增耗尽的分配后校验与自治高水位
+
+- Added/Changed：对照固定 MO `incrservice/column_cache.go::insertAutoValues/applyAutoValues`，整数自增列先分配并推进序号，再校验目标类型范围；耗尽错误返回 MO 对应的 1690/22001、具体 SQL 类型和实际越界值。现有 `Sequences` 在返回列赋值错误前以 Immediate 提交自治 sidecar，失败语句及业务 ROLLBACK 不回退高水位，主行、主键和索引保持原事务原子性，`LAST_INSERT_ID()` 保持最后成功生成值。覆盖持久/临时表、重开和连续失败；`BIGINT UNSIGNED` 失败批次也保留零耗尽哨兵。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0139](docs/adr/0139-auto-increment-exhaustion.md)。
+- Validation：同一 SHA256 `ea6f75bf…`（size 28061458，mtime `2026-11-18 04:34:32 +0800`）串行回放五份未改官方原文件，`auto_increment/auto_increment.sql` 从同代码基线 **292 成功/29 失败** 变为 **297/24**，恰好新增第 **86、100、122、304、305** 行 **5** 条成功；`auto_increment/auto_increment_columns.sql` 从 **265/21** 变为 **276/10**，恰好新增 **11** 条指定耗尽语句成功。两份旧成功丢失、新增失败及共同错误块变化均为 0；索引元数据 **89/0**、ODKU edge **66/0**、事务 PREPARE **101/0** 严格完整通过且 success/error 逐字一致。五份均 0 官方忽略、0 异常、0 未执行、0 基础设施诊断。最终 18 个 Rust 集中目标 **90 通过/0 失败/4 个旧 reader 条件忽略**，序号故障与强杀守卫另 **2/2**；18 项脚本单测、make build、版本、扩大全目标 Clippy（630.14 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 431 个代码文件、123329 行；45 个证据产物纳入[机器审计](compatibility/results/2026-11-18-auto-increment-exhaustion-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-自增耗尽的分配后校验与自治高水位)。
+- Limitations：`selected_official_files_accepted=false`；两份 AUTO_INCREMENT 文件分别保留 24、10 条独立失败。只接受上述分配后范围校验、具体耗尽诊断和自治高水位/哨兵有界共同机制；完整 AUTO_INCREMENT、BIGINT 大建表起点、signed TINYINT 起点 254、显式小数赋值、LOAD DATA、ODKU 自增更新、NO_AUTO_VALUE_ON_ZERO 和分布式序号不在本块范围。首次完整回归发现四处旧 1264 断言，已按新语义更新并完整重跑。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — 会话 auto_increment_offset 与建表起始序号
 
 - Added/Changed：对照固定 MO `variables.go`、`build_ddl.go::getAutoIncrementOffsetFromVariables` 和 `incrservice/types.go`，支持会话级 `auto_increment_offset` 的直接字面量赋值、SESSION/LOCAL、DEFAULT、1–65535 校验及 readback。新会话默认 1；CREATE TABLE 将当前值固定到现有 `Sequences::create` 的首个可分配值，非零表级 `AUTO_INCREMENT` 优先，零回退到会话值，后续 SET 不改写已有表。覆盖持久/临时表、SQL PREPARE、LAST_INSERT_ID、自治高水位、ROLLBACK 和重开；GLOBAL 赋值仍拒绝，GLOBAL readback 及 `auto_increment_increment` 保持默认 1。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0138](docs/adr/0138-auto-increment-offset.md)。

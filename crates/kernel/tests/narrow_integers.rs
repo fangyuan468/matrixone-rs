@@ -148,7 +148,7 @@ fn narrow_primary_keys_auto_increment_and_add_column() {
             .execute("INSERT INTO generated VALUES(NULL)", &[], false)
             .unwrap_err()
             .code,
-        1264
+        1690
     );
     sql(
         &mut session,

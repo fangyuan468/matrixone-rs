@@ -1,5 +1,39 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 自增耗尽的分配后校验与自治高水位
+
+Confirmed（有界共同机制，`ea6f75bf…`）：固定 MO `pkg/incrservice/column_cache.go::insertAutoValues/applyAutoValues` 先从序号范围调用 `ranges.next()`，再在回调中检查目标整数上限；越面值在类型校验失败前已经消费。各整数回调经 `moerr.NewOutOfRangef` 返回 1690/22001、具体 SQL 类型和实际分配值，`BIGINT UNSIGNED` 保留独立耗尽诊断。具体实现差别见 [ADR 0139](adr/0139-auto-increment-exhaustion.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 在现有 `Sequences::fill` 先保存 `allocated` 并推进下一值，再做列范围校验。越界时暂存具体错误，按既有 `Durability::Immediate` 提交自治 `sequences.redb` 或会话内存 sidecar 后才返回；失败语句及业务 ROLLBACK 不回退已消费高水位，主行、主键和二级索引仍在原业务事务原子失败，`LAST_INSERT_ID()` 保持最后一次成功生成值。`BIGINT UNSIGNED` 在失败批次中也提交零耗尽哨兵，重试和重开不能再次分配 `u64::MAX`。没有第二序号 owner、新区间缓存、依赖、存储字段、ABI、wire、spill 或格式变化。
+
+最终同一 SHA256 `ea6f75bf63b2219c0d25612edf9c258dcb653762860cb7f26026d0f47b5ccf28`（mtime `2026-11-18 04:34:32 +0800`，size 28061458）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-auto-macos-arm64.json) | 297 | 24 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-auto-columns-macos-arm64.json) | 276 | 10 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-auto-increment-exhaustion-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；tester exit 为 **1、1、0、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个。所有最终回放绑定同一冻结二进制，回放后哈希不变。
+
+比较复用第 69 块最终证据；该代码即本块起点 `f2dcb7e3eadc36d202084075d0b70242609ed0e3`，隔离均为 REPEATABLE-READ，输入哈希一致，冻结基线二进制为 `bfa5ea308394593b14c786e943fe0559548003238e4f53b47cf6311f53b5b81b`。基线计数依次是 **292/29、265/21、89/0、66/0、101/0**，tester exit 为 **1、1、0、0、0**。
+
+主文件从 **292/29** 变为 **297/24**。按官方行号和重复语句出现次序逐语句比较，新增成功 **5**、旧成功丢失 **0**，正好解除第 **86、100、122、304、305** 行；新增失败行 **0**，其余 **24** 个共同错误块逐字一致。`auto_increment_columns.sql` 从 **265/21** 变为 **276/10**，新增成功 **11**、旧成功丢失 **0**，正好解除第 **68、92、189、214、378、384、390、396、402、408、414** 行；新增失败行及共同错误块变化均为 **0**。索引元数据、ODKU edge 和事务 PREPARE 的 success/error 均逐字一致，只证明各自既有严格范围。
+
+`auto_increment.sql` 保留 **24** 条独立失败：BIGINT 大起始值及级联 **14**（108–114、313–319），signed TINYINT 起始值 254 及级联 **7**（324–330），显式小数值舍入与 MO 期望截断不同 **3**（164、366、367）。`auto_increment_columns.sql` 保留 **10** 条独立失败：整数字面量超界诊断差 **2**（62、183），LOAD DATA 及级联 **4**（339、350、362、363），AUTO_INCREMENT DEFAULT 校验诊断差 **4**（367–370）。这些独立缺口均未按值特判或修改官方结果。
+
+新增 `auto_increment_exhaustion.rs` 四个测试覆盖七种有符号及小宽度无符号类型、具体越界值、连续失败、多行批次、业务 ROLLBACK、重开、`LAST_INSERT_ID()`、临时表和 `BIGINT UNSIGNED` 零哨兵。最初三个测试在产品改动前均因旧 1264 通用错误失败；第四个固定失败批次中的无符号哨兵。序号提交故障与强杀守卫另为 **2 通过、0 失败、109 filtered**，不计入集中目标总数。
+
+第一次完整 18 目标运行以 exit **101** 停在既有 `integer_32` 断言：实际新错误码 1690、旧预期 1264。按本块共同语义更新 `integer_32`、`narrow_integers` 和 `local_sql` 中四处直接受影响的错误码预期后，三个目标复验为 **19 通过、0 失败、2 个既有条件忽略**；随后完整重跑。最终 18 个 Rust 集中目标为 **90 通过、0 失败、4 个既有旧 reader 条件忽略**，用时 **672.46 秒**；忽略项分别需要 v45、v46、v55、v58 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **53.67 秒**，18 项脚本单测用时 **0.011 秒**。inventory 为 **431 个代码文件、123329 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **630.14 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。初次 cargo fmt check 发现新测试排版差异，应用标准格式后最终检查通过。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。比较器先完整复现第 69 块五组已接受差分再用于本块。**45** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-auto-increment-exhaustion-final-audit-macos-arm64.json)。
+
+`integer_auto_increment_allocate_before_range_check_subscope_accepted=true`、`auto_increment_exhaustion_type_and_value_diagnostic_subscope_accepted=true`、`autonomous_exhaustion_high_water_rollback_restart_subscope_accepted=true`、`persistent_and_temporary_exhaustion_subscope_accepted=true`、`unsigned_bigint_failed_batch_exhausted_sentinel_subscope_accepted=true` 仅接受上述有界子范围。索引元数据、ODKU edge 和事务 PREPARE 三份严格验收为 true，两份 AUTO_INCREMENT 文件为 false，`selected_official_files_accepted=false`。
+
+本块不接受完整 AUTO_INCREMENT、BIGINT 大建表起点、signed TINYINT 起点 254、显式小数赋值、LOAD DATA、ODKU 自增更新、`NO_AUTO_VALUE_ON_ZERO` 或分布式序号。现有 4 MiB 内部读/重塑预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘、两文件同恢复点和跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 会话 auto_increment_offset 与建表起始序号
 
 Confirmed（有界共同机制，`bfa5ea30…`）：固定 MO `pkg/frontend/variables.go` 将 `auto_increment_offset` 定义为动态整数变量，默认 1、合法范围 1–65535；`SystemVariableIntType::Convert` 接受整数、整值浮点和整数字符串，非法值返回 20101 整数转换错误。`pkg/sql/plan/build_ddl.go::getAutoIncrementOffsetFromVariables` 在建表时读取会话值，非零表级 `AUTO_INCREMENT` 随后覆盖，`pkg/incrservice/types.go::GetAutoColumnFromDef` 将该建表偏移传给自增列。具体实现差别见 [ADR 0138](adr/0138-auto-increment-offset.md)，最大格式 v68，ABI 14，feature bits 31。

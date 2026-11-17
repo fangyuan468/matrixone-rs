@@ -289,11 +289,12 @@ impl Sequences {
         let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         let mut last = 0;
+        let mut exhaustion = None;
         #[cfg(test)]
         let mut test_unsigned = false;
         {
             let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
-            for (index, field) in schema
+            'columns: for (index, field) in schema
                 .fields
                 .iter()
                 .enumerate()
@@ -322,7 +323,9 @@ impl Sequences {
                                     next = next.checked_add(1).unwrap_or(0);
                                 }
                                 if next == 0 {
-                                    return Err(unsigned_out_of_range());
+                                    counters.insert(key.as_str(), next).map_err(storage)?;
+                                    exhaustion = Some(unsigned_out_of_range());
+                                    break 'columns;
                                 }
                                 row[index] = Cell::UInt(next);
                                 last = next;
@@ -353,12 +356,19 @@ impl Sequences {
                             while manuals.contains(&next) {
                                 next += 1;
                             }
-                            if next == 0 || next > maximum(field) {
-                                return Err(out_of_range());
+                            let allocated = next;
+                            if next != 0 {
+                                next = next.checked_add(1).unwrap_or(0);
                             }
-                            row[index] = Cell::Int(next as i64);
-                            last = next;
-                            next += 1;
+                            if allocated == 0 || allocated > maximum(field) {
+                                counters
+                                    .insert(key.as_str(), next.max(high + 1))
+                                    .map_err(storage)?;
+                                exhaustion = Some(auto_out_of_range(field, allocated));
+                                break 'columns;
+                            }
+                            row[index] = Cell::Int(allocated as i64);
+                            last = allocated;
                         }
                         Cell::Int(v) if v > 0 => next = next.max(v as u64 + 1),
                         // MO's skipped-range filter converts signed negatives to u64:
@@ -383,6 +393,11 @@ impl Sequences {
         #[cfg(test)]
         if test_unsigned {
             crate::ownership::checkpoint("uint64_sequence_after_commit")?;
+        }
+        // MO consumes a value before checking its target type. The autonomous
+        // high water therefore survives the row assignment error as well.
+        if let Some(error) = exhaustion {
+            return Err(error);
         }
         Ok(last)
     }
@@ -413,6 +428,28 @@ fn maximum(field: &Field) -> u64 {
 }
 fn out_of_range() -> Error {
     Error::new(1264, "22003", "AUTO_INCREMENT value out of range")
+}
+fn auto_out_of_range(field: &Field, allocated: u64) -> Error {
+    let name = match field.kind {
+        Kind::Int8 => "tinyint",
+        Kind::Int16 => "smallint",
+        Kind::Int32 | Kind::Int24 => "int",
+        Kind::Int => "bigint",
+        Kind::Uint8 => "tinyint unsigned",
+        Kind::Uint16 => "smallint unsigned",
+        Kind::Uint32 | Kind::Uint24 => "int unsigned",
+        _ => return out_of_range(),
+    };
+    let value = if allocated == 0 {
+        maximum(field).saturating_add(1)
+    } else {
+        allocated
+    };
+    Error::new(
+        1690,
+        "22001",
+        format!("data out of range: data type {name}, value {value}"),
+    )
 }
 fn unsigned_out_of_range() -> Error {
     Error::new(

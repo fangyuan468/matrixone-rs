@@ -808,7 +808,7 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
         s.execute("INSERT INTO boundary VALUES()", &[], false)
             .unwrap_err()
             .code,
-        1264
+        1690
     );
     sql(
         &mut s,
@@ -819,7 +819,7 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
         s.execute("INSERT INTO wide VALUES()", &[], false)
             .unwrap_err()
             .code,
-        1264
+        1690
     );
     sql(&mut s, "INSERT INTO wide VALUES(-9223372036854775808)");
     sql(&mut s, "CREATE DATABASE gone");

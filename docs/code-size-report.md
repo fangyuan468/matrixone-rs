@@ -79,7 +79,7 @@
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 368 |
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 689 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1377 |
-| [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 461 |
+| [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 498 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 821 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 3772 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 674 |
@@ -114,6 +114,7 @@
 | [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 395 |
 | [crates/kernel/tests/alter_multi_operation.rs](../crates/kernel/tests/alter_multi_operation.rs) | 215 |
 | [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 253 |
+| [crates/kernel/tests/auto_increment_exhaustion.rs](../crates/kernel/tests/auto_increment_exhaustion.rs) | 158 |
 | [crates/kernel/tests/auto_increment_offset.rs](../crates/kernel/tests/auto_increment_offset.rs) | 159 |
 | [crates/kernel/tests/auto_increment_update.rs](../crates/kernel/tests/auto_increment_update.rs) | 220 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 256 |
@@ -437,6 +438,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 430 个代码文件，123134 行。
+合计 431 个代码文件，123329 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

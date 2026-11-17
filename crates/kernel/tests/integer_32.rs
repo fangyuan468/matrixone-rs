@@ -137,7 +137,7 @@ fn unsigned_32_primary_key_and_auto_increment_boundaries() {
             .execute("INSERT INTO ids VALUES(NULL)", &[], false)
             .unwrap_err()
             .code,
-        1264
+        1690
     );
     assert_eq!(
         sql(&mut session, "SELECT id FROM ids").rows,
