@@ -1,0 +1,914 @@
+{
+  "date": "2026-11-17",
+  "scope": "Stage 65: explicit UPDATE assignments to auto-increment columns and autonomous high water",
+  "conclusion": "Confirmed bounded common mechanism. Ordinary single-table, ordered single-table, JOIN, multi-target and UPDATE FROM paths share explicit auto-increment assignment conversion and per-target positive high-water advancement in the autonomous sequences.redb sidecar. Explicit zero is preserved, NULL returns 3819, ODKU auto-increment updates remain rejected, and high water survives statement conflicts and business ROLLBACK. update.test improves from 165/3/17 to 167/1/17 with two added successes and no lost successes. The three stage-64 guard files retain byte-identical success/error logs. This is not full AUTO_INCREMENT, dynamic NULL generation, NO_AUTO_VALUE_ON_ZERO, distributed sequence, full transaction/lock or first-stage acceptance.",
+  "base_head": "6a8bba65d47be0b65b61e6f16480afddd8a9a32b",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+  "binary_size": 27995906,
+  "binary_mtime": "2026-11-17 22:33:06 +0800",
+  "maximum_storage_format": 68,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/bind_update.go::bindUpdate",
+    "pkg/sql/colexec/preinsert/preinsert.go::shouldConvertZeroToNull",
+    "pkg/incrservice/column_cache.go::insertAutoValues/updateTo"
+  ],
+  "implementation_difference": "MO marks assigned auto-increment columns for PRE_INSERT with IsNewUpdate=true, preserves explicit zero for UPDATE, and advances positive explicit values through incrservice. Rust reuses row-oriented UPDATE, materialized SELECT/JOIN, primary-key replacement and index prevalidation. A compact per-column high-water map is committed through the existing autonomous sequences.redb sidecar before primary/unique-key conflict checks; rows and indexes remain in the main atomic redb transaction. No plan-tree port, vector executor, increment range cache, dependency, storage format, ABI, wire or spill change was introduced.",
+  "official_files": [
+    {
+      "scope": "dml/update/update.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope dml/update/update.test --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-update-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 185,
+        "success": 167,
+        "failed": 1,
+        "ignored": 17,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/update/update.test",
+        "total": 185,
+        "success": 167,
+        "failed": 1,
+        "ignored": 17,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-update-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-update-macos-arm64.json",
+      "case_sha256": "f1845cce4fe0fe78ecc0a010dddebce75334bf5e1ade8519a0c7ea08005c8232",
+      "result_sha256": "e8abcc28fb8826680ed796a29e813103d5ae5554dda925d2ca9c32fe07b50f17",
+      "case_result_sha256": "f77ba248180f68e0c99cdec984932699643cd9cd64b3ce56e14034207a098ec2",
+      "tester_exit_code": 1,
+      "seconds": 1.0066242500033695,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "5f34c30c00573e5eb0550f9442af019109f4e7301b3ffd4fd653321a665260b7",
+        "first-mismatches.json": "b6553059631d1992dd447ded6a15b18219aa67a377a83a60c4d2d2b33811d415",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "16a0e372a4663d6ff3a99178bc7d68bcc6f67721cfd34210c8946b77fffbc345",
+        "server.log": "5d2dae05e17c8d1049893dd66922bcace64346a6157f9781a75341c3e18d6b16",
+        "success.txt": "d4109dccbd2486bfc92504295c5c562f2d3065dc7f27e72aca0ebc80047b5d7e",
+        "summary.json": "c6e8bc3a1370cc048fb34117659e482d6c7e709085b8330383ec64214c98c543",
+        "tester.log": "e7e95a67e151c35313149225ce4fb09fe98b2e7c44ed9e843d924843c74c76f7",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "auto_increment/auto_increment.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope auto_increment/auto_increment.sql --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-auto-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 321,
+        "success": 267,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/auto_increment/auto_increment.sql",
+        "total": 321,
+        "success": 267,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-auto-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-auto-macos-arm64.json",
+      "case_sha256": "88c05ee8d49570105c8b160d1df8d98177b831fd572f1dfd130a10c1e4d82afc",
+      "result_sha256": "42491a02a4ef06eb56a7cdf7aae94062a355d61e50f778821858bdfcc44d87de",
+      "case_result_sha256": "ceee32e9cd486b07bf23341b01acc669070cf5bebfc8586c52ee455e82fd5c15",
+      "tester_exit_code": 1,
+      "seconds": 1.4128136660001474,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "f6b276dcfc3bc25e53d23ab2a6ac9c5717d728b25d5c0878cb28fe3193bf4013",
+        "first-mismatches.json": "a9f5c44028ff5e2f36e98cde8acf07d4ae9e947def12bb5913bb505b2b31bd75",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "87519ec1affb122e8b442ae64a0ac6303489066498f685ec792bdcc232d43f3f",
+        "server.log": "1c81ca20448c8cefe5edd07923b8a17e7caa98c274781dc65aaf6735ad181c1b",
+        "success.txt": "19f7663761148aead95c49dbcd7d766abc4db55f72a6bf8756823d1b73279324",
+        "summary.json": "ec6fd454841d442c663fe3563c2c9e517ab9cb813607c92e2d845af386e46d95",
+        "tester.log": "580cc13d72274c5d8dcf85ad82fa2dfe1825303ae2994774b89419723b767144",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "auto_increment/auto_increment_columns.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope auto_increment/auto_increment_columns.sql --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-auto-columns-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 286,
+        "success": 265,
+        "failed": 21,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/auto_increment/auto_increment_columns.sql",
+        "total": 286,
+        "success": 265,
+        "failed": 21,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-auto-columns-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-auto-columns-macos-arm64.json",
+      "case_sha256": "b281a2cdcb7ba87543b322be157daed564b6ae06f01471d07dbfdd829b8e9bc8",
+      "result_sha256": "fdccdf5f6f1ce38b4480e4d6816387ce4cb2cfa45a78f87cd63d9efcc5ba0bbd",
+      "case_result_sha256": "54d9873b10f31c664e031173b70ceda98f0e398e93581851efb06e8e3499ec78",
+      "tester_exit_code": 1,
+      "seconds": 1.9818186670017894,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "724a74879d3d9eb397084c01b16b4c2550baebde6d0360c2426d2b20c8cab39d",
+        "first-mismatches.json": "acab3255e627ced8b437fd0367500d6c336e81bee3bdb29c7658e12d6bdb827b",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "d5329628cf08afa38111b6e6e6280ed311dc748110181bcbcf81df5c484a3ba8",
+        "server.log": "8908c0893170e8b8bc409e9adf5fb1792323c2af510cd7e293e114c9888c9bda",
+        "success.txt": "4a576a02d51b59453af9b17aa00130a0401070562665e9ad5e8e994e945e0e7e",
+        "summary.json": "86eb02c105d96f52a97c640d2b9c939782a88de393f6d76b960340d90edf8251",
+        "tester.log": "fab3e049a590015fd0a690d1e0b0bfe4f251b3afae1f63823548e0610b8b5b75",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dml/update/update_pg_style_from.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope dml/update/update_pg_style_from.sql --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-from-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 97,
+        "success": 80,
+        "failed": 17,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/update/update_pg_style_from.sql",
+        "total": 97,
+        "success": 80,
+        "failed": 17,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-from-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-from-macos-arm64.json",
+      "case_sha256": "939c28e2924ee7e24dde81fa84d8fed30e332d58c09cb8b8c6bad64c72821116",
+      "result_sha256": "7b0b8ac0a2a0b732616b15775c9d62ea3302f50b3b8d898f44cf8218d545269e",
+      "case_result_sha256": "46c224ed32794d2700e285b99acb1a82f1cfa0ce5a6d2e090a810d793ef1690a",
+      "tester_exit_code": 1,
+      "seconds": 0.5513170000049286,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "e7c30fc1178dea41de5d9dcf4399f067f834b386260c13eb8dd9e5eb4d4fc56d",
+        "first-mismatches.json": "0009f2b02a3bc582d2aadf3d0c22a51388d92116428085b56a6aec91ee8d7bad",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "6019ae01d32dc06561bb55d0db1cd2e09b4cfbc638981171b3e51c93c23eb64d",
+        "server.log": "e6ac4d6830352d2292d552f004c12664cd20f9dcfea1ab983c3e094efc11e21c",
+        "success.txt": "92888bbc6247812badcfe5611750283aab3654a6d1b029eb8f4f82d3d5391b99",
+        "summary.json": "0e5b0e25d6de934d9c40895f05281d1da7c6f94173b152d391c234015df983ed",
+        "tester.log": "f06de5935c219f97c29078cd5c783a59908f57e712a89a21b83ed7ba9afd45cf",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dml/insert/on_duplicate_key_edge.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope dml/insert/on_duplicate_key_edge.sql --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-edge-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/insert/on_duplicate_key_edge.sql",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-edge-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-edge-macos-arm64.json",
+      "case_sha256": "16f4cb7a03c187ad092298faa8e62629fc139d92836f87fedc16f82115f42b57",
+      "result_sha256": "7ba55345c7b5324d63431acf1d3ff5eda48f9a30fc09b39f57793bee47112419",
+      "case_result_sha256": "d90fd83a07b2f2401237478d6e9d1537fcec95a1595a8b58429b273e200e92d7",
+      "tester_exit_code": 0,
+      "seconds": 0.50045137500274,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "b942f8872834ea10a1f7be85f4e18847c9dc68422a7a7136312591035dd76813",
+        "server.log": "2d6bd71236c02c09dff52a15665978cfe2a09a3efec00da41a63fe83b71c7d76",
+        "success.txt": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+        "summary.json": "cc5e85688bf1f853542cbb8ec63de84e1901b1f024e886e91b317dd9924c5ecd",
+        "tester.log": "735dc5ceb3a0e3a26f48df9b510ead2a2ded0723aa181056a6d9da62e6a4fcd6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "prepare/prepare_transaction.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope prepare/prepare_transaction.sql --transaction-isolation REPEATABLE-READ --label gg-auto-update-final-prepare-transaction-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/prepare/prepare_transaction.sql",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-auto-update-final-prepare-transaction-20261117",
+      "record": "compatibility/results/2026-11-17-auto-update-prepare-transaction-macos-arm64.json",
+      "case_sha256": "c681f1895d49b9699fb20169adceb045eb05d8518a797eca1634a2f8e04e4301",
+      "result_sha256": "336c9c6186df0187f6d1fb581844aa95126bbd1992ac61bd1d80e902d4f8b8d8",
+      "case_result_sha256": "c2929ea0e8c79d9b83812bad602772dc960bab1282b7eefbd611c51c97bd1af4",
+      "tester_exit_code": 0,
+      "seconds": 0.29118862499308307,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "446b7c9aa2ea7f80d3e02d03968e60126712331998593e2fa7b11e9ba56dafa3",
+        "server.log": "8d18f5021b1f8958a920c660d3d869afcc447dd61164589e9f3e5c36cc023841",
+        "success.txt": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+        "summary.json": "ab6776a6d88dfdcf0d0d13f113bdee6f095b547ef4aedbf6ce16ca5e7c95ba31",
+        "tester.log": "0277e1d88ab7c523102672ed533edf39816438d5a1af1ef57762c2bf62cd2668",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "comparisons": {
+    "dml/update/update.test": {
+      "baseline_evidence": "target/mo-regression/gg-update-order-final2-update-20261117",
+      "final_evidence": "target/mo-regression/gg-auto-update-final-update-20261117",
+      "baseline_successes": 165,
+      "final_successes": 167,
+      "added_successes": 2,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/dml/update/update.test]:update t1 set a=null;",
+        "[cases/dml/update/update.test]:update t1 set b=null;"
+      ],
+      "lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "c0bdc16df9b30a28cf40ba22ebb06875a98e9f7dfdfed480337fbb2c8f1aeb0a",
+      "final_success_sha256": "d4109dccbd2486bfc92504295c5c562f2d3065dc7f27e72aca0ebc80047b5d7e",
+      "baseline_error_sha256": "8db708bfc70446eccda8115079b782c33eaf582afd7f4e94766d4ed823b5ccda",
+      "final_error_sha256": "5f34c30c00573e5eb0550f9442af019109f4e7301b3ffd4fd653321a665260b7",
+      "baseline_error_rows": [
+        133,
+        135,
+        199
+      ],
+      "final_error_rows": [
+        199
+      ],
+      "removed_error_rows": [
+        133,
+        135
+      ],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "f77ba248180f68e0c99cdec984932699643cd9cd64b3ce56e14034207a098ec2",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76",
+      "success_statement_count_matches_summary": true
+    },
+    "dml/update/update_pg_style_from.sql": {
+      "baseline_evidence": "target/mo-regression/gg-update-order-final2-from-20261117",
+      "final_evidence": "target/mo-regression/gg-auto-update-final-from-20261117",
+      "baseline_successes": 80,
+      "final_successes": 80,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "92888bbc6247812badcfe5611750283aab3654a6d1b029eb8f4f82d3d5391b99",
+      "final_success_sha256": "92888bbc6247812badcfe5611750283aab3654a6d1b029eb8f4f82d3d5391b99",
+      "baseline_error_sha256": "e7c30fc1178dea41de5d9dcf4399f067f834b386260c13eb8dd9e5eb4d4fc56d",
+      "final_error_sha256": "e7c30fc1178dea41de5d9dcf4399f067f834b386260c13eb8dd9e5eb4d4fc56d",
+      "baseline_error_rows": [
+        108,
+        109,
+        115,
+        118,
+        119,
+        121,
+        137,
+        138,
+        143,
+        147,
+        148,
+        149,
+        189,
+        190,
+        193,
+        194,
+        195
+      ],
+      "final_error_rows": [
+        108,
+        109,
+        115,
+        118,
+        119,
+        121,
+        137,
+        138,
+        143,
+        147,
+        148,
+        149,
+        189,
+        190,
+        193,
+        194,
+        195
+      ],
+      "removed_error_rows": [],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "46c224ed32794d2700e285b99acb1a82f1cfa0ce5a6d2e090a810d793ef1690a",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76",
+      "success_statement_count_matches_summary": true
+    },
+    "dml/insert/on_duplicate_key_edge.sql": {
+      "baseline_evidence": "target/mo-regression/gg-update-order-final2-edge-20261117",
+      "final_evidence": "target/mo-regression/gg-auto-update-final-edge-20261117",
+      "baseline_successes": 66,
+      "final_successes": 66,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+      "final_success_sha256": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "d90fd83a07b2f2401237478d6e9d1537fcec95a1595a8b58429b273e200e92d7",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76",
+      "success_statement_count_matches_summary": true
+    },
+    "prepare/prepare_transaction.sql": {
+      "baseline_evidence": "target/mo-regression/gg-update-order-final2-prepare-transaction-20261117",
+      "final_evidence": "target/mo-regression/gg-auto-update-final-prepare-transaction-20261117",
+      "baseline_successes": 101,
+      "final_successes": 101,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+      "final_success_sha256": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "c2929ea0e8c79d9b83812bad602772dc960bab1282b7eefbd611c51c97bd1af4",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76",
+      "success_statement_count_matches_summary": true
+    }
+  },
+  "uncompared_official_files": {
+    "auto_increment/auto_increment.sql": "No stage-64 same-HEAD baseline or frozen stage-64 binary was available; report absolute final counts and complete failure classes only.",
+    "auto_increment/auto_increment_columns.sql": "No stage-64 same-HEAD baseline or frozen stage-64 binary was available; report absolute final counts and complete failure classes only."
+  },
+  "remaining_official_failures": {
+    "dml/update/update.test": {
+      "status": "failed",
+      "success": 167,
+      "failed": 1,
+      "ignored": 17,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "classes": [
+        {
+          "category": "SELECT FOR UPDATE",
+          "rows": [
+            199
+          ],
+          "count": 1
+        }
+      ],
+      "note": "Rows 133 and 135 now pass with the expected 3819 constraint violation. Seventeen official ignores are not passes."
+    },
+    "auto_increment/auto_increment.sql": {
+      "status": "failed",
+      "success": 267,
+      "failed": 54,
+      "ignored": 0,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "same_head_baseline": false,
+      "classes": [
+        {
+          "category": "UNIQUE KEY AUTO_INCREMENT column shape and auto_increment05 cascades, including temporary table",
+          "rows": [
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            74,
+            76,
+            77,
+            78,
+            271,
+            272,
+            273,
+            274,
+            275,
+            276,
+            278,
+            280,
+            281,
+            282
+          ],
+          "count": 20
+        },
+        {
+          "category": "BIGINT table AUTO_INCREMENT starts above the parser u32 boundary and auto_increment08 cascades",
+          "rows": [
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            313,
+            314,
+            315,
+            316,
+            317,
+            318,
+            319
+          ],
+          "count": 14
+        },
+        {
+          "category": "signed TINYINT start 254 is rejected at DDL and auto_increment09 cascades",
+          "rows": [
+            324,
+            325,
+            326,
+            327,
+            328,
+            329,
+            330
+          ],
+          "count": 7
+        },
+        {
+          "category": "AUTO_INCREMENT exhaustion diagnostic differences",
+          "rows": [
+            86,
+            100,
+            122,
+            304,
+            305
+          ],
+          "count": 5
+        },
+        {
+          "category": "explicit fractional input rounds instead of the MO expected truncation",
+          "rows": [
+            164,
+            366,
+            367
+          ],
+          "count": 3
+        },
+        {
+          "category": "auto_increment_offset assignment and dependent values",
+          "rows": [
+            431,
+            434,
+            436,
+            439,
+            442
+          ],
+          "count": 5
+        }
+      ],
+      "note": "Absolute final classification only; no stage-64 same-HEAD baseline exists. Both ordinary and temporary auto_increment11 explicit UPDATE statements pass in this candidate."
+    },
+    "auto_increment/auto_increment_columns.sql": {
+      "status": "failed",
+      "success": 265,
+      "failed": 21,
+      "ignored": 0,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "same_head_baseline": false,
+      "classes": [
+        {
+          "category": "integer literal out-of-range diagnostic differences",
+          "rows": [
+            62,
+            183
+          ],
+          "count": 2
+        },
+        {
+          "category": "AUTO_INCREMENT exhaustion diagnostic differences",
+          "rows": [
+            68,
+            92,
+            189,
+            214,
+            378,
+            384,
+            390,
+            396,
+            402,
+            408,
+            414
+          ],
+          "count": 11
+        },
+        {
+          "category": "LOAD DATA parser gap and empty t13 SELECT cascade",
+          "rows": [
+            339,
+            350,
+            362,
+            363
+          ],
+          "count": 4
+        },
+        {
+          "category": "AUTO_INCREMENT DEFAULT validation diagnostic differences",
+          "rows": [
+            367,
+            368,
+            369,
+            370
+          ],
+          "count": 4
+        }
+      ],
+      "note": "Absolute final classification only; no stage-64 same-HEAD baseline exists."
+    },
+    "dml/update/update_pg_style_from.sql": {
+      "status": "failed",
+      "success": 80,
+      "failed": 17,
+      "ignored": 0,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "classes": [
+        {
+          "category": "gen_t generated-column DDL and cascades",
+          "rows": [
+            108,
+            109,
+            115,
+            118,
+            119,
+            121
+          ],
+          "count": 6
+        },
+        {
+          "category": "fk_child generated-column/foreign-key DDL and cascades",
+          "rows": [
+            137,
+            138,
+            143,
+            147,
+            148,
+            149
+          ],
+          "count": 6
+        },
+        {
+          "category": "dup_t foreign-key table constraint DDL and cascades",
+          "rows": [
+            189,
+            190,
+            193,
+            194,
+            195
+          ],
+          "count": 5
+        }
+      ],
+      "note": "Success and error logs are byte-identical to the stage-64 baseline. Trailing ORDER BY/LIMIT expected-error passes do not constitute execution support."
+    },
+    "dml/insert/on_duplicate_key_edge.sql": "Strict complete 66/66 pass with byte-identical success/error logs; ODKU auto-increment updates remain rejected.",
+    "prepare/prepare_transaction.sql": "Strict complete 101/101 pass with byte-identical success/error logs; not full prepared-wire acceptance."
+  },
+  "acceptance": {
+    "ordinary_update_explicit_auto_increment_subscope_accepted": true,
+    "ordered_join_from_and_multi_target_auto_increment_subscope_accepted": true,
+    "autonomous_update_high_water_and_rollback_subscope_accepted": true,
+    "auto_increment_update_null_constraint_subscope_accepted": true,
+    "unsigned_auto_increment_update_exhaustion_subscope_accepted": true,
+    "sql_prepare_auto_increment_update_subscope_accepted": true,
+    "on_duplicate_key_edge_official_file_strict_accepted": true,
+    "prepare_transaction_official_file_strict_accepted": true,
+    "update_test_official_file_strict_accepted": false,
+    "auto_increment_sql_official_file_strict_accepted": false,
+    "auto_increment_columns_official_file_strict_accepted": false,
+    "update_pg_style_from_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_auto_increment_support": false,
+    "odku_auto_increment_update_support": false,
+    "dynamic_null_auto_increment_update_support": false,
+    "no_auto_value_on_zero_support": false,
+    "select_for_update_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_transaction_isolation_and_lock_support": false,
+    "full_persistent_recovery_verified": false,
+    "distributed_sequence_support": false,
+    "user_first_stage_complete": false
+  },
+  "rust_guards": [
+    {
+      "command": "/usr/bin/time -p env RUST_MIN_STACK=8388608 rtk proxy cargo test -p mors-kernel --locked --test update_order_by --test multi_table_update --test primary_key_update --test joins --test derived_tables --test automatic_timestamp_columns --test on_duplicate_key --test sql_prepare --test insert_select --test string_dml_binding --test secondary_indexes --test transaction_snapshots --test temporary_tables --test view_ownership --test view_grant_options --test view_ddl_grants --test auto_increment_update --test local_sql --test sequence_column_positions",
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 110,
+      "failed": 0,
+      "ignored": 3,
+      "suites": 19,
+      "seconds": 690.57,
+      "note": "auto_increment_update is 4/4 and covers explicit zero, positive high water, multiple columns, NULL 3819, SQL PREPARE, ODKU rejection, unique-conflict consumption, ROLLBACK, restart, JOIN/FROM/multi-target/ORDER BY, unsigned zero and u64::MAX exhaustion. Ignored tests require v67, v58 and v32 reader binaries and are not passes.",
+      "ignored_tests": [
+        "v67_reader_refuses_automatic_timestamp_metadata",
+        "v58_reader_refuses_stable_sequence_slots",
+        "previous_reader_rejects_v33"
+      ]
+    }
+  ],
+  "go_guards": {
+    "status": "not_run",
+    "note": "No Go, ABI or wire source changed. Aggregate make check was not run, so no Go race/vet suite is claimed."
+  },
+  "development_notes": [
+    "An initial cargo test used package mors_kernel and exited 101; the actual mors-kernel package was used thereafter.",
+    "The first compile found missing allow_auto_increment arguments at ODKU and PREPARE call sites; ordinary UPDATE/PREPARE passes true and both ODKU paths pass false.",
+    "The first new tests exposed a 1105 path for auto-increment UPDATE NULL and an incorrect JOIN test expectation. Execution now returns 3819 while INSERT retains NULL generation, and the JOIN expectation was corrected to the verified 10 to 40 to 140 sequence.",
+    "PREPARE placeholder NULL binding was initially mistaken for a literal NULL during bind validation. Bind-time literal checks were removed; the execution-time 3819 guard remains.",
+    "Two local_sql assertions from the previous rejection boundary were updated to successful UPDATE and autonomous high-water expectations. Official inputs were not edited.",
+    "The first implementation staged whole rows for sequence processing. The final implementation retains only one positive high-water value per assigned column; the focused 30-test group was rerun after this resource-bounded redesign."
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608 for Rust tests; the default test-thread stack risk remains open.",
+  "expanded_clippy": {
+    "command": "CARGO_BUILD_JOBS=2 RUST_MIN_STACK=8388608 rtk proxy cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 573.31,
+    "note": "Final run uses only the four established allowances and no stage-specific lint suppression."
+  },
+  "release_build": {
+    "command": "rtk proxy make build",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 53.71,
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "note": "All six official replays bind this exact frozen binary. No rebuild occurred after replay."
+  },
+  "inventory": {
+    "command": "rtk proxy make inventory",
+    "status": "passed",
+    "exit_code": 0,
+    "code_files": 428,
+    "physical_lines": 122113,
+    "kernel_module_cycles": 0
+  },
+  "static_checks": {
+    "cargo_fmt": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "gofmt_diff_empty": true,
+    "git_diff_check": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "python_script_unit_tests": {
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 18,
+      "seconds": 0.014
+    },
+    "json_count_and_binary_check": "passed",
+    "official_artifact_hashes_rechecked": true
+  },
+  "official_source_status": "Fixed MO revision and case/result hashes match the pinned inputs. Official cases/results/resources were not modified; the checkout retains only its pre-existing untracked .worktrees/ directory.",
+  "tester_status": "Pinned tester revision matches. Only the pre-existing src/main/java/io/mo/result/RSMetaData.java patch is present.",
+  "tester_status_note": "The same tester patch shape is recorded in every evidence directory. Tester and comparator source were not edited in this stage.",
+  "make_check": {
+    "status": "not_run",
+    "command": "RUST_MIN_STACK=8388608 rtk proxy make check",
+    "note": "This non-stable milestone used focused Rust suites, expanded all-target Clippy, release build and official replay as separately recorded checks. Aggregate make check, workspace-wide tests and full Go race/vet are not claimed."
+  },
+  "known_limits": [
+    "selected_official_files_accepted=false: update.test retains SELECT FOR UPDATE and seventeen official ignores; auto_increment.sql retains 54 failures, auto_increment_columns.sql 21, and UPDATE FROM 17 generated-column/foreign-key failures.",
+    "Only explicit integer auto-increment assignments on ordinary single-table, ordered single-table, JOIN, multi-target and UPDATE FROM are accepted by this stage, including SQL PREPARE and the existing temporary-table path.",
+    "ODKU auto-increment updates, dynamic NULL expression generation, NO_AUTO_VALUE_ON_ZERO, full AUTO_INCREMENT table/start/offset/cache semantics and SELECT FOR UPDATE remain unaccepted.",
+    "Sequence high water commits autonomously and is not rolled back by statement conflicts or business ROLLBACK. Real power loss, disk-full recovery and a two-file common recovery point were not tested.",
+    "The internal SELECT/JOIN remains subject to the 4 MiB materialization budget and the write set remains subject to 16 MiB. General large streaming UPDATE and spill are not accepted.",
+    "SQL PREPARE is covered through the existing statement path. Full binary prepared wire and metadata, transaction isolation/locks and distributed sequence semantics are not accepted.",
+    "Three old-reader conditional Rust tests were ignored because v67, v58 and v32 reader binaries were not supplied.",
+    "Aggregate make check, suite 1009, historical long checklists, workspace-wide tests, full Go race/vet and make experiments were not run.",
+    "This development block does not complete the user first stage of replacing the local MO container."
+  ],
+  "verification_notes": "No official case/result/resource/tester/comparator edits, no target cleanup and no existing MO container or data changes. Every manifest binds the same frozen binary; artifact hashes and the post-replay binary hash were rechecked.",
+  "evidence_artifact_count": 54,
+  "audit_self_check": {
+    "official_record_count": 6,
+    "strict_complete_file_count": 2,
+    "all_case_result_hashes_match": true,
+    "all_54_artifact_hashes_match": true,
+    "all_summaries_arithmetic_checked": true,
+    "all_files_zero_unexecuted_unreported_skipped_timeout_parser_and_infrastructure": true,
+    "all_failure_rows_classified_exactly_once": true,
+    "update_added_successes": 2,
+    "all_compared_files_lost_successes": 0,
+    "all_compared_files_added_error_rows": 0,
+    "three_guard_log_pairs_byte_identical": true,
+    "two_auto_increment_files_have_no_same_head_baseline": true,
+    "all_official_records_binary_match_frozen": true,
+    "post_replay_binary_matches": true
+  },
+  "post_replay_binary_sha256": "4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb"
+}

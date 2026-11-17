@@ -29,3 +29,7 @@
 上一节的“单独 DROP PRIMARY 未验收”仅描述该候选。固定 MO `DropPrimaryKey` 对单列只清除 Primary，对复合主键删除隐藏 cpkey，随后清空 Pkey；原列 `NotNull` 保留。Rust 没有物理 cpkey/fake 列，`Schema.primary` 与隐藏行 ID 已分别承担目录和存储职责，因此在同一 `alter_primary` 中增加清空主键的状态转换：旧行改写为追加段连续隐藏 ID，二级索引仍由 `prepare_reshape` 完整校验，`primary_id` 随空主键清除，目录、行和索引在一个 redb 事务内提交。无新持久字段或格式，最大格式保持 v66。
 
 独立命令复用 ALTER 所有权/权限、SQL PREPARE/EXECUTE、临时表明确拒绝及既有故障检查点。最终 `21d9ac06…` 候选的 `alter_table_add_drop_primary_key.sql` 为 239/26/0/0/0，相对上一候选解除 31 个失败行且无新增失败；两份目录守护日志逐字不变。`composite_primary_key` 6/6、ALTER 故障/强杀矩阵 1/1、`relation_catalog` 8/8 通过，覆盖回滚、重启、重复旧主键、二级唯一索引、目录和原子重加。接受的是有界独立 DROP 子范围；大语句 DDL、多操作 ALTER、视图 nullability 全量迁移、完整 ALTER、真实断电/满盘和全部旧 reader 恢复矩阵仍未验收。[逐行证据与验证限制](../mo-regression.md#2026-11-15-独立-drop-primary-key-主键状态转换)。
+
+## 2026-11-17 后续扩展：自增列显式更新
+
+首节的“自增列改值继续拒绝”仅描述原实施阶段。普通单表、排序单表、JOIN、多目标及 UPDATE FROM 现在复用同一主键替换与原子索引写路径，并由自主 sidecar 推进显式自增高水位；显式零保持、NULL 拒绝、ODKU 和非常量 NULL 自动生成的边界见 [ADR 0134](0134-auto-increment-update.md)。主键与唯一索引冲突仍保留整句原子性，已推进的序号不随行业务回滚。

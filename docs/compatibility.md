@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（UPDATE 自增列显式赋值与自主高水位，`4c966cc7…`）：固定 MO `bind_update.go::bindUpdate` 为被更新自增列接入 `PRE_INSERT(IsNewUpdate=true)`，`preinsert.go::shouldConvertZeroToNull` 保留 UPDATE 显式零，`column_cache.go::insertAutoValues/updateTo` 只推进正数高水位。
+
+Rust 普通单表、带 ORDER BY/LIMIT 的单表、JOIN、多目标及 UPDATE FROM 复用同一行转换和 `Sequences::advance_update`。扫描时每个赋值自增列只保留正数高水位；显式零保持、负数不推进、NULL 返回 3819，多列及 no-op 行遵循同一规则。自主 `sequences.redb` 在主键/唯一索引校验前以 Immediate 提交，高水位不随冲突或业务 ROLLBACK 回退，行和索引继续在主事务原子写入。支持 SQL PREPARE、多自增列、重启及无符号耗尽；ODKU 自增更新和非常量 NULL 自动生成保持边界。具体差别见 [ADR 0134](adr/0134-auto-increment-update.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb`（mtime `2026-11-17 22:33:06 +0800`，size 27995906）串行回放六份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-auto-update-update-macos-arm64.json) | 167 | 1 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-17-auto-update-auto-macos-arm64.json) | 267 | 54 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-17-auto-update-auto-columns-macos-arm64.json) | 265 | 21 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-17-auto-update-from-macos-arm64.json) | 80 | 17 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-auto-update-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-auto-update-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+六份分别记录，不加总；均无文件级超时、未报告、上游跳过或结果解析诊断。UPDATE 相对第 64 块只在第 133、135 行新增成功 **2**，旧成功丢失及新增失败行均为 **0**，仅剩第 199 行 SELECT FOR UPDATE；UPDATE FROM、edge 和事务 PREPARE 的 success/error 逐字一致。两份 AUTO_INCREMENT 没有同 HEAD 基线，只报告绝对结果：前者 54 条失败为列形状/起始值及级联 41、耗尽诊断 5、小数转换 3、offset 及依赖 5；后者 21 条失败为整数超界诊断 2、耗尽诊断 11、LOAD DATA 及级联 4、DEFAULT 校验诊断 4。完整行号见[逐文件回归](mo-regression.md#2026-11-17-update-自增列显式赋值与自主高水位)。
+
+最终 19 个 Rust 集中目标为 **110 通过、0 失败、3 个旧 reader 条件忽略**，新增 `auto_increment_update` 为 **4/4**；忽略项需要 v67、v58、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`。候选 make build、版本、扩大全目标 Clippy（573.31 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **428 个代码文件、122113 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**54** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-auto-increment-update-final-audit-macos-arm64.json)。
+
+`ordinary_update_explicit_auto_increment_subscope_accepted=true`、`ordered_join_from_and_multi_target_auto_increment_subscope_accepted=true`、`autonomous_update_high_water_and_rollback_subscope_accepted=true`、`auto_increment_update_null_constraint_subscope_accepted=true`、`unsigned_auto_increment_update_exhaustion_subscope_accepted=true`、`sql_prepare_auto_increment_update_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，另四份为 false，`selected_official_files_accepted=false`。`full_auto_increment_support=false`、`odku_auto_increment_update_support=false`、`dynamic_null_auto_increment_update_support=false`、`no_auto_value_on_zero_support=false`、`select_for_update_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`distributed_sequence_support=false`、`user_first_stage_complete=false`。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB；真实断电、满盘、两文件同恢复点和跨格式迁移未验证。未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（UPDATE 写前源行排序与限额，`a58e0d34…`）：固定 MO `mysql_sql.y::update_no_with_stmt` 的普通 `table_reference` UPDATE 接收 `order_by_opt limit_opt`，`build_update.go::buildTableUpdate` 与 `bind_update.go::bindUpdate` 在内部 SELECT 中先排序、截断再写入。
 
 Rust `sql.rs` 在分类前暂存并恢复真实 ORDER BY/LIMIT 表达式；有序单表 UPDATE 复用 `engine/multi_update.rs` 的旧行、真实行键和赋值投影，经既有 SELECT/JOIN 绑定、排序与 TOP-N 后进入原写事务。支持普通单表 ORDER BY、可选 LIMIT、多排序键及方向、普通 JOIN 源列排序和 SQL PREPARE。无 ORDER BY 的单表 UPDATE 保持直接扫描路径；UPDATE FROM 后 ORDER BY/LIMIT、JOIN/多目标 UPDATE LIMIT 保持拒绝。具体差别见 [ADR 0133](adr/0133-update-order-by.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

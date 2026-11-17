@@ -5,7 +5,7 @@ use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
 };
 use std::{
-    collections::{HashSet, hash_map::RandomState},
+    collections::{HashMap, HashSet, hash_map::RandomState},
     hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -207,6 +207,78 @@ impl Sequences {
         let counters = tx.open_table(COUNTERS).map_err(storage)?;
         let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
         required(&counters, &key).map(Some)
+    }
+
+    /// Retain only each assigned column's positive high water while scanning UPDATE rows.
+    pub(crate) fn record_update(
+        schema: &Schema,
+        row: &Row,
+        columns: &HashSet<usize>,
+        high_water: &mut HashMap<usize, u64>,
+    ) -> Result<()> {
+        for &index in columns {
+            let Some(field) = schema
+                .fields
+                .get(index)
+                .filter(|field| field.auto_increment)
+            else {
+                return Err(storage("invalid auto-increment update column"));
+            };
+            let value = match (field.kind == Kind::Uint64, row.get(index)) {
+                (true, Some(Cell::UInt(value))) => *value,
+                (false, Some(Cell::Int(value))) if *value > 0 => *value as u64,
+                (false, Some(Cell::Int(_))) => 0,
+                _ => return Err(storage("unvalidated auto-increment update value")),
+            };
+            high_water
+                .entry(index)
+                .and_modify(|high| *high = (*high).max(value))
+                .or_insert(value);
+        }
+        Ok(())
+    }
+
+    /// Advance explicit UPDATE values without allocating for zero or rewriting the row.
+    pub(crate) fn advance_update(
+        &self,
+        schema: &Schema,
+        high_water: &HashMap<usize, u64>,
+    ) -> Result<()> {
+        if high_water.is_empty() {
+            return Ok(());
+        }
+        let Some(object) = schema.sequence else {
+            return Ok(());
+        };
+        let guard = self.lock(false)?;
+        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
+        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        {
+            let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
+            for (index, high) in high_water {
+                let Some(field) = schema
+                    .fields
+                    .get(*index)
+                    .filter(|field| field.auto_increment)
+                else {
+                    return Err(storage("invalid auto-increment update column"));
+                };
+                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(*index));
+                let mut next = required(&counters, &key)?;
+                if field.kind == Kind::Uint64 {
+                    if next != 0 && *high >= next {
+                        next = high.checked_add(1).unwrap_or(0);
+                    }
+                } else {
+                    next = next.max(*high + 1);
+                }
+                counters.insert(key.as_str(), next).map_err(storage)?;
+            }
+        }
+        self.check_memory_budget(&tx)?;
+        tx.commit()
+            .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
+        Ok(())
     }
 
     pub(crate) fn fill(&self, schema: &Schema, rows: &mut [Row]) -> Result<u64> {

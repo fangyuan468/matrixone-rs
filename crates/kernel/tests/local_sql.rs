@@ -701,12 +701,12 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
     assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 106);
     drop(a);
     assert_eq!(sql(&mut b, "INSERT INTO generated VALUES()").insert_id, 107);
-    assert!(
-        b.execute("UPDATE generated SET id=200 WHERE id=107", &[], false)
-            .is_err()
+    assert_eq!(
+        sql(&mut b, "UPDATE generated SET id=200 WHERE id=107").affected,
+        1
     );
     sql(&mut b, "DELETE FROM generated");
-    assert_eq!(sql(&mut b, "INSERT INTO generated VALUES()").insert_id, 108);
+    assert_eq!(sql(&mut b, "INSERT INTO generated VALUES()").insert_id, 201);
     drop(b);
     f.engine.take();
     f.engine = Some(Engine::open(&f.path).unwrap());
@@ -715,7 +715,7 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
         sql(&mut a, "SELECT last_insert_id()").rows,
         vec![vec![Cell::Int(0)]]
     );
-    assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 109);
+    assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 202);
     sql(&mut a, "DROP TABLE generated");
     sql(
         &mut a,
@@ -792,7 +792,11 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
         .is_err()
     );
     assert!(s.execute("SELECT last_insert_id(7)", &[], false).is_err());
-    assert!(s.execute("UPDATE multiples SET b=99", &[], false).is_err());
+    assert_eq!(sql(&mut s, "UPDATE multiples SET b=99").affected, 3);
+    assert_eq!(
+        sql(&mut s, "INSERT INTO multiples(a,b) VALUES(NULL,NULL)").insert_id,
+        100
+    );
     sql(
         &mut s,
         "CREATE TABLE boundary(id INT PRIMARY KEY AUTO_INCREMENT) AUTO_INCREMENT=2147483647",

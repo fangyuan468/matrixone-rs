@@ -66,8 +66,21 @@ fn default_assignment(field: &Field, context: EvalContext<'_>) -> Result<Cell> {
     }
 }
 
+fn auto_increment_null(field: &Field) -> Error {
+    Error::new(
+        3819,
+        "HY000",
+        format!(
+            "constraint violation: Column '{}' cannot be null",
+            field.name
+        ),
+    )
+}
+
 fn coerce_in_session(value: Cell, field: &Field, context: EvalContext<'_>) -> Result<Cell> {
     match (value, &field.kind) {
+        // INSERT bypasses this branch so its NULL can still allocate a sequence value.
+        (Cell::Null, _) if field.auto_increment => Err(auto_increment_null(field)),
         (Cell::Null, _) => coerce(Cell::Null, field),
         (value, Kind::Timestamp(scale)) => {
             crate::timestamp::assignment(value, *scale, context.time_zone)
@@ -285,6 +298,7 @@ fn update_assignments<'a>(
     assignments: &'a [Assignment],
     schema: &Schema,
     context: EvalContext<'_>,
+    allow_auto_increment: bool,
 ) -> Result<Vec<(usize, &'a Expr)>> {
     let mut targets = HashSet::new();
     let mut bound = Vec::with_capacity(assignments.len());
@@ -300,7 +314,7 @@ fn update_assignments<'a>(
         }
         let index = field_index(schema, &name.0[0].value)?;
         let field = &schema.fields[index];
-        if field.auto_increment || !targets.insert(index) {
+        if (field.auto_increment && !allow_auto_increment) || !targets.insert(index) {
             return Err(Error::unsupported(
                 "primary-key/auto-increment updates or duplicate assignments are not implemented",
             ));
@@ -500,6 +514,7 @@ fn duplicate_assignments(
             outer: Some(&values),
             ..context
         },
+        false,
     )?;
     Ok(assignments)
 }
@@ -629,7 +644,7 @@ impl DuplicateState {
             outer: Some(&values),
             ..context
         };
-        let assignments = update_assignments(assignments, schema, context)?;
+        let assignments = update_assignments(assignments, schema, context, false)?;
         let updated = updated_row(&conflict.row, &assignments, schema, context)?;
         self.rows.insert(conflict.key, updated);
         // MO's MultiUpdate counts the replacement row once, including a
@@ -776,7 +791,7 @@ pub(crate) fn validate_prepare(
             duplicate_assignments(insert, &schema, context)?;
         }
         Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
-            update_assignments(assignments, &schema, context)?;
+            update_assignments(assignments, &schema, context, true)?;
             if let Some(limit) = limit {
                 crate::bind::validate_expr_in(
                     limit,
@@ -1391,6 +1406,7 @@ fn execute_multi_update(
     tx: &WriteTransaction,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
 ) -> Result<Reply> {
     let MaterializedUpdate {
         targets,
@@ -1407,10 +1423,16 @@ fn execute_multi_update(
         let table_key = view.key(&target.name);
         let prefix = format!("{table_key}/");
         let width = target.schema.fields.len();
+        let auto_columns = target
+            .assignments
+            .iter()
+            .filter(|assignment| target.schema.fields[assignment.column].auto_increment)
+            .map(|assignment| assignment.column)
+            .collect::<HashSet<_>>();
+        let mut sequence_values = HashMap::new();
         let mut matched = HashSet::new();
         let mut old_keys = HashSet::new();
-        let mut new_keys = HashSet::new();
-        let mut staged: Vec<(String, String, Vec<u8>, Row)> = Vec::new();
+        let mut staged: Vec<(String, Vec<u8>, Row)> = Vec::new();
         for row in &rows {
             check_cancel(cancel)?;
             if row.len() != output.fields.len()
@@ -1458,6 +1480,14 @@ fn execute_multi_update(
                 },
                 context,
             )?;
+            if !auto_columns.is_empty() {
+                crate::sequences::Sequences::record_update(
+                    &target.schema,
+                    &new,
+                    &auto_columns,
+                    &mut sequence_values,
+                )?;
+            }
             if new == old {
                 continue;
             }
@@ -1467,6 +1497,18 @@ fn execute_multi_update(
             if changed_bytes > MAX_SCAN {
                 return Err(Error::resource("write set exceeds 16 MiB"));
             }
+            old_keys.insert(old_key.clone());
+            staged.push((old_key, bytes, new));
+        }
+        sequences.advance_update(&target.schema, &sequence_values)?;
+        let mut new_keys = HashSet::new();
+        let data = tx.open_table(ROWS).map_err(storage)?;
+        let mut replacements = BTreeMap::new();
+        for key in &old_keys {
+            replacements.insert(key.clone(), None);
+        }
+        for (old_key, bytes, new) in staged {
+            check_cancel(cancel)?;
             let new_key = if target.schema.primary.is_empty() {
                 old_key.clone()
             } else {
@@ -1475,16 +1517,6 @@ fn execute_multi_update(
             if !new_keys.insert(new_key.clone()) {
                 return Err(duplicate_primary(&target.schema, &new)?);
             }
-            old_keys.insert(old_key.clone());
-            staged.push((old_key, new_key, bytes, new));
-        }
-        let data = tx.open_table(ROWS).map_err(storage)?;
-        let mut replacements = BTreeMap::new();
-        for key in &old_keys {
-            replacements.insert(key.clone(), None);
-        }
-        for (old_key, new_key, bytes, new) in staged {
-            check_cancel(cancel)?;
             if data.get(old_key.as_str()).map_err(storage)?.is_none() {
                 return Err(storage("multi-table UPDATE source row disappeared"));
             }
@@ -1563,7 +1595,7 @@ pub(crate) fn execute(
         let Some(WriteInput::Update(update)) = selected_rows else {
             return Err(storage("missing materialized UPDATE projection"));
         };
-        return execute_multi_update(*update, tx, context, cancel);
+        return execute_multi_update(*update, tx, context, cancel, sequences);
     }
     let selected_rows = match selected_rows {
         Some(WriteInput::Rows(rows)) => Some(rows),
@@ -2378,7 +2410,7 @@ pub(crate) fn execute(
                     }
                 }
                 Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
-                    let assignments = update_assignments(assignments, &schema, context)?;
+                    let assignments = update_assignments(assignments, &schema, context, true)?;
                     let limit = limit.as_ref().map_or(Ok(u64::MAX), |limit| {
                         crate::query::row_count(
                             limit,
@@ -2389,10 +2421,15 @@ pub(crate) fn execute(
                             "LIMIT",
                         )
                     })?;
+                    let auto_columns = assignments
+                        .iter()
+                        .filter(|(index, _)| schema.fields[*index].auto_increment)
+                        .map(|(index, _)| *index)
+                        .collect::<HashSet<_>>();
+                    let mut sequence_values = HashMap::new();
                     let mut matched = 0u64;
                     let mut staged = Vec::new();
                     let mut old_keys = HashSet::new();
-                    let mut new_keys = HashSet::new();
                     for (key, row) in view.rows(
                         &name,
                         cancel,
@@ -2409,6 +2446,14 @@ pub(crate) fn execute(
                         }
                         matched += 1;
                         let new = updated_row(&row, &assignments, &schema, context)?;
+                        if !auto_columns.is_empty() {
+                            crate::sequences::Sequences::record_update(
+                                &schema,
+                                &new,
+                                &auto_columns,
+                                &mut sequence_values,
+                            )?;
+                        }
                         if new != row {
                             requires_variable_vectors |= has_variable_vector(&new, &schema);
                             let bytes = serde_json::to_vec(&new).map_err(storage)?;
@@ -2416,25 +2461,27 @@ pub(crate) fn execute(
                             if changed_bytes > MAX_SCAN {
                                 return Err(Error::resource("write set exceeds 16 MiB"));
                             }
-                            let new_key = if schema.primary.is_empty() {
-                                key.clone()
-                            } else {
-                                primary_row_key(&view.key(&name), &schema, &new)?
-                            };
-                            if !new_keys.insert(new_key.clone()) {
-                                return Err(duplicate_primary(&schema, &new)?);
-                            }
                             old_keys.insert(key.clone());
-                            staged.push((key, new_key, bytes, new));
+                            staged.push((key, bytes, new));
                         }
                     }
+                    sequences.advance_update(&schema, &sequence_values)?;
+                    let mut new_keys = HashSet::new();
                     let data = tx.open_table(ROWS).map_err(storage)?;
                     let mut replacements = BTreeMap::new();
                     for key in &old_keys {
                         replacements.insert(key.clone(), None);
                     }
-                    for (_, key, bytes, row) in staged {
+                    for (old_key, bytes, row) in staged {
                         check_cancel(cancel)?;
+                        let key = if schema.primary.is_empty() {
+                            old_key
+                        } else {
+                            primary_row_key(&view.key(&name), &schema, &row)?
+                        };
+                        if !new_keys.insert(key.clone()) {
+                            return Err(duplicate_primary(&schema, &row)?);
+                        }
                         if !old_keys.contains(&key)
                             && data.get(key.as_str()).map_err(storage)?.is_some()
                         {

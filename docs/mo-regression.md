@@ -1,5 +1,42 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-17 UPDATE 自增列显式赋值与自主高水位
+
+Confirmed（有界共同机制，`4c966cc7…`）：固定 MO `pkg/sql/plan/bind_update.go::bindUpdate` 为实际赋值的自增列接入 `PRE_INSERT(IsNewUpdate=true)`，`pkg/sql/colexec/preinsert/preinsert.go::shouldConvertZeroToNull` 在 UPDATE 中保留显式零，`pkg/incrservice/column_cache.go::insertAutoValues/updateTo` 只推进显式正数高水位。Rust 在普通单表、带 ORDER BY/LIMIT 的单表、JOIN、多目标和 UPDATE FROM 中复用同一行转换与 `Sequences::advance_update`，并按实际目标收集每个赋值自增列的正数高水位。具体实现差别见 [ADR 0134](adr/0134-auto-increment-update.md)，最大格式 v68，ABI 14，feature bits 31。
+
+显式零保持为零，负数不推进序号，正数把对应 sidecar next 至少推进到该值加一；多自增列和 no-op 行使用同一规则。UPDATE 的自增 NULL 返回 **3819**，INSERT 的 NULL 自动生成保持原路径。`BIGINT UNSIGNED` 的零耗尽哨兵和 `u64::MAX` 后续 1690 拒绝保持。序号在主键/唯一索引校验前以 `Durability::Immediate` 自主提交，冲突、语句失败和业务 ROLLBACK 不回退已消耗高水位；行和索引仍在主 redb 事务中原子写入。ODKU 自增更新继续拒绝，非常量 NULL 表达式的 UPDATE 自动生成不在本块。
+
+最终同一 SHA256 `4c966cc7664a292645e22df5095af92e49baeb65168db0947beb5f5363c925eb`（mtime `2026-11-17 22:33:06 +0800`，size 27995906）串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-auto-update-update-macos-arm64.json) | 167 | 1 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-17-auto-update-auto-macos-arm64.json) | 267 | 54 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-17-auto-update-auto-columns-macos-arm64.json) | 265 | 21 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-17-auto-update-from-macos-arm64.json) | 80 | 17 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-auto-update-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-auto-update-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+六份分别记录，不加总；均无未报告、上游跳过、文件级超时、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **54** 个。UPDATE 相对第 64 块只在第 **133、135** 行新增两条自增 NULL 预期错误成功，旧成功丢失和新增失败行均为 **0**；剩余第 **199** 行 SELECT FOR UPDATE 共同错误块逐字不变，17 条官方忽略不计为通过。UPDATE FROM、edge 和事务 PREPARE 的 success/error 均与第 64 块逐字一致，只守护各自既有范围。
+
+两份 AUTO_INCREMENT 文件没有第 64 块同 HEAD 基线或可用冻结旧二进制，因此只报告最终绝对计数和完整失败分类，不计算新增/丢失成功，也不把全部结果归因于本块。`auto_increment.sql` 的普通及临时 `auto_increment11` 显式 UPDATE 均通过；其余 **54** 条失败为：
+- `UNIQUE KEY AUTO_INCREMENT` 列形状及 `auto_increment05` 级联 **20**：第 **67–72、74、76–78、271–276、278、280–282** 行；
+- BIGINT 表起始值超出现有 parser u32 边界及 `auto_increment08` 级联 **14**：第 **108–114、313–319** 行；
+- signed TINYINT 起始值 254 在建表时拒绝及 `auto_increment09` 级联 **7**：第 **324–330** 行；
+- 自增耗尽诊断差 **5**：第 **86、100、122、304、305** 行；
+- 显式小数值舍入与 MO 期望截断不同 **3**：第 **164、366、367** 行；
+- `auto_increment_offset` 赋值及依赖结果 **5**：第 **431、434、436、439、442** 行。
+
+`auto_increment_columns.sql` 的 **21** 条失败完整分类为：整数字面量超界诊断差 **2**（62、183）、自增耗尽诊断差 **11**（68、92、189、214、378、384、390、396、402、408、414）、LOAD DATA 解析及空表 SELECT 级联 **4**（339、350、362、363）、AUTO_INCREMENT DEFAULT 校验诊断差 **4**（367–370）。这些独立缺口均未按值特判或修改官方结果。
+
+新增 `auto_increment_update.rs` 为 **4/4**，覆盖显式零、正数高水位、多列、NULL 3819、SQL PREPARE、ODKU 拒绝、唯一冲突后的序号消耗、ROLLBACK、重启、JOIN/FROM/双目标/ORDER BY，以及无符号零和 `u64::MAX` 耗尽。最终 19 个 Rust 集中目标为 **110 通过、0 失败、3 个旧 reader 条件忽略**，用时 **690.57 秒**；三个忽略分别需要 v67、v58、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **53.71 秒**。inventory 为 **428 个代码文件、122113 物理行**，内核模块无环，回放后二进制 SHA256 不变。扩大全目标 Clippy 以 exit **0** 完成，用时 **573.31 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**54** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-auto-increment-update-final-audit-macos-arm64.json)。
+
+`ordinary_update_explicit_auto_increment_subscope_accepted=true`、`ordered_join_from_and_multi_target_auto_increment_subscope_accepted=true`、`autonomous_update_high_water_and_rollback_subscope_accepted=true`、`auto_increment_update_null_constraint_subscope_accepted=true`、`unsigned_auto_increment_update_exhaustion_subscope_accepted=true`、`sql_prepare_auto_increment_update_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，另四份为 false，`selected_official_files_accepted=false`。`full_auto_increment_support=false`、`odku_auto_increment_update_support=false`、`dynamic_null_auto_increment_update_support=false`、`no_auto_value_on_zero_support=false`、`select_for_update_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`distributed_sequence_support=false`、`user_first_stage_complete=false`。
+
+本块不接受完整 AUTO_INCREMENT、ODKU 自增更新、非常量 NULL 自动生成、NO_AUTO_VALUE_ON_ZERO、分布式序号或 SELECT FOR UPDATE。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB，无 spill；临时表仅保持现有路径，不扩做通用临时关系写入。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘、两文件同恢复点和跨格式迁移未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-17 UPDATE 写前源行排序与限额
 
 Confirmed（有界共同机制，`a58e0d34…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::update_no_with_stmt` 在普通 `table_reference` UPDATE 中接收 `order_by_opt limit_opt`，`pkg/sql/plan/build_update.go::buildTableUpdate` 与 `bind_update.go::bindUpdate` 将排序、限额附着到包含旧行和更新表达式的内部 SELECT。Rust 在 `sql.rs` 分类前暂存真实 ORDER BY/LIMIT 表达式并恢复标准 `OrderByExpr`，有序单表 UPDATE 复用 `engine/multi_update.rs` 的旧列、真实行键及赋值投影，经既有 SELECT/JOIN 绑定、排序和 TOP-N 后再进入写层。具体实现差别见 [ADR 0133](adr/0133-update-order-by.md)，最大格式 v68，ABI 14，feature bits 31。

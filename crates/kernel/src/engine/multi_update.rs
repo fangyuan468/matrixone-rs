@@ -198,9 +198,7 @@ impl Plan {
                     format!("invalid input: column '{}' does not exist", column.value),
                 ));
             };
-            if sources[source].schema.as_ref().unwrap().fields[column].auto_increment
-                || !assigned.insert((source, column))
-            {
+            if !assigned.insert((source, column)) {
                 return Err(Error::unsupported(
                     "auto-increment updates or duplicate assignments are not implemented",
                 ));
