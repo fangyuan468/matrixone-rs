@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（会话 auto_increment_offset 与建表起始序号，`bfa5ea30…`，2026-11-18）：固定 MO `variables.go` 将该变量定义为动态整数，默认 1、范围 1–65535；`build_ddl.go::getAutoIncrementOffsetFromVariables` 在建表时读取会话值，非零表级 `AUTO_INCREMENT` 随后覆盖。MO 内部保存 `value - 1`，Rust 的 `Sequences::create` 直接接受首个可分配值，因此写入相同起点而不复制内部表示。
+
+Rust `Session` 保存独立偏移，经 `EvalContext` 接入普通 DDL、SQL PREPARE/EXECUTE 和会话临时表。支持无作用域、SESSION、LOCAL 的直接字面量赋值、DEFAULT、合法值校验及 SESSION readback；非法值保持原会话值并返回 20101/HY000。非零表选项优先，零选项回退到会话值；已有表保留自治 `sequences.redb` 高水位，后续 SET 不重写。GLOBAL 赋值继续拒绝，GLOBAL readback 与 `auto_increment_increment` 保持默认 1。详见 [ADR 0138](adr/0138-auto-increment-offset.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `bfa5ea308394593b14c786e943fe0559548003238e4f53b47cf6311f53b5b81b`（mtime `2026-11-18 03:32:05 +0800`，size 28061378）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-auto-increment-offset-auto-macos-arm64.json) | 292 | 29 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-auto-increment-offset-auto-columns-macos-arm64.json) | 265 | 21 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-auto-increment-offset-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-auto-increment-offset-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-auto-increment-offset-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；tester exit 为 **1、1、0、0、0**，均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个。比较复用第 68 块同 HEAD `4ff77db4…`、同输入、同 REPEATABLE-READ 的最终证据及冻结二进制 `5678368e…`。主文件新增成功 **5**、旧成功丢失 **0**，解除第 **431、434、436、439、442** 行；新增失败行及共同错误块变化均为 **0**。其余四份 success/error 逐字一致，不把既有通过归因于本块。
+
+`auto_increment.sql` 保留 **29** 条独立失败：BIGINT 大起始值及级联 **14**（108–114、313–319），signed TINYINT 起始值 254 及级联 **7**（324–330），自增耗尽诊断差 **5**（86、100、122、304、305），显式小数值舍入与 MO 期望截断不同 **3**（164、366、367）。`auto_increment_columns.sql` 的 **21** 条失败保持为整数字面量超界诊断差 **2**、自增耗尽诊断差 **11**、LOAD DATA 及级联 **4**、AUTO_INCREMENT DEFAULT 校验诊断差 **4**；完整行号见逐文件记录。
+
+最终 17 个 Rust 集中目标为 **86 通过、0 失败、4 个既有旧 reader 条件忽略**，`auto_increment_offset` 为 **3/3**；忽略项需要 v45、v46、v55 或 v58 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，集中回归用时 **727.46 秒**。候选 make build、版本、扩大全目标 Clippy（592.21 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **430 个代码文件、123134 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-auto-increment-offset-final-audit-macos-arm64.json)。
+
+`session_auto_increment_offset_assignment_readback_subscope_accepted=true`、`create_time_offset_and_nonzero_table_option_precedence_subscope_accepted=true`、`persistent_and_temporary_create_time_offset_subscope_accepted=true`、`offset_sql_prepare_last_insert_id_autonomous_rollback_restart_subscope_accepted=true` 仅接受上述有界子范围；索引元数据、ODKU edge 和事务 PREPARE 三份严格验收为 true，两份 AUTO_INCREMENT 文件为 false，`selected_official_files_accepted=false`。`global_auto_increment_offset_assignment_support=false`、`auto_increment_increment_assignment_support=false`、`full_auto_increment_support=false`、`odku_auto_increment_update_support=false`、`distributed_sequence_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-18-会话-auto_increment_offset-与建表起始序号)。
+
 Confirmed（列内 UNIQUE KEY 与自增列选项共同解析，`5678368e…`，2026-11-18）：固定 MO `mysql_sql.y::column_attribute_list/column_attribute_elem/keys` 将 `UNIQUE KEY` 与 `AUTO_INCREMENT` 作为可重复、可换序的列属性。锁定的 sqlparser 0.53 默认只消费列内 `UNIQUE`，Rust 原 token 规范化又仅覆盖后继逗号或右括号的形式，导致持久及临时 `UNIQUE KEY AUTO_INCREMENT` 建表和后续语句失败。
 
 Rust 在 MO dialect 的 `parse_column_option` 扩展点消费未加引号的 `UNIQUE KEY`，复用约束特性解析并生成与 `UNIQUE` 相同的标准 `ColumnOption::Unique`，删除 CREATE TABLE 的局部 `KEY` 删除规则。Schema、唯一索引、自增元数据、1062、自治序号、SQL PREPARE、事务和恢复沿用原 owner；ALTER unnamed PRIMARY KEY 适配不变。详见 [ADR 0137](adr/0137-column-unique-key.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

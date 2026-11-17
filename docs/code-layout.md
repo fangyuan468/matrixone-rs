@@ -93,6 +93,7 @@ crates/kernel/src/
   types.rs                      值、schema、错误、预算与取消的共享类型
   bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
+crates/kernel/tests/auto_increment_offset.rs 会话建表偏移、变量校验、持久/临时序号与重开验收
 crates/kernel/tests/transaction_snapshots.rs 只读稳定快照、首次持久写升级、写纪元冲突与临时/PREPARE 边界
 crates/kernel/tests/transaction_isolation.rs RC 语句行/目录快照、写等待、超时、取消、SET TRANSACTION 与 SI 守护
 crates/kernel/tests/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算

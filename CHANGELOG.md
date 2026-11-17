@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — 会话 auto_increment_offset 与建表起始序号
+
+- Added/Changed：对照固定 MO `variables.go`、`build_ddl.go::getAutoIncrementOffsetFromVariables` 和 `incrservice/types.go`，支持会话级 `auto_increment_offset` 的直接字面量赋值、SESSION/LOCAL、DEFAULT、1–65535 校验及 readback。新会话默认 1；CREATE TABLE 将当前值固定到现有 `Sequences::create` 的首个可分配值，非零表级 `AUTO_INCREMENT` 优先，零回退到会话值，后续 SET 不改写已有表。覆盖持久/临时表、SQL PREPARE、LAST_INSERT_ID、自治高水位、ROLLBACK 和重开；GLOBAL 赋值仍拒绝，GLOBAL readback 及 `auto_increment_increment` 保持默认 1。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0138](docs/adr/0138-auto-increment-offset.md)。
+- Validation：同一 SHA256 `bfa5ea30…`（size 28061378，mtime `2026-11-18 03:32:05 +0800`）串行回放五份未改官方原文件，`auto_increment/auto_increment.sql` 从同 HEAD 基线 **287 成功/34 失败** 变为 **292/29**，恰好新增第 **431、434、436、439、442** 行 **5** 条成功，旧成功丢失、新增失败及共同错误块变化均为 0；`auto_increment/auto_increment_columns.sql` 保持 **265/21**，索引元数据 **89/0**、ODKU edge **66/0**、事务 PREPARE **101/0** 严格完整通过，后四份 success/error 逐字一致。五份均 0 官方忽略、0 异常、0 未执行、0 基础设施诊断。最终 17 个 Rust 集中目标 **86 通过/0 失败/4 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（592.21 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 430 个代码文件、123134 行；45 个证据产物纳入[机器审计](compatibility/results/2026-11-18-auto-increment-offset-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-会话-auto_increment_offset-与建表起始序号)。
+- Limitations：`selected_official_files_accepted=false`；两份 AUTO_INCREMENT 文件分别保留 29、21 条独立失败。只接受上述会话直接赋值、readback 与建表起点有界共同机制；GLOBAL 写入、`auto_increment_increment` 写入、完整 AUTO_INCREMENT、BIGINT 大起始值、signed TINYINT 起始值 254、耗尽诊断、小数显式赋值截断、ODKU 自增更新、NO_AUTO_VALUE_ON_ZERO 和分布式序号不在本块范围。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — 列内 UNIQUE KEY 与自增列选项的共同解析
 
 - Added/Changed：对照固定 MO `mysql_sql.y::column_attribute_list/column_attribute_elem/keys`，在 MO dialect 的 `parse_column_option` 扩展点统一接受列内 `UNIQUE KEY`，生成与 `UNIQUE` 相同的标准 AST；删除只在逗号或右括号前删除 `KEY` 的局部 token 规范化。普通列、自增列的两种属性顺序、持久及临时表、SQL PREPARE、唯一索引、1062、自治序号、回滚后的高水位和重开均复用既有 owner。表级约束及独立 INDEX DDL 路径保持不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0137](docs/adr/0137-column-unique-key.md)。

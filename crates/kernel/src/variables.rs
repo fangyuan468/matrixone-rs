@@ -191,9 +191,12 @@ pub(crate) fn read(
                 "view_security_type is a session variable",
             )));
         }
-        "auto_increment_increment" | "auto_increment_offset" | "lower_case_table_names" => {
-            Cell::Int(1)
-        }
+        "auto_increment_offset" => Cell::Int(if global {
+            1
+        } else {
+            context.map_or(1, |context| context.auto_increment_offset) as i64
+        }),
+        "auto_increment_increment" | "lower_case_table_names" => Cell::Int(1),
         "max_allowed_packet" => Cell::Int(MAX_REQUEST as i64),
         "interactive_timeout" | "wait_timeout" | "net_write_timeout" => Cell::Int(30),
         "lock_wait_timeout" => Cell::Int(if global {

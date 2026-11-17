@@ -1748,11 +1748,11 @@ pub(crate) fn execute(
                 bind_timestamp_default(field, context)?;
             }
             if schema.fields.iter().any(|f| f.auto_increment) {
-                sequences.create(
-                    tx,
-                    &mut schema,
-                    u64::from(create.auto_increment_offset.unwrap_or(1)).max(1),
-                )?;
+                let start = match create.auto_increment_offset {
+                    Some(start) if start != 0 => u64::from(start),
+                    _ => context.auto_increment_offset,
+                };
+                sequences.create(tx, &mut schema, start)?;
             }
             crate::object_ids::initialize_schema(
                 tx,

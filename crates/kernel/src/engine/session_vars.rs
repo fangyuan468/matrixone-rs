@@ -146,6 +146,8 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@tx_isolation");
     let lock_wait = word(tokens.get(index), "lock_wait_timeout")
         || word(tokens.get(index), "@@lock_wait_timeout");
+    let auto_increment_offset = word(tokens.get(index), "auto_increment_offset")
+        || word(tokens.get(index), "@@auto_increment_offset");
     if !view_security
         && !time_zone
         && !aes_mode
@@ -153,6 +155,7 @@ pub(super) fn execute(
         && !experimental_fulltext
         && !isolation
         && !lock_wait
+        && !auto_increment_offset
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
@@ -191,6 +194,62 @@ pub(super) fn execute(
                     "transaction isolation requires READ-COMMITTED or REPEATABLE-READ",
                 ));
             }
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
+    }
+    if auto_increment_offset {
+        let negative = tokens.get(index + 2) == Some(&Token::Minus);
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3 + usize::from(negative)
+        {
+            return Err(Error::unsupported(
+                "auto_increment_offset assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "GLOBAL auto_increment_offset assignment is not implemented",
+            ));
+        }
+        let invalid = || {
+            Error::new(
+                20101,
+                "HY000",
+                "internal error: convert to the system variable int type failed",
+            )
+        };
+        if negative {
+            return Err(invalid());
+        }
+        session.auto_increment_offset = match &tokens[index + 2] {
+            Token::Word(word)
+                if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("DEFAULT") =>
+            {
+                1
+            }
+            Token::Number(value, _) => value
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.fract() == 0.0 && (1.0..=65_535.0).contains(value))
+                .map(|value| value as u64)
+                .ok_or_else(invalid)?,
+            Token::Word(word) if word.quote_style.is_none() => word
+                .value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| (1..=65_535).contains(value))
+                .ok_or_else(invalid)?,
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| (1..=65_535).contains(value))
+                .ok_or_else(invalid)?,
+            _ => return Err(invalid()),
         };
         return Ok(Some(Reply {
             in_transaction: session.transaction.is_some(),

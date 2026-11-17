@@ -34,6 +34,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             last_insert_id: 0,
             autocommit: true,
             transaction_isolation: "REPEATABLE-READ",
+            auto_increment_offset: 1,
             lock_wait_timeout: 0,
             privilege_cache_enabled: false,
             privilege_cache_global: false,

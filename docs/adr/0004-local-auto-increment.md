@@ -19,7 +19,7 @@ MO `preinsert.go` 将默认模式的零转换成 NULL，由 incrservice 分配�
 同批正数先排除再按行生成；显式正数推进后续行及未来批次，避免同批碰撞。
 MO 缓存范围的空洞复用受预分配边界影响，本实现没有该缓存；大范围混合值的逐行
 完全一致性需原始用例验证。初始实现拒绝更新自增列；2026-11-17 起普通 UPDATE 的显式自增赋值与高水位见 [ADR 0134](0134-auto-increment-update.md)，ODKU 自增更新及非常量 NULL 表达式的 UPDATE 自动生成仍有边界。NO_AUTO_VALUE_ON_ZERO 和未实现 SQL 模式继续拒绝。
-VALUES() 仅在没有显式列清单时表示全部默认值。起始值受现有 parser 的 u32 属性约束（INT 还检查 signed 上限），更大的 BIGINT 起始值尚不支持；显式 BIGINT 可推进到 i64 上限。
+VALUES() 仅在没有显式列清单时表示全部默认值。起始值受现有 parser 的 u32 属性约束（INT 还检查 signed 上限），更大的 BIGINT 起始值尚不支持；显式 BIGINT 可推进到 i64 上限。2026-11-18 起会话 `auto_increment_offset` 与表选项的共同建表起点规则见 [ADR 0138](0138-auto-increment-offset.md)；GLOBAL 赋值、`auto_increment_increment` 和其他完整自增能力仍有边界。
 
 最低读取版本升为 3，仅首次成功创建自增表时更新。v1/v2 保持原格式，无行重写；
 VECF64 的版本升级改为单调 max(version,2)。主库记录序号文件的随机身份，打开 v3
