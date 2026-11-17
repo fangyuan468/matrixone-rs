@@ -104,6 +104,11 @@ fn dual_never_discards_unsupported_sources_or_persists_new_semantics() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE t(n INT)");
+    assert!(
+        sql(&mut s, "SELECT 1 FROM dual LIMIT 1 OFFSET 1")
+            .rows
+            .is_empty()
+    );
     for query in [
         "SELECT 1 FROM dual,t",
         "SELECT 1 FROM t CROSS JOIN dual",
@@ -111,8 +116,6 @@ fn dual_never_discards_unsupported_sources_or_persists_new_semantics() {
         "SELECT 1 FROM dual USE INDEX (i)",
         "SELECT 1 FROM dual AS x(n)",
         "SELECT 1 FROM dual()",
-        "SELECT 1 FROM dual FOR UPDATE",
-        "SELECT 1 FROM dual LIMIT 1 OFFSET 1",
         "CREATE VIEW v AS SELECT 1 FROM dual",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");

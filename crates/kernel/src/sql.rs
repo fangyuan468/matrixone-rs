@@ -2375,6 +2375,7 @@ fn compile_with_legacy_strings(
             return Err(error);
         }
     };
+    validate_select_locks(&statement)?;
     if !legacy {
         lower_update_with(&mut statement)?;
     }
@@ -2726,6 +2727,48 @@ pub(crate) fn bare_query(body: SetExpr) -> Query {
         for_clause: None,
         settings: None,
         format_clause: None,
+    }
+}
+
+pub(crate) fn select_for_update(query: &Query) -> Result<bool> {
+    match query.locks.as_slice() {
+        [] => Ok(false),
+        [
+            LockClause {
+                lock_type: LockType::Update,
+                of: None,
+                nonblock: None,
+            },
+        ] => Ok(true),
+        _ => Err(Error::unsupported(
+            "only SELECT ... FOR UPDATE is implemented",
+        )),
+    }
+}
+
+fn validate_select_locks(statement: &Statement) -> Result<()> {
+    struct NestedLocks {
+        root: Option<*const Query>,
+    }
+    impl Visitor for NestedLocks {
+        type Break = Error;
+
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Error> {
+            if !query.locks.is_empty() && self.root.is_none_or(|root| !std::ptr::eq(root, query)) {
+                return ControlFlow::Break(Error::unsupported(
+                    "nested SELECT locking clauses are not implemented",
+                ));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let root = match statement {
+        Statement::Query(query) => Some(query.as_ref() as *const Query),
+        _ => None,
+    };
+    match Visit::visit(statement, &mut NestedLocks { root }) {
+        ControlFlow::Break(error) => Err(error),
+        ControlFlow::Continue(()) => Ok(()),
     }
 }
 
@@ -3507,6 +3550,7 @@ fn classify_with_index_options(
             Ok(Command::Delete(delete.clone(), count))
         }
         Statement::Query(query) => {
+            let for_update = select_for_update(query)?;
             if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
                 validate_union(query, count, check_shape, 0)?;
                 supported(&statement, query.to_string())?;
@@ -3574,6 +3618,9 @@ fn classify_with_index_options(
             }
             if let Some(offset) = &query.offset {
                 canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
+            }
+            if for_update {
+                canonical += " FOR UPDATE";
             }
             supported(&statement, canonical)?;
             Ok(Command::Select(*query.clone(), count))

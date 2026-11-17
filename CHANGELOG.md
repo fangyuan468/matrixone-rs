@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — SELECT FOR UPDATE 单写者锁定读
+
+- Added/Changed：对照固定 MO `query_builder.go::bindSelect/collectLockTargets/buildUnion`、`base_binder.go::baseBindSubquery` 和 `lock_op.go::Call/performLock`，为最外层裸 `FOR UPDATE` 接入现有单写者许可。锁定读保留 SI/RC 快照，后续真实写复用许可；支持普通单表、JOIN、派生表、视图、聚合、外层子查询、ORDER BY/LIMIT 和 SQL/二进制 PREPARE。SI 保留 20619，RC 复用等待、1205、1317 和最新快照；自动提交成功/错误、事务结束及断连均释放。DUAL 无锁目标，UNION 和锁变体及嵌套锁子句明确拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0135](docs/adr/0135-select-for-update.md)。
+- Validation：同一 SHA256 `9c0f08ab…`（size 28061010，mtime `2026-11-18 00:43:16 +0800`）串行回放七份未改官方原文件，主文件 **491 成功/114 失败/38 官方忽略/0 异常/0 未执行**，UPDATE **168/0/17/0/0** 含官方忽略通过，SI/RC FLUSH 各 **35/0/0/0/0**、事务 PREPARE **101/0/0/0/0**、edge **66/0/0/0/0** 严格完整通过，FROM **80/17/0/0/0** 失败。UPDATE 第 199 行新增成功 **1**，第 65 块四份重叠文件旧成功丢失及新增失败行均为 0；三份守护及两份 FLUSH 日志逐字一致。最终 23 个 Rust 集中目标 **131 通过/0 失败/3 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（569.11 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 429 个代码文件、122516 行；63 个证据产物纳入[机器审计](compatibility/results/2026-11-18-select-for-update-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-select-for-update-单写者锁定读)。
+- Limitations：`selected_official_files_accepted=false`；主文件保留 114 条已分类失败及 38 条官方忽略，UPDATE 保留 17 条官方忽略，FROM 保留生成列/外键失败 17 条。只接受单写者裸 `FOR UPDATE` 共同机制；细粒度行/目标锁、多写者、锁等待图、死锁检测、分布式锁和完整事务隔离未接受。主文件仅 SI 回放，RC 全文件未运行。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB。初次扩大 Clippy 的 `question_mark` 已修正并重跑最终 Clippy 与 23 个目标。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-17 — UPDATE 自增列显式赋值与自主高水位
 
 - Added/Changed：对照固定 MO `bind_update.go::bindUpdate`、`preinsert.go::shouldConvertZeroToNull` 和 `column_cache.go::insertAutoValues/updateTo`，普通单表、带 ORDER BY/LIMIT 的单表、JOIN、多目标及 UPDATE FROM 允许显式更新整数自增列。各路径共用行转换和 per-column 正数高水位，显式零保持、负数不推进、NULL 返回 3819，多列和 no-op 行使用同一规则。自主 `sequences.redb` 在主键/唯一索引校验前 Immediate 提交，高水位不随冲突或业务 ROLLBACK 回退；行和索引保持主事务原子性。覆盖 SQL PREPARE、重启、无符号零和 `u64::MAX` 耗尽；ODKU 自增更新及非常量 NULL 自动生成继续拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0134](docs/adr/0134-auto-increment-update.md)。

@@ -1,5 +1,48 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 SELECT FOR UPDATE 单写者锁定读
+
+Confirmed（有界共同机制，`9c0f08ab…`）：固定 MO `query_builder.go::bindSelect/collectLockTargets/buildUnion` 收集外层扫描锁目标并拒绝 UNION 锁定读，`base_binder.go::baseBindSubquery` 隔离子查询锁状态，`lock_op.go::Call/performLock` 在事务内获取排他锁。具体实现差别见 [ADR 0135](adr/0135-select-for-update.md)，最大格式 v68，ABI 14，feature bits 31。
+
+`sql.rs` 校验最外层裸 `FOR UPDATE` 并纳入 canonical SQL AST 往返；`engine.rs::ensure_select_lock` 通过现有 `write_with_policy` 取得许可后保留 `Transaction::Snapshot`，避免嵌套 SELECT 共用 redb 写表句柄。后续 `ensure_write_transaction` 复用许可并升级为真实写事务。SI 保留稳定快照、立即 1205 和写纪元 20619；RC 使用既有 `lock_wait_timeout`、取消、Condvar 等待和最新快照。自动提交成功/错误统一清理，显式事务、`autocommit=0`、断连及 fatal 路径释放许可。普通快照读不预留写者，DUAL 没有锁目标。
+
+最终同一 SHA256 `9c0f08ab84881bdb9df1c93de0bbc95a12b55abbe5a654bbd041601d72365369`（mtime `2026-11-18 00:43:16 +0800`，size 28061010）串行回放七份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`pessimistic_transaction/select_for_update.sql`](../compatibility/results/2026-11-18-select-lock-select-for-update-macos-arm64.json) | 491 | 114 | 38 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update.test`](../compatibility/results/2026-11-18-select-lock-update-macos-arm64.json) | 168 | 0 | 17 | 0 | 0 | 0 | 0 / passed（含官方忽略通过） |
+| [`optimistic/flush.test`](../compatibility/results/2026-11-18-select-lock-si-flush-macos-arm64.json) | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/flush.test`](../compatibility/results/2026-11-18-select-lock-rc-flush-macos-arm64.json) | 35 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-select-lock-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-18-select-lock-from-macos-arm64.json) | 80 | 17 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-select-lock-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+七份分别记录，不加总；均无未报告、上游跳过、文件级超时、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **63** 个。UPDATE 相对第 65 块同 HEAD、同 REPEATABLE-READ 基线只在第 **199** 行新增 `select b from t1 where a = 1 for update;` 成功 **1**，旧成功丢失和新增失败行均为 **0**；17 条官方忽略不计为通过，因此该文件不是严格完整通过。FROM、edge 和事务 PREPARE 的 success/error 与第 65 块逐字一致；SI/RC FLUSH 与第 56 块记录逐字一致，只守护各自既有范围。
+
+锁定读主文件没有第 65 块同 HEAD 基线，只报告最终绝对计数，不计算新增/丢失成功。其 **114** 条失败完整分类为：
+- 进程级写许可使另一会话写返回 1205；这是与 MO 行/目标锁的已声明语义差 **24**：第 **9、22、106、118、127、149、169、204、271、280、344、357、451、461、503、587、597、687、698、722、906、920、958、994** 行。
+- 上述写拒绝或 SI 冲突后的 SELECT 数据差异，并含结果集中的既有类型元数据差 **50**：第 **10、23、119、122、128、139、150、161、170、205、210、213、216、221、224、227、232、242、245、247、272、277、281、286、291、296、306、345、358、366、369、387、390、452、462、465、493、496、500、504、507、688、699、723、728、912、925、955、961、997** 行。
+- SI 稳定快照在另一会话已推进写纪元后返回 20619 w-w conflict **2**：第 **138、492** 行。
+- ALTER TABLE ... DROP INDEX 尚未实现 **6**：第 **60、236、300、378、428、755** 行。
+- DROP INDEX 未执行后的 SHOW CREATE TABLE 索引及元数据级联差异 **5**：第 **62、237、301、379、429** 行。
+- PARTITION BY KEY 分区建表尚未实现 **1**：第 **542** 行。
+- su_05 分区表未创建后的表不存在级联失败；两条同时遇到写许可占用的 DML 已归入首类 **23**：第 **543、547、550、552–553、556–557、560、563、565–566、570、573、575–576、580、583、586、588、593、596、598、601** 行。
+- WITH/递归 WITH 的最外层 FOR UPDATE 尚未实现 **3**：第 **865、966、984** 行。
+
+这些失败保留全局许可与 MO 行/目标锁的语义差，以及独立 SQL 能力缺口；官方 **38** 条忽略不计为通过。UPDATE FROM 的 **17** 条失败仍为：
+- STORED 生成列建表尚未实现及 gen_t 后续表不存在级联 **6**：第 **108–109、115、118–119、121** 行。
+- 生成列与表级外键组合建表尚未实现及 fk_child 后续表不存在级联 **6**：第 **137–138、143、147–149** 行。
+- 表级 FOREIGN KEY 尚未实现及 dup_t 后续表不存在级联 **5**：第 **189–190、193–195** 行。
+
+新增 `select_for_update.rs` 为 **6/6**，覆盖显式事务锁后 UPDATE、普通读不预留写者、COMMIT/ROLLBACK/断连释放、SI 20619、RC 等待后最新值 201、1205、1317、自动提交成功/错误、`autocommit=0`、JOIN/派生/视图/聚合/EXISTS、直接和 SQL PREPARE、DUAL 及不支持的锁子句。最终 23 个 Rust 集中目标为 **131 通过、0 失败、3 个旧 reader 条件忽略**，用时 **1114.46 秒**；三个忽略分别需要 v67、v58、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **112.62 秒**。inventory 为 **429 个代码文件、122516 物理行**，内核模块无环，回放后二进制 SHA256 不变。扩大全目标 Clippy 初次以 exit **101** 检出本块 `question_mark`，等价改为 `?` 后最终 exit **0**、用时 **569.11 秒**；最终 23 个 Rust 目标也在修正后重新执行。仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**63** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-18-select-for-update-final-audit-macos-arm64.json)。
+
+`outer_bare_select_for_update_subscope_accepted=true`、`single_writer_permit_lock_read_subscope_accepted=true`、`lock_read_then_write_permit_reuse_subscope_accepted=true`、`repeatable_read_snapshot_and_conflict_subscope_accepted=true`、`read_committed_wait_timeout_cancel_and_latest_snapshot_subscope_accepted=true`、`autocommit_transaction_and_disconnect_release_subscope_accepted=true`、`deferred_prepare_locking_subscope_accepted=true`、`dual_without_lock_target_subscope_accepted=true` 仅接受上述有界子范围。SI/RC FLUSH、edge 和事务 PREPARE 四份文件严格验收为 true；UPDATE 仅含官方忽略通过；主文件和 FROM 严格验收为 false，`selected_official_files_accepted=false`。
+
+本块不接受细粒度行/目标锁、多写者、锁等待图、死锁检测、分布式锁或完整事务隔离矩阵。UNION 锁定读、FOR SHARE、OF、NOWAIT、SKIP LOCKED、嵌套/DML 子查询锁子句和通用 WITH SELECT 保持拒绝。主文件只以 SI 回放，**RC 主文件全量回放未执行**；RC 仅由集中并发测试和独立 RC FLUSH 守护覆盖。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB，无 spill；完整预编译 wire/元数据和真实断电、满盘、跨进程 owner 恢复未验证。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-17 UPDATE 自增列显式赋值与自主高水位
 
 Confirmed（有界共同机制，`4c966cc7…`）：固定 MO `pkg/sql/plan/bind_update.go::bindUpdate` 为实际赋值的自增列接入 `PRE_INSERT(IsNewUpdate=true)`，`pkg/sql/colexec/preinsert/preinsert.go::shouldConvertZeroToNull` 在 UPDATE 中保留显式零，`pkg/incrservice/column_cache.go::insertAutoValues/updateTo` 只推进显式正数高水位。Rust 在普通单表、带 ORDER BY/LIMIT 的单表、JOIN、多目标和 UPDATE FROM 中复用同一行转换与 `Sequences::advance_update`，并按实际目标收集每个赋值自增列的正数高水位。具体实现差别见 [ADR 0134](adr/0134-auto-increment-update.md)，最大格式 v68，ABI 14，feature bits 31。

@@ -417,13 +417,25 @@ impl Engine {
         }
     }
 
+    fn write_transaction(&self) -> Result<WriteTransaction> {
+        let mut tx = self.db.begin_write().map_err(storage)?;
+        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        Ok(tx)
+    }
+
+    fn open_write_transaction(&self) -> Result<WriteTransaction> {
+        let _ = self
+            .cache_epoch
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        self.write_transaction()
+    }
+
     fn open_write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         let permit = Permit(self.clone());
-        let mut tx = self.db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = self.write_transaction()?;
         Ok((tx, permit))
     }
 }
@@ -736,6 +748,25 @@ impl Session {
         } else {
             None
         };
+        let select_lock = !prepare
+            && match &command {
+                crate::sql::Command::Select(query, _) => {
+                    crate::sql::select_for_update(query)?
+                        && matches!(query.body.as_ref(), sqlparser::ast::SetExpr::Select(_))
+                        && !crate::sql::sources(query)?.is_empty()
+                }
+                _ => false,
+            };
+        let finish_select_lock = select_lock && self.transaction.is_none();
+        if finish_select_lock {
+            self.begin_transaction()?;
+        }
+        if select_lock && let Err(error) = self.ensure_select_lock() {
+            if finish_select_lock {
+                self.finish_transaction(false)?;
+            }
+            return Err(error);
+        }
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
         let context = EvalContext {
@@ -1396,6 +1427,9 @@ impl Session {
                 }
             }
         };
+        if finish_select_lock {
+            result = self.finish_transaction(false).and(result);
+        }
         if let Ok(reply) = &mut result {
             if !prepare && let Some(name) = dropped_database {
                 if let Some(temporary) = &self.temporary {
@@ -1518,11 +1552,13 @@ impl Session {
         Ok(())
     }
 
-    fn ensure_write_transaction(&mut self) -> Result<()> {
+    fn ensure_select_lock(&mut self) -> Result<()> {
+        if self.permit.is_some() || matches!(self.transaction, Some(Transaction::Write(_))) {
+            return Ok(());
+        }
         let write_epoch = match &self.transaction {
-            Some(Transaction::Write(_)) => return Ok(()),
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
-            None => return Ok(()),
+            Some(Transaction::Write(_)) | None => return Ok(()),
         };
         let (tx, permit) =
             self.engine
@@ -1535,8 +1571,46 @@ impl Session {
             return Err(Error::new(20619, "HY000", "w-w conflict"));
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
-        self.transaction = Some(Transaction::Write(Box::new(tx)));
+        // Keep the read view: nested SELECTs cannot share redb's write-table guard.
+        drop(tx);
+        if self.isolation == TransactionIsolation::ReadCommitted {
+            let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
+            let tx = self.engine.db.begin_read().map_err(storage)?;
+            self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
+        }
         self.permit = Some(permit);
+        Ok(())
+    }
+
+    fn ensure_write_transaction(&mut self) -> Result<()> {
+        let write_epoch = match &self.transaction {
+            Some(Transaction::Write(_)) => return Ok(()),
+            Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
+            None => return Ok(()),
+        };
+        let (tx, permit) = if self.permit.is_some() {
+            // A preceding locking read already owns this transaction's permit.
+            (self.engine.open_write_transaction()?, None)
+        } else {
+            let (tx, permit) = self.engine.write_with_policy(
+                self.isolation,
+                &self.cancel,
+                self.lock_wait_timeout,
+            )?;
+            (tx, Some(permit))
+        };
+        if self.isolation == TransactionIsolation::Snapshot
+            && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
+        {
+            drop(tx);
+            drop(permit);
+            return Err(Error::new(20619, "HY000", "w-w conflict"));
+        }
+        View::Write(&tx, self.tenant, None).check_tenant()?;
+        self.transaction = Some(Transaction::Write(Box::new(tx)));
+        if let Some(permit) = permit {
+            self.permit = Some(permit);
+        }
         Ok(())
     }
 
