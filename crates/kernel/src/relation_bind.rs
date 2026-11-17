@@ -236,7 +236,7 @@ pub(crate) fn write_scope_columns(
     schema: &crate::types::Schema,
 ) -> Result<Vec<OuterColumn>> {
     let source = match command {
-        Command::Update(Statement::Update { table, .. }, _, _) => Source::new(Some(table))?,
+        Command::Update(Statement::Update { table, .. }, _, _, _) => Source::new(Some(table))?,
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(from) = &delete.from else {
                 return Err(Error::unsupported("DELETE requires FROM"));
@@ -335,6 +335,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
                 selection,
                 ..
             },
+            _,
             _,
             _,
         ) => {

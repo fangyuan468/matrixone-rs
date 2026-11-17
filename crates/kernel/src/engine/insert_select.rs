@@ -20,10 +20,19 @@ pub(super) fn materialize(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Command, Option<WriteInput>)> {
-    if let Command::Update(statement, ..) = &command
-        && crate::sql::multi_update(statement)
-    {
-        let update = multi_update::materialize(session, statement, view, context, prepare)?;
+    if crate::sql::projected_update(&command) {
+        let Command::Update(statement, limit, order_by, _) = &command else {
+            unreachable!()
+        };
+        let update = multi_update::materialize(
+            session,
+            statement,
+            limit.as_deref(),
+            order_by,
+            view,
+            context,
+            prepare,
+        )?;
         return Ok((command, Some(WriteInput::Update(Box::new(update)))));
     }
     let Some(query) = source(&command).cloned() else {

@@ -179,7 +179,7 @@ impl Temporary {
 /// Determine the write owner before acquiring a durable writer or mutating data.
 pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Result<bool> {
     if let Command::Update(statement, ..) = command
-        && crate::sql::multi_update(statement)
+        && crate::sql::projected_update(command)
     {
         super::multi_update::reject_temporary(statement, view, database)?;
         return Ok(false);

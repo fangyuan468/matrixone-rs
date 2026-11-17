@@ -691,6 +691,7 @@ fn dml_schema<'a>(
             },
             _,
             _,
+            _,
         ) => (
             table_name(relation(table)?, context.database)?,
             selection.as_ref(),
@@ -751,7 +752,7 @@ pub(crate) fn validate_prepare(
     view: &View<'_>,
     context: EvalContext<'_>,
 ) -> Result<()> {
-    if matches!(command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+    if crate::sql::projected_update(command) {
         return Ok(());
     }
     if !matches!(
@@ -774,7 +775,7 @@ pub(crate) fn validate_prepare(
             insert_assignments(insert, &schema, context)?;
             duplicate_assignments(insert, &schema, context)?;
         }
-        Command::Update(Statement::Update { assignments, .. }, limit, _) => {
+        Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
             update_assignments(assignments, &schema, context)?;
             if let Some(limit) = limit {
                 crate::bind::validate_expr_in(
@@ -1558,11 +1559,9 @@ pub(crate) fn execute(
     let database = context.database;
     let role = creator.role;
     let view = View::Write(tx, context.tenant, None);
-    if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
+    if crate::sql::projected_update(&command) {
         let Some(WriteInput::Update(update)) = selected_rows else {
-            return Err(storage(
-                "missing materialized multi-table UPDATE projection",
-            ));
+            return Err(storage("missing materialized UPDATE projection"));
         };
         return execute_multi_update(*update, tx, context, cancel);
     }
@@ -2378,7 +2377,7 @@ pub(crate) fn execute(
                         }
                     }
                 }
-                Command::Update(Statement::Update { assignments, .. }, limit, _) => {
+                Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
                     let assignments = update_assignments(assignments, &schema, context)?;
                     let limit = limit.as_ref().map_or(Ok(u64::MAX), |limit| {
                         crate::query::row_count(

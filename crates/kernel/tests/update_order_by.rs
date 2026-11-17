@@ -1,0 +1,209 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+#[test]
+fn single_table_update_orders_source_rows_before_limit() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY,score INT,value INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,50,0),(2,20,0),(3,50,0),(4,40,0),(5,10,0)",
+    );
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE t SET value=100+id WHERE id<=4 ORDER BY score DESC,id ASC LIMIT 1",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(101)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE t SET value=100+id WHERE id<=4 ORDER BY score DESC,id DESC LIMIT 1",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(103)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE t SET value=200+id WHERE id<=4 ORDER BY score ASC,id DESC LIMIT 2",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(101)],
+            vec![Cell::Int(2), Cell::Int(202)],
+            vec![Cell::Int(3), Cell::Int(103)],
+            vec![Cell::Int(4), Cell::Int(204)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ]
+    );
+
+    assert_eq!(
+        sql(&mut s, "UPDATE t SET value=999 ORDER BY id DESC LIMIT 0",).affected,
+        0
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM t WHERE id=5").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut s, "UPDATE t SET value=value WHERE id=1 ORDER BY id").affected,
+        1
+    );
+}
+
+#[test]
+fn ordered_update_prepare_conflicts_and_rollback_are_atomic() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY,score INT,value INT UNIQUE)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,50,10),(2,20,20),(3,40,30)");
+
+    sql(
+        &mut s,
+        "PREPARE ordered FROM 'UPDATE t SET value=? ORDER BY score ASC,id DESC LIMIT ?'",
+    );
+    sql(&mut s, "SET @value=40,@count=1");
+    assert_eq!(
+        sql(&mut s, "EXECUTE ordered USING @value,@count").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(40)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+
+    let before = sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows;
+    assert!(
+        s.execute("UPDATE t SET value=60 ORDER BY id ASC LIMIT 2", &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        before
+    );
+
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE t SET value=value+100 ORDER BY id DESC LIMIT 1",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(130)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        before
+    );
+
+    assert!(
+        s.execute(
+            "PREPARE invalid FROM 'UPDATE t SET value=1 ORDER BY missing'",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        before
+    );
+}
+
+#[test]
+fn update_join_orders_source_rows_and_pg_from_rejects_trailing_clauses() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE dst(id INT PRIMARY KEY,value INT)");
+    sql(
+        &mut s,
+        "CREATE TABLE src(id INT PRIMARY KEY,value INT,priority INT)",
+    );
+    sql(&mut s, "INSERT INTO dst VALUES(1,0),(2,0)");
+    sql(&mut s, "INSERT INTO src VALUES(1,10,20),(2,20,10)");
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst d JOIN src s ON s.id=d.id SET d.value=s.value ORDER BY s.priority DESC",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "PREPARE ordered FROM 'UPDATE dst d JOIN src s ON s.id=d.id SET d.value=? ORDER BY s.priority ASC'",
+    );
+    sql(&mut s, "SET @value=99");
+    assert_eq!(sql(&mut s, "EXECUTE ordered USING @value").affected, 2);
+    assert_eq!(
+        sql(&mut s, "SELECT DISTINCT value FROM dst").rows,
+        vec![vec![Cell::Int(99)]]
+    );
+    assert!(
+        s.execute(
+            "UPDATE dst d JOIN src s ON s.id=d.id SET d.value=0 ORDER BY s.missing",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "UPDATE dst d SET value=0 FROM src s WHERE s.id=d.id ORDER BY s.priority",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "UPDATE dst d JOIN src s ON s.id=d.id SET d.value=0 ORDER BY s.priority LIMIT 1",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+}

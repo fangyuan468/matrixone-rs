@@ -1,6 +1,6 @@
 //! MatrixOne-style UPDATE projection over one or more stored targets.
 use super::*;
-use crate::sql::{Command, multi_update};
+use crate::sql::Command;
 use crate::types::Schema;
 use crate::write::{MaterializedUpdate, UpdateAssignment, UpdateTarget};
 use sqlparser::ast::{helpers::attached_token::AttachedToken, *};
@@ -59,7 +59,13 @@ fn empty_select() -> Select {
 }
 
 impl Plan {
-    fn bind(statement: &Statement, view: &View<'_>, database: &str) -> Result<Self> {
+    fn bind(
+        statement: &Statement,
+        limit: Option<&Expr>,
+        order_by: &[OrderByExpr],
+        view: &View<'_>,
+        database: &str,
+    ) -> Result<Self> {
         let Statement::Update {
             table,
             assignments,
@@ -70,7 +76,6 @@ impl Plan {
         else {
             unreachable!()
         };
-        assert!(multi_update(statement));
         let query_table = crate::sql::update_query_table(table, from.as_ref());
         let tables = crate::sql::update_sources(&query_table)?;
         let target_sources = crate::sql::update_sources(table)?.len();
@@ -269,12 +274,19 @@ impl Plan {
             });
         }
 
-        let query = crate::sql::bare_query(SetExpr::Select(Box::new(Select {
+        let mut query = crate::sql::bare_query(SetExpr::Select(Box::new(Select {
             projection,
             from: vec![query_table],
             selection: selection.clone(),
             ..empty_select()
         })));
+        if !order_by.is_empty() {
+            query.order_by = Some(OrderBy {
+                exprs: order_by.to_vec(),
+                interpolate: None,
+            });
+        }
+        query.limit = limit.cloned();
         Ok(Self {
             query,
             sources,
@@ -307,7 +319,7 @@ pub(crate) fn authorization_commands(
     view: &View<'_>,
     database: &str,
 ) -> Result<Vec<Command>> {
-    let plan = Plan::bind(statement, view, database)?;
+    let plan = Plan::bind(statement, None, &[], view, database)?;
     let mut commands = Vec::new();
     for source in plan.sources {
         if source.name.is_none() {
@@ -324,6 +336,7 @@ pub(crate) fn authorization_commands(
                     or: None,
                 },
                 None,
+                Vec::new(),
                 0,
             ));
         } else {
@@ -345,7 +358,7 @@ pub(crate) fn reject_temporary(
     view: &View<'_>,
     database: &str,
 ) -> Result<()> {
-    let plan = Plan::bind(statement, view, database)?;
+    let plan = Plan::bind(statement, None, &[], view, database)?;
     for source in plan.sources {
         if let Some(name) = source.name
             && view.temporary(&name)?.is_some()
@@ -361,11 +374,13 @@ pub(crate) fn reject_temporary(
 pub(super) fn materialize(
     session: &Session,
     statement: &Statement,
+    limit: Option<&Expr>,
+    order_by: &[OrderByExpr],
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<MaterializedUpdate> {
-    let plan = Plan::bind(statement, view, context.database)?;
+    let plan = Plan::bind(statement, limit, order_by, view, context.database)?;
     let execute_derived = |inner: &Query, prepare: bool, depth: usize| {
         derived_query::execute(
             session,
@@ -385,8 +400,24 @@ pub(super) fn materialize(
     };
     let execute_system =
         |name: &str| virtual_system_rows(view, name, &session.engine.sequences, &session.cancel);
+    let mut query = plan.query.clone();
+    if prepare {
+        if let Some(limit) = limit {
+            crate::bind::validate_expr_in(
+                limit,
+                None,
+                EvalContext {
+                    subqueries: None,
+                    ..context
+                },
+            )?;
+        }
+        // Parameters are bound only for EXECUTE. The LIMIT does not change the
+        // projection schema, so validate it now and evaluate it with the row set.
+        query.limit = None;
+    }
     let (reply, output) = crate::join::update(
-        &plan.query,
+        &query,
         view,
         context,
         &session.cancel,

@@ -25,6 +25,9 @@ struct MoDialect {
 
 const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
 const UPDATE_LIMIT_MARKER: &str = "__mors_update_limit";
+const UPDATE_ORDER_MARKER: &str = "__mors_update_order";
+const UPDATE_ORDER_ASC_MARKER: &str = "__mors_update_order_asc";
+const UPDATE_ORDER_DESC_MARKER: &str = "__mors_update_order_desc";
 const PARENTHESIZED_IN_SET_MARKER: &str = "__mors_parenthesized_in_set";
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
@@ -235,21 +238,51 @@ fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, Parser
 fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
     parser.expect_keyword(Keyword::UPDATE)?;
     let mut statement = parse_mo_update(parser)?;
-    if let Statement::Update {
+    let Statement::Update {
         returning: returning @ None,
         from,
         ..
     } = &mut statement
-        && from.is_none()
-        && parser.parse_keyword(Keyword::LIMIT)
-    {
-        // sqlparser 0.53 has no UPDATE LIMIT field. Carry the real expression
-        // only until classify extracts it. The bracket quote style cannot be
-        // produced by the MySQL lexer.
-        *returning = Some(vec![SelectItem::ExprWithAlias {
+    else {
+        return Ok(statement);
+    };
+    let allows_order_and_limit = from.is_none();
+    let mut markers =
+        if allows_order_and_limit && parser.parse_keywords(&[Keyword::ORDER, Keyword::BY]) {
+            parser
+                .parse_comma_separated(Parser::parse_order_by_expr)?
+                .into_iter()
+                .map(|item| {
+                    if item.nulls_first.is_some() || item.with_fill.is_some() {
+                        return Err(ParserError::ParserError(
+                            "UPDATE ORDER BY modifier is not implemented".into(),
+                        ));
+                    }
+                    let marker = match item.asc {
+                        None => UPDATE_ORDER_MARKER,
+                        Some(true) => UPDATE_ORDER_ASC_MARKER,
+                        Some(false) => UPDATE_ORDER_DESC_MARKER,
+                    };
+                    Ok(SelectItem::ExprWithAlias {
+                        expr: item.expr,
+                        alias: Ident::with_quote('[', marker),
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, ParserError>>()?
+        } else {
+            Vec::new()
+        };
+    if allows_order_and_limit && parser.parse_keyword(Keyword::LIMIT) {
+        // sqlparser 0.53 has no UPDATE ORDER BY or LIMIT fields. Carry the
+        // real expressions only until classify extracts them. The bracket
+        // quote style cannot be produced by the MySQL lexer.
+        markers.push(SelectItem::ExprWithAlias {
             expr: parser.parse_expr()?,
             alias: Ident::with_quote('[', UPDATE_LIMIT_MARKER),
-        }]);
+        });
+    }
+    if !markers.is_empty() {
+        *returning = Some(markers);
     }
     Ok(statement)
 }
@@ -728,7 +761,7 @@ pub(crate) enum Command {
     DropView(ObjectName, bool),
     Truncate(ObjectName),
     Insert(Insert, usize),
-    Update(Statement, Option<Box<Expr>>, usize),
+    Update(Statement, Option<Box<Expr>>, Vec<OrderByExpr>, usize),
     Delete(Delete, usize),
     Select(Query, usize),
 }
@@ -736,7 +769,7 @@ impl Command {
     pub(crate) fn parameters(&self) -> usize {
         match self {
             Self::Insert(_, n)
-            | Self::Update(_, _, n)
+            | Self::Update(_, _, _, n)
             | Self::Delete(_, n)
             | Self::Select(_, n)
             | Self::ExplainSelect(_, n) => *n,
@@ -2022,6 +2055,14 @@ pub(crate) fn multi_update(statement: &Statement) -> bool {
             if from.is_some()
                 || !table.joins.is_empty()
                 || matches!(table.relation, TableFactor::NestedJoin { .. })
+    )
+}
+
+pub(crate) fn projected_update(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Update(statement, _, order_by, _)
+            if multi_update(statement) || !order_by.is_empty()
     )
 }
 
@@ -3380,19 +3421,42 @@ fn classify_with_index_options(
             } else {
                 relation(table)?;
             }
-            let limit = match returning.as_deref() {
-                None => None,
-                Some([SelectItem::ExprWithAlias { expr, alias }])
-                    if alias.value == UPDATE_LIMIT_MARKER && alias.quote_style == Some('[') =>
-                {
-                    Some(expr)
-                }
-                _ => {
+            let mut limit: Option<Box<Expr>> = None;
+            let mut order_by = Vec::new();
+            for item in returning.as_deref().unwrap_or_default() {
+                let SelectItem::ExprWithAlias { expr, alias } = item else {
+                    return Err(Error::unsupported(
+                        "UPDATE RETURNING or clause is not implemented",
+                    ));
+                };
+                if alias.quote_style != Some('[') {
                     return Err(Error::unsupported(
                         "UPDATE RETURNING or clause is not implemented",
                     ));
                 }
-            };
+                if alias.value == UPDATE_LIMIT_MARKER {
+                    if limit.replace(Box::new(expr.clone())).is_some() {
+                        return Err(Error::unsupported("duplicate UPDATE LIMIT"));
+                    }
+                    continue;
+                }
+                let asc = match alias.value.as_str() {
+                    UPDATE_ORDER_MARKER => None,
+                    UPDATE_ORDER_ASC_MARKER => Some(true),
+                    UPDATE_ORDER_DESC_MARKER => Some(false),
+                    _ => {
+                        return Err(Error::unsupported(
+                            "UPDATE RETURNING or clause is not implemented",
+                        ));
+                    }
+                };
+                order_by.push(OrderByExpr {
+                    expr: expr.clone(),
+                    asc,
+                    nulls_first: None,
+                    with_fill: None,
+                });
+            }
             if multi_update(&statement) && limit.is_some() {
                 return Err(Error::unsupported(
                     "multi-table UPDATE LIMIT is not implemented",
@@ -3401,12 +3465,20 @@ fn classify_with_index_options(
             let from_clause = from
                 .as_ref()
                 .map_or_else(String::new, |from| format!(" FROM {from}"));
+            let order_clause = if order_by.is_empty() {
+                String::new()
+            } else {
+                format!(" ORDER BY {}", join(&order_by))
+            };
             let canonical = format!(
-                "UPDATE {table} SET {}{}{}{}",
+                "UPDATE {table} SET {}{}{}{}{}",
                 join(assignments),
                 from_clause,
                 where_clause(selection),
-                limit.map_or_else(String::new, |limit| format!(" LIMIT {limit}"))
+                order_clause,
+                limit
+                    .as_deref()
+                    .map_or_else(String::new, |limit| format!(" LIMIT {limit}"))
             );
             supported(&statement, canonical)?;
             let mut statement = statement.clone();
@@ -3414,11 +3486,7 @@ fn classify_with_index_options(
                 unreachable!()
             };
             *returning = None;
-            Ok(Command::Update(
-                statement,
-                limit.cloned().map(Box::new),
-                count,
-            ))
+            Ok(Command::Update(statement, limit, order_by, count))
         }
         Statement::Delete(delete) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {

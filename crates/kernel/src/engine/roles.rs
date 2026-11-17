@@ -2709,7 +2709,7 @@ pub(super) fn authorize(
     cancel: &AtomicBool,
 ) -> Result<()> {
     if let crate::sql::Command::Update(statement, ..) = command
-        && crate::sql::multi_update(statement)
+        && crate::sql::projected_update(command)
     {
         for command in super::multi_update::authorization_commands(statement, view, database)? {
             authorize(view, identity, &command, database, secondary_roles, cancel)?;

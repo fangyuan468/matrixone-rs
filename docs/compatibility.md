@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（UPDATE 写前源行排序与限额，`a58e0d34…`）：固定 MO `mysql_sql.y::update_no_with_stmt` 的普通 `table_reference` UPDATE 接收 `order_by_opt limit_opt`，`build_update.go::buildTableUpdate` 与 `bind_update.go::bindUpdate` 在内部 SELECT 中先排序、截断再写入。
+
+Rust `sql.rs` 在分类前暂存并恢复真实 ORDER BY/LIMIT 表达式；有序单表 UPDATE 复用 `engine/multi_update.rs` 的旧行、真实行键和赋值投影，经既有 SELECT/JOIN 绑定、排序与 TOP-N 后进入原写事务。支持普通单表 ORDER BY、可选 LIMIT、多排序键及方向、普通 JOIN 源列排序和 SQL PREPARE。无 ORDER BY 的单表 UPDATE 保持直接扫描路径；UPDATE FROM 后 ORDER BY/LIMIT、JOIN/多目标 UPDATE LIMIT 保持拒绝。具体差别见 [ADR 0133](adr/0133-update-order-by.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76`（mtime `2026-11-17 21:25:58 +0800`，size 27994594）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-update-order-update-macos-arm64.json) | 165 | 3 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-17-update-order-from-macos-arm64.json) | 80 | 17 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-update-order-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-update-order-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无文件级超时、未报告、上游跳过或结果解析诊断。UPDATE 第 **88–89** 行新增成功 **2**，旧成功丢失及新增失败行均为 **0**；剩余失败为自增列更新 **2**、SELECT FOR UPDATE **1**，共同错误块逐字不变。UPDATE FROM 的 **17** 条失败仍为生成列及外键 DDL/级联，success/error 与第 63 块基线逐字一致。edge 与事务 PREPARE 日志也逐字一致；官方忽略和 FROM 后子句预期错误均不计为对应执行能力通过。
+
+最终 16 个 Rust 集中目标为 **90 通过、0 失败、2 个旧 reader 条件忽略**，新增 `update_order_by` 为 **3/3**；忽略项需要 v67、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`。候选 make build、版本、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **427 个代码文件、121772 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-update-order-by-final-audit-macos-arm64.json)。
+
+扩大全目标 Clippy 初次检出本块一处 `obfuscated_if_else`，修正后以 exit **0** 完成，用时 **623.68 秒**；16 个 Rust 目标和四份 final2 回放均在最终源码上重新通过。仅使用四项既有允许，没有本块 lint 豁免。
+
+`single_table_update_order_by_subscope_accepted=true`、`single_table_update_order_by_limit_subscope_accepted=true`、`multi_key_order_direction_subscope_accepted=true`、`ordinary_join_update_source_order_subscope_accepted=true`、`sql_prepare_ordered_update_subscope_accepted=true`、`ordered_update_atomicity_and_rollback_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，两份 UPDATE 文件为 false，`selected_official_files_accepted=false`。`full_update_order_by_support=false`、`join_update_limit_support=false`、`multi_target_update_limit_support=false`、`update_from_order_by_limit_execution_support=false`、`order_by_nulls_first_last_and_with_fill_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB；JOIN/多目标 LIMIT、FROM 后子句执行、自增更新、SELECT FOR UPDATE、临时关系写入和通用流式 UPDATE 未接受。未跑聚合 make check、1009、历史长清单或 make experiments，真实断电、满盘和跨格式迁移未验证。未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（确定性算术常量表达式列默认值，`7b98b23e…`）：固定 MO `pkg/sql/plan/build_util.go::buildDefaultExpr` 使用 DefaultBinder、目标类型 cast 和 ConstantFold 在 DDL 时求值，`build_ddl.go::buildTableDefs` 与 `build_alter_add_column.go` 共用该入口。
 
 Rust `schema.rs` 识别字面量、括号、一元 `+/-`、二元 `+ - * / DIV MOD %` 组成的确定性常量及标准 `TypedString`。新增 `default_expr.rs` 复用行式 `expr::eval` 和 `schema::coerce`，在 CREATE/ALTER 绑定期把结果写回既有 `ColumnDefault { value, sql, display, timestamp_scale }`；`sql.rs` 与 `write.rs` 共用该 owner。INSERT、UPDATE、多目标 UPDATE、ODKU、SQL PREPARE、ALTER 回填、目录展示和重启继续读取同一元数据。普通字面量、直接负数字面量和 CURRENT_TIMESTAMP 保持原路径。具体差别见 [ADR 0132](adr/0132-arithmetic-column-defaults.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

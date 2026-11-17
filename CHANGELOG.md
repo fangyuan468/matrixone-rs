@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-17 — UPDATE 写前源行排序与限额
+
+- Added/Changed：对照固定 MO `mysql_sql.y::update_no_with_stmt`、`build_update.go::buildTableUpdate` 和 `bind_update.go::bindUpdate`，为普通单表及 JOIN UPDATE 接入写前源行 ORDER BY；普通单表可组合既有 LIMIT。分类前暂存真实表达式，有序单表 UPDATE 复用多目标 UPDATE 的旧行、真实行键及赋值投影，经 SELECT/JOIN 绑定、稳定排序和 TOP-N 后再执行原子写入；无 ORDER BY 的单表 UPDATE 保持原路径。支持多排序键及方向、JOIN 源列、参数化 SQL PREPARE、冲突回滚和 no-op affected rows。UPDATE FROM 后 ORDER BY/LIMIT 与 JOIN/多目标 UPDATE LIMIT 继续拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0133](docs/adr/0133-update-order-by.md)。
+- Validation：同一 SHA256 `a58e0d34…`（size 27994594，mtime `2026-11-17 21:25:58 +0800`）串行回放四份未改官方原文件，`dml/update/update.test` **165 成功/3 失败/17 官方忽略/0 异常/0 未执行**，`dml/update/update_pg_style_from.sql` **80/17/0/0/0**，`dml/insert/on_duplicate_key_edge.sql` **66/0/0/0/0** 与 `prepare/prepare_transaction.sql` **101/0/0/0/0** 严格完整通过。UPDATE 第 88–89 行新增成功 **2**，所有文件旧成功丢失及新增失败行均为 0；FROM、edge 和事务 PREPARE 日志逐字一致。最终 16 个 Rust 集中目标 **90 通过/0 失败/2 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（623.68 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 427 个代码文件、121772 行；36 个证据产物纳入[机器审计](compatibility/results/2026-11-17-update-order-by-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-17-update-写前源行排序与限额)。
+- Limitations：`selected_official_files_accepted=false`；UPDATE 保留自增更新 2、SELECT FOR UPDATE 1，UPDATE FROM 保留生成列及外键 DDL/级联 17。只接受普通单表和 JOIN UPDATE 的写前源行排序、既有单目标 LIMIT 与 SQL PREPARE 子范围；JOIN/多目标 LIMIT、FROM 后子句执行、NULLS FIRST/LAST、WITH FILL、自增更新、通用流式 UPDATE 和 spill 未接受。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB。初次 Clippy 的本块 `obfuscated_if_else` 已修正，最终构建、16 个目标和四份 final2 回放均重新执行。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨格式迁移未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-17 — 确定性算术常量表达式列默认值
 
 - Added/Changed：对照固定 MO `build_util.go::buildDefaultExpr`、`build_ddl.go::buildTableDefs` 和 `build_alter_add_column.go`，在 DDL 绑定期折叠字面量、括号、一元 `+/-`、二元 `+ - * / DIV MOD %` 组成的确定性算术常量及标准 `TypedString`。新增 `default_expr.rs` 复用行式求值和既有类型转换，CREATE/ALTER 共用同一入口并写回 `ColumnDefault`；INSERT、UPDATE、多目标 UPDATE、ODKU、SQL PREPARE、ALTER 回填、目录展示和重启复用该元数据。普通字面量、直接负数字面量和 CURRENT_TIMESTAMP 保持原 owner。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0132](docs/adr/0132-arithmetic-column-defaults.md)。

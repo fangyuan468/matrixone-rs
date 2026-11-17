@@ -25,7 +25,7 @@ pub(crate) fn target(
     let (name, bit) = match command {
         Command::Insert(insert, _) => (&insert.table_name, INSERT),
         Command::Truncate(name) => (name, TRUNCATE),
-        Command::Update(Statement::Update { table, .. }, _, _) => (relation(table)?, UPDATE),
+        Command::Update(Statement::Update { table, .. }, _, _, _) => (relation(table)?, UPDATE),
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {
                 return Ok(None);

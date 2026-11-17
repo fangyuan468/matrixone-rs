@@ -1,5 +1,34 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-17 UPDATE 写前源行排序与限额
+
+Confirmed（有界共同机制，`a58e0d34…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::update_no_with_stmt` 在普通 `table_reference` UPDATE 中接收 `order_by_opt limit_opt`，`pkg/sql/plan/build_update.go::buildTableUpdate` 与 `bind_update.go::bindUpdate` 将排序、限额附着到包含旧行和更新表达式的内部 SELECT。Rust 在 `sql.rs` 分类前暂存真实 ORDER BY/LIMIT 表达式并恢复标准 `OrderByExpr`，有序单表 UPDATE 复用 `engine/multi_update.rs` 的旧列、真实行键及赋值投影，经既有 SELECT/JOIN 绑定、排序和 TOP-N 后再进入写层。具体实现差别见 [ADR 0133](adr/0133-update-order-by.md)，最大格式 v68，ABI 14，feature bits 31。
+
+无 ORDER BY 的单表 UPDATE 继续使用原直接扫描路径。普通 JOIN 可读取源列排序；SQL PREPARE 只校验 LIMIT 表达式和投影 schema，EXECUTE 以实际参数求值。PG 风格 UPDATE FROM 后的 ORDER BY/LIMIT 和 JOIN/多目标 UPDATE LIMIT 继续拒绝。排序读取更新前源行，主键替换、唯一索引、DEFAULT、ON UPDATE、affected rows、语句原子性和事务回滚复用原 owner。内部 SELECT/JOIN 保持 4 MiB 物化预算，写集保持 16 MiB，无 spill。
+
+最终同一 SHA256 `a58e0d34e4fc5918bbeb1a2093af899113417df19b83da00204fd1348dde6f76`（mtime `2026-11-17 21:25:58 +0800`，size 27994594）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-update-order-update-macos-arm64.json) | 165 | 3 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-17-update-order-from-macos-arm64.json) | 80 | 17 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-update-order-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-update-order-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+四份分别记录，不加总；均无未报告、上游跳过、文件级超时、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **36** 个。UPDATE 相对第 63 块只在第 **88–89** 行新增 `UPDATE t8 ... ORDER BY a LIMIT 2` 及后续 SELECT 成功 **2**，旧成功丢失和新增失败行均为 **0**。剩余 **3** 条失败为自增列更新 **2**（133、135）和 SELECT FOR UPDATE **1**（199），共同错误块逐字不变，17 条官方忽略不计为通过。
+
+UPDATE FROM 的 success/error 与使用第 63 块冻结二进制补采的同 HEAD 基线逐字一致。剩余 **17** 条失败完整分类为 `gen_t` 生成列 DDL/级联 **6**（108、109、115、118、119、121）、`fk_child` 生成列及外键 DDL/级联 **6**（137、138、143、147、148、149）、`dup_t` 外键表约束 DDL/级联 **5**（189、190、193、194、195）。官方 FROM 后 ORDER BY/LIMIT 预期错误语句仍为成功，只证明拒绝边界。edge 与事务 PREPARE 的 success/error 也逐字一致，只严格接受各自文件。
+
+新增 `update_order_by.rs` 为 **3/3**，覆盖多排序键及方向、首键同值次序、LIMIT 0/1/2、no-op affected rows、赋值和 LIMIT 参数化 SQL PREPARE、唯一键冲突原子性、ROLLBACK、未知排序列、JOIN 源列排序及 FROM 后子句、JOIN/多目标 LIMIT 拒绝。最终 16 个 Rust 集中目标为 **90 通过、0 失败、2 个既有 reader 条件忽略**，用时 **778.22 秒**；两个忽略分别需要 v67、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **55.16 秒**。inventory 为 **427 个代码文件、121772 物理行**，内核模块无环，回放后二进制 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-update-order-by-final-audit-macos-arm64.json)。
+
+扩大全目标 Clippy 初次以 exit **101** 检出本块一处 `obfuscated_if_else`，改为显式 `if/else` 后以 exit **0** 完成，用时 **623.68 秒**。最终重建、16 个 Rust 目标和四份 final2 官方回放均在该源码上重新执行。仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。
+
+`single_table_update_order_by_subscope_accepted=true`、`single_table_update_order_by_limit_subscope_accepted=true`、`multi_key_order_direction_subscope_accepted=true`、`ordinary_join_update_source_order_subscope_accepted=true`、`sql_prepare_ordered_update_subscope_accepted=true`、`ordered_update_atomicity_and_rollback_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，两份 UPDATE 文件为 false，`selected_official_files_accepted=false`。`full_update_order_by_support=false`、`join_update_limit_support=false`、`multi_target_update_limit_support=false`、`update_from_order_by_limit_execution_support=false`、`order_by_nulls_first_last_and_with_fill_support=false`、`auto_increment_update_support=false`、`select_for_update_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。
+
+本块不接受 JOIN/多目标 LIMIT、UPDATE FROM 后 ORDER BY/LIMIT、`NULLS FIRST/LAST`、`WITH FILL`、自增列更新或 SELECT FOR UPDATE。临时关系/视图写入、通用大规模流式 UPDATE、完整预编译 wire、事务锁及分布式能力保持缺口。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘和跨格式迁移未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-17 确定性算术常量表达式列默认值
 
 Confirmed（有界共同机制，`7b98b23e…`）：固定 MO `pkg/sql/plan/build_util.go::buildDefaultExpr` 通过 DefaultBinder 绑定无列默认值表达式，经 `makePlan2CastExpr` 转换到目标类型，再由 ConstantFold 在 DDL 时求值；`build_ddl.go::buildTableDefs` 和 `build_alter_add_column.go` 共用入口。Rust 在 `schema.rs` 识别确定性算术及标准 `TypedString` AST，新增 `default_expr.rs` 复用行式标量求值、既有类型转换和 `ColumnDefault` 元数据，`sql.rs` 的 CREATE/ALTER 绑定与 `write.rs` 的实际 CREATE 调用同一 owner。具体实现差别见 [ADR 0132](adr/0132-arithmetic-column-defaults.md)，最大格式 v68，ABI 14，feature bits 31。
