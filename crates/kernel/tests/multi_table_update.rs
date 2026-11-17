@@ -312,6 +312,27 @@ fn privileges_cover_every_target_and_read_only_source() {
         sql(&mut admin, "SELECT value FROM a").rows,
         vec![vec![Cell::Int(120)]]
     );
+
+    sql(&mut admin, "CREATE TABLE e(id INT,value INT)");
+    sql(&mut admin, "INSERT INTO e VALUES(1,150)");
+    assert!(
+        actor
+            .execute(
+                "WITH input AS (SELECT id,value FROM e) UPDATE a SET value=input.value FROM input WHERE a.id=input.id",
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    sql(&mut admin, "GRANT SELECT ON TABLE default.e TO writer");
+    sql(
+        &mut actor,
+        "WITH input AS (SELECT id,value FROM e) UPDATE a SET value=input.value FROM input WHERE a.id=input.id",
+    );
+    assert_eq!(
+        sql(&mut admin, "SELECT value FROM a").rows,
+        vec![vec![Cell::Int(150)]]
+    );
 }
 
 #[test]
@@ -529,4 +550,95 @@ fn update_from_comma_preserves_the_right_join_tree() {
         sql(&mut s, "SELECT v FROM target").rows,
         vec![vec![Cell::Int(0)]]
     );
+}
+
+#[test]
+fn with_update_binds_nonrecursive_ctes_as_read_only_sources() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t1(a INT,b INT,c INT)");
+    sql(&mut s, "CREATE TABLE t2(a INT,b INT,c INT)");
+    for table in ["t1", "t2"] {
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES(1,2,3),(4,5,6),(7,8,9)"),
+        );
+    }
+
+    sql(
+        &mut s,
+        "WITH t11 AS (SELECT * FROM (SELECT * FROM t1) AS t22) UPDATE t11 JOIN t2 ON t11.a=t2.a SET t2.b=666",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT b FROM t1 ORDER BY a").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(5)], vec![Cell::Int(8)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT b FROM t2 ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(666)],
+            vec![Cell::Int(666)],
+            vec![Cell::Int(666)],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE dst(id INT PRIMARY KEY,company_id INT,remark VARCHAR(100))",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE company(id INT PRIMARY KEY,remark VARCHAR(100))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO dst VALUES(1,101,'init'),(2,102,'init'),(3,103,'init')",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO company VALUES(101,'BJ'),(102,'SH'),(103,'GZ')",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "WITH base_cc AS (SELECT id,remark FROM company),named_cc(company_id,province) AS (SELECT id,remark FROM base_cc) UPDATE dst t SET remark=c.province FROM named_cc c WHERE c.company_id=t.company_id",
+        )
+        .affected,
+        3
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT remark FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("BJ".into())],
+            vec![Cell::Text("SH".into())],
+            vec![Cell::Text("GZ".into())],
+        ]
+    );
+
+    assert!(
+        s.execute(
+            "WITH cc AS (SELECT id,remark FROM company) UPDATE dst SET remark=(SELECT remark FROM cc WHERE cc.id=dst.company_id)",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    sql(
+        &mut s,
+        "PREPARE change FROM 'WITH cc AS (SELECT id,remark FROM company WHERE id=?) UPDATE dst t SET remark=cc.remark FROM cc WHERE cc.id=t.company_id'",
+    );
+    sql(&mut s, "SET @id=102");
+    assert_eq!(sql(&mut s, "EXECUTE change USING @id").affected, 1);
+    assert_eq!(
+        sql(&mut s, "SELECT remark FROM dst WHERE id=2").rows,
+        vec![vec![Cell::Text("SH".into())]]
+    );
+
+    for statement in [
+        "WITH RECURSIVE cc AS (SELECT id,remark FROM company) UPDATE dst SET remark='invalid' FROM cc WHERE cc.id=dst.company_id",
+        "WITH cc AS (SELECT id FROM company),cc AS (SELECT id FROM company) UPDATE dst SET remark='invalid' FROM cc WHERE cc.id=dst.company_id",
+        "WITH cc AS (SELECT id,remark FROM company) UPDATE cc SET remark='invalid'",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
 }

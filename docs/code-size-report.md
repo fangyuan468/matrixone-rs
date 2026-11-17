@@ -80,7 +80,7 @@
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1314 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 389 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 821 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 3291 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 3528 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 674 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -160,7 +160,7 @@
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 904 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
-| [crates/kernel/tests/multi_table_update.rs](../crates/kernel/tests/multi_table_update.rs) | 532 |
+| [crates/kernel/tests/multi_table_update.rs](../crates/kernel/tests/multi_table_update.rs) | 644 |
 | [crates/kernel/tests/narrow_integers.rs](../crates/kernel/tests/narrow_integers.rs) | 226 |
 | [crates/kernel/tests/numeric_cast.rs](../crates/kernel/tests/numeric_cast.rs) | 206 |
 | [crates/kernel/tests/oct_unknown.rs](../crates/kernel/tests/oct_unknown.rs) | 201 |
@@ -432,6 +432,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 425 个代码文件，120812 行。
+合计 425 个代码文件，121161 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

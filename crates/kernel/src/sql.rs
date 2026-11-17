@@ -8,7 +8,10 @@ use sqlparser::{
     parser::{Parser, ParserError},
     tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace, Word},
 };
-use std::{collections::HashSet, ops::ControlFlow};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+};
 
 // sqlparser 0.53 parses DIV with parse_expr().unwrap(), which both changes
 // associativity and can panic on malformed input. Preserve the MySQL dialect's
@@ -229,6 +232,254 @@ fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, Parser
     })
 }
 
+fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+    parser.expect_keyword(Keyword::UPDATE)?;
+    let mut statement = parse_mo_update(parser)?;
+    if let Statement::Update {
+        returning: returning @ None,
+        from,
+        ..
+    } = &mut statement
+        && from.is_none()
+        && parser.parse_keyword(Keyword::LIMIT)
+    {
+        // sqlparser 0.53 has no UPDATE LIMIT field. Carry the real expression
+        // only until classify extracts it. The bracket quote style cannot be
+        // produced by the MySQL lexer.
+        *returning = Some(vec![SelectItem::ExprWithAlias {
+            expr: parser.parse_expr()?,
+            alias: Ident::with_quote('[', UPDATE_LIMIT_MARKER),
+        }]);
+    }
+    Ok(statement)
+}
+
+fn with_update_ahead(parser: &mut Parser) -> bool {
+    if !matches!(parser.peek_token().token, Token::Word(ref word)
+        if word.keyword == Keyword::WITH && word.quote_style.is_none())
+    {
+        return false;
+    }
+    let mut depth = 0usize;
+    for index in 1.. {
+        match parser.peek_nth_token(index).token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::Word(ref word)
+                if depth == 0 && word.keyword == Keyword::UPDATE && word.quote_style.is_none() =>
+            {
+                return true;
+            }
+            Token::Word(ref word)
+                if depth == 0
+                    && matches!(
+                        word.keyword,
+                        Keyword::SELECT | Keyword::VALUES | Keyword::INSERT
+                    )
+                    && word.quote_style.is_none() =>
+            {
+                return false;
+            }
+            Token::EOF => return false,
+            _ => (),
+        }
+    }
+    false
+}
+
+fn parse_mo_with_update(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+    let with_token = parser.expect_keyword(Keyword::WITH)?;
+    let recursive = parser.parse_keyword(Keyword::RECURSIVE);
+    let cte_tables = parser.parse_comma_separated(Parser::parse_cte)?;
+    let update = parse_mo_update_statement(parser)?;
+    let mut query = bare_query(SetExpr::Update(update));
+    query.with = Some(With {
+        with_token: with_token.into(),
+        recursive,
+        cte_tables,
+    });
+    Ok(Statement::Query(Box::new(query)))
+}
+
+#[derive(Clone)]
+struct CteSource {
+    query: Query,
+    alias: TableAlias,
+}
+
+// Inline a non-recursive CTE as the existing derived-source boundary. CTE
+// definitions are expanded in declaration order with only earlier names in
+// scope. A freshly inlined definition is already self-contained, so its nested
+// queries must not be expanded again in the outer statement's wider scope.
+struct ExpandCtes<'a> {
+    sources: &'a HashMap<String, CteSource>,
+    query_depth: usize,
+    inlined_depth: Option<usize>,
+    inline_next_query: bool,
+}
+
+impl ExpandCtes<'_> {
+    fn new(sources: &HashMap<String, CteSource>) -> ExpandCtes<'_> {
+        ExpandCtes {
+            sources,
+            query_depth: 0,
+            inlined_depth: None,
+            inline_next_query: false,
+        }
+    }
+}
+
+impl VisitorMut for ExpandCtes<'_> {
+    type Break = Error;
+
+    fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+        self.query_depth += 1;
+        if self.inline_next_query {
+            self.inlined_depth = Some(self.query_depth);
+            self.inline_next_query = false;
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+        if self.inlined_depth == Some(self.query_depth) {
+            self.inlined_depth = None;
+        }
+        self.query_depth -= 1;
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Error> {
+        if self.inlined_depth.is_some() {
+            return ControlFlow::Continue(());
+        }
+        let TableFactor::Table {
+            name,
+            alias,
+            args,
+            with_hints,
+            version,
+            with_ordinality,
+            partitions,
+            json_path,
+        } = factor
+        else {
+            return ControlFlow::Continue(());
+        };
+        let [name] = name.0.as_slice() else {
+            return ControlFlow::Continue(());
+        };
+        let Some(source) = self
+            .sources
+            .get(&crate::schema::fold_name(&name.value))
+            .cloned()
+        else {
+            return ControlFlow::Continue(());
+        };
+        if args.is_some()
+            || !with_hints.is_empty()
+            || version.is_some()
+            || *with_ordinality
+            || !partitions.is_empty()
+            || json_path.is_some()
+        {
+            return ControlFlow::Break(Error::unsupported(
+                "CTE relation options are not implemented",
+            ));
+        }
+        let alias = match alias {
+            Some(alias) => TableAlias {
+                name: alias.name.clone(),
+                columns: if alias.columns.is_empty() {
+                    source.alias.columns.clone()
+                } else {
+                    alias.columns.clone()
+                },
+            },
+            None => source.alias,
+        };
+        *factor = TableFactor::Derived {
+            lateral: false,
+            subquery: Box::new(source.query),
+            alias: Some(alias),
+        };
+        self.inline_next_query = true;
+        ControlFlow::Continue(())
+    }
+}
+
+fn lower_update_with(statement: &mut Statement) -> Result<()> {
+    let Statement::Query(query) = statement else {
+        return Ok(());
+    };
+    let SetExpr::Update(update) = query.body.as_ref() else {
+        return Ok(());
+    };
+    let Some(with) = &query.with else {
+        return Err(Error::unsupported(
+            "UPDATE query wrapper is not implemented",
+        ));
+    };
+    if query.order_by.is_some()
+        || query.limit.is_some()
+        || !query.limit_by.is_empty()
+        || query.offset.is_some()
+        || query.fetch.is_some()
+        || !query.locks.is_empty()
+        || query.for_clause.is_some()
+        || query.settings.is_some()
+        || query.format_clause.is_some()
+    {
+        return Err(Error::unsupported("WITH UPDATE clause is not implemented"));
+    }
+    if with.recursive {
+        return Err(Error::unsupported(
+            "recursive CTE UPDATE is not implemented",
+        ));
+    }
+
+    let mut sources = HashMap::new();
+    for cte in &with.cte_tables {
+        if cte.from.is_some() || cte.materialized.is_some() {
+            return Err(Error::unsupported("CTE option is not implemented"));
+        }
+        let key = crate::schema::fold_name(&cte.alias.name.value);
+        if sources.contains_key(&key) {
+            return Err(bad(format!(
+                "WITH query name \"{}\" specified more than once",
+                cte.alias.name.value
+            )));
+        }
+        let mut query = cte.query.as_ref().clone();
+        if let ControlFlow::Break(error) =
+            VisitMut::visit(&mut query, &mut ExpandCtes::new(&sources))
+        {
+            return Err(error);
+        }
+        // Validate every declaration, including an unused one, before the WITH
+        // wrapper is removed. Catalog binding still occurs when a source runs.
+        match classify(Statement::Query(Box::new(query.clone())), 0, true)? {
+            Command::Select(..) => (),
+            _ => return Err(Error::unsupported("CTE query is not implemented")),
+        }
+        sources.insert(
+            key,
+            CteSource {
+                query,
+                alias: cte.alias.clone(),
+            },
+        );
+    }
+
+    let mut update = update.clone();
+    if let ControlFlow::Break(error) = VisitMut::visit(&mut update, &mut ExpandCtes::new(&sources))
+    {
+        return Err(error);
+    }
+    *statement = update;
+    Ok(())
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -383,30 +634,13 @@ impl Dialect for MoDialect {
         if mysql_insert_set_ahead(parser) {
             return Some(parse_mysql_insert_set(parser));
         }
+        if with_update_ahead(parser) {
+            return Some(parse_mo_with_update(parser));
+        }
         if matches!(parser.peek_token().token, Token::Word(ref word)
             if word.keyword == Keyword::UPDATE && word.quote_style.is_none())
         {
-            return Some((|| {
-                parser.next_token();
-                let mut statement = parse_mo_update(parser)?;
-                if let Statement::Update {
-                    returning: returning @ None,
-                    from,
-                    ..
-                } = &mut statement
-                    && from.is_none()
-                    && parser.parse_keyword(Keyword::LIMIT)
-                {
-                    // sqlparser 0.53 has no UPDATE LIMIT field. Carry the real
-                    // expression only until classify extracts it. The bracket
-                    // quote style cannot be produced by the MySQL lexer.
-                    *returning = Some(vec![SelectItem::ExprWithAlias {
-                        expr: parser.parse_expr()?,
-                        alias: Ident::with_quote('[', UPDATE_LIMIT_MARKER),
-                    }]);
-                }
-                Ok(statement)
-            })());
+            return Some(parse_mo_update_statement(parser));
         }
         MySqlDialect {}.parse_statement(parser)
     }
@@ -2100,6 +2334,9 @@ fn compile_with_legacy_strings(
             return Err(error);
         }
     };
+    if !legacy {
+        lower_update_with(&mut statement)?;
+    }
     if crate::variables::in_statement(&statement)
         && !matches!(
             statement,
