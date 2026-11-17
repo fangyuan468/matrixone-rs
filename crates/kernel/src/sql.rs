@@ -2983,7 +2983,10 @@ fn classify_with_index_options(
                     source.unwrap_or_default()
                 ),
             )?;
-            schema(create, !check_shape, extracted_index_options)?;
+            let mut parsed = schema(create, !check_shape, extracted_index_options)?;
+            if !check_shape {
+                crate::default_expr::bind_schema(create, &mut parsed)?;
+            }
             Ok(Command::Create(
                 create.clone(),
                 extracted_index_options.to_vec(),
@@ -3102,7 +3105,10 @@ fn classify_with_index_options(
                 // Reuse the AST itself: Display can alter string escaping.
                 create.columns = vec![column_def.clone()];
                 let mut parsed = schema(&create, !check_shape, &[])?;
-                let field = parsed.fields.remove(0);
+                let mut field = parsed.fields.remove(0);
+                if !check_shape {
+                    crate::default_expr::bind_column(column_def, &mut field)?;
+                }
                 if (!field.nullable && field.default.is_none())
                     || field.auto_increment
                     || !parsed.primary.is_empty()

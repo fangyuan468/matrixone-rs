@@ -1,5 +1,39 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-17 确定性算术常量表达式列默认值
+
+Confirmed（有界共同机制，`7b98b23e…`）：固定 MO `pkg/sql/plan/build_util.go::buildDefaultExpr` 通过 DefaultBinder 绑定无列默认值表达式，经 `makePlan2CastExpr` 转换到目标类型，再由 ConstantFold 在 DDL 时求值；`build_ddl.go::buildTableDefs` 和 `build_alter_add_column.go` 共用入口。Rust 在 `schema.rs` 识别确定性算术及标准 `TypedString` AST，新增 `default_expr.rs` 复用行式标量求值、既有类型转换和 `ColumnDefault` 元数据，`sql.rs` 的 CREATE/ALTER 绑定与 `write.rs` 的实际 CREATE 调用同一 owner。具体实现差别见 [ADR 0132](adr/0132-arithmetic-column-defaults.md)，最大格式 v68，ABI 14，feature bits 31。
+
+支持字面量、括号、一元 `+/-` 和二元 `+ - * / DIV MOD %` 组成的编译期常量。INSERT、普通/多目标 UPDATE、ODKU、SQL PREPARE、ALTER ADD 回填、SHOW CREATE 和重启继续读取同一默认值；普通字面量、直接负数字面量及 CURRENT_TIMESTAMP 保持原 owner。MO 使用计划表达式、DefaultBinder、向量 batch 和通用 ConstantFold；Rust 复用行式求值器，不引入计划树、向量执行器、通用折叠框架、运行时表达式默认值、新依赖、存储格式、ABI、wire 或 spill。
+
+最终同一 SHA256 `7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a`（mtime `2026-11-17 19:24:01 +0800`，size 27992562）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-arithmetic-defaults-update-macos-arm64.json) | 163 | 5 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`optimistic/insert.test`](../compatibility/results/2026-11-17-arithmetic-defaults-optimistic-macos-arm64.json) | 203 | 41 | 21 | 1 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/insert.test`](../compatibility/results/2026-11-17-arithmetic-defaults-pessimistic-macos-arm64.json) | 181 | 17 | 77 | 1 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-arithmetic-defaults-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-arithmetic-defaults-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；均无未报告、上游跳过、文件级超时、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个。基线均使用第 62 块 SHA256 `f9b13a1e…`，case/result 哈希与最终一致；optimistic 和 pessimistic 基线在最终构建前补采。UPDATE 第 **117–125** 行新增成功 **9**，覆盖两张算术 DEFAULT 表、插入、多目标 UPDATE、SELECT 和 COUNT；两份 INSERT 第 **40–42、45–47** 行各新增成功 **6**，覆盖普通列及主键列的 `DEFAULT (1+12)`。所有文件旧成功丢失及新增失败行均为 **0**。edge 与事务 PREPARE 的 success/error 逐字一致，只守护各自文件，不扩张为完整 ODKU、预编译协议或 wire 元数据验收。
+
+UPDATE 剩余 **5** 条失败完整分类为：ORDER BY/LIMIT 及后续 SELECT **2**（88–89）、自增列更新 **2**（133、135）、SELECT FOR UPDATE **1**（199）；五个共同错误块与第 62 块逐字一致，17 条官方忽略不计为通过。optimistic 的六个算术默认值错误块解除后，其余共同错误块逐字一致。剩余 **41** 条失败完整分类为 NOW() 默认值及缺表层联 **3**（60–62）、DATE(...) 默认值及缺表层联 **3**（80–82）、复合键重复诊断 **1**（110）、扫描预算 **1**（150）、mo_ctl/故障注入/FLUSH **4**（160、162、164、167）、自插入及事务 **9**（228–230、233、234、236、247、248、250）、LOAD DATA **2**（307–308）、CLUSTER BY/LOAD DATA/mo_ctl 及缺表层联 **18**（312–314、316–321、323–328、330–332）；第 **227** 行另为 6000 ms 自插入异常，21 条官方忽略和该异常均不计通过。
+
+pessimistic 剩余 **17** 条失败完整分类为 NOW() 默认值及级联 **3**（60–62）、DATE(...) 默认值及级联 **3**（80–82）、mo_ctl/故障注入/FLUSH **5**（155、157、159、162、164）、自插入及事务 **6**（222、223、225、228、229、231）；第 **224** 行另为 6000 ms 自插入异常，77 条官方忽略和该异常不计通过。与基线相比，大插入的时间相关行为使异常从第 222 行移至第 224 行，第 222、224、228 行在 `query interrupted`、写事务冲突和 6000 ms 超时之间变化，第 229 行失败后的计数由 8388608 变为 4194304；这些共同失败行仍全部保留，未将其写成日志逐字一致或能力回归通过。
+
+`column_defaults.rs` 新增覆盖 CREATE、ALTER ADD 回填、INSERT、SQL PREPARE UPDATE、ODKU、多目标 UPDATE、SHOW CREATE、标准 `DATE '...'`、DIV/MOD/一元加、失败 ALTER 和重启；列引用、用户变量、`rand()`、除零和自增冲突继续拒绝。初版 `DECIMAL(5,2) DEFAULT 10/3` 探针到达既有 FLOAT 表达式写 DECIMAL 的拒绝，最终保留该转换边界，以现有 DECIMAL 可求值的 `12.345+0` 验证目标 scale。初版分类器曾让普通字符串默认值进入新路径并改变 SHOW CREATE 转义，最终只接受声明的算术及 TypedString 形状，既有字面量测试恢复通过。`DATE("2017-06-15 09:34:21")` 由 sqlparser 解析为函数，保持拒绝，不能与标准 TypedString 混为一项能力。
+
+最终 17 个 Rust 集中目标为 **103 通过、0 失败、4 个旧 reader 条件忽略**；`column_defaults` 为 **4 通过、1 忽略**。四个忽略分别需要 v67、v52、v66 和 v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **57.75 秒**，最终 Rust 目标用时 **794.83 秒**。inventory 为 **426 个代码文件、121453 物理行**，内核模块无环，回放后二进制 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-arithmetic-defaults-final-audit-macos-arm64.json)。
+
+扩大全目标 Clippy 初次以 exit **101** 检出本块两处 `redundant_guards`，将运算符直接写入 match 模式后，最终扩大 Clippy 以 exit **0** 完成，用时 **457.48 秒**；17 个 Rust 目标也在最终源码上重新运行并通过。仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。
+
+`deterministic_arithmetic_column_default_subscope_accepted=true`、`typed_string_column_default_subscope_accepted=true`、`create_alter_insert_update_multi_update_odku_prepare_default_reuse_subscope_accepted=true`、`column_default_catalog_and_restart_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，三份主文件为 false，`selected_official_files_accepted=false`。`full_column_default_expression_support=false`、`general_dynamic_function_default_support=false`、`now_function_default_support=false`、`date_constructor_default_support=false`、`float_expression_to_decimal_default_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。
+
+本块不接受任意函数、列引用、用户/系统变量、参数、子查询、生成列或通用表达式默认值；NOW()、DATE(...) 和既有 FLOAT 表达式写 DECIMAL 的边界保持。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘和跨格式迁移未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-17 WITH UPDATE 的非递归 CTE 只读来源
 
 Confirmed（有界共同机制，`f9b13a1e…`）：固定 MO `pkg/sql/parsers/tree/update.go::Update` 保存 `With`，`pkg/sql/plan/build_update.go::selectUpdateTables` 将其传给内部 SELECT，`pkg/sql/plan/query_builder.go::preprocessCte/bindNoRecursiveCte/buildTable` 统一绑定 CTE 声明与引用。Rust 在 `sql.rs` 的 MO dialect 中识别 WITH 后的 UPDATE，复用同一 UPDATE/FROM/LIMIT 解析入口，将非递归 SELECT CTE 按声明顺序降为现有派生来源。具体差别见 [ADR 0131](adr/0131-with-update-cte-sources.md)，最大格式 v68，ABI 14，feature bits 31。

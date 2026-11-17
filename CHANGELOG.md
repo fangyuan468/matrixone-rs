@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-17 — 确定性算术常量表达式列默认值
+
+- Added/Changed：对照固定 MO `build_util.go::buildDefaultExpr`、`build_ddl.go::buildTableDefs` 和 `build_alter_add_column.go`，在 DDL 绑定期折叠字面量、括号、一元 `+/-`、二元 `+ - * / DIV MOD %` 组成的确定性算术常量及标准 `TypedString`。新增 `default_expr.rs` 复用行式求值和既有类型转换，CREATE/ALTER 共用同一入口并写回 `ColumnDefault`；INSERT、UPDATE、多目标 UPDATE、ODKU、SQL PREPARE、ALTER 回填、目录展示和重启复用该元数据。普通字面量、直接负数字面量和 CURRENT_TIMESTAMP 保持原 owner。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0132](docs/adr/0132-arithmetic-column-defaults.md)。
+- Validation：同一 SHA256 `7b98b23e…`（size 27992562，mtime `2026-11-17 19:24:01 +0800`）串行回放五份未改官方原文件，`dml/update/update.test` **163 成功/5 失败/17 官方忽略/0 异常/0 未执行**，`optimistic/insert.test` **203/41/21/1/0**，`pessimistic_transaction/insert.test` **181/17/77/1/0**，`dml/insert/on_duplicate_key_edge.sql` **66/0/0/0/0** 与 `prepare/prepare_transaction.sql` **101/0/0/0/0** 严格完整通过。相对第 62 块分别新增成功 **9、6、6**，所有文件旧成功丢失及新增失败行均为 0；edge 和事务 PREPARE 日志逐字一致。最终 17 个 Rust 集中目标 **103 通过/0 失败/4 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（457.48 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 426 个代码文件、121453 行；45 个证据产物纳入[机器审计](compatibility/results/2026-11-17-arithmetic-defaults-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-17-确定性算术常量表达式列默认值)。
+- Limitations：`selected_official_files_accepted=false`；UPDATE 保留 ORDER BY/LIMIT 2、自增更新 2、SELECT FOR UPDATE 1。两份 INSERT 保留 NOW()、DATE(...)、mo_ctl、大插入及其他独立缺口，各有 1 条 6000 ms 异常；pessimistic 的 4 个共同错误块保留时间相关诊断/计数差异。只接受上述确定性算术和 TypedString 子范围，任意函数、列引用、变量、参数、子查询及通用表达式默认值未接受，FLOAT 表达式写 DECIMAL 的既有拒绝保持。初次 Clippy 的两处 `redundant_guards` 已修复并重跑最终 Clippy 与 17 个目标。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨格式迁移未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-17 — WITH UPDATE 的非递归 CTE 只读来源
 
 - Added/Changed：对照固定 MO `tree/update.go::Update.With`、`build_update.go::selectUpdateTables` 和 `query_builder.go::preprocessCte/bindNoRecursiveCte/buildTable`，在 MO dialect 中接通 WITH UPDATE 与 UPDATE FROM 的共同解析入口，将非递归 SELECT CTE 按声明顺序降为现有派生来源。支持目标树/FROM CTE、链式声明列别名、SQL PREPARE 和逐来源 SELECT 权限；SET 左列仍只绑定真实目标，实际目标权限、重复命中去重、类型转换和事务回滚复用既有写层。所有 CTE 声明先做支持形状校验，新鲜展开的查询不在外层更宽作用域中重复展开。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0131](docs/adr/0131-with-update-cte-sources.md)。

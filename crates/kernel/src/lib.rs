@@ -13,6 +13,7 @@ mod database_privileges;
 mod date;
 mod datetime;
 mod decimal;
+mod default_expr;
 pub mod engine;
 mod expr;
 mod fulltext;

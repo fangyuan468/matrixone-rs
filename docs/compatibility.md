@@ -1,5 +1,29 @@
 # MO 替代能力矩阵
 
+Confirmed（确定性算术常量表达式列默认值，`7b98b23e…`）：固定 MO `pkg/sql/plan/build_util.go::buildDefaultExpr` 使用 DefaultBinder、目标类型 cast 和 ConstantFold 在 DDL 时求值，`build_ddl.go::buildTableDefs` 与 `build_alter_add_column.go` 共用该入口。
+
+Rust `schema.rs` 识别字面量、括号、一元 `+/-`、二元 `+ - * / DIV MOD %` 组成的确定性常量及标准 `TypedString`。新增 `default_expr.rs` 复用行式 `expr::eval` 和 `schema::coerce`，在 CREATE/ALTER 绑定期把结果写回既有 `ColumnDefault { value, sql, display, timestamp_scale }`；`sql.rs` 与 `write.rs` 共用该 owner。INSERT、UPDATE、多目标 UPDATE、ODKU、SQL PREPARE、ALTER 回填、目录展示和重启继续读取同一元数据。普通字面量、直接负数字面量和 CURRENT_TIMESTAMP 保持原路径。具体差别见 [ADR 0132](adr/0132-arithmetic-column-defaults.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a`（mtime `2026-11-17 19:24:01 +0800`，size 27992562）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-17-arithmetic-defaults-update-macos-arm64.json) | 163 | 5 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`optimistic/insert.test`](../compatibility/results/2026-11-17-arithmetic-defaults-optimistic-macos-arm64.json) | 203 | 41 | 21 | 1 | 0 | 0 | 1 / failed |
+| [`pessimistic_transaction/insert.test`](../compatibility/results/2026-11-17-arithmetic-defaults-pessimistic-macos-arm64.json) | 181 | 17 | 77 | 1 | 0 | 0 | 1 / failed |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-17-arithmetic-defaults-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-17-arithmetic-defaults-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；均无文件级超时、未报告、上游跳过或结果解析诊断。相对第 62 块，UPDATE 第 117–125 行算术 DEFAULT 及级联新增成功 **9**，两份 INSERT 第 40–42、45–47 行各新增成功 **6**，所有文件旧成功丢失及新增失败行均为 **0**。edge 与事务 PREPARE 的 success/error 逐字一致；optimistic 的其余错误块逐字一致。pessimistic 的第 222、224、228、229 行保留大插入超时、写冲突、中断及失败后计数的时间相关差异，异常超时从第 222 行移至第 224 行，相关路径仍未接受。
+
+UPDATE 剩余 **5** 条失败为 ORDER BY/LIMIT 及级联 **2**、自增列更新 **2**、SELECT FOR UPDATE **1**。optimistic 剩余 **41** 条失败为 NOW() 默认值及级联 3、DATE(...) 默认值及级联 3、重复键诊断 1、扫描预算 1、mo_ctl 4、自插入/事务 9、LOAD DATA 2、CLUSTER BY 及级联 18，另有第 227 行 6000 ms 异常。pessimistic 剩余 **17** 条失败为 NOW() 3、DATE(...) 3、mo_ctl 5、自插入/事务 6，另有第 224 行 6000 ms 异常。官方忽略和异常均不计为通过。
+
+最终 17 个 Rust 集中目标为 **103 通过、0 失败、4 个旧 reader 条件忽略**，其中 `column_defaults` 为 **4 通过、1 忽略**；忽略项需要 v67、v52、v66、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`。候选 make build、版本、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **426 个代码文件、121453 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-17-arithmetic-defaults-final-audit-macos-arm64.json)。
+
+扩大全目标 Clippy 初次以 exit 101 检出本块两处 `redundant_guards`，将运算符直接写入 match 模式后，最终运行以 exit **0** 完成，用时 **457.48 秒**；17 个 Rust 目标也在最终源码上重新通过。仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。
+
+`deterministic_arithmetic_column_default_subscope_accepted=true`、`typed_string_column_default_subscope_accepted=true`、`create_alter_insert_update_multi_update_odku_prepare_default_reuse_subscope_accepted=true`、`column_default_catalog_and_restart_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，三份主文件为 false，`selected_official_files_accepted=false`。`full_column_default_expression_support=false`、`general_dynamic_function_default_support=false`、`now_function_default_support=false`、`date_constructor_default_support=false`、`float_expression_to_decimal_default_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。任意函数、列引用、变量、参数、子查询、生成列及通用表达式默认值未接受；既有 FLOAT 表达式写 DECIMAL 的拒绝保持。未跑聚合 make check、1009、历史长清单或 make experiments，真实断电、满盘和跨格式迁移未验证。未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（WITH UPDATE 的非递归 CTE 只读来源，`f9b13a1e…`）：固定 MO `pkg/sql/parsers/tree/update.go::Update` 保存 `With`，`pkg/sql/plan/build_update.go::selectUpdateTables` 将其传给内部 SELECT，`pkg/sql/plan/query_builder.go::preprocessCte/bindNoRecursiveCte/buildTable` 统一绑定 CTE 声明与引用。
 
 Rust `sql.rs` 在 MO dialect 中识别 WITH 后的 UPDATE，复用同一 UPDATE/FROM/LIMIT 解析入口，将非递归 SELECT CTE 按声明顺序降为现有派生来源。所有声明先做支持形状校验，声明列别名随来源传播，新鲜展开的查询不在外层更宽作用域中重复展开。目标树与 FROM 中的 CTE 均为只读来源，SET 左列仍只绑定真实目标；执行复用 `engine/multi_update.rs`、`join.rs`、递归派生鉴权和写层，SQL PREPARE 在完整降级 AST 上绑定参数。具体差别见 [ADR 0131](adr/0131-with-update-cte-sources.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

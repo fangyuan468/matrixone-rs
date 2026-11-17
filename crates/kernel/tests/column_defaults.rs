@@ -166,6 +166,134 @@ fn defaults_do_not_replace_explicit_null_or_bypass_other_constraints() {
     );
 }
 
+#[test]
+fn arithmetic_defaults_fold_for_create_alter_multi_update_and_restart() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE folded(id INT PRIMARY KEY, a INT DEFAULT (1+12), b DOUBLE DEFAULT 5/2, c DECIMAL(5,2) DEFAULT 12.345+0, d INT DEFAULT -(2+3))",
+    );
+    sql(&mut session, "INSERT INTO folded(id) VALUES(1)");
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM folded").rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(13),
+            Cell::Float(2.5),
+            Cell::Decimal("12.35".into()),
+            Cell::Int(-5),
+        ]]
+    );
+    let prepared = "UPDATE folded SET a=DEFAULT WHERE id=?";
+    session.execute(prepared, &[], true).unwrap();
+    sql(&mut session, "UPDATE folded SET a=0 WHERE id=1");
+    session.execute(prepared, &[Cell::Int(1)], false).unwrap();
+    sql(&mut session, "UPDATE folded SET a=0 WHERE id=1");
+    sql(
+        &mut session,
+        "INSERT INTO folded(id) VALUES(1) ON DUPLICATE KEY UPDATE a=DEFAULT",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a FROM folded").rows,
+        vec![vec![Cell::Int(13)]]
+    );
+
+    sql(
+        &mut session,
+        "ALTER TABLE folded ADD COLUMN e INT DEFAULT 6*7",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT e FROM folded").rows,
+        vec![vec![Cell::Int(42)]]
+    );
+    let ddl = sql(&mut session, "SHOW CREATE TABLE folded")
+        .rows
+        .remove(0)
+        .remove(1);
+    let Cell::Text(ddl) = ddl else {
+        panic!("missing CREATE TABLE text")
+    };
+    assert!(ddl.contains("DEFAULT (1 + 12)"), "{ddl}");
+    assert!(ddl.contains("DEFAULT 6 * 7"), "{ddl}");
+
+    sql(&mut session, "CREATE TABLE t1(a INT, b INT DEFAULT 251+38)");
+    sql(&mut session, "INSERT INTO t1 VALUES(1,1),(2,2)");
+    sql(&mut session, "CREATE TABLE t2(a INT, b INT DEFAULT 111*3)");
+    sql(&mut session, "INSERT INTO t2 VALUES(1,1),(2,2)");
+    sql(
+        &mut session,
+        "UPDATE t1 JOIN t2 ON t1.a=t2.a SET t1.b=DEFAULT,t2.a=DEFAULT",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM t1 ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(289)],
+            vec![Cell::Int(2), Cell::Int(289)],
+        ]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM t2 ORDER BY b").rows,
+        vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Null, Cell::Int(2)],
+        ]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE typed_default(d DATE DEFAULT DATE '2017-06-15 09:34:21')",
+    );
+    sql(&mut session, "INSERT INTO typed_default VALUES()");
+    assert_eq!(
+        sql(&mut session, "SELECT d FROM typed_default").rows,
+        vec![vec![Cell::Date("2017-06-15".into())]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE operators(a INT DEFAULT 7 DIV 2, b INT DEFAULT 7%3, c INT DEFAULT +(2*3))",
+    );
+    sql(&mut session, "INSERT INTO operators VALUES()");
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM operators").rows,
+        vec![vec![Cell::Int(3), Cell::Int(1), Cell::Int(6)]]
+    );
+
+    for statement in [
+        "CREATE TABLE rejected(id INT DEFAULT missing+1)",
+        "CREATE TABLE rejected(id INT DEFAULT @x+1)",
+        "CREATE TABLE rejected(id INT DEFAULT rand())",
+        "CREATE TABLE rejected(id INT DEFAULT 1/0)",
+        "CREATE TABLE rejected(id INT AUTO_INCREMENT DEFAULT 1+2)",
+        "ALTER TABLE folded ADD COLUMN rejected INT DEFAULT 1/0",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+    }
+
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    sql(&mut session, "INSERT INTO folded(id) VALUES(2)");
+    assert_eq!(
+        sql(&mut session, "SELECT a,b,c,d,e FROM folded ORDER BY id").rows,
+        vec![
+            vec![
+                Cell::Int(13),
+                Cell::Float(2.5),
+                Cell::Decimal("12.35".into()),
+                Cell::Int(-5),
+                Cell::Int(42),
+            ];
+            2
+        ],
+    );
+}
+
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
@@ -188,7 +316,6 @@ fn empty_failed_and_rolled_back_defaults_do_not_upgrade_format() {
     for statement in [
         "ALTER TABLE t ADD COLUMN id INT DEFAULT 9",
         "CREATE TABLE invalid(id INT NOT NULL DEFAULT NULL)",
-        "CREATE TABLE invalid(id INT DEFAULT 1+2)",
         "CREATE TABLE invalid(id INT AUTO_INCREMENT DEFAULT 9)",
     ] {
         assert!(

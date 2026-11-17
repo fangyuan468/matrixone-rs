@@ -64,6 +64,7 @@ crates/kernel/src/
   bind.rs                       名称/表达式类型与函数形状校验
   context.rs                    语句求值使用的会话状态
   schema.rs                     表定义、Unicode 名称简单小写与比较、约束、写入类型校验
+  default_expr.rs               确定性算术及 TypedString 默认值的 DDL 常量折叠
   json.rs                       JSON 赋值校验及 MO 可见文本格式
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
@@ -179,6 +180,10 @@ flowchart TD
     Query --> Expr[expr]
     Write --> Expr
     SQL --> Bind[bind]
+    SQL --> DefaultExpr[default_expr]
+    Write --> DefaultExpr
+    DefaultExpr --> Expr
+    DefaultExpr --> Schema
     Expr --> Bind
     Bind --> Schema
     Expr --> Schema

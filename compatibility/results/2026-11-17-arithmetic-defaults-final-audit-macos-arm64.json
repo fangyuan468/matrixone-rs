@@ -1,0 +1,1003 @@
+{
+  "date": "2026-11-17",
+  "scope": "Stage 63: DDL-time folding for deterministic arithmetic column defaults",
+  "conclusion": "Confirmed bounded common mechanism. Deterministic arithmetic and standard TypedString column defaults are folded during DDL binding into the existing ColumnDefault metadata and reused by CREATE, ALTER ADD, INSERT, UPDATE, multi-target UPDATE, ODKU, SQL PREPARE, catalog display and restart. update.test improves from 154/14/17 to 163/5/17, optimistic/insert.test from 197/47/21/1 to 203/41/21/1, and pessimistic_transaction/insert.test from 175/23/77/1 to 181/17/77/1. No successes were lost. ODKU edge and transaction PREPARE remain strict passes with byte-identical logs. This is not general expression-default, full MO, complete transaction/lock, prepared-wire or first-stage acceptance.",
+  "base_head": "00bcc7b78fad145088022a838460586ab613bc08",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+  "binary_size": 27992562,
+  "binary_mtime": "2026-11-17 19:24:01 +0800",
+  "maximum_storage_format": 68,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/build_util.go::buildDefaultExpr",
+    "pkg/sql/plan/build_ddl.go::buildTableDefs",
+    "pkg/sql/plan/build_alter_add_column.go",
+    "pkg/sql/plan/bind_update.go"
+  ],
+  "implementation_difference": "MO uses DefaultBinder, plan-expression casts, vector batches and general ConstantFold. Rust recognizes deterministic literal arithmetic and standard TypedString ASTs, evaluates them through the existing row-oriented scalar evaluator during DDL binding, coerces the result to the target field, and stores the value and original SQL in the existing ColumnDefault. sql.rs and write.rs share default_expr.rs without introducing a schema-to-expr module cycle. No plan tree, vector executor, general folding framework, runtime expression default, dependency, storage format, ABI or wire change was introduced.",
+  "official_files": [
+    {
+      "scope": "dml/update/update.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope dml/update/update.test --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-update-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 185,
+        "success": 163,
+        "failed": 5,
+        "ignored": 17,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/update/update.test",
+        "total": 185,
+        "success": 163,
+        "failed": 5,
+        "ignored": 17,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-arithmetic-defaults-final-update-20261117",
+      "record": "compatibility/results/2026-11-17-arithmetic-defaults-update-macos-arm64.json",
+      "case_sha256": "f1845cce4fe0fe78ecc0a010dddebce75334bf5e1ade8519a0c7ea08005c8232",
+      "result_sha256": "e8abcc28fb8826680ed796a29e813103d5ae5554dda925d2ca9c32fe07b50f17",
+      "case_result_sha256": "f77ba248180f68e0c99cdec984932699643cd9cd64b3ce56e14034207a098ec2",
+      "tester_exit_code": 1,
+      "seconds": 1.0860605409980053,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "c3da529c6924713a70ad5624cfc0f120b616d2c5efd0777ee30b51aa48a371c0",
+        "first-mismatches.json": "e7168c8bfb423990364b2185724b251f244e7f890f1382b84c12ee614bfd31fe",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "06d677fbd0d21993f72ac597d2cc25b451b9e35e0416b74c7c81df9a353ac27c",
+        "server.log": "de2c5a026d5888239ce744693a6686de182006ab0c6a99ca667d5aa0744e9b12",
+        "success.txt": "b369298069bf9ffae20f7ca93f3b83935e9bb89ea74741287d480d8f74e6c6af",
+        "summary.json": "26b3f1fe59fb6b7201877e50f1d053e11c14460a36ae9a417fd32133d6e373d9",
+        "tester.log": "8553f55d952047171cbf3db361d32ecfedc01486f085427dd5bc975dd471b352",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "optimistic/insert.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope optimistic/insert.test --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-optimistic-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 266,
+        "success": 203,
+        "failed": 41,
+        "ignored": 21,
+        "abnormal": 1
+      },
+      "file_summary": {
+        "file": "cases/optimistic/insert.test",
+        "total": 266,
+        "success": 203,
+        "failed": 41,
+        "ignored": 21,
+        "abnormal": 1
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [
+        227
+      ],
+      "evidence": "target/mo-regression/gg-arithmetic-defaults-final-optimistic-20261117",
+      "record": "compatibility/results/2026-11-17-arithmetic-defaults-optimistic-macos-arm64.json",
+      "case_sha256": "20609858c4b2ae8d228b7494936200f0d8aef25d8b476890d781f4db929c51ae",
+      "result_sha256": "73ab831ae36a0dd5f59296e262952a82bc0591e66400fc17a5c6578e0cc34d4b",
+      "case_result_sha256": "879e71cd3910ea82157dfbcf648d09862c1b8486e1fe4cf4c084f88640ff0be1",
+      "tester_exit_code": 1,
+      "seconds": 32.32293229199422,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "c16275d02a513e27c1473cab7b9c6d6dc1783de7e63fe6547d48a71ae53ea73d",
+        "first-mismatches.json": "6b83090da367f22bc4ac6ac5a4f45dd6411a651e2409f44c381041c3df7909ea",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "8d4d60d82cd78e38f0675e871b1e193ca5c97513edcd70b9616f2fb2f9b73baf",
+        "server.log": "b596337e166207c10285c8583be010c1a3309e4cad548f0040ef0e69112facca",
+        "success.txt": "1c83339f7fb6a6e3af9b1f584f222c950bb2f1fbe1401b2b6364d638b3bbce37",
+        "summary.json": "0e10e69c1fbf7102bd5db1dd443ac4b52892e51cd69a4003827173cc00d74e58",
+        "tester.log": "ccd2c42af3d2f0d707dd5d8384c951f310471078d477e7de3f6dac58e6e8ec0c",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "pessimistic_transaction/insert.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope pessimistic_transaction/insert.test --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-pessimistic-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "failed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 276,
+        "success": 181,
+        "failed": 17,
+        "ignored": 77,
+        "abnormal": 1
+      },
+      "file_summary": {
+        "file": "cases/pessimistic_transaction/insert.test",
+        "total": 276,
+        "success": 181,
+        "failed": 17,
+        "ignored": 77,
+        "abnormal": 1
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [
+        224
+      ],
+      "evidence": "target/mo-regression/gg-arithmetic-defaults-final-pessimistic-20261117",
+      "record": "compatibility/results/2026-11-17-arithmetic-defaults-pessimistic-macos-arm64.json",
+      "case_sha256": "12cb2284878afe76e8b5567372136f5b8678a9fe64f715e9e3ef2a143b1eaeac",
+      "result_sha256": "267c28aaf0246b1b0c72cb4385db621022c45cd163cdd711cd5aa4354c51c44b",
+      "case_result_sha256": "21ccba981c318c06a9b05660d9d32efab64af96af741ef9e3ae98a8c989a59c1",
+      "tester_exit_code": 1,
+      "seconds": 28.675598958987393,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "682246403848c04dc5e74190ac8b90965392e8fe755134b45e3490ddf5813b51",
+        "first-mismatches.json": "d353866c49907c1635689c45d0aa2574a1b182163bd8afbaf4f7c9c4747e0b8b",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "99b4cc236a148e753d9c415ef583e28e9519b6e6c850ebad4511254d081ed433",
+        "server.log": "1fb6e5370938d02b9f185c5c8b83ebbacf632f045875d1b855db4cae4138aafa",
+        "success.txt": "884f6c054ce7f24e7205f5402cadbd3f6dac719f74e552b605452675ecf931e0",
+        "summary.json": "f93044612f3a07cfaeb1f957d57e50e08a8da88d5ff157b042663c3834e9cb8e",
+        "tester.log": "42556a99d6ba6e766249c2e2fe150f2cd23813ee3d3cf525c7d728b43c7482bf",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dml/insert/on_duplicate_key_edge.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope dml/insert/on_duplicate_key_edge.sql --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-edge-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dml/insert/on_duplicate_key_edge.sql",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-arithmetic-defaults-final-edge-20261117",
+      "record": "compatibility/results/2026-11-17-arithmetic-defaults-edge-macos-arm64.json",
+      "case_sha256": "16f4cb7a03c187ad092298faa8e62629fc139d92836f87fedc16f82115f42b57",
+      "result_sha256": "7ba55345c7b5324d63431acf1d3ff5eda48f9a30fc09b39f57793bee47112419",
+      "case_result_sha256": "d90fd83a07b2f2401237478d6e9d1537fcec95a1595a8b58429b273e200e92d7",
+      "tester_exit_code": 0,
+      "seconds": 0.5561718749959255,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "0427626323ef8a9bb4940570e53bf92d36227266fa7e60a0af451cdae9f581a8",
+        "server.log": "8aa5129cb1188c032321122cdda018583e2ab05026f3e3033f2101c74449f2bb",
+        "success.txt": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+        "summary.json": "bdbd35b0c24d5e052d46fa51c5cc0bb8e8f7abc766e45daff17918bfdfc499e6",
+        "tester.log": "5584bf7728ab70900c91acbb179e921ad25ff6d0385565117da214589b11cf83",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "prepare/prepare_transaction.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope prepare/prepare_transaction.sql --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-prepare-transaction-20261117",
+      "transaction_isolation": "REPEATABLE-READ",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/prepare/prepare_transaction.sql",
+        "total": 101,
+        "success": 101,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "abnormal_timeout_rows": [],
+      "evidence": "target/mo-regression/gg-arithmetic-defaults-final-prepare-transaction-20261117",
+      "record": "compatibility/results/2026-11-17-arithmetic-defaults-prepare-transaction-macos-arm64.json",
+      "case_sha256": "c681f1895d49b9699fb20169adceb045eb05d8518a797eca1634a2f8e04e4301",
+      "result_sha256": "336c9c6186df0187f6d1fb581844aa95126bbd1992ac61bd1d80e902d4f8b8d8",
+      "case_result_sha256": "c2929ea0e8c79d9b83812bad602772dc960bab1282b7eefbd611c51c97bd1af4",
+      "tester_exit_code": 0,
+      "seconds": 0.336284249991877,
+      "socket_timeout_ms": 6000,
+      "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+      "metadata_compared": true,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "d9f095c452f15240bd9c66bc6d7882a2451243f937124eb8eeb99ede4f94fb58",
+        "server.log": "956db6994e80c871fcc6ee9d35c0633e83993c69ab58f92a50daabb47e2d05b6",
+        "success.txt": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+        "summary.json": "5d3bb2c481690706b5cb7b0aa982e42973ea4b0db01c2e9479c3df5d9a66188f",
+        "tester.log": "155dfc363037800d1d27b8bdeff5e87cb3a5509d6b0b2eac677a9c4d275b6a8a",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparison_scope": "Five final reports are independent and are not added across files or candidates. All use the same frozen binary, unchanged official inputs, metadata comparison and REPEATABLE-READ. Baselines use the stage-62 binary f9b13a1e with identical case/result hashes; optimistic and pessimistic baselines were captured immediately before the final build.",
+  "historical_comparison": {
+    "dml/update/update.test": {
+      "baseline_evidence": "target/mo-regression/gg-with-update-final-update-20261117",
+      "final_evidence": "target/mo-regression/gg-arithmetic-defaults-final-update-20261117",
+      "baseline_successes": 154,
+      "final_successes": 163,
+      "added_successes": 9,
+      "lost_successes": 0,
+      "added_statements": [
+        "create table t1 (a int, b int default 251 + 38);",
+        "create table t2 (a int, b int default 111* 3);",
+        "insert into t1 values (1, 1), (2, 2);",
+        "insert into t2 values (1, 1), (2, 2);",
+        "select * from t1;",
+        "select * from t2;",
+        "select count(*) from t1;",
+        "select count(*) from t2;",
+        "update t1 join t2 on t1.a = t2.a set t1.b = default, t2.a = default;"
+      ],
+      "lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "edfe1325b9bfbd53f007f61d70bb2029168ac30e197870f6ae338f9c68dd6237",
+      "final_success_sha256": "b369298069bf9ffae20f7ca93f3b83935e9bb89ea74741287d480d8f74e6c6af",
+      "baseline_error_sha256": "82b9d018874582ced1770854b1356085d007dcf18147664c94ada43f8b12c924",
+      "final_error_sha256": "c3da529c6924713a70ad5624cfc0f120b616d2c5efd0777ee30b51aa48a371c0",
+      "baseline_error_rows": [
+        88,
+        89,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        133,
+        135,
+        199
+      ],
+      "final_error_rows": [
+        88,
+        89,
+        133,
+        135,
+        199
+      ],
+      "removed_error_rows": [
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125
+      ],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "f77ba248180f68e0c99cdec984932699643cd9cd64b3ce56e14034207a098ec2",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "f9b13a1eaa935b3e9b9bc9b830049bf23825e2c8c0afe75f19df3866c5e181d6"
+    },
+    "optimistic/insert.test": {
+      "baseline_evidence": "target/mo-regression/gg-arithmetic-defaults-baseline-optimistic-20261117",
+      "final_evidence": "target/mo-regression/gg-arithmetic-defaults-final-optimistic-20261117",
+      "baseline_successes": 197,
+      "final_successes": 203,
+      "added_successes": 6,
+      "lost_successes": 0,
+      "added_statements": [
+        "create table t1(a int default (1+12), b int);",
+        "create table t1(a int primary key default (1+12));",
+        "insert into t1 values();",
+        "insert into t1(b) values(1), (1);",
+        "select * from t1;",
+        "select * from t1;"
+      ],
+      "lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "239028b39415887e26e7fe973cb33d69e8f9b4024152522c87f62046bc7686db",
+      "final_success_sha256": "1c83339f7fb6a6e3af9b1f584f222c950bb2f1fbe1401b2b6364d638b3bbce37",
+      "baseline_error_sha256": "6b6fe900fc4e650b8b09bc8042d69865582873039e60271a93e18181918bd394",
+      "final_error_sha256": "c16275d02a513e27c1473cab7b9c6d6dc1783de7e63fe6547d48a71ae53ea73d",
+      "baseline_error_rows": [
+        40,
+        41,
+        42,
+        45,
+        46,
+        47,
+        60,
+        61,
+        62,
+        80,
+        81,
+        82,
+        110,
+        150,
+        160,
+        162,
+        164,
+        167,
+        227,
+        228,
+        229,
+        230,
+        233,
+        234,
+        236,
+        247,
+        248,
+        250,
+        307,
+        308,
+        312,
+        313,
+        314,
+        316,
+        317,
+        318,
+        319,
+        320,
+        321,
+        323,
+        324,
+        325,
+        326,
+        327,
+        328,
+        330,
+        331,
+        332
+      ],
+      "final_error_rows": [
+        60,
+        61,
+        62,
+        80,
+        81,
+        82,
+        110,
+        150,
+        160,
+        162,
+        164,
+        167,
+        227,
+        228,
+        229,
+        230,
+        233,
+        234,
+        236,
+        247,
+        248,
+        250,
+        307,
+        308,
+        312,
+        313,
+        314,
+        316,
+        317,
+        318,
+        319,
+        320,
+        321,
+        323,
+        324,
+        325,
+        326,
+        327,
+        328,
+        330,
+        331,
+        332
+      ],
+      "removed_error_rows": [
+        40,
+        41,
+        42,
+        45,
+        46,
+        47
+      ],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "879e71cd3910ea82157dfbcf648d09862c1b8486e1fe4cf4c084f88640ff0be1",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "f9b13a1eaa935b3e9b9bc9b830049bf23825e2c8c0afe75f19df3866c5e181d6"
+    },
+    "pessimistic_transaction/insert.test": {
+      "baseline_evidence": "target/mo-regression/gg-arithmetic-defaults-baseline-pessimistic-20261117",
+      "final_evidence": "target/mo-regression/gg-arithmetic-defaults-final-pessimistic-20261117",
+      "baseline_successes": 175,
+      "final_successes": 181,
+      "added_successes": 6,
+      "lost_successes": 0,
+      "added_statements": [
+        "create table t1(a int default (1+12), b int);",
+        "create table t1(a int primary key default (1+12));",
+        "insert into t1 values();",
+        "insert into t1(b) values(1), (1);",
+        "select * from t1;",
+        "select * from t1;"
+      ],
+      "lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "0707bc5490cb96d3a7b81af739ed6e832fca886f296087c27f64c8ed67abc6ba",
+      "final_success_sha256": "884f6c054ce7f24e7205f5402cadbd3f6dac719f74e552b605452675ecf931e0",
+      "baseline_error_sha256": "31baa8c3ba29ad9361b6f5af14a541808c997e284e622113898719ae6642618b",
+      "final_error_sha256": "682246403848c04dc5e74190ac8b90965392e8fe755134b45e3490ddf5813b51",
+      "baseline_error_rows": [
+        40,
+        41,
+        42,
+        45,
+        46,
+        47,
+        60,
+        61,
+        62,
+        80,
+        81,
+        82,
+        155,
+        157,
+        159,
+        162,
+        164,
+        222,
+        223,
+        224,
+        225,
+        228,
+        229,
+        231
+      ],
+      "final_error_rows": [
+        60,
+        61,
+        62,
+        80,
+        81,
+        82,
+        155,
+        157,
+        159,
+        162,
+        164,
+        222,
+        223,
+        224,
+        225,
+        228,
+        229,
+        231
+      ],
+      "removed_error_rows": [
+        40,
+        41,
+        42,
+        45,
+        46,
+        47
+      ],
+      "added_error_rows": [],
+      "changed_common_error_rows": [
+        222,
+        224,
+        228,
+        229
+      ],
+      "common_error_blocks_byte_identical": false,
+      "baseline_case_result_sha256": "21ccba981c318c06a9b05660d9d32efab64af96af741ef9e3ae98a8c989a59c1",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "f9b13a1eaa935b3e9b9bc9b830049bf23825e2c8c0afe75f19df3866c5e181d6"
+    },
+    "dml/insert/on_duplicate_key_edge.sql": {
+      "baseline_evidence": "target/mo-regression/gg-with-update-final-edge-20261117",
+      "final_evidence": "target/mo-regression/gg-arithmetic-defaults-final-edge-20261117",
+      "baseline_successes": 66,
+      "final_successes": 66,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+      "final_success_sha256": "4dae5c15340006fc43f44250c786b77a0e792466b4fec08e0b2fa8647e6f9929",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "d90fd83a07b2f2401237478d6e9d1537fcec95a1595a8b58429b273e200e92d7",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "f9b13a1eaa935b3e9b9bc9b830049bf23825e2c8c0afe75f19df3866c5e181d6"
+    },
+    "prepare/prepare_transaction.sql": {
+      "baseline_evidence": "target/mo-regression/gg-with-update-final-prepare-transaction-20261117",
+      "final_evidence": "target/mo-regression/gg-arithmetic-defaults-final-prepare-transaction-20261117",
+      "baseline_successes": 101,
+      "final_successes": 101,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+      "final_success_sha256": "2931a1bf536019773db3dbc9226dc166044b8785213a0639f1ba2d6a5a645ef7",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "added_error_rows": [],
+      "changed_common_error_rows": [],
+      "common_error_blocks_byte_identical": true,
+      "baseline_case_result_sha256": "c2929ea0e8c79d9b83812bad602772dc960bab1282b7eefbd611c51c97bd1af4",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "f9b13a1eaa935b3e9b9bc9b830049bf23825e2c8c0afe75f19df3866c5e181d6"
+    }
+  },
+  "failure_classification": {
+    "dml/update/update.test": {
+      "status": "failed",
+      "success": 163,
+      "failed": 5,
+      "ignored": 17,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "classes": [
+        {
+          "category": "UPDATE ORDER BY/LIMIT parser rejection and subsequent result mismatch",
+          "rows": [
+            88,
+            89
+          ],
+          "count": 2
+        },
+        {
+          "category": "auto-increment updates",
+          "rows": [
+            133,
+            135
+          ],
+          "count": 2
+        },
+        {
+          "category": "SELECT FOR UPDATE",
+          "rows": [
+            199
+          ],
+          "count": 1
+        }
+      ],
+      "note": "Arithmetic DEFAULT DDL and all eight dependent statements at rows 117-125 now pass. The five remaining common error blocks are byte-identical to stage 62. Seventeen official ignores are not passes."
+    },
+    "optimistic/insert.test": {
+      "status": "failed",
+      "success": 203,
+      "failed": 41,
+      "ignored": 21,
+      "abnormal": {
+        "rows": [
+          227
+        ],
+        "count": 1,
+        "diagnostic": "MO does not return result in 6000 ms.",
+        "same_as_baseline": true
+      },
+      "unexecuted": 0,
+      "classes": [
+        {
+          "category": "NOW() dynamic default and missing-table cascades",
+          "rows": [
+            60,
+            61,
+            62
+          ],
+          "count": 3
+        },
+        {
+          "category": "DATE(...) constructor default and missing-table cascades",
+          "rows": [
+            80,
+            81,
+            82
+          ],
+          "count": 3
+        },
+        {
+          "category": "composite-key duplicate diagnostic",
+          "rows": [
+            110
+          ],
+          "count": 1
+        },
+        {
+          "category": "scan budget",
+          "rows": [
+            150
+          ],
+          "count": 1
+        },
+        {
+          "category": "mo_ctl fault injection and flush",
+          "rows": [
+            160,
+            162,
+            164,
+            167
+          ],
+          "count": 4
+        },
+        {
+          "category": "self-insert and transaction failures excluding the abnormal timeout",
+          "rows": [
+            228,
+            229,
+            230,
+            233,
+            234,
+            236,
+            247,
+            248,
+            250
+          ],
+          "count": 9
+        },
+        {
+          "category": "LOAD DATA and subsequent result mismatch",
+          "rows": [
+            307,
+            308
+          ],
+          "count": 2
+        },
+        {
+          "category": "CLUSTER BY, LOAD DATA, mo_ctl and missing-table cascades",
+          "rows": [
+            312,
+            313,
+            314,
+            316,
+            317,
+            318,
+            319,
+            320,
+            321,
+            323,
+            324,
+            325,
+            326,
+            327,
+            328,
+            330,
+            331,
+            332
+          ],
+          "count": 18
+        }
+      ],
+      "note": "Rows 40-42 and 45-47 now pass. Every remaining common error block is byte-identical to the stage-62 binary baseline. The abnormal self-insert timeout and 21 official ignores are not passes."
+    },
+    "pessimistic_transaction/insert.test": {
+      "status": "failed",
+      "success": 181,
+      "failed": 17,
+      "ignored": 77,
+      "abnormal": {
+        "rows": [
+          224
+        ],
+        "count": 1,
+        "diagnostic": "MO does not return result in 6000 ms.",
+        "baseline_row": 222
+      },
+      "unexecuted": 0,
+      "classes": [
+        {
+          "category": "NOW() dynamic default and missing-table cascades",
+          "rows": [
+            60,
+            61,
+            62
+          ],
+          "count": 3
+        },
+        {
+          "category": "DATE(...) constructor default and missing-table cascades",
+          "rows": [
+            80,
+            81,
+            82
+          ],
+          "count": 3
+        },
+        {
+          "category": "mo_ctl fault injection and flush",
+          "rows": [
+            155,
+            157,
+            159,
+            162,
+            164
+          ],
+          "count": 5
+        },
+        {
+          "category": "self-insert and transaction failures excluding the abnormal timeout",
+          "rows": [
+            222,
+            223,
+            225,
+            228,
+            229,
+            231
+          ],
+          "count": 6
+        }
+      ],
+      "changed_common_error_rows": [
+        222,
+        224,
+        228,
+        229
+      ],
+      "note": "Rows 40-42 and 45-47 now pass with no lost successes or added failure rows. Large self-insert timing moved the 6000 ms abnormal timeout from row 222 to 224; rows 222/224/228 changed among query interruption, writer conflict and timeout, and row 229 retained a different post-failure count. These paths remain unaccepted. Seventy-seven official ignores are not passes."
+    },
+    "dml/insert/on_duplicate_key_edge.sql": "Strict complete 66/66 pass. Success and error logs are byte-identical to stage 62. This is not full ODKU acceptance.",
+    "prepare/prepare_transaction.sql": "Strict complete 101/101 pass. Success and error logs are byte-identical to stage 62. This is not full prepared wire or metadata acceptance."
+  },
+  "acceptance": {
+    "deterministic_arithmetic_column_default_subscope_accepted": true,
+    "typed_string_column_default_subscope_accepted": true,
+    "create_alter_insert_update_multi_update_odku_prepare_default_reuse_subscope_accepted": true,
+    "column_default_catalog_and_restart_subscope_accepted": true,
+    "on_duplicate_key_edge_official_file_strict_accepted": true,
+    "prepare_transaction_official_file_strict_accepted": true,
+    "update_test_official_file_strict_accepted": false,
+    "optimistic_insert_official_file_strict_accepted": false,
+    "pessimistic_insert_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_column_default_expression_support": false,
+    "general_dynamic_function_default_support": false,
+    "now_function_default_support": false,
+    "date_constructor_default_support": false,
+    "float_expression_to_decimal_default_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_transaction_isolation_and_lock_support": false,
+    "full_persistent_recovery_verified": false,
+    "user_first_stage_complete": false,
+    "distributed_transaction_lock_and_recovery_support": false
+  },
+  "rust_guards": [
+    {
+      "command": "RUST_MIN_STACK=8388608 rtk proxy cargo test -p mors-kernel --locked --test multi_table_update --test joins --test derived_tables --test automatic_timestamp_columns --test on_duplicate_key --test sql_prepare --test insert_select --test string_dml_binding --test secondary_indexes --test transaction_snapshots --test temporary_tables --test view_ownership --test view_grant_options --test view_ddl_grants --test column_defaults --test alter_multi_operation --test relation_catalog",
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 103,
+      "failed": 0,
+      "ignored": 4,
+      "suites": 17,
+      "seconds": 794.83,
+      "note": "column_defaults is 4 passed and 1 ignored; its new arithmetic test covers CREATE, ALTER ADD/backfill, INSERT, prepared UPDATE, ODKU, multi-target UPDATE, SHOW CREATE, standard TypedString, all declared arithmetic operators, rejection boundaries and restart. The four ignores require v67, v52, v66 and v32 readers and are not passes."
+    }
+  ],
+  "go_guards": {
+    "status": "not_run",
+    "note": "No Go, ABI or wire source changed. Aggregate make check was not run, so no Go race/vet suite is claimed."
+  },
+  "development_notes": [
+    "An initial DECIMAL(5,2) DEFAULT 10/3 probe reached the pre-existing floating-expression-to-DECIMAL coercion rejection. The conversion boundary remains explicit; the accepted DECIMAL arithmetic test uses 12.345+0.",
+    "An initial classifier sent ordinary string literals through the new evaluator and changed SHOW CREATE escaping. The final classifier is limited to supported arithmetic expressions and TypedString, and existing literal-default tests pass.",
+    "DATE(\"2017-06-15 09:34:21\") parses as a function, not TypedString. Arbitrary functions including this constructor and NOW() remain rejected; standard DATE literal syntax is covered separately.",
+    "The first expanded Clippy run exited 101 on two new redundant_guards diagnostics. Operators were moved directly into match patterns without a new allowance, then Clippy and all seventeen Rust targets were rerun successfully."
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608 for Rust tests; the default test-thread stack risk remains open.",
+  "expanded_clippy": {
+    "command": "CARGO_BUILD_JOBS=2 RUST_MIN_STACK=8388608 rtk proxy cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 457.48,
+    "note": "Final run uses only the four established allowances and no stage-specific lint suppression. The earlier two redundant_guards errors were fixed before this run."
+  },
+  "release_build": {
+    "command": "rtk proxy make build",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 57.75,
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "note": "All five official replays bind this exact frozen binary. No rebuild occurred after replay."
+  },
+  "inventory": {
+    "command": "rtk proxy make inventory",
+    "status": "passed",
+    "code_files": 426,
+    "physical_lines": 121453,
+    "kernel_module_cycles": 0
+  },
+  "static_checks": {
+    "cargo_fmt": "passed",
+    "gofmt_diff_empty": true,
+    "git_diff_check": "passed",
+    "python_script_unit_tests": "18 passed",
+    "json_count_and_binary_check": "passed",
+    "official_artifact_hashes_rechecked": true
+  },
+  "official_source_status": "Fixed MO revision and case/result hashes match the pinned inputs. Official cases/results/resources were not modified; the checkout retains only its pre-existing untracked .worktrees/ directory.",
+  "tester_status": "Pinned tester revision matches. Only the pre-existing src/main/java/io/mo/result/RSMetaData.java patch is present.",
+  "tester_status_note": "The same tester patch shape is recorded in every evidence directory. Tester and comparator source were not edited in this stage.",
+  "make_check": {
+    "status": "not_run",
+    "command": "RUST_MIN_STACK=8388608 rtk proxy make check",
+    "note": "This non-stable milestone used focused Rust suites, expanded all-target Clippy, release build and official replay as separately recorded checks. Aggregate make check, workspace-wide tests and full Go race/vet are not claimed."
+  },
+  "known_limits": [
+    "selected_official_files_accepted=false: update.test, optimistic/insert.test and pessimistic_transaction/insert.test retain failures. The two INSERT files each retain one 6000 ms abnormal timeout; all three files retain official ignores. Ignores and abnormalities are not passes.",
+    "Only deterministic arithmetic using literals, parentheses, unary +/- and binary + - * / DIV MOD %, plus standard TypedString constants, are accepted by this stage. Columns, variables, parameters, arbitrary functions, subqueries and general expression defaults remain rejected.",
+    "NOW() and DATE(...) official default cases remain failures. Existing CURRENT_TIMESTAMP ownership is unchanged. Floating-expression-to-DECIMAL coercion remains an explicit existing boundary.",
+    "update.test retains UPDATE ORDER BY/LIMIT, auto-increment update and SELECT FOR UPDATE gaps. INSERT files retain independent default-function, mo_ctl, large self-insert, LOAD DATA and CLUSTER BY gaps.",
+    "SQL PREPARE is covered through existing metadata reuse; full binary prepared wire and metadata are not accepted. Full transaction isolation/locks and distributed transaction/lock/recovery are not accepted.",
+    "Real power loss, disk-full recovery and cross-format migration were not tested. Four old-reader conditional Rust tests were ignored because their reader binaries were not supplied.",
+    "Aggregate make check, suite 1009, historical long checklists, workspace-wide tests, full Go race/vet and make experiments were not run.",
+    "This development block does not complete the user first stage of replacing the local MO container."
+  ],
+  "verification_notes": "No official case/result/resource/tester/comparator edits, no target cleanup and no existing MO container or data changes. Every manifest binds the same frozen binary; artifact hashes and the post-replay binary hash were rechecked. Pessimistic large-insert timing differences are preserved in the comparison rather than described as byte-identical.",
+  "evidence_artifact_count": 45,
+  "audit_self_check": {
+    "official_record_count": 5,
+    "strict_complete_file_count": 2,
+    "all_case_result_hashes_match": true,
+    "all_45_artifact_hashes_match": true,
+    "all_summaries_arithmetic_checked": true,
+    "all_files_zero_unexecuted_unreported_skipped_timeout_parser_and_infrastructure": true,
+    "update_5_failure_rows_classified_exactly_once": true,
+    "optimistic_41_failure_rows_and_1_abnormal_classified_exactly_once": true,
+    "pessimistic_17_failure_rows_and_1_abnormal_classified_exactly_once": true,
+    "update_added_successes": 9,
+    "optimistic_added_successes": 6,
+    "pessimistic_added_successes": 6,
+    "all_files_lost_successes": 0,
+    "all_files_added_error_rows": 0,
+    "two_guard_log_pairs_byte_identical": true,
+    "pessimistic_four_timing_dependent_common_error_rows_recorded": true,
+    "all_official_records_binary_match_frozen": true,
+    "post_replay_binary_matches": true
+  },
+  "post_replay_binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a"
+}

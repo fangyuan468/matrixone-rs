@@ -1,0 +1,62 @@
+{
+  "scope": "pessimistic_transaction/insert.test",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary bin/mors --scope pessimistic_transaction/insert.test --transaction-isolation REPEATABLE-READ --label gg-arithmetic-defaults-final-pessimistic-20261117",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 276,
+    "success": 181,
+    "failed": 17,
+    "ignored": 77,
+    "abnormal": 1
+  },
+  "file_summary": {
+    "file": "cases/pessimistic_transaction/insert.test",
+    "total": 276,
+    "success": 181,
+    "failed": 17,
+    "ignored": 77,
+    "abnormal": 1
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [
+    224
+  ],
+  "evidence": "target/mo-regression/gg-arithmetic-defaults-final-pessimistic-20261117",
+  "record": "compatibility/results/2026-11-17-arithmetic-defaults-pessimistic-macos-arm64.json",
+  "case_sha256": "12cb2284878afe76e8b5567372136f5b8678a9fe64f715e9e3ef2a143b1eaeac",
+  "result_sha256": "267c28aaf0246b1b0c72cb4385db621022c45cd163cdd711cd5aa4354c51c44b",
+  "case_result_sha256": "21ccba981c318c06a9b05660d9d32efab64af96af741ef9e3ae98a8c989a59c1",
+  "tester_exit_code": 1,
+  "seconds": 28.675598958987393,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "7b98b23e22c817560626570b57d911d7e2206fec88d8c4988ddf3f215fcf1f0a",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "682246403848c04dc5e74190ac8b90965392e8fe755134b45e3490ddf5813b51",
+    "first-mismatches.json": "d353866c49907c1635689c45d0aa2574a1b182163bd8afbaf4f7c9c4747e0b8b",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "99b4cc236a148e753d9c415ef583e28e9519b6e6c850ebad4511254d081ed433",
+    "server.log": "1fb6e5370938d02b9f185c5c8b83ebbacf632f045875d1b855db4cae4138aafa",
+    "success.txt": "884f6c054ce7f24e7205f5402cadbd3f6dac719f74e552b605452675ecf931e0",
+    "summary.json": "f93044612f3a07cfaeb1f957d57e50e08a8da88d5ff157b042663c3834e9cb8e",
+    "tester.log": "42556a99d6ba6e766249c2e2fe150f2cd23813ee3d3cf525c7d728b43c7482bf",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  }
+}

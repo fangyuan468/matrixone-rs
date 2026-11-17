@@ -1681,7 +1681,11 @@ pub(crate) fn execute(
             }
             let mut schema = match inferred_schema {
                 Some(schema) => schema,
-                None => schema(&create, true, &extracted_index_options)?,
+                None => {
+                    let mut schema = schema(&create, true, &extracted_index_options)?;
+                    crate::default_expr::bind_schema(&create, &mut schema)?;
+                    schema
+                }
             };
             schema.created_time = Some(creation_time(context)?);
             for field in &mut schema.fields {

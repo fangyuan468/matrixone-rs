@@ -905,7 +905,65 @@ fn current_timestamp_expression(expr: &Expr) -> Result<Option<(String, Option<us
     Ok(Some((sql, scale)))
 }
 
+pub(crate) fn deferred_default(expr: &Expr) -> bool {
+    fn constant(expr: &Expr) -> bool {
+        match expr {
+            Expr::Value(
+                Value::Null
+                | Value::Boolean(_)
+                | Value::Number(..)
+                | Value::HexStringLiteral(_)
+                | Value::SingleQuotedByteStringLiteral(_)
+                | Value::SingleQuotedString(_)
+                | Value::DoubleQuotedString(_),
+            )
+            | Expr::TypedString { .. } => true,
+            Expr::Nested(inner) => constant(inner),
+            Expr::UnaryOp {
+                op: UnaryOperator::Plus | UnaryOperator::Minus,
+                expr,
+            } => constant(expr),
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::MyIntegerDivide
+                    | BinaryOperator::Modulo,
+                right,
+            } => constant(left) && constant(right),
+            _ => false,
+        }
+    }
+    let deferred = match expr {
+        Expr::TypedString { .. } => true,
+        Expr::Nested(inner) => deferred_default(inner),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            expr,
+        } => deferred_default(expr),
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Plus
+                | BinaryOperator::Minus
+                | BinaryOperator::Multiply
+                | BinaryOperator::Divide
+                | BinaryOperator::MyIntegerDivide
+                | BinaryOperator::Modulo,
+            right,
+        } => constant(left) && constant(right),
+        _ => false,
+    };
+    deferred && crate::decimal::literal(expr).is_none()
+}
+
 fn literal_default_shape(expr: &Expr) -> bool {
+    if deferred_default(expr) {
+        return true;
+    }
     match expr {
         Expr::Value(
             Value::Null
@@ -958,6 +1016,11 @@ fn literal_default(
             display: String::new(),
             timestamp_scale: None,
         }));
+    }
+    if deferred_default(expr) {
+        // sql::compile and write::execute bind this through default_expr, which
+        // owns scalar evaluation without introducing a schema -> expr cycle.
+        return Ok(None);
     }
     let mut inner = expr;
     while let Expr::Nested(nested) = inner {
