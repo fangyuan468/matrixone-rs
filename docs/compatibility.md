@@ -1,5 +1,31 @@
 # MO 替代能力矩阵
 
+Confirmed（ALTER TABLE DROP INDEX/KEY 持久索引生命周期，`cdf23bbe…`，2026-11-18）：固定 MO `mysql_sql.y::alter_table_drop` 将 DROP INDEX/KEY 绑定为索引删除，`build_ddl.go::buildAlterTableInplace` 在真实索引目录解析名称并返回缺失诊断，`ResolveAlterTableAlgorithm` 将独立删索引归为 INPLACE，`compile/ddl.go` 删除索引存储及目录项。
+
+Rust 在 MO dialect 为 sqlparser 0.53 补充通用 ALTER 解析适配，将 DROP INDEX/KEY 统一到 `AlterOperation::DropIndex`，canonical SQL 恢复真实语法并做 AST 往返。纯删索引及其与 RENAME 的组合不扫描行，复用 `indexes::cleanup_index`；组合 DROP COLUMN 或主键变化时由既有 `prepare_reshape/apply` 按最终 Schema 统一处理。FULLTEXT 删除目录定义，权限、PREPARE、事务和重启沿用原 owner。详见 [ADR 0136](adr/0136-alter-drop-index.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `cdf23bbe0581a89d5d0e5c7fd871344b714c393911f1da4f16047cb5978c37d2`（mtime `2026-11-18 01:54:18 +0800`，size 28061106）串行回放三份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/show/IndexMetadata.test`](../compatibility/results/2026-11-18-alter-drop-index-show-index-metadata-macos-arm64.json) | 85 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-alter-drop-index-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/select_for_update.sql`](../compatibility/results/2026-11-18-alter-drop-index-select-for-update-macos-arm64.json) | 502 | 103 | 38 | 0 | 0 | 0 | 1 / failed |
+
+三份分别记录，不加总；均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。`IndexMetadata.test` 没有第 66 块同 HEAD 基线，只报告绝对严格通过。`ddl/index_metadata.sql` 的 success/error 与第 54 块严格基线逐字一致。SI 主文件相对第 66 块新增成功 **11**，即第 **60、62、236、237、300、301、378、379、428、429、755** 行对应的 6 条 ALTER 和 5 条 SHOW CREATE；旧成功丢失、新增失败行及共同错误块变化均为 **0**，38 条官方忽略不计为通过。
+
+SI 主文件保留 **103** 条失败：
+- 进程级写许可使另一会话写返回 1205 **24**：第 **9、22、106、118、127、149、169、204、271、280、344、357、451、461、503、587、597、687、698、722、906、920、958、994** 行。
+- 上述写拒绝或 SI 冲突后的 SELECT 数据差异，并含结果集中的既有类型元数据差 **50**：第 **10、23、119、122、128、139、150、161、170、205、210、213、216、221、224、227、232、242、245、247、272、277、281、286、291、296、306、345、358、366、369、387、390、452、462、465、493、496、500、504、507、688、699、723、728、912、925、955、961、997** 行。
+- SI 稳定快照在另一会话已推进写纪元后返回 20619 w-w conflict **2**：第 **138、492** 行。
+- PARTITION BY KEY 分区建表尚未实现 **1**：第 **542** 行。
+- su_05 分区表未创建后的表不存在级联失败 **23**：第 **543、547、550、552–553、556–557、560、563、565–566、570、573、575–576、580、583、586、588、593、596、598、601** 行。
+- WITH/递归 WITH 的最外层 FOR UPDATE 尚未实现 **3**：第 **865、966、984** 行。
+
+最终 14 个 Rust 集中目标为 **64 通过、0 失败、1 个既有 v58 reader 条件忽略**，`drop_index` 为 **6/6**。统一使用 `RUST_MIN_STACK=8388608`。候选 make build、版本、扩大全目标 Clippy（663.87 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **429 个代码文件、122842 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**27** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-18-alter-drop-index-final-audit-macos-arm64.json)。
+
+`alter_table_drop_index_key_persistent_subscope_accepted=true`、`ordered_multi_operation_drop_index_final_schema_subscope_accepted=true`、`secondary_entry_cleanup_and_fulltext_catalog_subscope_accepted=true`、`alter_drop_index_prepare_rollback_restart_and_privilege_subscope_accepted=true` 仅接受上述有界子范围；两份索引文件严格验收为 true，SI 主文件为 false，`selected_official_files_accepted=false`。`full_alter_support=false`、`multi_operation_add_index_support=false`、`temporary_table_alter_drop_index_support=false`、`alter_index_visibility_reindex_support=false`、`foreign_key_vector_and_partition_index_support=false`、`optimizer_index_selection_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。SI 主文件只做 REPEATABLE-READ 回放，RC 全文件未运行。真实断电、满盘和跨进程恢复未验证。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 Confirmed（SELECT FOR UPDATE 单写者锁定读，`9c0f08ab…`，2026-11-18）：固定 MO `query_builder.go::bindSelect/collectLockTargets/buildUnion` 收集外层扫描锁目标并拒绝 UNION 锁定读，`base_binder.go::baseBindSubquery` 隔离子查询锁状态，`lock_op.go::Call/performLock` 在事务内获取排他锁。
 
 Rust 只接受最外层一个裸 `FOR UPDATE`，保留 SI/RC 读快照并通过现有 `write_with_policy` 持有进程内唯一写许可；后续真实写复用该许可。普通单表、JOIN、派生表、视图、聚合、外层子查询和 PREPARE 共用 SELECT 路径，DUAL 无锁目标。MO 使用行/目标锁和锁服务，Rust 的保守许可会序列化不同行或表写入并覆盖更多来源。详见 [ADR 0135](adr/0135-select-for-update.md)。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

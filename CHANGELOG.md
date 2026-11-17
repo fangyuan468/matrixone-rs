@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — ALTER TABLE DROP INDEX/KEY 持久索引生命周期
+
+- Added/Changed：对照固定 MO `mysql_sql.y::alter_table_drop`、`build_ddl.go::buildAlterTableInplace`、`build_alter_table.go::ResolveAlterTableAlgorithm` 和 `compile/ddl.go` 索引删除路径，支持持久表 `ALTER TABLE ... DROP INDEX/KEY`。MO dialect 为 sqlparser 0.53 补充通用解析适配，规范化 SQL 恢复真实 DROP INDEX 并做 AST 往返；写层复用最终 Schema、二级索引清理和有序多操作 ALTER。纯删索引不扫描行，组合 DROP COLUMN 或主键变化时由既有 reshape 统一处理；支持 FULLTEXT 目录删除、SQL PREPARE、ALTER 权限、回滚、重启及缺失索引/PRIMARY 的 1091。临时表继续明确拒绝，多操作 ADD INDEX、外键、向量和分区不在范围内。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0136](docs/adr/0136-alter-drop-index.md)。
+- Validation：同一 SHA256 `cdf23bbe…`（size 28061106，mtime `2026-11-18 01:54:18 +0800`）串行回放三份未改官方原文件，`dml/show/IndexMetadata.test` **85 成功/0 失败/0 官方忽略/0 异常/0 未执行**、`ddl/index_metadata.sql` **89/0/0/0/0** 严格完整通过，后者 success/error 与第 54 块逐字一致；SI `pessimistic_transaction/select_for_update.sql` **502/103/38/0/0**，相对第 66 块新增 6 条 ALTER 和 5 条 SHOW CREATE 成功，旧成功丢失、新增失败及共同错误块变化均为 0。最终 14 个 Rust 集中目标 **64 通过/0 失败/1 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（663.87 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 429 个代码文件、122842 行；27 个证据产物纳入[机器审计](compatibility/results/2026-11-18-alter-drop-index-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-alter-table-drop-indexkey-持久索引生命周期)。
+- Limitations：`selected_official_files_accepted=false`；SI 主文件保留 103 条独立失败及 38 条官方忽略，主文件 RC 全量回放未运行。只接受上述持久表 DROP INDEX/KEY 有界共同机制；临时表、多操作 ADD INDEX、ALTER INDEX visibility/reindex、外键、向量、分区、优化器索引选择及完整 ALTER 未接受。现有 4 MiB reshape 预算和 16 MiB 写集边界不变。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — SELECT FOR UPDATE 单写者锁定读
 
 - Added/Changed：对照固定 MO `query_builder.go::bindSelect/collectLockTargets/buildUnion`、`base_binder.go::baseBindSubquery` 和 `lock_op.go::Call/performLock`，为最外层裸 `FOR UPDATE` 接入现有单写者许可。锁定读保留 SI/RC 快照，后续真实写复用许可；支持普通单表、JOIN、派生表、视图、聚合、外层子查询、ORDER BY/LIMIT 和 SQL/二进制 PREPARE。SI 保留 20619，RC 复用等待、1205、1317 和最新快照；自动提交成功/错误、事务结束及断连均释放。DUAL 无锁目标，UNION 和锁变体及嵌套锁子句明确拒绝。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0135](docs/adr/0135-select-for-update.md)。

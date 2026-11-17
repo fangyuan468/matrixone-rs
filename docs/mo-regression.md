@@ -1,5 +1,41 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 ALTER TABLE DROP INDEX/KEY 持久索引生命周期
+
+Confirmed（有界共同机制，`cdf23bbe…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::alter_table_drop` 将 DROP INDEX 与 DROP KEY 绑定为索引删除，`pkg/sql/plan/build_ddl.go::buildAlterTableInplace` 在真实 `TableDef.Indexes` 中解析名称并以 1091 报告缺失，`pkg/sql/plan/build_alter_table.go::ResolveAlterTableAlgorithm` 将独立删索引归为 INPLACE，`pkg/sql/compile/ddl.go` 删除对应索引存储和目录项。具体实现差别见 [ADR 0136](adr/0136-alter-drop-index.md)，最大格式 v68，ABI 14，feature bits 31。
+
+`sql.rs` 的 MO dialect 只拦截包含 DROP INDEX/KEY 的 ALTER TABLE，复用独立 DROP INDEX 的标识符门禁，并用 MySQL lexer 无法产生的方括号 quote style 暂存名称；规范化 SQL 恢复真实 DROP INDEX 并做 AST 往返校验。`write.rs::alter` 按操作顺序修改最终 Schema，纯 DROP INDEX 及其与 RENAME 的组合不扫描行，以 `indexes::cleanup_index` 清理普通二级索引项；FULLTEXT 只删除目录定义。组合 DROP COLUMN 或主键变化时由既有 `prepare_reshape/apply` 统一重塑剩余索引，目录、行和索引在同一个 redb 写事务提交。权限、SQL PREPARE、回滚、重启和临时表拒绝复用原 owner。
+
+最终同一 SHA256 `cdf23bbe0581a89d5d0e5c7fd871344b714c393911f1da4f16047cb5978c37d2`（mtime `2026-11-18 01:54:18 +0800`，size 28061106）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/show/IndexMetadata.test`](../compatibility/results/2026-11-18-alter-drop-index-show-index-metadata-macos-arm64.json) | 85 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-alter-drop-index-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`pessimistic_transaction/select_for_update.sql`](../compatibility/results/2026-11-18-alter-drop-index-select-for-update-macos-arm64.json) | 502 | 103 | 38 | 0 | 0 | 0 | 1 / failed |
+
+三份分别记录，不加总；tester exit 分别为 **0、0、1**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **27** 个。`IndexMetadata.test` 没有第 66 块同 HEAD 基线，只报告绝对严格通过，不把全部 85 条归因于本块。`ddl/index_metadata.sql` 的 89 条 success 及空 error 与第 54 块严格基线逐字一致。
+
+SI 主文件相对第 66 块同 HEAD、同 REPEATABLE-READ 基线从 **491/114/38** 变为 **502/103/38**。按原顺序逐语句比较差分，新增成功 **11**、旧成功丢失 **0**；新增成功正好为第 **60、236、300、378、428、755** 行 6 条 `ALTER TABLE ... DROP INDEX` 和第 **62、237、301、379、429** 行 5 条后续 `SHOW CREATE TABLE`。上述 11 个失败行全部解除，新增失败行 **0**，其余 **103** 个共同错误块逐字一致。重复出现的相同 SQL 文本按所在执行次序保留计数，官方 **38** 条忽略不计为通过。
+
+SI 主文件保留 **103** 条失败：
+- 进程级写许可使另一会话写返回 1205；这是与 MO 行/目标锁的已声明语义差 **24**：第 **9、22、106、118、127、149、169、204、271、280、344、357、451、461、503、587、597、687、698、722、906、920、958、994** 行。
+- 上述写拒绝或 SI 冲突后的 SELECT 数据差异，并含结果集中的既有类型元数据差 **50**：第 **10、23、119、122、128、139、150、161、170、205、210、213、216、221、224、227、232、242、245、247、272、277、281、286、291、296、306、345、358、366、369、387、390、452、462、465、493、496、500、504、507、688、699、723、728、912、925、955、961、997** 行。
+- SI 稳定快照在另一会话已推进写纪元后返回 20619 w-w conflict **2**：第 **138、492** 行。
+- PARTITION BY KEY 分区建表尚未实现 **1**：第 **542** 行。
+- su_05 分区表未创建后的表不存在级联失败；两条同时遇到写许可占用的 DML 已归入首类 **23**：第 **543、547、550、552–553、556–557、560、563、565–566、570、573、575–576、580、583、586、588、593、596、598、601** 行。
+- WITH/递归 WITH 的最外层 FOR UPDATE 尚未实现 **3**：第 **865、966、984** 行。
+
+`drop_index.rs` 为 **6/6**，覆盖 DROP KEY、大小写归一、普通/唯一/复合索引、SQL PREPARE/EXECUTE、回滚、重建、重启、多操作原子性、FULLTEXT、数据库 ALTER 权限、缺失索引及 PRIMARY 的 1091，以及非法 IF EXISTS/CASCADE/CONSTRAINT/单引号、多语句和临时表拒绝。初版多操作断言漏算复合主键第二行目录，单引号索引名也曾被过宽接受；最终测试覆盖并修正这两点，独立 DROP INDEX 的原错误映射保持不变。
+
+最终 14 个 Rust 集中目标为 **64 通过、0 失败、1 个既有 v58 reader 条件忽略**，用时 **597.06 秒**；忽略项需要 `MORS_OLD_BINARY`，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **57.56 秒**，18 项脚本单测用时 **0.133 秒**。inventory 为 **429 个代码文件、122842 物理行**，内核模块无环，回放后二进制 SHA256 不变。扩大全目标 Clippy 以 exit **0** 完成，用时 **663.87 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**27** 个证据产物及逐语句差分见[机器审计](../compatibility/results/2026-11-18-alter-drop-index-final-audit-macos-arm64.json)。
+
+`alter_table_drop_index_key_persistent_subscope_accepted=true`、`ordered_multi_operation_drop_index_final_schema_subscope_accepted=true`、`secondary_entry_cleanup_and_fulltext_catalog_subscope_accepted=true`、`alter_drop_index_prepare_rollback_restart_and_privilege_subscope_accepted=true`、`missing_index_and_primary_1091_subscope_accepted=true` 仅接受上述有界子范围。`IndexMetadata.test` 与 `ddl/index_metadata.sql` 严格验收为 true，SI 主文件为 false，`selected_official_files_accepted=false`。
+
+本块不接受临时表 ALTER DROP INDEX、多操作 ADD INDEX、ALTER INDEX visibility/reindex、外键、向量索引、分区、优化器索引选择或完整 ALTER。内部 ALTER/index reshape 保持 4 MiB 预算和 16 MiB 写集边界，无 spill 或在线大表 ALTER。SI 主文件只以 REPEATABLE-READ 回放，**RC 主文件全量回放未执行**。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘和跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 SELECT FOR UPDATE 单写者锁定读
 
 Confirmed（有界共同机制，`9c0f08ab…`）：固定 MO `query_builder.go::bindSelect/collectLockTargets/buildUnion` 收集外层扫描锁目标并拒绝 UNION 锁定读，`base_binder.go::baseBindSubquery` 隔离子查询锁状态，`lock_op.go::Call/performLock` 在事务内获取排他锁。具体实现差别见 [ADR 0135](adr/0135-select-for-update.md)，最大格式 v68，ABI 14，feature bits 31。

@@ -287,6 +287,105 @@ fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Stateme
     Ok(statement)
 }
 
+fn alter_table_drop_index_ahead(parser: &mut Parser) -> bool {
+    if !matches!(parser.peek_token().token, Token::Word(ref word)
+        if word.keyword == Keyword::ALTER && word.quote_style.is_none())
+        || !matches!(parser.peek_nth_token(1).token, Token::Word(ref word)
+            if word.keyword == Keyword::TABLE && word.quote_style.is_none())
+    {
+        return false;
+    }
+    for index in 2.. {
+        match parser.peek_nth_token(index).token {
+            Token::Word(ref word)
+                if word.keyword == Keyword::DROP && word.quote_style.is_none() =>
+            {
+                if matches!(parser.peek_nth_token(index + 1).token, Token::Word(ref next)
+                    if matches!(next.keyword, Keyword::INDEX | Keyword::KEY)
+                        && next.quote_style.is_none())
+                {
+                    return true;
+                }
+            }
+            Token::SemiColon | Token::EOF => return false,
+            _ => (),
+        }
+    }
+    false
+}
+
+fn parse_mo_alter_table_operation(
+    parser: &mut Parser,
+) -> std::result::Result<AlterTableOperation, ParserError> {
+    if matches!(parser.peek_token().token, Token::Word(ref word)
+        if word.keyword == Keyword::DROP && word.quote_style.is_none())
+    {
+        parser.next_token();
+        if parser.parse_keyword(Keyword::INDEX) || parser.parse_keyword(Keyword::KEY) {
+            let name = parser_index_identifier(parser, "ALTER TABLE DROP INDEX")?;
+            // sqlparser 0.53 has no ALTER DROP INDEX node. Preserve the name
+            // in an internal DropColumn marker until classify extracts it;
+            // the MySQL lexer cannot produce this bracket quote style.
+            return Ok(AlterTableOperation::DropColumn {
+                column_name: Ident {
+                    quote_style: Some('['),
+                    ..name
+                },
+                if_exists: false,
+                cascade: false,
+            });
+        }
+        parser.prev_token();
+    }
+    parser.parse_alter_table_operation()
+}
+
+fn parse_mo_alter_table(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+    parser.expect_keyword(Keyword::ALTER)?;
+    parser.expect_keyword(Keyword::TABLE)?;
+    let if_exists = parser.parse_keywords(&[Keyword::IF, Keyword::EXISTS]);
+    let only = parser.parse_keyword(Keyword::ONLY);
+    let name = parser.parse_object_name(false)?;
+    let on_cluster = if parser.parse_keywords(&[Keyword::ON, Keyword::CLUSTER]) {
+        Some(parser.parse_identifier(false)?)
+    } else {
+        None
+    };
+    let operations = parser.parse_comma_separated(parse_mo_alter_table_operation)?;
+    let location = if parser.parse_keyword(Keyword::LOCATION) {
+        Some(HiveSetLocation {
+            has_set: false,
+            location: parser.parse_identifier(false)?,
+        })
+    } else if parser.parse_keywords(&[Keyword::SET, Keyword::LOCATION]) {
+        Some(HiveSetLocation {
+            has_set: true,
+            location: parser.parse_identifier(false)?,
+        })
+    } else {
+        None
+    };
+    Ok(Statement::AlterTable {
+        name,
+        if_exists,
+        only,
+        operations,
+        location,
+        on_cluster,
+    })
+}
+
+fn alter_drop_index_name(operation: &AlterTableOperation) -> Option<&Ident> {
+    match operation {
+        AlterTableOperation::DropColumn {
+            column_name,
+            if_exists: false,
+            cascade: false,
+        } if column_name.quote_style == Some('[') => Some(column_name),
+        _ => None,
+    }
+}
+
 fn with_update_ahead(parser: &mut Parser) -> bool {
     if !matches!(parser.peek_token().token, Token::Word(ref word)
         if word.keyword == Keyword::WITH && word.quote_style.is_none())
@@ -670,6 +769,9 @@ impl Dialect for MoDialect {
         if with_update_ahead(parser) {
             return Some(parse_mo_with_update(parser));
         }
+        if alter_table_drop_index_ahead(parser) {
+            return Some(parse_mo_alter_table(parser));
+        }
         if matches!(parser.peek_token().token, Token::Word(ref word)
             if word.keyword == Keyword::UPDATE && word.quote_style.is_none())
         {
@@ -734,6 +836,7 @@ pub(crate) enum AlterOperation {
     AddPrimary(Vec<String>),
     DropPrimary,
     DropColumn(String),
+    DropIndex(String),
     RenameColumn(String, String),
 }
 
@@ -2626,12 +2729,27 @@ fn show_index(sql: &str) -> Result<Option<ObjectName>> {
     Ok(Some(ObjectName(parts)))
 }
 
-fn index_identifier(parser: &mut Parser<'_>, command: &str) -> Result<Ident> {
-    if !matches!(parser.peek_token().token, Token::Word(word)
+fn index_identifier_ahead(parser: &mut Parser<'_>) -> bool {
+    matches!(parser.peek_token().token, Token::Word(word)
         if word.quote_style == Some('`')
             || (word.quote_style.is_none() && !MO_RESERVED_IDENTIFIERS.split_ascii_whitespace()
                 .any(|reserved| word.value.eq_ignore_ascii_case(reserved))))
-    {
+}
+
+fn parser_index_identifier(
+    parser: &mut Parser<'_>,
+    command: &str,
+) -> std::result::Result<Ident, ParserError> {
+    if !index_identifier_ahead(parser) {
+        return Err(ParserError::ParserError(format!(
+            "{command} requires an identifier or quoted reserved word"
+        )));
+    }
+    parser.parse_identifier(false)
+}
+
+fn index_identifier(parser: &mut Parser<'_>, command: &str) -> Result<Ident> {
+    if !index_identifier_ahead(parser) {
         return Err(Error::unsupported(format!(
             "{command} requires an identifier or quoted reserved word"
         )));
@@ -3175,7 +3293,14 @@ fn classify_with_index_options(
                 "ALTER TABLE {name} {}",
                 shape_operations
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|operation| {
+                        alter_drop_index_name(operation).map_or_else(
+                            || operation.to_string(),
+                            |name| {
+                                format!("DROP INDEX {}", Ident::with_quote('`', name.value.clone()))
+                            },
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             );
@@ -3281,6 +3406,10 @@ fn classify_with_index_options(
                             true,
                             options,
                         ));
+                    }
+                    operation if alter_drop_index_name(operation).is_some() => {
+                        let name = alter_drop_index_name(operation).expect("drop index marker");
+                        AlterOperation::DropIndex(ident(&name.value)?)
                     }
                     AlterTableOperation::DropColumn {
                         column_name,

@@ -1003,9 +1003,12 @@ fn alter(
             "internal error: do not have privilege to execute the statement",
         ));
     }
-    let needs_rows = operations
-        .iter()
-        .any(|operation| !matches!(operation, AlterOperation::RenameColumn(..)));
+    let needs_rows = operations.iter().any(|operation| {
+        !matches!(
+            operation,
+            AlterOperation::RenameColumn(..) | AlterOperation::DropIndex(..)
+        )
+    });
     let old_rows = if needs_rows {
         view.rows(&name, cancel, None)?
     } else {
@@ -1024,6 +1027,7 @@ fn alter(
     let mut rows_changed = false;
     let mut primary_changed = false;
     let mut dropped_column = false;
+    let mut dropped_indexes = Vec::new();
     let mut required = 1u64;
     let mut hyphen = false;
     let mut unicode = false;
@@ -1168,6 +1172,21 @@ fn alter(
                 changed = true;
                 rows_changed = true;
                 dropped_column = true;
+            }
+            AlterOperation::DropIndex(index_name) => {
+                let position = schema
+                    .indexes
+                    .iter()
+                    .position(|index| index.name == *index_name)
+                    .ok_or_else(|| {
+                        Error::new(
+                            1091,
+                            "42000",
+                            format!("Can't DROP '{index_name}'; check that column/key exists"),
+                        )
+                    })?;
+                dropped_indexes.push(schema.indexes.remove(position));
+                changed = true;
             }
             AlterOperation::RenameColumn(old, new) => {
                 let index = field_index(&schema, old)?;
@@ -1369,6 +1388,12 @@ fn alter(
     }
     if dropped_column || primary_changed {
         crate::indexes::apply(tx, index_changes)?;
+    } else {
+        for index in &dropped_indexes {
+            crate::indexes::cleanup_index(tx, &view.key(&name), index)?;
+        }
+    }
+    if dropped_column || primary_changed || !dropped_indexes.is_empty() {
         #[cfg(test)]
         crate::ownership::checkpoint("alter_indexes_written")?;
     }
