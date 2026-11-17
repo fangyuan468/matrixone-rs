@@ -1,5 +1,50 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 列内 UNIQUE KEY 与自增列选项的共同解析
+
+Confirmed（有界共同语法，`5678368e…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::column_attribute_list` 重复接受列属性，`column_attribute_elem` 将 `AUTO_INCREMENT` 与 `keys` 并列，`keys` 包含 `UNIQUE KEY`。因此 `UNIQUE KEY AUTO_INCREMENT` 和 `AUTO_INCREMENT UNIQUE KEY` 复用同一列定义及唯一索引语义。具体实现差别见 [ADR 0137](adr/0137-column-unique-key.md)，最大格式 v68，ABI 14，feature bits 31。
+
+sqlparser 0.53 默认列选项只消费 `UNIQUE`，Rust 原 token 规范化仅在 `UNIQUE KEY` 后紧跟逗号或右括号时删除 `KEY`。本块在 `MoDialect::parse_column_option` 识别两个未加引号的关键字，复用 `parse_constraint_characteristics` 并生成标准 `ColumnOption::Unique { is_primary: false, .. }`，删除 CREATE TABLE 的局部 token 修补。其他列选项、表级约束及 ALTER unnamed PRIMARY KEY 的 token 适配保持原路径。Schema、索引命名和展示、1062、自增元数据、自治 `sequences.redb`、PREPARE、回滚和重开复用既有 owner，没有新增存储或第二套序号/索引实现。
+
+最终同一 SHA256 `5678368e9e9d9a1cb88e02132ea60887973b0278ea231c065b1cc0c642409140`（mtime `2026-11-18 02:46:07 +0800`，size 28061122）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | 基础设施诊断 | runner / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-column-unique-key-auto-macos-arm64.json) | 287 | 34 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-column-unique-key-auto-columns-macos-arm64.json) | 265 | 21 | 0 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-column-unique-key-index-metadata-macos-arm64.json) | 89 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-column-unique-key-edge-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-column-unique-key-prepare-transaction-macos-arm64.json) | 101 | 0 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+五份分别记录，不加总；tester exit 为 **1、1、0、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个。所有最终回放绑定同一冻结二进制，回放后哈希不变。
+
+基线使用现有第 67 块冻结二进制 `cdf23bbe0581a89d5d0e5c7fd871344b714c393911f1da4f16047cb5978c37d2`，在最终构建前对五份相同官方输入串行补采，基线 HEAD 均为 `be6a3f25c93d8fe5147ae9b39cedd05c2a0aff06`，隔离均为 REPEATABLE-READ。基线计数依次是 **267/54、265/21、89/0、66/0、101/0**，基线 tester exit 为 **1、1、0、0、0**。
+
+主文件从 **267/54** 变为 **287/34**。按官方行号和重复语句出现次数逐语句比较，新增成功 **20**、旧成功丢失 **0**；新增失败行 **0**，其余 **34** 个共同错误块逐字一致。新增成功正好为：
+- 持久 `auto_increment05` 的建表、三次自动插入、`last_insert_id`、查询、两次重复键预期错误、最终查询及 DROP **10**：第 **67–72、74、76–78** 行。
+- 临时 `auto_increment05` 的对应语句 **10**：第 **271–276、278、280–282** 行。
+
+`auto_increment_columns.sql`、索引元数据、ODKU edge 和事务 PREPARE 的 success/error 均与同 HEAD 基线逐字一致，新增/丢失成功和新增失败均为 **0**；三份严格守护只证明各自既有范围。
+
+`auto_increment.sql` 保留 **34** 条失败：
+- BIGINT 表起始值超出现有 parser u32 边界及 `auto_increment08` 级联 **14**：第 **108–114、313–319** 行。
+- signed TINYINT 起始值 254 在建表时拒绝及 `auto_increment09` 级联 **7**：第 **324–330** 行。
+- 自增耗尽诊断差 **5**：第 **86、100、122、304、305** 行。
+- 显式小数值舍入与 MO 期望截断不同 **3**：第 **164、366、367** 行。
+- `auto_increment_offset` 赋值及依赖结果 **5**：第 **431、434、436、439、442** 行。
+
+`auto_increment_columns.sql` 的 **21** 条失败完整分类为：整数字面量超界诊断差 **2**（62、183）、自增耗尽诊断差 **11**（68、92、189、214、378、384、390、396、402、408、414）、LOAD DATA 解析及空表 SELECT 级联 **4**（339、350、362、363）、AUTO_INCREMENT DEFAULT 校验诊断差 **4**（367–370）。这些独立缺口均未按值特判或修改官方结果。
+
+新增聚焦测试先在旧实现以 1064 稳定失败，最终 `create_index.rs` 为 **4/4**。新测试覆盖 `UNIQUE KEY AUTO_INCREMENT`、索引命名、三次自动插入、两个重复键 1062、参数化 SQL PREPARE、自治高水位不随 ROLLBACK 回退、临时表及重开后序号；既有普通列内 `UNIQUE KEY` 测试继续通过。trait 实现初次误用 crate 的单参数 `Result` 别名导致编译错误，改为标准嵌套 `ParserError` 签名后通过；rustfmt 另调整一处测试换行，最终集中回归、Clippy 和 release build 均使用修正后的同一源码。
+
+最终 15 个 Rust 集中目标为 **72 通过、0 失败、3 个既有旧 reader 条件忽略**，用时 **664.91 秒**；忽略项为两个 v58 reader 和一个 v66 reader，需要相应旧二进制，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **58.77 秒**，18 项脚本单测用时 **0.019 秒**。inventory 为 **429 个代码文件、122907 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **515.17 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-column-unique-key-final-audit-macos-arm64.json)。
+
+`column_unique_key_common_syntax_subscope_accepted=true`、`column_unique_key_auto_increment_option_order_subscope_accepted=true`、`persistent_and_temporary_unique_auto_increment_subscope_accepted=true`、`existing_unique_index_sequence_prepare_rollback_restart_subscope_accepted=true` 仅接受上述有界子范围。索引元数据、ODKU edge 和事务 PREPARE 三份严格验收为 true，两份 AUTO_INCREMENT 文件为 false，`selected_official_files_accepted=false`。
+
+本块不接受完整 AUTO_INCREMENT、`auto_increment_offset`、ODKU 自增列更新、分布式序号或通用索引/约束扩展。现有 4 MiB 内部读/重塑预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘和跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 ALTER TABLE DROP INDEX/KEY 持久索引生命周期
 
 Confirmed（有界共同机制，`cdf23bbe…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::alter_table_drop` 将 DROP INDEX 与 DROP KEY 绑定为索引删除，`pkg/sql/plan/build_ddl.go::buildAlterTableInplace` 在真实 `TableDef.Indexes` 中解析名称并以 1091 报告缺失，`pkg/sql/plan/build_alter_table.go::ResolveAlterTableAlgorithm` 将独立删索引归为 INPLACE，`pkg/sql/compile/ddl.go` 删除对应索引存储和目录项。具体实现差别见 [ADR 0136](adr/0136-alter-drop-index.md)，最大格式 v68，ABI 14，feature bits 31。

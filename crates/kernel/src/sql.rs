@@ -639,6 +639,33 @@ impl Dialect for MoDialect {
         // YEAR_MONTH and the compound clock units. The binder checks the set.
         true
     }
+    fn parse_column_option(
+        &self,
+        parser: &mut Parser,
+    ) -> std::result::Result<
+        Option<std::result::Result<Option<ColumnOption>, ParserError>>,
+        ParserError,
+    > {
+        let unique = matches!(
+            parser.peek_token().token,
+            Token::Word(ref word) if word.keyword == Keyword::UNIQUE && word.quote_style.is_none()
+        );
+        let key = matches!(
+            parser.peek_nth_token(1).token,
+            Token::Word(ref word) if word.keyword == Keyword::KEY && word.quote_style.is_none()
+        );
+        if !unique || !key {
+            return Ok(None);
+        }
+        Ok(Some((|| {
+            parser.expect_keywords(&[Keyword::UNIQUE, Keyword::KEY])?;
+            let characteristics = parser.parse_constraint_characteristics()?;
+            Ok(Some(ColumnOption::Unique {
+                is_primary: false,
+                characteristics,
+            }))
+        })()))
+    }
     fn parse_prefix(&self, parser: &mut Parser) -> Option<std::result::Result<Expr, ParserError>> {
         if matches!(
             parser.peek_token().token,
@@ -1306,9 +1333,8 @@ fn normalize_create_table_charset_tokens(tokens: &mut Vec<TokenWithSpan>) {
     }
 }
 
-// sqlparser 0.53 requires a constraint name after ALTER ... ADD CONSTRAINT and
-// omits optional KEY from a column-level UNIQUE constraint. Remove only those
-// two redundant tokens; named constraints and table-level UNIQUE KEY stay intact.
+// sqlparser 0.53 requires a constraint name after ALTER ... ADD CONSTRAINT.
+// Remove only that redundant token from the unnamed PRIMARY KEY form.
 fn normalize_key_ddl_tokens(tokens: &mut Vec<TokenWithSpan>) {
     let positions = tokens
         .iter()
@@ -1325,49 +1351,17 @@ fn normalize_key_ddl_tokens(tokens: &mut Vec<TokenWithSpan>) {
         return;
     };
     let table = positions.get(1).is_some_and(|index| word(*index, "table"));
-    if word(first, "alter") && table {
-        let mut removals = Vec::new();
-        for window in positions.windows(4) {
-            if word(window[0], "add")
-                && word(window[1], "constraint")
-                && word(window[2], "primary")
-                && word(window[3], "key")
-            {
-                removals.push(window[1]);
-            }
-        }
-        for index in removals.into_iter().rev() {
-            tokens.remove(index);
-        }
+    if !word(first, "alter") || !table {
         return;
     }
-    let create_table = word(first, "create")
-        && positions
-            .iter()
-            .copied()
-            .take_while(|index| !matches!(tokens[*index].token, Token::LParen))
-            .any(|index| word(index, "table"));
-    if !create_table {
-        return;
-    }
-    let mut depth = 0usize;
     let mut removals = Vec::new();
-    for (n, index) in positions.iter().copied().enumerate() {
-        match tokens[index].token {
-            Token::LParen => depth += 1,
-            Token::RParen => depth = depth.saturating_sub(1),
-            _ if depth == 1 && word(index, "unique") => {
-                let Some(key) = positions.get(n + 1).copied() else {
-                    continue;
-                };
-                let Some(next) = positions.get(n + 2).copied() else {
-                    continue;
-                };
-                if word(key, "key") && matches!(tokens[next].token, Token::Comma | Token::RParen) {
-                    removals.push(key);
-                }
-            }
-            _ => {}
+    for window in positions.windows(4) {
+        if word(window[0], "add")
+            && word(window[1], "constraint")
+            && word(window[2], "primary")
+            && word(window[3], "key")
+        {
+            removals.push(window[1]);
         }
     }
     for index in removals.into_iter().rev() {

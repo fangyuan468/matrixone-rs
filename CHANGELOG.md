@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — 列内 UNIQUE KEY 与自增列选项的共同解析
+
+- Added/Changed：对照固定 MO `mysql_sql.y::column_attribute_list/column_attribute_elem/keys`，在 MO dialect 的 `parse_column_option` 扩展点统一接受列内 `UNIQUE KEY`，生成与 `UNIQUE` 相同的标准 AST；删除只在逗号或右括号前删除 `KEY` 的局部 token 规范化。普通列、自增列的两种属性顺序、持久及临时表、SQL PREPARE、唯一索引、1062、自治序号、回滚后的高水位和重开均复用既有 owner。表级约束及独立 INDEX DDL 路径保持不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0137](docs/adr/0137-column-unique-key.md)。
+- Validation：同一 SHA256 `5678368e…`（size 28061122，mtime `2026-11-18 02:46:07 +0800`）串行回放五份未改官方原文件，`auto_increment/auto_increment.sql` 从同 HEAD 基线 **267 成功/54 失败** 变为 **287/34**，恰好新增持久及临时目标语句 **20** 条成功，旧成功丢失、新增失败及共同错误块变化均为 0；`auto_increment/auto_increment_columns.sql` 保持 **265/21**，索引元数据 **89/0**、ODKU edge **66/0**、事务 PREPARE **101/0** 严格完整通过，后四份 success/error 逐字一致。五份均 0 官方忽略、0 异常、0 未执行、0 基础设施诊断。最终 15 个 Rust 集中目标 **72 通过/0 失败/3 个旧 reader 条件忽略**；18 项脚本单测、make build、版本、扩大全目标 Clippy（515.17 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 429 个代码文件、122907 行；45 个证据产物纳入[机器审计](compatibility/results/2026-11-18-column-unique-key-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-列内-unique-key-与自增列选项的共同解析)。
+- Limitations：`selected_official_files_accepted=false`；两份 AUTO_INCREMENT 文件分别保留 34、21 条独立失败。只接受上述列选项共同语法及既有索引/自增生命周期；完整 AUTO_INCREMENT、`auto_increment_offset`、ODKU 自增列更新、外键、分区、优化器索引选择和分布式序号不在本块范围。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — ALTER TABLE DROP INDEX/KEY 持久索引生命周期
 
 - Added/Changed：对照固定 MO `mysql_sql.y::alter_table_drop`、`build_ddl.go::buildAlterTableInplace`、`build_alter_table.go::ResolveAlterTableAlgorithm` 和 `compile/ddl.go` 索引删除路径，支持持久表 `ALTER TABLE ... DROP INDEX/KEY`。MO dialect 为 sqlparser 0.53 补充通用解析适配，规范化 SQL 恢复真实 DROP INDEX 并做 AST 往返；写层复用最终 Schema、二级索引清理和有序多操作 ALTER。纯删索引不扫描行，组合 DROP COLUMN 或主键变化时由既有 reshape 统一处理；支持 FULLTEXT 目录删除、SQL PREPARE、ALTER 权限、回滚、重启及缺失索引/PRIMARY 的 1091。临时表继续明确拒绝，多操作 ADD INDEX、外键、向量和分区不在范围内。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0136](docs/adr/0136-alter-drop-index.md)。

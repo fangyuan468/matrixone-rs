@@ -120,6 +120,77 @@ fn inline_unique_key_uses_existing_secondary_index_semantics() {
 }
 
 #[test]
+fn inline_unique_key_auto_increment_survives_prepare_rollback_and_restart() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT UNIQUE KEY AUTO_INCREMENT,value INT) AUTO_INCREMENT=10000",
+    );
+    assert_eq!(index_names(&mut s, "t"), ["id"]);
+    sql(
+        &mut s,
+        "PREPARE addrow FROM 'INSERT INTO t(value) VALUES(?)'",
+    );
+    for value in [10, 20, 30] {
+        sql(&mut s, &format!("SET @value={value}"));
+        sql(&mut s, "EXECUTE addrow USING @value");
+    }
+    for id in [10001, 10002] {
+        assert_eq!(
+            s.execute(&format!("INSERT INTO t VALUES({id},40)"), &[], false)
+                .unwrap_err()
+                .code,
+            1062
+        );
+    }
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "INSERT INTO t(value) VALUES(50)");
+    sql(&mut s, "ROLLBACK");
+    sql(&mut s, "INSERT INTO t(value) VALUES(60)");
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(10000), Cell::Int(10)],
+            vec![Cell::Int(10001), Cell::Int(20)],
+            vec![Cell::Int(10002), Cell::Int(30)],
+            vec![Cell::Int(10004), Cell::Int(60)],
+        ]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TEMPORARY TABLE tmp(id INT UNIQUE KEY AUTO_INCREMENT) AUTO_INCREMENT=10000",
+    );
+    sql(&mut s, "INSERT INTO tmp VALUES(),(),()");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM tmp ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(10000)],
+            vec![Cell::Int(10001)],
+            vec![Cell::Int(10002)],
+        ]
+    );
+    assert_eq!(
+        s.execute("INSERT INTO tmp VALUES(10001)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DROP TABLE tmp");
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    sql(&mut s, "INSERT INTO t(value) VALUES(70)");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM t WHERE value=70").rows,
+        vec![vec![Cell::Int(10005)]]
+    );
+}
+
+#[test]
 fn index_ddl_checks_table_all_ownership_and_rejects_unhandled_shapes() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();
