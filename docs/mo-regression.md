@@ -1,5 +1,41 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 64 位 AUTO_INCREMENT 建表起点与分配时列范围校验
+
+Confirmed（有界共同机制，`a782ce83…`）：固定 MO `pkg/sql/parsers/tree/create.go::TableOptionAutoIncrement` 以 `uint64` 保存表级起点；`pkg/sql/plan/build_ddl.go` 建表时设置序号偏移，不按目标整数列上限提前拒绝。`pkg/incrservice/types.go` 和 `column_cache.go` 在实际分配后校验目标类型；`pkg/sql/plan/function/list_builtIn.go` 与 `func_unary.go` 将无参 `LAST_INSERT_ID()` 定义并执行为 `uint64`。具体实现差别见 [ADR 0141](adr/0141-auto-increment-create-start.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 锁定的 sqlparser 0.53 将该表选项保存为 `Option<u32>`。MO dialect token 适配层仅保留超出 `u32` 且可解析为 `u64` 的合法数字，AST 中留零占位完成既有形状和 canonical SQL 往返；小值继续走原 AST。宽值随编译命令传递，普通执行与 SQL PREPARE 共用，CTAS 和其他语句保持原路径。写层将宽值或 AST 小值统一交给 `Sequences::create`，非零表选项优先于会话 `auto_increment_offset` 的规则不变。
+
+删除建表时的列上限预检，保留 `Sequences::fill` 的分配后范围校验、1690/22001 诊断和自治高水位。失败语句及业务 ROLLBACK 不回退已消费序号，主行、主键和索引继续由原业务事务原子失败。无参 `LAST_INSERT_ID()` 改为 `Kind::Uint64` 与 `Cell::UInt`，既有会话状态、文本和无符号二进制编码覆盖超过 `i64::MAX` 的值，失败分配不改写最后成功值。持久表和临时表共用该机制，没有第二套序号存储或按用例、表名和数值特判。
+
+最终同一 SHA256 `a782ce83d19ff74f7493f49caf135b934214ee0a8d7240ab8f357d34c961d68a`（mtime `2026-11-18 21:29:39 +0800`，size 28061314）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-auto-increment-create-start-auto-macos-arm64.json) | 300/21/0/0 | 321/0/0/0 | 21 | 0 | 0 | 0 | 0 / true |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-auto-increment-create-start-auto-columns-macos-arm64.json) | 276/10/0/0 | 276/10/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-auto-increment-create-start-index-metadata-macos-arm64.json) | 89/0/0/0 | 89/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-auto-increment-create-start-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-auto-increment-create-start-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；tester exit 依次为 **0、1、0、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误，官方忽略均为 0。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+比较复用第 71 块最终证据；代码即本块起点 `093418080063a7b31d63749c3ea76ad4c85bc6d3`，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制为 `a8227d33fa23cd8b64ea0c8c696b01f4a708e312bed5e7c3de4ec8156d6c0c99`。比较器先完整复现第 71 块五组已接受差分，再用于本块。
+
+主文件从 **300/21** 变为 **321/0**。按官方行号和重复语句出现次序比较，新增成功 **21**、旧成功丢失 **0**，恰好解除第 **108–114、313–319、324–330** 行；新增失败行及共同错误块变化均为 **0**。`auto_increment_columns.sql` 和三份守护的 success/error 均与基线逐字一致，新增/丢失成功和新增失败均为 0，只证明各自既有范围。
+
+`auto_increment_columns.sql` 保留 **10** 条独立失败：整数字面量超界诊断差 **2**（62、183），LOAD DATA 及级联 **4**（339、350、362、363），AUTO_INCREMENT DEFAULT 校验诊断差 **4**（367–370）。这些独立缺口均未按值特判或修改官方结果。
+
+新增 `auto_increment_create_start.rs` 三个测试覆盖 signed/unsigned BIGINT 宽起点、超过 `i64::MAX` 的生成值及 uint64 读回、SQL PREPARE、signed TINYINT 254/255/256 连续失败、失败后的空行集、持久高水位、业务 ROLLBACK、重开和临时表。产品改动前三个测试以 exit **101** 失败：两个宽 BIGINT 起点为 1064 parser error，TINYINT 起点 254 在建表时得到 1264；实现后三个测试全部通过。相邻六个目标初次发现直接受影响的 LAST_INSERT_ID UInt 旧断言，按 MO 类型修正后 **30 通过、0 失败、1 个条件忽略**；`unsigned_bigint` 同时固定 `u64::MAX` 成功读回，INT 越界起点改为建表成功、分配 1690。
+
+最终 12 个 Rust 集中目标为 **60 通过、0 失败、3 个既有旧 reader 条件忽略**，用时 **727.79 秒**；忽略项分别需要 v46、v45、v55 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **66.13 秒**。inventory 为 **433 个代码文件、123768 物理行**，内核模块无环。扩大全目标 Clippy 初次检出本块 `question_mark`，改为 `?` 后重新顺序执行十二目标、Clippy 和构建；最终 Clippy 以 exit **0** 完成，用时 **830.08 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-auto-increment-create-start-final-audit-macos-arm64.json)。
+
+`uint64_auto_increment_create_start_subscope_accepted=true`、`create_accepts_out_of_column_range_start_subscope_accepted=true`、`allocation_time_column_range_and_autonomous_high_water_subscope_accepted=true`、`uint64_last_insert_id_readback_subscope_accepted=true`、`persistent_temporary_prepare_rollback_restart_subscope_accepted=true` 仅接受上述有界子范围。主 AUTO_INCREMENT、索引元数据、ODKU edge 和事务 PREPARE 四份严格验收为 true，columns 为 false，`selected_official_files_accepted=false`。
+
+本块不接受整数字面量诊断、LOAD DATA、AUTO_INCREMENT DEFAULT 校验、ODKU 自增更新、`NO_AUTO_VALUE_ON_ZERO`、GLOBAL offset、`auto_increment_increment`、完整 AUTO_INCREMENT 或分布式序号。现有 4 MiB 内部读/重塑预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 INSERT 裸浮点字面量范围检查后向零截断
 
 Confirmed（有界共同机制，`a8227d33…`）：固定 MO `pkg/sql/plan/bind_insert.go` 只对 `VALUES` 中的裸 `tree.NumVal` 调用 `MakeInsertValueConstExpr`；整数列由 `pkg/sql/util/eval_expr_util.go::SetInsertValueNumber` 处理。`P_float64` 先经 `checkOverFlow` 和 `pkg/sql/plan/function/func_cast.go::overflowForNumericToNumeric` 做范围检查，再执行 Go 浮点到整数转换；范围检查使用 `math.Round`，最终转换向零去掉小数部分。因此 `127.5` 写入 TINYINT 越界，而 `126.5` 写为 126。lexer 仅在普通整数 `ParseUint` 失败时把超大整数降为 DECIMAL_VALUE，本块不改变该整数路径。具体实现差别见 [ADR 0140](adr/0140-insert-numeric-literals.md)，最大格式 v68，ABI 14，feature bits 31。

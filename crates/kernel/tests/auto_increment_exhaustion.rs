@@ -86,7 +86,7 @@ fn failed_allocation_advances_autonomous_high_water_across_rollback_and_restart(
     );
     assert_eq!(
         sql(&mut session, "SELECT LAST_INSERT_ID()").rows,
-        vec![vec![Cell::Int(65535)]]
+        vec![vec![Cell::UInt(65535)]]
     );
 
     drop(session);

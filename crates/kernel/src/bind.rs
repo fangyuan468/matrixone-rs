@@ -1531,7 +1531,7 @@ fn validate_expr_with(
                     Ok(Kind::Varchar(65535))
                 }
                 "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
-                "last_insert_id" if values.is_empty() => Ok(Kind::Int),
+                "last_insert_id" if values.is_empty() => Ok(Kind::Uint64),
                 _ => Err(Error::unsupported("function is not implemented")),
             }
         }

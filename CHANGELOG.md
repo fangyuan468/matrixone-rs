@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — 64 位 AUTO_INCREMENT 建表起点与分配时列范围校验
+
+- Added/Changed：对照固定 MO `create.go::TableOptionAutoIncrement`、`build_ddl.go`、`incrservice` 和 LAST_INSERT_ID 函数 owner，支持完整 `uint64` 表级建表起点。MO dialect 只暂存超出 sqlparser 0.53 `Option<u32>` 容量的合法 `u64` 数字，小值保留原 AST；普通执行和 SQL PREPARE 共用编译结果。建表不再按目标列上限提前拒绝，现有 `Sequences::fill` 在分配后校验目标整数范围、提交自治高水位并返回具体 1690/22001。`LAST_INSERT_ID()` 按 MO 返回 `Kind::Uint64`/`Cell::UInt`，覆盖超过 `i64::MAX` 的值。持久/临时表、ROLLBACK 和重开复用原 owner。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0141](docs/adr/0141-auto-increment-create-start.md)。
+- Validation：同一 SHA256 `a782ce83…`（size 28061314，mtime `2026-11-18 21:29:39 +0800`）串行回放五份未改官方原文件。`auto_increment/auto_increment.sql` 从 **300 成功/21 失败/0 忽略/0 异常** 变为 **321/0/0/0** 严格完整通过，恰好解除第 **108–114、313–319、324–330** 行，新增成功 **21**、丢失成功 **0**、新增失败行及共同错误块变化均为 **0**。`auto_increment_columns.sql` 保持 **276/10/0/0**，索引元数据 **89/0/0/0**、ODKU edge **66/0/0/0**、事务 PREPARE **101/0/0/0** 严格完整通过，后四份 success/error 均与基线逐字一致。五份均 0 未执行、0 基础设施诊断，不跨文件加总。最终 12 个 Rust 集中目标 **60 通过/0 失败/3 个旧 reader 条件忽略**（727.79 秒）；18 项脚本单测、make build（66.13 秒）、扩大全目标 Clippy（830.08 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 433 个代码文件、123768 行；45 个最终证据产物纳入[机器审计](compatibility/results/2026-11-18-auto-increment-create-start-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-64-位-auto_increment-建表起点与分配时列范围校验)。
+- Limitations：`selected_official_files_accepted=false`；`auto_increment_columns.sql` 仍保留整数字面量诊断 2 条、LOAD DATA 及级联 4 条、AUTO_INCREMENT DEFAULT 校验诊断 4 条。只接受上述建表起点、分配时范围校验、自治高水位和 uint64 readback 有界共同机制；完整 AUTO_INCREMENT、ODKU 自增更新、NO_AUTO_VALUE_ON_ZERO、GLOBAL offset、auto_increment_increment 和分布式序号不在本块范围。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — INSERT 裸浮点字面量范围检查后向零截断
 
 - Fixed：对照固定 MO `bind_insert.go`、`eval_expr_util.go::SetInsertValueNumber` 与 `overflowForNumericToNumeric`，在现有 `assignment` 中只对整数目标列的裸 `Value::Number` 小数/科学计数 token 先复用 `numeric_cast::cast` 做范围检查，再对 `trunc()` 结果复用同一转换。INSERT SET 与 SQL PREPARE 共用该路径；表达式、UPDATE、INSERT SELECT、括号、一元号和显式 CAST 保持通用舍入。截断后的显式自增值继续驱动既有自治高水位。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0140](docs/adr/0140-insert-numeric-literals.md)。

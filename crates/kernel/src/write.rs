@@ -1731,7 +1731,12 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
-        Command::Create(mut create, extracted_index_options, inferred_schema) => {
+        Command::Create(
+            mut create,
+            extracted_index_options,
+            inferred_schema,
+            wide_auto_increment_start,
+        ) => {
             let name = table_name(&create.name, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -1760,8 +1765,10 @@ pub(crate) fn execute(
                 bind_timestamp_default(field, context)?;
             }
             if schema.fields.iter().any(|f| f.auto_increment) {
-                let start = match create.auto_increment_offset {
-                    Some(start) if start != 0 => u64::from(start),
+                let option = wide_auto_increment_start
+                    .or_else(|| create.auto_increment_offset.map(u64::from));
+                let start = match option {
+                    Some(start) if start != 0 => start,
                     _ => context.auto_increment_offset,
                 };
                 sequences.create(tx, &mut schema, start)?;

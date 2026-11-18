@@ -156,9 +156,6 @@ impl Sequences {
                 .enumerate()
                 .filter(|(_, f)| f.auto_increment)
             {
-                if start > maximum(field) {
-                    return Err(out_of_range());
-                }
                 counters
                     .insert(
                         format!("{object}/{}", field.sequence_slot.unwrap_or(index)).as_str(),

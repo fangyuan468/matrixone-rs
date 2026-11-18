@@ -48,7 +48,7 @@ pub(super) fn materialize(
         // OFFSET therefore remain query clauses, including for empty input.
         let (_, schema) = derived_query::select(session, &query, view, context, true)?;
         let schema = crate::schema::ctas_schema(schema)?;
-        let Command::Create(_, _, inferred) = &mut command else {
+        let Command::Create(_, _, inferred, _) = &mut command else {
             unreachable!();
         };
         *inferred = Some(schema.clone());

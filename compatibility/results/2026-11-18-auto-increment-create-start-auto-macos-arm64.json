@@ -1,0 +1,285 @@
+{
+  "scope": "auto_increment/auto_increment.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage72-verification/candidate-mors --scope auto_increment/auto_increment.sql --transaction-isolation REPEATABLE-READ --label gg-stage72-final-auto-20261118",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 321,
+    "success": 321,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/auto_increment/auto_increment.sql",
+    "total": 321,
+    "success": 321,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage72-final-auto-20261118",
+  "record": "compatibility/results/2026-11-18-auto-increment-create-start-auto-macos-arm64.json",
+  "case_sha256": "88c05ee8d49570105c8b160d1df8d98177b831fd572f1dfd130a10c1e4d82afc",
+  "result_sha256": "42491a02a4ef06eb56a7cdf7aae94062a355d61e50f778821858bdfcc44d87de",
+  "case_result_sha256": "ceee32e9cd486b07bf23341b01acc669070cf5bebfc8586c52ee455e82fd5c15",
+  "tester_exit_code": 0,
+  "seconds": 1.5701977499993518,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "a782ce83d19ff74f7493f49caf135b934214ee0a8d7240ab8f357d34c961d68a",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "a5bcaeeecb35195fe87bdbb84ec172aaa0e70ad03e3fb28e7d61e4de1ab2c8ee",
+    "server.log": "c54440c5b83695b27b665aff5d4490e5703fe9f8b14258cddb0966c1e8a39a4b",
+    "success.txt": "61b0934d8ba8b2492933b5e98d77578bcc4a1e344dd93239da3c3520a9e792c2",
+    "summary.json": "7b1a12b70ec51dc01253a5fb22b9adb45886f3188146783e5deea2989ae35bfe",
+    "tester.log": "3fd34e03eba40e1e9abf1e71f05bdafc9cb51559d773d1d425c4f98671956b75",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage71-final-auto-20261118",
+  "comparison": {
+    "baseline_evidence": "target/mo-regression/gg-stage71-final-auto-20261118",
+    "final_evidence": "target/mo-regression/gg-stage72-final-auto-20261118",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 321,
+      "success": 300,
+      "failed": 21,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 321,
+      "success": 321,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 300,
+    "final_successes": 321,
+    "added_successes": 21,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/auto_increment/auto_increment.sql]:select last_insert_id();",
+      "[cases/auto_increment/auto_increment.sql]:select last_insert_id();",
+      "[cases/auto_increment/auto_increment.sql]:select last_insert_id();",
+      "[cases/auto_increment/auto_increment.sql]:Create table auto_increment08(col1 bigint auto_increment primary key) auto_increment = 9223372036854775806;",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();",
+      "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment08;",
+      "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment08;",
+      "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment08;",
+      "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment08;",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();",
+      "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();",
+      "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment09;",
+      "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment09;",
+      "[cases/auto_increment/auto_increment.sql]:Create table auto_increment08(col1 bigint unsigned auto_increment primary key) auto_increment = 9223372036854775806;",
+      "[cases/auto_increment/auto_increment.sql]:Create table auto_increment09(col1 tinyint auto_increment primary key) auto_increment = 254;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 108,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Create table auto_increment08(col1 bigint auto_increment primary key) auto_increment = 9223372036854775806;"
+      },
+      {
+        "row": 109,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 110,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 111,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 112,
+        "statement": "[cases/auto_increment/auto_increment.sql]:select last_insert_id();"
+      },
+      {
+        "row": 113,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment08;"
+      },
+      {
+        "row": 114,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment08;"
+      },
+      {
+        "row": 313,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Create table auto_increment08(col1 bigint unsigned auto_increment primary key) auto_increment = 9223372036854775806;"
+      },
+      {
+        "row": 314,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 315,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 316,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment08 values();"
+      },
+      {
+        "row": 317,
+        "statement": "[cases/auto_increment/auto_increment.sql]:select last_insert_id();"
+      },
+      {
+        "row": 318,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment08;"
+      },
+      {
+        "row": 319,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment08;"
+      },
+      {
+        "row": 324,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Create table auto_increment09(col1 tinyint auto_increment primary key) auto_increment = 254;"
+      },
+      {
+        "row": 325,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();"
+      },
+      {
+        "row": 326,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();"
+      },
+      {
+        "row": 327,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Insert into auto_increment09 values();"
+      },
+      {
+        "row": 328,
+        "statement": "[cases/auto_increment/auto_increment.sql]:select last_insert_id();"
+      },
+      {
+        "row": 329,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Select * from auto_increment09;"
+      },
+      {
+        "row": 330,
+        "statement": "[cases/auto_increment/auto_increment.sql]:Drop table auto_increment09;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "2836f87d18f78906a17d832da25a7bdb44af20f61d80cd663ff49921d00f39e6",
+    "final_success_sha256": "61b0934d8ba8b2492933b5e98d77578bcc4a1e344dd93239da3c3520a9e792c2",
+    "baseline_error_sha256": "88dcf19572e2c336e4f15926505727e8e925bb253a0621b4628d79d3df254f0c",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      313,
+      314,
+      315,
+      316,
+      317,
+      318,
+      319,
+      324,
+      325,
+      326,
+      327,
+      328,
+      329,
+      330
+    ],
+    "final_error_rows": [],
+    "removed_error_rows": [
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      313,
+      314,
+      315,
+      316,
+      317,
+      318,
+      319,
+      324,
+      325,
+      326,
+      327,
+      328,
+      329,
+      330
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "ceee32e9cd486b07bf23341b01acc669070cf5bebfc8586c52ee455e82fd5c15",
+    "final_case_result_sha256": "ceee32e9cd486b07bf23341b01acc669070cf5bebfc8586c52ee455e82fd5c15",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "a8227d33fa23cd8b64ea0c8c696b01f4a708e312bed5e7c3de4ec8156d6c0c99",
+    "final_binary_sha256": "a782ce83d19ff74f7493f49caf135b934214ee0a8d7240ab8f357d34c961d68a",
+    "baseline_artifact_sha256": {
+      "error.txt": "88dcf19572e2c336e4f15926505727e8e925bb253a0621b4628d79d3df254f0c",
+      "first-mismatches.json": "c507fb7f91a9b09161b58d2ffb8d82efe784f21196c6ddb6195eaedc58c10e93",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "0ca479140d4439d25ebbbd4f864a625d86ce9dc8bd78af3a05d74cb83a980b81",
+      "server.log": "92e8cfe1d4c6c1a127783aa1f042a20a6e977adc3e157d68a649fb24cd4dbd08",
+      "success.txt": "2836f87d18f78906a17d832da25a7bdb44af20f61d80cd663ff49921d00f39e6",
+      "summary.json": "f7a6fef08c006d187b1b43bda759c53d0e97c2beaa620f2ebbae018792864453",
+      "tester.log": "07520fee594f2d4f539656249024592c87142286eb13e28d9e943ab0059fe0da",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "a5bcaeeecb35195fe87bdbb84ec172aaa0e70ad03e3fb28e7d61e4de1ab2c8ee",
+      "server.log": "c54440c5b83695b27b665aff5d4490e5703fe9f8b14258cddb0966c1e8a39a4b",
+      "success.txt": "61b0934d8ba8b2492933b5e98d77578bcc4a1e344dd93239da3c3520a9e792c2",
+      "summary.json": "7b1a12b70ec51dc01253a5fb22b9adb45886f3188146783e5deea2989ae35bfe",
+      "tester.log": "3fd34e03eba40e1e9abf1e71f05bdafc9cb51559d773d1d425c4f98671956b75",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ"
+  }
+}

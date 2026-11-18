@@ -642,11 +642,11 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
     );
     assert_eq!(
         sql(&mut a, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(3)]]
+        vec![vec![Cell::UInt(3)]]
     );
     assert_eq!(
         sql(&mut b, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(0)]]
+        vec![vec![Cell::UInt(0)]]
     );
     assert_eq!(
         sql(&mut a, "INSERT INTO generated VALUES(NULL,NULL,NULL)").insert_id,
@@ -674,7 +674,7 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
     );
     assert_eq!(
         sql(&mut a, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(101)]]
+        vec![vec![Cell::UInt(101)]]
     );
     assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 103);
     // The point-lookup optimization must use the current session's function value.
@@ -693,7 +693,7 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
     sql(&mut a, "ROLLBACK");
     assert_eq!(
         sql(&mut a, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(104)]]
+        vec![vec![Cell::UInt(104)]]
     );
     assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 105);
     sql(&mut a, "BEGIN");
@@ -712,7 +712,7 @@ fn auto_increment_is_autonomous_session_local_and_durable() {
     let mut a = f.session();
     assert_eq!(
         sql(&mut a, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(0)]]
+        vec![vec![Cell::UInt(0)]]
     );
     assert_eq!(sql(&mut a, "INSERT INTO generated VALUES()").insert_id, 202);
     sql(&mut a, "DROP TABLE generated");
@@ -768,7 +768,7 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
     );
     assert_eq!(
         sql(&mut s, "SELECT last_insert_id()").rows,
-        vec![vec![Cell::Int(21)]]
+        vec![vec![Cell::UInt(21)]]
     );
     assert!(
         s.execute("INSERT INTO multiples(a) VALUES()", &[], false)
@@ -782,13 +782,15 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
         s.execute("CREATE TABLE bad(a INT) AUTO_INCREMENT=10", &[], false)
             .is_err()
     );
-    assert!(
-        s.execute(
-            "CREATE TABLE bad(a INT AUTO_INCREMENT) AUTO_INCREMENT=2147483648",
-            &[],
-            false
-        )
-        .is_err()
+    sql(
+        &mut s,
+        "CREATE TABLE bad(a INT AUTO_INCREMENT) AUTO_INCREMENT=2147483648",
+    );
+    assert_eq!(
+        s.execute("INSERT INTO bad VALUES()", &[], false)
+            .unwrap_err()
+            .code,
+        1690
     );
     assert!(s.execute("SELECT last_insert_id(7)", &[], false).is_err());
     assert_eq!(sql(&mut s, "UPDATE multiples SET b=99").affected, 3);

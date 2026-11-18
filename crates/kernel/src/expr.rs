@@ -1411,9 +1411,7 @@ pub(crate) fn eval(
                     "mo-rust-{}-local-alpha",
                     crate::VERSION
                 ))),
-                "last_insert_id" => i64::try_from(context.last_insert_id)
-                    .map(Cell::Int)
-                    .map_err(|_| Error::unsupported("unsigned LAST_INSERT_ID is not implemented")),
+                "last_insert_id" => Ok(Cell::UInt(context.last_insert_id)),
                 "database" => Ok(Cell::Text(context.database.into())),
                 "current_role" | "current_role_name" if values.is_empty() => {
                     Ok(Cell::Text(context.current_role.into()))

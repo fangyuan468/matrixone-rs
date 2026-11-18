@@ -96,7 +96,7 @@ fn truncated_auto_increment_values_drive_the_existing_high_water() {
     assert_eq!(generated.insert_id, 124313);
     assert_eq!(
         sql(&mut session, "SELECT LAST_INSERT_ID()").rows,
-        vec![vec![Cell::Int(124313)]]
+        vec![vec![Cell::UInt(124313)]]
     );
     assert_eq!(
         sql(&mut session, "SELECT id FROM ai ORDER BY id").rows,

@@ -879,7 +879,8 @@ pub(crate) enum Command {
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
-    Create(CreateTable, Vec<IndexOptions>, Option<Schema>),
+    // Wide AUTO_INCREMENT starts cannot fit sqlparser's u32 option field.
+    Create(CreateTable, Vec<IndexOptions>, Option<Schema>, Option<u64>),
     CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
     Alter(ObjectName, Vec<AlterOperation>),
@@ -922,19 +923,19 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     parse_with_dialect(sql, legacy, false)
 }
 
-fn parse_details(sql: &str, legacy: bool) -> Result<(Statement, Vec<IndexOptions>)> {
+fn parse_details(sql: &str, legacy: bool) -> Result<(Statement, Vec<IndexOptions>, Option<u64>)> {
     parse_details_with_dialect(sql, legacy, false)
 }
 
 fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statement> {
-    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _)| statement)
+    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _, _)| statement)
 }
 
 fn parse_details_with_dialect(
     sql: &str,
     legacy: bool,
     canonical: bool,
-) -> Result<(Statement, Vec<IndexOptions>)> {
+) -> Result<(Statement, Vec<IndexOptions>, Option<u64>)> {
     let dialect: &dyn Dialect = if legacy {
         &MySqlDialect {}
     } else {
@@ -942,6 +943,7 @@ fn parse_details_with_dialect(
     };
     let mut tokens = tokenize(sql, legacy)?;
     let mut extracted_index_options = Vec::new();
+    let mut wide_auto_increment_start = None;
     if !legacy {
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
@@ -961,6 +963,7 @@ fn parse_details_with_dialect(
         }
         normalize_cast_integer_aliases(sql, &mut tokens)?;
         normalize_create_table_charset_tokens(&mut tokens);
+        wide_auto_increment_start = normalize_wide_auto_increment_start(&mut tokens);
         normalize_key_ddl_tokens(&mut tokens);
         extracted_index_options = normalize_index_option_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
@@ -1007,7 +1010,11 @@ fn parse_details_with_dialect(
     if statement.visit(&mut ExpressionDepth(0)).is_break() {
         return Err(bad(EXPRESSION_DEPTH_ERROR));
     }
-    Ok((statement, extracted_index_options))
+    Ok((
+        statement,
+        extracted_index_options,
+        wide_auto_increment_start,
+    ))
 }
 
 // Adapt the parser's unexpected-token location to MO's scanner contract:
@@ -1331,6 +1338,80 @@ fn normalize_create_table_charset_tokens(tokens: &mut Vec<TokenWithSpan>) {
     for (index, token) in equals.into_iter().rev() {
         tokens.insert(index, token);
     }
+}
+
+// sqlparser 0.53 stores a CREATE TABLE AUTO_INCREMENT option as u32, while
+// MO carries it as uint64. Preserve wider integer tokens outside that AST
+// field and leave a zero placeholder for the supported-shape round trip.
+fn normalize_wide_auto_increment_start(tokens: &mut [TokenWithSpan]) -> Option<u64> {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let first = positions.first().copied()?;
+    if !word(first, "create")
+        || !positions
+            .iter()
+            .copied()
+            .take_while(|index| !matches!(tokens[*index].token, Token::LParen))
+            .any(|index| word(index, "table"))
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut definitions_done = false;
+    let mut replacement = None;
+    for (n, index) in positions.iter().copied().enumerate() {
+        match tokens[index].token {
+            Token::LParen => depth += 1,
+            Token::RParen => {
+                depth = depth.saturating_sub(1);
+                definitions_done |= depth == 0;
+            }
+            _ if definitions_done && depth == 0 => {
+                if word(index, "as") || word(index, "select") {
+                    break;
+                }
+                if !word(index, "auto_increment") {
+                    continue;
+                }
+                let mut value = n + 1;
+                if positions
+                    .get(value)
+                    .is_some_and(|next| tokens[*next].token == Token::Eq)
+                {
+                    value += 1;
+                }
+                let Some(value_index) = positions.get(value).copied() else {
+                    continue;
+                };
+                let Token::Number(number, _) = &tokens[value_index].token else {
+                    continue;
+                };
+                if number.parse::<u32>().is_ok() {
+                    continue;
+                }
+                if let Ok(start) = number.parse::<u64>() {
+                    replacement = Some((value_index, start));
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let (index, start) = replacement?;
+    let Token::Number(number, _) = &mut tokens[index].token else {
+        unreachable!();
+    };
+    *number = "0".into();
+    Some(start)
 }
 
 // sqlparser 0.53 requires a constraint name after ALTER ... ADD CONSTRAINT.
@@ -2265,7 +2346,7 @@ fn legacy_dual_definitions_retain_their_original_relation() {
 #[cfg(test)]
 #[test]
 fn index_option_extraction_tracks_secondary_constraints() {
-    let (_, options) = parse_details(
+    let (_, options, _) = parse_details(
         "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, note VARCHAR(10), UNIQUE KEY u(value) COMMENT 'unique', KEY n(note) USING BTREE COMMENT 'ordinary')",
         false,
     )
@@ -2276,7 +2357,7 @@ fn index_option_extraction_tracks_secondary_constraints() {
     assert_eq!(options[1].comment, "ordinary");
     assert_eq!(options[1].algorithm, "BTREE");
 
-    let (_, options) = parse_details(
+    let (_, options, _) = parse_details(
         "CREATE INDEX i USING BTREE ON d.t(value) COMMENT 'created'",
         false,
     )
@@ -2460,18 +2541,19 @@ fn compile_with_legacy_strings(
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
-    let (mut statement, extracted_index_options) = match parse_details(sql, legacy) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            if let Some(command) = drop_index(sql)? {
-                if !params.is_empty() {
-                    return Err(bad("parameter count mismatch"));
+    let (mut statement, extracted_index_options, wide_auto_increment_start) =
+        match parse_details(sql, legacy) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                if let Some(command) = drop_index(sql)? {
+                    if !params.is_empty() {
+                        return Err(bad("parameter count mismatch"));
+                    }
+                    return Ok(command);
                 }
-                return Ok(command);
+                return Err(error);
             }
-            return Err(error);
-        }
-    };
+        };
     validate_select_locks(&statement)?;
     if !legacy {
         lower_update_with(&mut statement)?;
@@ -2587,7 +2669,13 @@ fn compile_with_legacy_strings(
     if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut shape_bind) {
         return Err(error);
     }
-    classify_with_index_options(shape, shape_bind.count, true, &extracted_index_options)?;
+    classify_with_index_options(
+        shape,
+        shape_bind.count,
+        true,
+        &extracted_index_options,
+        wide_auto_increment_start,
+    )?;
     if !legacy {
         normalize_dual(&mut statement)?;
     }
@@ -2640,8 +2728,13 @@ fn compile_with_legacy_strings(
     if !prepare && count != params.len() {
         return Err(bad("parameter count mismatch"));
     }
-    let mut command =
-        classify_with_index_options(statement, count, false, &extracted_index_options)?;
+    let mut command = classify_with_index_options(
+        statement,
+        count,
+        false,
+        &extracted_index_options,
+        wide_auto_increment_start,
+    )?;
     if let Command::CreateView(_, _, source) = &mut command {
         let sql = sql.trim();
         *source = format!("{};", sql.strip_suffix(';').unwrap_or(sql).trim_end());
@@ -2934,7 +3027,7 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
 }
 
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
-    classify_with_index_options(statement, count, check_shape, &[])
+    classify_with_index_options(statement, count, check_shape, &[], None)
 }
 
 fn classify_with_index_options(
@@ -2942,6 +3035,7 @@ fn classify_with_index_options(
     count: usize,
     check_shape: bool,
     extracted_index_options: &[IndexOptions],
+    wide_auto_increment_start: Option<u64>,
 ) -> Result<Command> {
     let extracted_index = || {
         extracted_index_options
@@ -3187,6 +3281,7 @@ fn classify_with_index_options(
                 create.clone(),
                 extracted_index_options.to_vec(),
                 None,
+                wide_auto_increment_start,
             ))
         }
         Statement::CreateIndex(create) if count == 0 => {

@@ -76,7 +76,7 @@ fn session_offset_is_fixed_at_create_and_table_option_wins() {
     sql(&mut session, "EXECUTE add_hundred");
     assert_eq!(
         sql(&mut session, "SELECT id,LAST_INSERT_ID() FROM hundred").rows,
-        vec![vec![Cell::Int(100), Cell::Int(100)]]
+        vec![vec![Cell::Int(100), Cell::UInt(100)]]
     );
 }
 

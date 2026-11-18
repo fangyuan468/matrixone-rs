@@ -130,10 +130,9 @@ fn unsigned_sequence_maximum_and_exhaustion_survive_restart() {
             .execute("INSERT INTO seq VALUES(NULL)", &[], false)
             .is_err()
     );
-    assert!(
-        session
-            .execute("SELECT last_insert_id()", &[], false)
-            .is_err()
+    assert_eq!(
+        sql(&mut session, "SELECT last_insert_id()").rows,
+        vec![vec![Cell::UInt(u64::MAX)]]
     );
     drop(session);
     fixture.engine.take();
