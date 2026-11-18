@@ -1672,7 +1672,7 @@ MO 与 MySQL 并非所有行为一致，见
 
 数值 `CAST` 支持整数、浮点和字符串到数值类型的有限转换及 SIGNED/UNSIGNED 别名；浮点文本中的十六进制前缀或下划线暂明确拒绝，精度、二进制、DECIMAL、日期时间、部分特殊值、持久视图和完整错误/元数据仍有缺口。转换与列赋值规则独立，官方用例和隔离参考中的差异见 [ADR 0116](adr/0116-numeric-cast.md)。
 
-标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；默认普通查询除零返回 NULL，DML 已求值除零返回错误，`@@sql_mode` 只读报告 `ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES`。含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md)。
+标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；普通查询除零返回 NULL。会话 `sql_mode` 支持 `ERROR_FOR_DIVISION_BY_ZERO`、`NO_AUTO_VALUE_ON_ZERO`、`STRICT_TRANS_TABLES` 三成员的字符串、DEFAULT、TEXT 用户变量及已支持标量表达式赋值和 readback，按 MO SET 顺序规范化并原子拒绝未知成员；DML 仅在严格模式与除零错误模式同时开启时返回 1365。NO_AUTO 模式下 INSERT 显式零保留且不消耗序号，NULL/省略仍生成，UPDATE 保持独立规则。GLOBAL 写入、其它模式、INSERT IGNORE、LOAD DATA、含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md) 和 [ADR 0142](adr/0142-session-sql-mode.md)。
 
 `YEAR`、`MONTH`、`DAY`、`DAYOFMONTH`、`DAYOFWEEK`、`DAYOFYEAR`、`WEEKDAY`、`QUARTER`、`HOUR`、`MINUTE`、`SECOND` 和 `MICROSECOND` 有有限日期时间字段提取子集，TIMESTAMP 按会话时区处理；部分类型转换、持久视图、完整错误和元数据仍有差异。TIME 超过 24 小时的 `HOUR` 以固定 MO 源码的取模行为为基线，与隔离 4.2.8 镜像探针不同；镜像和源码是否同版未核实。参考、边界与原用例见 [ADR 0118](adr/0118-temporal-components.md)。
 
@@ -1825,7 +1825,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 类型化向量 abs/sqrt | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-unary-macos-arm64.json)；[原始回归](mo-regression.md#向量-abs-与-sqrt-增量复测) | 58 步中 45 步与参考完全一致；标量 abs/sqrt 重载、建库影响行数仍不同；P4 |
 | 向量切片和类型化可变长度写入 | Rust/Go/进程恢复测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-slice-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 83 步中 78 步完全一致，剩余有 INT 字段和 affected rows 差异；支持已验证起点、长度、NULL、空值、嵌套及事务写入，其他类型转换和 MO 的 65535 元素上限未对齐；P4 |
 | 向量文本和错误子集 | Rust/Go 测试；[十六进制隔离 MO 差分及原始回归](../compatibility/results/2026-11-10-vector-hex-macos-arm64.json)；[ADR 0012](adr/0012-vector-literal-errors.md) | 十六进制探针 67 步中 65 步一致，原有文本探针 77 步中 71 步一致；有限十六进制值及错误已覆盖所测样例；NaN/Inf、预处理错误码和建库影响行数仍未对齐；P4 |
-| INT/BIGINT 及窄整数自增子集、多个独立列、起始值、零/NULL/省略生成、LAST_INSERT_ID()、客户端生成键 | Rust SQL、真实驱动/强杀恢复；[自增原始回归](mo-regression.md#事务截表阶段复测)；ADR 0004 | 两个原始自增文件合计 340/607 匹配，均失败；其他未支持整数类型、更新自增列、NO_AUTO_VALUE_ON_ZERO、表起始值超过 parser u32、预分配边界下的混合批次、完整错误/metadata 未对齐；P2 |
+| INT/BIGINT 及窄整数自增子集、多个独立列、起始值、零/NULL/省略生成、NO_AUTO_VALUE_ON_ZERO、LAST_INSERT_ID()、客户端生成键 | Rust SQL、真实驱动/强杀恢复；[自增原始回归](mo-regression.md#2026-11-18-会话-sql_modedml-除零与显式零自增)；ADR 0004、0141、0142 | 两个原始自增文件分别 321/321、276/286 匹配；LOAD DATA、AUTO_INCREMENT DEFAULT 诊断、ODKU 自增更新、预分配边界下的混合批次、完整错误/metadata 未对齐；P2 |
 | 有界请求/结果/扫描、并发关闭/取消 | database_test.go、bridge 单测、组件取消实验 | 无全局内存计费、Arrow 流/背压/spill，原生 I/O 不能立即取消；P1/P3 |
 
 这些是子集与明确差异，不将整领域提升为 Verified，也不把未实现能力永久删除。

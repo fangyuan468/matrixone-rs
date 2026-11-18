@@ -129,6 +129,7 @@ pub struct Session {
     permit: Option<Permit>,
     autocommit: bool,
     isolation: TransactionIsolation,
+    sql_mode: String,
     auto_increment_offset: u64,
     lock_wait_timeout: u64,
     pub cancel: Arc<AtomicBool>,
@@ -240,6 +241,7 @@ impl Engine {
             permit: None,
             autocommit: true,
             isolation: self.default_isolation,
+            sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
             auto_increment_offset: 1,
             lock_wait_timeout: DEFAULT_LOCK_WAIT_TIMEOUT,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -785,6 +787,7 @@ impl Session {
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
             transaction_isolation: self.isolation.name(),
+            sql_mode: &self.sql_mode,
             auto_increment_offset: self.auto_increment_offset,
             lock_wait_timeout: self.lock_wait_timeout,
             privilege_cache_enabled: self.privilege_cache_enabled,
@@ -1145,13 +1148,20 @@ impl Session {
             command => {
                 let is_temporary =
                     write_temporary.expect("write commands classify their target before execution");
+                let division_by_zero_is_error = matches!(
+                    command,
+                    crate::sql::Command::Insert(..)
+                        | crate::sql::Command::Update(..)
+                        | crate::sql::Command::Delete(..)
+                ) && crate::variables::sql_mode_enabled(
+                    context.sql_mode,
+                    "ERROR_FOR_DIVISION_BY_ZERO",
+                ) && crate::variables::sql_mode_enabled(
+                    context.sql_mode,
+                    "STRICT_TRANS_TABLES",
+                );
                 let context = EvalContext {
-                    division_by_zero_is_error: matches!(
-                        command,
-                        crate::sql::Command::Insert(..)
-                            | crate::sql::Command::Update(..)
-                            | crate::sql::Command::Delete(..)
-                    ),
+                    division_by_zero_is_error,
                     ..context
                 };
                 if prepare {

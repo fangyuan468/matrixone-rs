@@ -164,6 +164,7 @@ pub(crate) struct EvalContext<'a> {
     pub last_insert_id: u64,
     pub autocommit: bool,
     pub transaction_isolation: &'a str,
+    pub sql_mode: &'a str,
     pub auto_increment_offset: u64,
     pub lock_wait_timeout: u64,
     pub privilege_cache_enabled: bool,
@@ -177,7 +178,7 @@ pub(crate) struct EvalContext<'a> {
     pub user_variables: Option<&'a std::collections::BTreeMap<String, crate::types::Cell>>,
     pub statement_time: std::time::SystemTime,
     pub password_policy: crate::password_policy::Policy,
-    // The supported fixed SQL mode raises division-by-zero errors during DML.
+    // Statement type and the live SQL mode determine division-by-zero errors.
     pub division_by_zero_is_error: bool,
     pub cancel: &'a std::sync::atomic::AtomicBool,
     pub like_patterns: &'a crate::like::Patterns,

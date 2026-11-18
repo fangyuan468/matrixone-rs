@@ -1,0 +1,287 @@
+{
+  "scope": "function/func_div_by_zero_strict_mode.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage73-verification/candidate-mors --scope function/func_div_by_zero_strict_mode.sql --transaction-isolation REPEATABLE-READ --label gg-stage73-final-div-strict-20261118",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 44,
+    "success": 40,
+    "failed": 4,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/function/func_div_by_zero_strict_mode.sql",
+    "total": 44,
+    "success": 40,
+    "failed": 4,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage73-final-div-strict-20261118",
+  "record": "compatibility/results/2026-11-18-session-sql-mode-division-macos-arm64.json",
+  "case_sha256": "64e8d6fbcb2cf08572cd44678a6d9ce3cd04e3d8c8898e5ef29a456ef37eb8ab",
+  "result_sha256": "aa2e936a0e8bb2d5c67d1d59966d57d7813c95acb82aad0817a02dfd06cd4020",
+  "case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+  "tester_exit_code": 1,
+  "seconds": 0.2971990419900976,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "83304cb6d2e036bef6531f8bc1c3c3dee77e4e3c7aad8d589f96e80a2b45dca3",
+    "first-mismatches.json": "b8e0d21c536526fbb008690328188710d82b0a176e03dbb38a2dd81612887daf",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "dd362a4cd9a19c41937979fa10cf19e5be087a380d89f474535dd99f2742b873",
+    "server.log": "6fa4373514b9f68133555f62bebfc85827c906035cf1d2432c10fa1522385ceb",
+    "success.txt": "b28daaef3c14653ece6ce9b0de32301d4067bdbfd6508f75df42f8f7c8d73b7d",
+    "summary.json": "cf57c695f54a9e9e5ed60ba85a475a0cf8f3da7dcb45f5036e8ae937f418906d",
+    "tester.log": "db018d2c750fc7c726af5c47b5ace42fa67084a34550e70d0e69271924bbd3b3",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage73-baseline-div-strict-20261118",
+  "comparison": {
+    "baseline_evidence": "target/mo-regression/gg-stage73-baseline-div-strict-20261118",
+    "final_evidence": "target/mo-regression/gg-stage73-final-div-strict-20261118",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 44,
+      "success": 20,
+      "failed": 24,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 44,
+      "success": 40,
+      "failed": 4,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 20,
+    "final_successes": 40,
+    "added_successes": 20,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = '';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (1, 10/0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (2, 10 DIV 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (3, 10 % 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (1, 10/0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (2, 10 DIV 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (3, 10 % 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = '';",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (20, 10/0);  -- Should succeed with NULL",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div WHERE id = 20;",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = DEFAULT;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 17,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = '';"
+      },
+      {
+        "row": 18,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (1, 10/0);"
+      },
+      {
+        "row": 19,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (2, 10 DIV 0);"
+      },
+      {
+        "row": 20,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (3, 10 % 0);"
+      },
+      {
+        "row": 21,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;"
+      },
+      {
+        "row": 25,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES';"
+      },
+      {
+        "row": 26,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (1, 10/0);"
+      },
+      {
+        "row": 27,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (2, 10 DIV 0);"
+      },
+      {
+        "row": 28,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (3, 10 % 0);"
+      },
+      {
+        "row": 29,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;"
+      },
+      {
+        "row": 33,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 42,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 51,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 58,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 64,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 73,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';"
+      },
+      {
+        "row": 75,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = '';"
+      },
+      {
+        "row": 76,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT INTO t_strict_div VALUES (20, 10/0);  -- Should succeed with NULL"
+      },
+      {
+        "row": 77,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div WHERE id = 20;"
+      },
+      {
+        "row": 81,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SET sql_mode = DEFAULT;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "7989b9bb423876e81e7a9fd5fdf49d9e0bc44b3a5cef8b6b67b317bacbe41194",
+    "final_success_sha256": "b28daaef3c14653ece6ce9b0de32301d4067bdbfd6508f75df42f8f7c8d73b7d",
+    "baseline_error_sha256": "348ad7bd8f3a1b7b21a78344098c54c4aa17bcdcb5f21d863ce4af9b0b4fffba",
+    "final_error_sha256": "83304cb6d2e036bef6531f8bc1c3c3dee77e4e3c7aad8d589f96e80a2b45dca3",
+    "baseline_error_rows": [
+      17,
+      18,
+      19,
+      20,
+      21,
+      25,
+      26,
+      27,
+      28,
+      29,
+      33,
+      42,
+      43,
+      44,
+      45,
+      46,
+      51,
+      58,
+      64,
+      73,
+      75,
+      76,
+      77,
+      81
+    ],
+    "final_error_rows": [
+      43,
+      44,
+      45,
+      46
+    ],
+    "removed_error_rows": [
+      17,
+      18,
+      19,
+      20,
+      21,
+      25,
+      26,
+      27,
+      28,
+      29,
+      33,
+      42,
+      51,
+      58,
+      64,
+      73,
+      75,
+      76,
+      77,
+      81
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+    "final_case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "a782ce83d19ff74f7493f49caf135b934214ee0a8d7240ab8f357d34c961d68a",
+    "final_binary_sha256": "c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3",
+    "baseline_artifact_sha256": {
+      "error.txt": "348ad7bd8f3a1b7b21a78344098c54c4aa17bcdcb5f21d863ce4af9b0b4fffba",
+      "first-mismatches.json": "ae04c65fa5815f050949d87c92f0ea321c05a6cfcd887086ff275a9db37c87dd",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "a44ad3e80a3c562afd4b7c31d50ca8ba70f54d91f61883bfd718c78739dcb987",
+      "server.log": "6c24c4cfb5c6fd26ff88575c9fe4e7ca860da4b7b556dbe58d4ab048159fe28d",
+      "success.txt": "7989b9bb423876e81e7a9fd5fdf49d9e0bc44b3a5cef8b6b67b317bacbe41194",
+      "summary.json": "66163e81b6e06d1beac7da8a228a6b1c081d3067986dd5047278589b651b63f5",
+      "tester.log": "ae8d1ee20965762a125c93cafb1c0c40646e33bac45fc49f5aef3ed50d5257da",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "83304cb6d2e036bef6531f8bc1c3c3dee77e4e3c7aad8d589f96e80a2b45dca3",
+      "first-mismatches.json": "b8e0d21c536526fbb008690328188710d82b0a176e03dbb38a2dd81612887daf",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "dd362a4cd9a19c41937979fa10cf19e5be087a380d89f474535dd99f2742b873",
+      "server.log": "6fa4373514b9f68133555f62bebfc85827c906035cf1d2432c10fa1522385ceb",
+      "success.txt": "b28daaef3c14653ece6ce9b0de32301d4067bdbfd6508f75df42f8f7c8d73b7d",
+      "summary.json": "cf57c695f54a9e9e5ed60ba85a475a0cf8f3da7dcb45f5036e8ae937f418906d",
+      "tester.log": "db018d2c750fc7c726af5c47b5ace42fa67084a34550e70d0e69271924bbd3b3",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ"
+  }
+}

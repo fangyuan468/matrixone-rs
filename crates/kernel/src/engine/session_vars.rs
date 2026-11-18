@@ -2,6 +2,7 @@
 use super::{Error, MAX_REQUEST, Reply, Result, Session, roles};
 use crate::types::Cell;
 use sqlparser::{
+    ast::{Expr, Statement},
     dialect::MySqlDialect,
     tokenizer::{Token, Tokenizer, Whitespace},
 };
@@ -148,6 +149,7 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@lock_wait_timeout");
     let auto_increment_offset = word(tokens.get(index), "auto_increment_offset")
         || word(tokens.get(index), "@@auto_increment_offset");
+    let is_sql_mode = word(tokens.get(index), "sql_mode") || word(tokens.get(index), "@@sql_mode");
     if !view_security
         && !time_zone
         && !aes_mode
@@ -156,10 +158,56 @@ pub(super) fn execute(
         && !isolation
         && !lock_wait
         && !auto_increment_offset
+        && !is_sql_mode
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if is_sql_mode {
+        if prepare || !params.is_empty() || tokens.get(index + 1) != Some(&Token::Eq) {
+            return Err(Error::unsupported(
+                "sql_mode assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "GLOBAL sql_mode assignment is not implemented",
+            ));
+        }
+        let statement = crate::sql::parse(sql)?;
+        let Statement::SetVariable { value, .. } = statement else {
+            return Err(Error::unsupported("invalid sql_mode assignment"));
+        };
+        if value.len() != 1 {
+            return Err(Error::unsupported(
+                "sql_mode assignment options are not implemented",
+            ));
+        }
+        let expression = &value[0];
+        let mode = if matches!(
+            expression,
+            Expr::Identifier(name)
+                if name.quote_style.is_none() && name.value.eq_ignore_ascii_case("DEFAULT")
+        ) {
+            crate::variables::DEFAULT_SQL_MODE.into()
+        } else {
+            match super::session_prepare::evaluate(session, expression, &session.user_variables)? {
+                Cell::Text(value) => crate::variables::normalize_sql_mode(&value)?,
+                _ => {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        "internal error: convert to the system variable set type failed",
+                    ));
+                }
+            }
+        };
+        session.sql_mode = mode;
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if isolation {
         if prepare

@@ -271,7 +271,11 @@ fn jdbc_system_variables_are_typed() {
         s.execute("SELECT @@global.max_allowed_packet.extra", &[], false)
             .is_err()
     );
-    assert!(s.execute("SET sql_mode=''", &[], false).is_err());
+    sql(&mut s, "SET sql_mode=''");
+    assert_eq!(
+        sql(&mut s, "SELECT @@sql_mode").rows,
+        vec![vec![Cell::Text(String::new())]]
+    );
 }
 
 #[test]

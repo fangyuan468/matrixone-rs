@@ -2381,7 +2381,14 @@ pub(crate) fn execute(
                         rows.push(row);
                     }
                     check_cancel(cancel)?;
-                    insert_id = sequences.fill(&schema, &mut rows)?;
+                    insert_id = sequences.fill(
+                        &schema,
+                        &mut rows,
+                        !crate::variables::sql_mode_enabled(
+                            context.sql_mode,
+                            "NO_AUTO_VALUE_ON_ZERO",
+                        ),
+                    )?;
                     if matches!(&insert.on, Some(OnInsert::DuplicateKeyUpdate(_))) {
                         let mut state = DuplicateState::default();
                         let mut affected = 0;

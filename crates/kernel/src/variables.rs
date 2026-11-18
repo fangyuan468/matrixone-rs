@@ -2,6 +2,46 @@ use crate::types::*;
 use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
 use std::{collections::BTreeMap, ops::ControlFlow};
 
+pub(crate) const DEFAULT_SQL_MODE: &str = "ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES";
+const SUPPORTED_SQL_MODES: [&str; 3] = [
+    "ERROR_FOR_DIVISION_BY_ZERO",
+    "NO_AUTO_VALUE_ON_ZERO",
+    "STRICT_TRANS_TABLES",
+];
+
+pub(crate) fn normalize_sql_mode(value: &str) -> Result<String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let mut enabled = [false; SUPPORTED_SQL_MODES.len()];
+    for item in value.split(',') {
+        let item = item.trim_end_matches(' ');
+        let Some(index) = SUPPORTED_SQL_MODES
+            .iter()
+            .position(|mode| mode.eq_ignore_ascii_case(item))
+        else {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!(
+                    "internal error: convert from string {value} to the system variable set type failed"
+                ),
+            ));
+        };
+        enabled[index] = true;
+    }
+    Ok(SUPPORTED_SQL_MODES
+        .iter()
+        .zip(enabled)
+        .filter_map(|(mode, enabled)| enabled.then_some(*mode))
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+pub(crate) fn sql_mode_enabled(modes: &str, expected: &str) -> bool {
+    modes.split(',').any(|mode| mode == expected)
+}
+
 pub(crate) fn user_variable(name: &Ident) -> Result<String> {
     if name.quote_style.is_some()
         || !name.value.starts_with('@')
@@ -214,8 +254,14 @@ pub(crate) fn read(
         "character_set_results" => Cell::Null,
         "collation_server" | "collation_connection" => Cell::Text("utf8mb4_bin".into()),
         "init_connect" => Cell::Text(String::new()),
-        // These two fixed modes describe the supported transactional behavior.
-        "sql_mode" => Cell::Text("ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES".into()),
+        "sql_mode" => Cell::Text(
+            if global {
+                DEFAULT_SQL_MODE
+            } else {
+                context.map_or(DEFAULT_SQL_MODE, |context| context.sql_mode)
+            }
+            .into(),
+        ),
         "time_zone" => Cell::Text(
             if global {
                 "UTC"

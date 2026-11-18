@@ -169,59 +169,17 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                 }
             }
             let mut staged = session.user_variables.clone();
-            let like_patterns = crate::like::Patterns::default();
-            let regexp_patterns = crate::regexp::Patterns::default();
-            let statement_time = std::time::SystemTime::now();
             for (name, value) in assignments {
                 let cell = match value {
-                    Expr::Identifier(other) if other.value.starts_with('@') => staged
-                        .get(&user_variable(other)?)
-                        .cloned()
-                        .unwrap_or(Cell::Null),
-                    _ => crate::expr::eval(
-                        value,
-                        None,
-                        &[],
-                        EvalContext {
-                            database: &session.database,
-                            current_role: session.principal.as_ref().map_or(
-                                if session.tenant == 0 {
-                                    "moadmin"
-                                } else {
-                                    "accountadmin"
-                                },
-                                |identity| identity.role.as_str(),
-                            ),
-                            tenant: session.tenant,
-                            last_insert_id: session.last_insert_id,
-                            autocommit: session.autocommit,
-                            transaction_isolation: session.isolation.name(),
-                            auto_increment_offset: session.auto_increment_offset,
-                            lock_wait_timeout: session.lock_wait_timeout,
-                            privilege_cache_enabled: session.privilege_cache_enabled,
-                            privilege_cache_global: session
-                                .engine
-                                .privilege_cache_global(session.tenant),
-                            view_security_invoker: session.view_security_invoker,
-                            time_zone: &session.time_zone,
-                            block_encryption_mode: &session.block_encryption_mode,
-                            fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
-                            fulltext: None,
-                            fulltext_filter: false,
-                            user_variables: Some(&staged),
-                            statement_time,
-                            password_policy: session
-                                .with_view(|view| super::password_policy::read(&view))?,
-                            division_by_zero_is_error: false,
-                            cancel: &session.cancel,
-                            like_patterns: &like_patterns,
-                            regexp_patterns: &regexp_patterns,
-                            subqueries: None,
-                            outer: None,
-                            scope_columns: None,
-                            exists_only: false,
-                        },
-                    )?,
+                    Expr::Identifier(other)
+                        if other.value.starts_with('@') && !other.value.starts_with("@@") =>
+                    {
+                        staged
+                            .get(&user_variable(other)?)
+                            .cloned()
+                            .unwrap_or(Cell::Null)
+                    }
+                    _ => evaluate(session, value, &staged)?,
                 };
                 staged.insert(name, cell);
             }
@@ -233,6 +191,57 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
         }
         _ => Ok(None),
     }
+}
+
+pub(super) fn evaluate(
+    session: &Session,
+    expression: &Expr,
+    variables: &BTreeMap<String, Cell>,
+) -> Result<Cell> {
+    let like_patterns = crate::like::Patterns::default();
+    let regexp_patterns = crate::regexp::Patterns::default();
+    crate::expr::eval(
+        expression,
+        None,
+        &[],
+        EvalContext {
+            database: &session.database,
+            current_role: session.principal.as_ref().map_or(
+                if session.tenant == 0 {
+                    "moadmin"
+                } else {
+                    "accountadmin"
+                },
+                |identity| identity.role.as_str(),
+            ),
+            tenant: session.tenant,
+            last_insert_id: session.last_insert_id,
+            autocommit: session.autocommit,
+            transaction_isolation: session.isolation.name(),
+            sql_mode: &session.sql_mode,
+            auto_increment_offset: session.auto_increment_offset,
+            lock_wait_timeout: session.lock_wait_timeout,
+            privilege_cache_enabled: session.privilege_cache_enabled,
+            privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
+            view_security_invoker: session.view_security_invoker,
+            time_zone: &session.time_zone,
+            block_encryption_mode: &session.block_encryption_mode,
+            fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
+            fulltext: None,
+            fulltext_filter: false,
+            user_variables: Some(variables),
+            statement_time: std::time::SystemTime::now(),
+            password_policy: session.with_view(|view| super::password_policy::read(&view))?,
+            division_by_zero_is_error: false,
+            cancel: &session.cancel,
+            like_patterns: &like_patterns,
+            regexp_patterns: &regexp_patterns,
+            subqueries: None,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+        },
+    )
 }
 
 fn offset(sql: &str, location: Location) -> Result<usize> {

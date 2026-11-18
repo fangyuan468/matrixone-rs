@@ -1,5 +1,42 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 会话 sql_mode、DML 除零与显式零自增
+
+Confirmed（有界共同机制，`c81696b1…`）：固定 MO `pkg/frontend/variables.go::SystemVariableSetType` 对 SET 成员做大小写归一、末尾 ASCII 空格裁剪、去重并按声明顺序读回；`pkg/sql/plan/function/baseTemplate.go::checkDivisionByZeroBehavior` 让普通 SELECT 除零返回 NULL，INSERT/UPDATE 只在严格模式与 `ERROR_FOR_DIVISION_BY_ZERO` 同时开启时抛错；`pkg/sql/colexec/preinsert/preinsert.go` 只在未开启 `NO_AUTO_VALUE_ON_ZERO` 时把 INSERT 自增显式零转为 NULL。具体实现和边界见 [ADR 0142](adr/0142-session-sql-mode.md)，最大格式 v68，ABI 14，feature bits 31。
+
+`Session` 保存规范化 `sql_mode`，新会话默认 `ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES`。支持 `ERROR_FOR_DIVISION_BY_ZERO`、`NO_AUTO_VALUE_ON_ZERO`、`STRICT_TRANS_TABLES` 三成员的字符串、DEFAULT、TEXT 用户变量和既有标量表达式赋值/readback；SESSION、LOCAL、无作用域及 `@@session` 共用同一入口。未知成员、非 TEXT、NULL、GLOBAL 写入、参数化及 PREPARE SET 明确拒绝，求值和完整校验通过后才替换会话值。GLOBAL readback 继续返回默认值。用户变量 RHS 的 `@@...` 进入既有系统变量求值 owner。
+
+现有 `EvalContext` 传递实时模式。INSERT、UPDATE、DELETE 及来源查询只在两个相应模式同时开启时返回既有 1365/22001，普通 SELECT 始终返回 NULL；SQL PREPARE 保存语句，EXECUTE 使用执行时模式。`Sequences::fill` 继续作为 VALUES、INSERT SELECT 和 ODKU 候选行的唯一序号入口：NO_AUTO 下 signed/unsigned 显式零保留、不消耗序号、不更新 LAST_INSERT_ID，NULL/省略仍分配，正数仍推进高水位。持久及临时 sidecar、自治提交、业务 ROLLBACK 空洞和重开复用原实现；UPDATE 保持独立规则。
+
+最终同一 SHA256 `c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3`（mtime `2026-11-18 22:34:44 +08:00`，size 28061634）串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`function/func_div_by_zero_strict_mode.sql`](../compatibility/results/2026-11-18-session-sql-mode-division-macos-arm64.json) | 20/24/0/0 | 40/4/0/0 | 20 | 0 | 0 | 0 | 1 / false |
+| [`load_data/load_data.sql`](../compatibility/results/2026-11-18-session-sql-mode-load-data-macos-arm64.json) | 180/183/2/0 | 183/180/2/0 | 3 | 0 | 0 | 2 | 1 / false |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-session-sql-mode-auto-macos-arm64.json) | 321/0/0/0 | 321/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-session-sql-mode-auto-columns-macos-arm64.json) | 276/10/0/0 | 276/10/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-session-sql-mode-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-session-sql-mode-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+六份分别记录，不加总；tester exit 依次为 **1、1、0、1、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。LOAD DATA 的两条官方忽略不计为通过。每份证据目录各 9 个产物，共 **54** 个；审计同时复核 **54** 个基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+严格除零和 LOAD DATA 使用本块在同一 HEAD `310f3c5f4839b6a0465312f7a48e9285ef31c643` 采集的基线；其余四份使用第 72 块最终证据，代码也为同一 HEAD。六份隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制为 `a782ce83d19ff74f7493f49caf135b934214ee0a8d7240ab8f357d34c961d68a`。比较器先完整复现第 72 块五组已接受差分，再用于本块。
+
+严格除零文件从 **20/24** 变为 **40/4**。按官方行号和重复语句出现次序比较，新增成功 **20**、旧成功丢失 **0**，恰好解除第 **17–21、25–29、33、42、51、58、64、73、75–77、81** 行；新增失败行及共同错误块变化均为 **0**。保留第 **43–46** 行三条 INSERT IGNORE 及其依赖 SELECT，INSERT IGNORE 仍是独立边界。
+
+LOAD DATA 文件从 **180/183/2** 变为 **183/180/2**，新增成功正好为第 **209、210、213** 行的用户变量保存、标量表达式设置及恢复；LOAD DATA 本身及既有独立缺口未扩展。第 **446、454** 行仍因包含未支持模式而失败，实际诊断由通用 SET 未实现变为原子拒绝的 20101 集合转换错误；这两处共同错误块变化已逐字审计。新增失败行 **0**，其余 **178** 个共同错误块逐字一致。AUTO_INCREMENT 两份、ODKU edge 和事务 PREPARE 的 success/error 均与基线逐字一致，只证明各自既有范围。
+
+新增 `session_sql_mode.rs` 四个测试覆盖规范化、会话隔离、原子拒绝、DEFAULT、用户变量和标量表达式、普通及预编译 DML、SELECT NULL、signed/unsigned 显式零、LAST_INSERT_ID、高水位、INSERT SELECT、ODKU、多自增列、UPDATE、持久/临时表、自治 ROLLBACK 和重开。产品改动前四项以 exit **101** 失败；实现后初轮 3/4，唯一失败来自测试夹具把自增 id 设为 PRIMARY KEY 又故意插入重复显式零，产品正确返回 1062。去掉该主键并保留独立 UNIQUE 后四项全部通过。
+
+最终 15 个 Rust 集中目标为 **72 通过、0 失败、3 个既有旧 reader 条件忽略**，用时 **657.16 秒**；忽略项分别需要 v46、v45、v55 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **55.86 秒**。inventory 为 **434 个代码文件、124239 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **462.48 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**54** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-session-sql-mode-final-audit-macos-arm64.json)。
+
+`session_sql_mode_assignment_readback_subscope_accepted=true`、`live_dml_division_by_zero_subscope_accepted=true`、`no_auto_value_on_zero_insert_zero_subscope_accepted=true`、`persistent_temporary_prepare_rollback_restart_subscope_accepted=true` 仅接受上述有界子范围。AUTO_INCREMENT 主文件、ODKU edge 和事务 PREPARE 三份严格验收为 true，严格除零、LOAD DATA 和 columns 为 false，`selected_official_files_accepted=false`。
+
+本块不接受完整 SQL mode、GLOBAL 写入及持久化、数值 SET、INSERT IGNORE、LOAD DATA、`auto_increment_increment`、ODKU 自增列更新、完整 AUTO_INCREMENT 或分布式序号。现有 4 MiB 内部读/重塑预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 64 位 AUTO_INCREMENT 建表起点与分配时列范围校验
 
 Confirmed（有界共同机制，`a782ce83…`）：固定 MO `pkg/sql/parsers/tree/create.go::TableOptionAutoIncrement` 以 `uint64` 保存表级起点；`pkg/sql/plan/build_ddl.go` 建表时设置序号偏移，不按目标整数列上限提前拒绝。`pkg/incrservice/types.go` 和 `column_cache.go` 在实际分配后校验目标类型；`pkg/sql/plan/function/list_builtIn.go` 与 `func_unary.go` 将无参 `LAST_INSERT_ID()` 定义并执行为 `uint64`。具体实现差别见 [ADR 0141](adr/0141-auto-increment-create-start.md)，最大格式 v68，ABI 14，feature bits 31。

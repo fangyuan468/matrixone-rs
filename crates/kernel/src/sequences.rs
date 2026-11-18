@@ -278,7 +278,12 @@ impl Sequences {
         Ok(())
     }
 
-    pub(crate) fn fill(&self, schema: &Schema, rows: &mut [Row]) -> Result<u64> {
+    pub(crate) fn fill(
+        &self,
+        schema: &Schema,
+        rows: &mut [Row],
+        zero_is_auto: bool,
+    ) -> Result<u64> {
         let Some(object) = schema.sequence else {
             return Ok(0);
         };
@@ -315,7 +320,9 @@ impl Sequences {
                         .collect();
                     for row in rows.iter_mut() {
                         match row[index] {
-                            Cell::Null | Cell::UInt(0) => {
+                            Cell::Null | Cell::UInt(0)
+                                if zero_is_auto || matches!(row[index], Cell::Null) =>
+                            {
                                 while next != 0 && manuals.contains(&next) {
                                     next = next.checked_add(1).unwrap_or(0);
                                 }
@@ -349,7 +356,9 @@ impl Sequences {
                 let high = manuals.iter().copied().max().unwrap_or(0);
                 for row in rows.iter_mut() {
                     match row[index] {
-                        Cell::Null | Cell::Int(0) => {
+                        Cell::Null | Cell::Int(0)
+                            if zero_is_auto || matches!(row[index], Cell::Null) =>
+                        {
                             while manuals.contains(&next) {
                                 next += 1;
                             }
@@ -368,6 +377,7 @@ impl Sequences {
                             last = allocated;
                         }
                         Cell::Int(v) if v > 0 => next = next.max(v as u64 + 1),
+                        Cell::Int(0) => {}
                         // MO's skipped-range filter converts signed negatives to u64:
                         // it discards the holes below this batch's positive high-water mark.
                         // A negative-only batch still never advances the sequence.
