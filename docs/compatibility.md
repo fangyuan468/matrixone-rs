@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（ON DUPLICATE KEY IGNORE 的共同冲突忽略，`8ee11cce…`，2026-11-19）：固定 MO `mysql_sql.y::insert_no_with_stmt/on_duplicate_key_update_opt` 将 `ON DUPLICATE KEY IGNORE` 表示为单个 `nil` 更新项；`build_constraint_util.go` 设置 `onDuplicateIsIgnore`，`on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 跳过旧行或批内暂存行冲突并继续后续候选。
+
+Rust 的 MO dialect 只规范化括号深度为零的完整 `ON DUPLICATE KEY IGNORE` 子句，在普通 INSERT 没有其他冲突标记时写入既有 `Insert.ignore`；canonical SQL 使用等价的 `INSERT IGNORE` 完成 AST 往返。VALUES、SET、SELECT、普通执行及 SQL PREPARE 因而复用同一 `DuplicateState`、序号消耗、严格 DML 除零关闭、持久/临时表、事务和重开路径。两种 IGNORE 拼写叠加、`INSERT IGNORE ... ON DUPLICATE KEY UPDATE` 和 `ON CONFLICT` 保持拒绝。详见 [ADR 0147](adr/0147-on-duplicate-key-ignore.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `8ee11ccee14d6d3b24db2002553784243e3928dcaa0eba73a4e37d81ddc529cb`（mtime `2026-11-19 05:17:17 +0800`，size 28078226）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/insert/on_duplicate_ignore.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-duplicate-ignore-macos-arm64.json) | 7/8/0/0 | 15/0/0/0 | 8 | 0 | 0 | 0 | 0 / true |
+| [`dml/insert/insert_ignore.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-insert-ignore-macos-arm64.json) | 39/5/14/0 | 39/5/14/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-odku-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断。每份 9 个最终证据产物，共 36 个，并复核 36 个有效基线产物。目标文件恰好解除第 **4、5、7、8、10、11、33、34** 行，覆盖旧行和批内主键冲突、多唯一键及 NOT NULL 原子性；三份守护 success/error 均与基线逐字一致。INSERT IGNORE 保留分区及级联 3 条、`generate_series` 及结果 2 条失败和 14 条官方忽略。
+
+最终 10 个 Rust 集中目标为 **72 通过、0 失败、0 忽略**，统一使用 `RUST_MIN_STACK=8388608`，用时 **977.66 秒**；其中 `insert_ignore` **6/6**、`on_duplicate_key` **9/9**、`insert_select` **8/8**、`sql_prepare` **4/4**。候选 make build（85.10 秒）及 `./bin/mors version` 检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **1298.78 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **435 个代码文件、125304 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。36 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-on-duplicate-key-ignore-final-audit-macos-arm64.json)。
+
+`on_duplicate_key_ignore_subscope_accepted=true`、`shared_insert_ignore_ast_and_duplicate_state_subscope_accepted=true`、`values_set_select_prepare_persistent_temporary_rollback_restart_subscope_accepted=true`、`sequence_division_null_atomicity_and_error_guards_subscope_accepted=true` 仅接受上述有界子范围。目标、ODKU edge 和事务 PREPARE 三份严格验收为 true，INSERT IGNORE 为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_on_duplicate_key_ignore=true`。`insert_ignore_with_odku_support=false`、`postgresql_on_conflict_support=false`、`primary_or_unique_odku_update_target_support=false`、`full_insert_conflict_syntax_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-on-duplicate-key-ignore-的共同冲突忽略)。
+
 Confirmed（JOIN UPDATE 写前 LIMIT 与多目标去重顺序，`43c948b1…`，2026-11-19）：固定 MO `mysql_sql.y::update_no_with_stmt` 在单个 `table_reference` 中接收 `order_by_opt limit_opt`，包括具有一个或多个实际写目标的 JOIN；顶层逗号 `table_references` 和 UPDATE FROM 不接收后置 LIMIT。`build_update.go::selectUpdateTables` 在内部 SELECT 上截断源行，`build_dml_util.go::makePreUpdateDeletePlan` 随后逐目标去重。
 
 Rust 在 MO dialect 中区分顶层逗号目标与单个 JOIN table_reference，分类层不再统一拒绝多来源 UPDATE LIMIT。既有共享查询先执行 ORDER BY/TOP-N，写层再按真实 redb 行键逐目标去重；重复命中占用 LIMIT 源行名额，同一目标行只写一次。JOIN 单目标/多目标、无 ORDER BY、SQL PREPARE、WITH UPDATE、LIMIT 0 和 ROLLBACK 复用同一机制，逗号多表 LIMIT、UPDATE FROM 后子句及负 LIMIT 保持错误。详见 [ADR 0146](adr/0146-join-update-limit.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

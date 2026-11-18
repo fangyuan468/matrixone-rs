@@ -952,6 +952,7 @@ fn parse_details_with_dialect(
     let mut tokens = tokenize(sql, legacy)?;
     let mut extracted_index_options = Vec::new();
     let mut wide_auto_increment_start = None;
+    let mut duplicate_key_ignore = false;
     if !legacy {
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
@@ -976,6 +977,7 @@ fn parse_details_with_dialect(
         extracted_index_options = normalize_index_option_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         normalize_parenthesized_in_set_tokens(&mut tokens);
+        duplicate_key_ignore = normalize_duplicate_key_ignore_tokens(&mut tokens);
         normalize_scaled_math_function_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
@@ -1011,6 +1013,17 @@ fn parse_details_with_dialect(
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     let mut statement = statements.remove(0);
+    if duplicate_key_ignore {
+        let Statement::Insert(insert) = &mut statement else {
+            return Err(bad("ON DUPLICATE KEY IGNORE requires INSERT"));
+        };
+        if insert.ignore || insert.on.is_some() {
+            return Err(Error::unsupported(
+                "INSERT IGNORE with a conflict clause is not implemented",
+            ));
+        }
+        insert.ignore = true;
+    }
     let _ = VisitMut::visit(&mut statement, &mut NormalizeParenthesizedIn);
     if !legacy {
         restore_float_declarations(&mut statement);
@@ -1103,6 +1116,55 @@ fn syntax_error(
             }
         ),
     )
+}
+
+// sqlparser 0.53 has no ON DUPLICATE KEY IGNORE node. Remove that complete
+// top-level suffix and normalize the parsed INSERT to the existing ignore AST;
+// canonical SQL consequently uses the equivalent INSERT IGNORE spelling.
+fn normalize_duplicate_key_ignore_tokens(tokens: &mut Vec<TokenWithSpan>) -> bool {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let mut depth = 0usize;
+    let mut suffixes = Vec::new();
+    for (n, &index) in positions.iter().enumerate() {
+        match tokens[index].token {
+            Token::RParen => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Token::LParen => {
+                depth += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 0
+            && word(index, "on")
+            && positions
+                .get(n + 1)
+                .is_some_and(|&next| word(next, "duplicate"))
+            && positions.get(n + 2).is_some_and(|&next| word(next, "key"))
+            && positions
+                .get(n + 3)
+                .is_some_and(|&next| word(next, "ignore"))
+        {
+            suffixes.push((index, positions[n + 3]));
+        }
+    }
+    let [(start, end)] = suffixes.as_slice() else {
+        return false;
+    };
+    tokens.drain(start..=end);
+    true
 }
 
 // sqlparser's parse_in recognizes a subquery only when SELECT or WITH directly

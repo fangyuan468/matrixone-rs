@@ -1,5 +1,36 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 ON DUPLICATE KEY IGNORE 的共同冲突忽略
+
+Confirmed（有界共同机制，`8ee11cce…`）：固定 MO `mysql_sql.y::insert_no_with_stmt/on_duplicate_key_update_opt` 接受 `ON DUPLICATE KEY IGNORE`，并以单个 `nil` 更新项表示；`build_constraint_util.go` 设置 `onDuplicateIsIgnore`，`on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 跳过旧行或批内暂存行冲突并继续后续候选。具体实现和边界见 [ADR 0147](adr/0147-on-duplicate-key-ignore.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的 MO token 适配只移除括号深度为零的完整 `ON DUPLICATE KEY IGNORE` 词序列，由原 sqlparser 继续解析 VALUES、SET 或 SELECT 来源；仅在普通 INSERT 没有其他冲突标记时设置既有 `Insert.ignore`。canonical SQL 使用等价的 `INSERT IGNORE` 完成 AST 往返。两种 IGNORE 拼写叠加、IGNORE+ODKU、其他冲突子句和 `ON CONFLICT` 不进入该放行。没有新增写状态机或按表名、语句、错误文本及官方行号的特判。
+
+VALUES、SET、SELECT、普通执行和 SQL PREPARE 复用同一 `DuplicateState` 顺序检查持久行与暂存行；成功插入的行登记真实行键和唯一键，被跳过的候选不登记其唯一键。`Sequences::fill` 仍在过滤前分配序号，被忽略行消耗序号，自治高水位不随 ROLLBACK 回退。多唯一键、NOT NULL 语句原子性、严格 DML 除零关闭、持久/临时表和重开沿用原 owner。
+
+最终同一 SHA256 `8ee11ccee14d6d3b24db2002553784243e3928dcaa0eba73a4e37d81ddc529cb`（mtime `2026-11-19 05:17:17 +0800`，size 28078226）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/insert/on_duplicate_ignore.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-duplicate-ignore-macos-arm64.json) | 7/8/0/0 | 15/0/0/0 | 8 | 0 | 0 | 0 | 0 / true |
+| [`dml/insert/insert_ignore.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-insert-ignore-macos-arm64.json) | 39/5/14/0 | 39/5/14/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-odku-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-on-duplicate-key-ignore-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；tester exit 依次为 **0、1、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **36** 个；审计同时复核 **36** 个有效基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+四份基线均在本块同一 HEAD `ca882dcdb6ed5e96d89d338194b8b22629961d7f` 使用第 77 块冻结程序 `43c948b1ef9a4e2c13316a64a44b2ed0ca80a5f59b840a0c9ddd0898a2d47995` 采集，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。目标文件从 **7/8** 变为 **15/0**，按官方行号及重复语句出现次序核对，恰好新增第 **4、5、7、8、10、11、33、34** 行成功，旧成功丢失、新增失败行和共同错误块变化均为 **0**。最终 error.txt 为空，严格完整通过。三份守护 success/error 与基线逐字一致，新增/丢失成功、新增失败行及共同错误块变化均为 **0**；INSERT IGNORE 保留第 **61–63** 行分区及级联、第 **76–77** 行 `generate_series` 及结果差和 14 条官方忽略。
+
+`insert_ignore.rs` 新增两个测试，覆盖 VALUES、SET、SELECT、参数化 SQL PREPARE、持久与批内主键/唯一键冲突、除零写 NULL、序号消耗、NOT NULL 语句原子性、临时表、ROLLBACK、重开及非法组合守护。最终 10 个 Rust 集中目标为 **72 通过、0 失败、0 忽略**，用时 **977.66 秒**；其中 `insert_ignore` **6/6**、`on_duplicate_key` **9/9**、`insert_select` **8/8**、`sql_prepare` **4/4**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **85.10 秒**。inventory 为 **435 个代码文件、125304 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1298.78 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-on-duplicate-key-ignore-final-audit-macos-arm64.json)。
+
+开发期新增临时表测试初次把 affected rows 期望写为 1，实际为 2：首个候选插入、第二个主键冲突候选被跳过且不会登记其唯一键，第三个候选仍可插入。修正测试期望后该测试通过，最终集中组以完整退出结果为准。辅助差分脚本初次长度断言写错，tester 比较命令初次受 zsh 不做循环变量分词影响而未找到路径；两者分别修正断言和改用显式路径后通过，均不作为产品测试证据。
+
+`on_duplicate_key_ignore_subscope_accepted=true`、`shared_insert_ignore_ast_and_duplicate_state_subscope_accepted=true`、`values_set_select_prepare_persistent_temporary_rollback_restart_subscope_accepted=true`、`sequence_division_null_atomicity_and_error_guards_subscope_accepted=true` 仅接受上述有界子范围。目标、ODKU edge 和事务 PREPARE 三份严格验收为 true，INSERT IGNORE 为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_on_duplicate_key_ignore=true`。
+
+本块不接受 IGNORE+ODKU、两种 IGNORE 拼写叠加、PostgreSQL `ON CONFLICT`、ODKU 更新主键/唯一键、通用错误抑制、外键、分区、越界裁剪或完整 INSERT 冲突语法。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 JOIN UPDATE 写前 LIMIT 与多目标去重顺序
 
 Confirmed（有界共同机制，`43c948b1…`）：固定 MO `mysql_sql.y::update_no_with_stmt` 在单个 `table_reference` 产生式中接收 `order_by_opt limit_opt`，包括具有一个或多个实际写目标的 JOIN；顶层逗号 `table_references` 和 PostgreSQL 风格 UPDATE FROM 的产生式不接收后置 LIMIT。`build_update.go::selectUpdateTables` 将 LIMIT 附着到内部 SELECT，`build_dml_util.go::makePreUpdateDeletePlan` 随后才逐目标以 `any_value` 去重。具体实现和边界见 [ADR 0146](adr/0146-join-update-limit.md)，最大格式 v68，ABI 14，feature bits 31。

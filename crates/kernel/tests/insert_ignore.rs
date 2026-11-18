@@ -295,3 +295,184 @@ fn insert_ignore_division_and_prepare_always_store_null() {
         ]
     );
 }
+
+#[test]
+fn on_duplicate_key_ignore_shares_insert_sources_prepare_and_error_guards() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY,u INT UNIQUE,v INT)",
+    );
+    sql(&mut session, "INSERT INTO t VALUES(1,10,100),(2,20,200)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t VALUES(1,30,999),(3,30,300),(3,40,999),(4,40,400) ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t SET id=2,u=60,v=999 ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        0
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t SET id=5,u=50,v=500 ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        1
+    );
+
+    sql(&mut session, "CREATE TABLE source(id INT,u INT,v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO source VALUES(5,50,999),(6,60,600)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t SELECT id,u,v FROM source ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        1
+    );
+    sql(
+        &mut session,
+        "PREPARE ignored FROM 'INSERT INTO t VALUES(?,?,?) ON DUPLICATE KEY IGNORE'",
+    );
+    sql(&mut session, "SET @id=6,@u=60,@v=999");
+    assert_eq!(
+        sql(&mut session, "EXECUTE ignored USING @id,@u,@v").affected,
+        0
+    );
+    sql(&mut session, "SET @id=7,@u=70,@v=700");
+    assert_eq!(
+        sql(&mut session, "EXECUTE ignored USING @id,@u,@v").affected,
+        1
+    );
+    sql(&mut session, "DEALLOCATE PREPARE ignored");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t VALUES(8,80,10/0) ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,u,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10), Cell::Int(100)],
+            vec![Cell::Int(2), Cell::Int(20), Cell::Int(200)],
+            vec![Cell::Int(3), Cell::Int(30), Cell::Int(300)],
+            vec![Cell::Int(4), Cell::Int(40), Cell::Int(400)],
+            vec![Cell::Int(5), Cell::Int(50), Cell::Int(500)],
+            vec![Cell::Int(6), Cell::Int(60), Cell::Int(600)],
+            vec![Cell::Int(7), Cell::Int(70), Cell::Int(700)],
+            vec![Cell::Int(8), Cell::Int(80), Cell::Null],
+        ]
+    );
+
+    for statement in [
+        "INSERT IGNORE INTO t VALUES(9,90,900) ON DUPLICATE KEY IGNORE",
+        "INSERT INTO t VALUES(9,90,900) ON CONFLICT DO NOTHING",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn on_duplicate_key_ignore_reuses_sequence_atomicity_rollback_and_restart() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE auto_ids(id INT AUTO_INCREMENT PRIMARY KEY,u INT UNIQUE)",
+    );
+    sql(&mut session, "INSERT INTO auto_ids VALUES(NULL,1)");
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO auto_ids VALUES(NULL,1),(NULL,2) ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        1
+    );
+    sql(&mut session, "ROLLBACK");
+    sql(&mut session, "INSERT INTO auto_ids(u) VALUES(3)");
+    assert_eq!(
+        sql(&mut session, "SELECT id,u FROM auto_ids ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(3)]
+        ]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE required(id INT PRIMARY KEY,u INT UNIQUE)",
+    );
+    let error = session
+        .execute(
+            "INSERT INTO required VALUES(10,10),(NULL,20) ON DUPLICATE KEY IGNORE",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (3819, "HY000"));
+    assert!(sql(&mut session, "SELECT * FROM required").rows.is_empty());
+
+    sql(
+        &mut session,
+        "CREATE TEMPORARY TABLE temp_ignore(id INT PRIMARY KEY,u INT UNIQUE)",
+    );
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO temp_ignore VALUES(1,10),(1,20),(2,20) ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        2
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        sql(&mut session, "SELECT * FROM temp_ignore")
+            .rows
+            .is_empty()
+    );
+
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO auto_ids VALUES(NULL,4) ON DUPLICATE KEY IGNORE",
+        )
+        .affected,
+        1
+    );
+    sql(&mut session, "INSERT INTO auto_ids(u) VALUES(5)");
+    assert_eq!(
+        sql(&mut session, "SELECT id,u FROM auto_ids ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(3)],
+            vec![Cell::Int(5), Cell::Int(4)],
+            vec![Cell::Int(6), Cell::Int(5)],
+        ]
+    );
+}
