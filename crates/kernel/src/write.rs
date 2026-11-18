@@ -543,6 +543,14 @@ struct DuplicateState {
     unique: HashMap<String, String>,
 }
 
+enum DuplicateAction<'a, 'context> {
+    Ignore,
+    Update {
+        assignments: &'a [Assignment],
+        context: &'context EvalContext<'a>,
+    },
+}
+
 impl DuplicateState {
     fn current_row(&self, tx: &WriteTransaction, key: &str) -> Result<Option<Row>> {
         if let Some(row) = self.rows.get(key) {
@@ -670,12 +678,14 @@ impl DuplicateState {
         table: &str,
         schema: &Schema,
         candidate: (String, Row),
-        assignments: &[Assignment],
-        context: EvalContext<'_>,
+        action: DuplicateAction<'_, '_>,
     ) -> Result<u64> {
         let (key, candidate) = candidate;
         let primary = self.primary_conflict(tx, schema, &key, &candidate)?;
         let unique = self.unique_conflicts(tx, table, schema, &candidate)?;
+        if matches!(&action, DuplicateAction::Ignore) && (primary.is_some() || !unique.is_empty()) {
+            return Ok(0);
+        }
         let conflict = if schema.primary.is_empty() {
             if unique.iter().skip(1).any(|conflict| {
                 unique
@@ -697,7 +707,13 @@ impl DuplicateState {
             primary
         };
         if let Some(conflict) = conflict {
-            self.update(conflict, &candidate, assignments, schema, context)
+            match action {
+                DuplicateAction::Ignore => Ok(0),
+                DuplicateAction::Update {
+                    assignments,
+                    context,
+                } => self.update(conflict, &candidate, assignments, schema, *context),
+            }
         } else {
             self.insert(table, schema, key, candidate)?;
             Ok(1)
@@ -2389,7 +2405,8 @@ pub(crate) fn execute(
                             "NO_AUTO_VALUE_ON_ZERO",
                         ),
                     )?;
-                    if matches!(&insert.on, Some(OnInsert::DuplicateKeyUpdate(_))) {
+                    if insert.ignore || matches!(&insert.on, Some(OnInsert::DuplicateKeyUpdate(_)))
+                    {
                         let mut state = DuplicateState::default();
                         let mut affected = 0;
                         for (row_index, row) in rows.into_iter().enumerate() {
@@ -2405,14 +2422,16 @@ pub(crate) fn execute(
                             } else {
                                 primary_row_key(&view.key(&name), &schema, &row)?
                             };
-                            affected += state.apply(
-                                tx,
-                                &view.key(&name),
-                                &schema,
-                                (key, row),
-                                &conflict_assignments,
-                                context,
-                            )?;
+                            let action = if insert.ignore {
+                                DuplicateAction::Ignore
+                            } else {
+                                DuplicateAction::Update {
+                                    assignments: &conflict_assignments,
+                                    context: &context,
+                                }
+                            };
+                            affected +=
+                                state.apply(tx, &view.key(&name), &schema, (key, row), action)?;
                         }
                         for (key, row) in state.rows {
                             let bytes = serde_json::to_vec(&row).map_err(storage)?;

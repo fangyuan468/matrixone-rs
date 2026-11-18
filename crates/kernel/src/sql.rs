@@ -117,6 +117,7 @@ fn mysql_insert_set_ahead(parser: &mut Parser) -> bool {
 
 fn parse_mysql_insert_set(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
     parser.expect_keyword(Keyword::INSERT)?;
+    let ignore = parser.parse_keyword(Keyword::IGNORE);
     let into = parser.parse_keyword(Keyword::INTO);
     let table = parser.parse_keyword(Keyword::TABLE);
     let table_name = parser.parse_object_name(false)?;
@@ -150,7 +151,7 @@ fn parse_mysql_insert_set(parser: &mut Parser) -> std::result::Result<Statement,
     };
     Ok(Statement::Insert(Insert {
         or: None,
-        ignore: false,
+        ignore,
         into,
         table_name,
         table_alias: None,
@@ -3611,6 +3612,11 @@ fn classify_with_index_options(
             Ok(Command::Truncate(name.clone()))
         }
         Statement::Insert(insert) => {
+            if insert.ignore && insert.on.is_some() {
+                return Err(Error::unsupported(
+                    "INSERT IGNORE with a conflict clause is not implemented",
+                ));
+            }
             let source = insert
                 .source
                 .as_ref()
@@ -3660,7 +3666,8 @@ fn classify_with_index_options(
             supported(
                 &statement,
                 format!(
-                    "INSERT {}{}{} {source_sql}{on_duplicate}",
+                    "INSERT {}{}{}{} {source_sql}{on_duplicate}",
+                    if insert.ignore { "IGNORE " } else { "" },
                     if insert.into { "INTO " } else { "" },
                     insert.table_name,
                     cols

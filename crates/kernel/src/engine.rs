@@ -1148,12 +1148,11 @@ impl Session {
             command => {
                 let is_temporary =
                     write_temporary.expect("write commands classify their target before execution");
-                let division_by_zero_is_error = matches!(
-                    command,
-                    crate::sql::Command::Insert(..)
-                        | crate::sql::Command::Update(..)
-                        | crate::sql::Command::Delete(..)
-                ) && crate::variables::sql_mode_enabled(
+                let division_by_zero_is_error = match &command {
+                    crate::sql::Command::Insert(insert, _) => !insert.ignore,
+                    crate::sql::Command::Update(..) | crate::sql::Command::Delete(..) => true,
+                    _ => false,
+                } && crate::variables::sql_mode_enabled(
                     context.sql_mode,
                     "ERROR_FOR_DIVISION_BY_ZERO",
                 ) && crate::variables::sql_mode_enabled(

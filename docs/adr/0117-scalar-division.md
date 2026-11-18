@@ -6,7 +6,7 @@
 
 在现有表达式绑定和逐行求值路径支持标量 `/`、`DIV`、`%`、中缀 `MOD` 与双参数 `MOD()`。范围包括有符号整数、32 位及以下的同符号无符号整数以及有限 FLOAT/DOUBLE 子集。整数 `DIV` 向零截断；`MIN % -1` 为零、`MIN DIV -1` 溢出报错。标量和原有向量 `/` 在现有类型边界分别处理；没有引入依赖、ABI 或存储格式。
 
-普通 SELECT 中已求值除零返回 NULL；INSERT、UPDATE、DELETE 和 INSERT SELECT 执行中已求值除零只在严格模式与 `ERROR_FOR_DIVISION_BY_ZERO` 同时开启时返回 1365，NULL 操作数返回 NULL。该标志从外层 DML 传播到其来源查询；空来源不求值。多行写入先校验再提交，测试覆盖自动提交和显式事务。2026-11-18 起三个有界模式成员的会话赋值、实时 readback 和 NO_AUTO 规则见 [ADR 0142](0142-session-sql-mode.md)。INSERT IGNORE 和 UPDATE/DELETE 子查询仍明确拒绝；其他 MO 默认模式未实现。空结果、条件和函数等表达式的完整求值顺序尚未验收。
+普通 SELECT 中已求值除零返回 NULL；INSERT、UPDATE、DELETE 和 INSERT SELECT 执行中已求值除零只在严格模式与 `ERROR_FOR_DIVISION_BY_ZERO` 同时开启时返回 1365，NULL 操作数返回 NULL。该标志从外层 DML 传播到其来源查询；空来源不求值。多行写入先校验再提交，测试覆盖自动提交和显式事务。2026-11-18 起三个有界模式成员的会话赋值、实时 readback 和 NO_AUTO 规则见 [ADR 0142](0142-session-sql-mode.md)，INSERT IGNORE 的共同规则由 [ADR 0143](0143-insert-ignore.md) 接续。UPDATE/DELETE 子查询仍明确拒绝；其他 MO 默认模式未实现。空结果、条件和函数等表达式的完整求值顺序尚未验收。
 
 DECIMAL 列及未显式转换的小数字面量不能作为新除法/取模的来源，含其嵌套表达式也暂拒绝；直接数字字面量经支持的 CAST 明确转换后可使用既有 CAST 行为。此前候选将 `(0.1+0.2)/(0.1+0.1)` 算成浮点 `1.5000000000000002`，隔离参考返回十进制 `1.5000000`，故不能仅检查最外层是否为十进制字面量。DECIMAL 的完整类型传播与精确运算待实现，当前保守拒绝有时也会拒绝本可转成浮点的表达式。
 
@@ -20,4 +20,4 @@ BIGINT UNSIGNED、混合有符号/无符号整数、混合 FLOAT/DOUBLE、BOOL�
 
 ## 验证与差异
 
-官方原 case、已通过项守护和工程门禁的实际结果见[阶段回归](../mo-regression.md)。隔离无挂载 MO 4.2.8 / Connector-J 参考只作补充；镜像与固定源码是否同版 **Unverified**。独立实例探针覆盖默认模式、SELECT 和 DML 除零、NULL、空来源、语句原子性、INSERT SELECT、类型及预处理。参考允许 INSERT IGNORE 和 DELETE 子查询，当前明确拒绝；模式值及部分元数据仍不同。嵌套十进制差异和旧候选数据见[对照证据](../../compatibility/results/2026-11-13-scalar-division-nested-decimal-before-macos-arm64.json)。
+官方原 case、已通过项守护和工程门禁的实际结果见[阶段回归](../mo-regression.md)。隔离无挂载 MO 4.2.8 / Connector-J 参考只作补充；镜像与固定源码是否同版 **Unverified**。独立实例探针覆盖默认模式、SELECT 和 DML 除零、NULL、空来源、语句原子性、INSERT SELECT、类型及预处理。参考允许 INSERT IGNORE 和 DELETE 子查询；DELETE 子查询当前明确拒绝，INSERT IGNORE 的后续支持见 [ADR 0143](0143-insert-ignore.md)；模式值及部分元数据仍不同。嵌套十进制差异和旧候选数据见[对照证据](../../compatibility/results/2026-11-13-scalar-division-nested-decimal-before-macos-arm64.json)。

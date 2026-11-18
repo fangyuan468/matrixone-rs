@@ -1,5 +1,45 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-18 INSERT IGNORE 的共同冲突忽略与除零规则
+
+Confirmed（有界共同机制，`8d4eefa5…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y` 将 INSERT 后的 IGNORE 表示为冲突忽略；`pkg/sql/plan/build_constraint_util.go` 传递 `onDuplicateIsIgnore`，`pkg/sql/colexec/onduplicatekey/on_duplicate_key.go` 在 `IsIgnore` 时跳过冲突行。`pkg/sql/plan/function/baseTemplate.go::checkDivisionByZeroBehavior` 与 `pkg/frontend/mysql_cmd_executor.go::isIgnoreStatement` 使 INSERT IGNORE 即使处于严格模式也把除零结果写成 NULL。具体实现和边界见 [ADR 0143](adr/0143-insert-ignore.md)，最大格式 v68，ABI 14，feature bits 31。
+
+MO dialect 的 INSERT SET 与标准 VALUES/SELECT 入口都保留 `Insert.ignore`，canonical SQL 往返不再丢弃该标记，普通执行和 SQL PREPARE 共用编译结果。写层复用 ODKU 的 `DuplicateState`，在每一候选行写入前检查持久行及本语句暂存行的主键和唯一索引冲突；IGNORE 命中任一冲突时跳过该候选并继续后续行，没有冲突的候选仍由同一状态机登记行键和唯一键。普通 INSERT 的 1062 与 ODKU 更新路径保持不变。
+
+`Sequences::fill` 仍在冲突过滤前统一分配序号，因此被忽略候选也消耗自增值；持久及临时 sidecar、自治高水位、业务 ROLLBACK 空洞、LAST_INSERT_ID 和重开复用原实现。INSERT IGNORE 及其来源查询关闭严格 DML 除零错误，`/`、`DIV`、`%` 的零除结果写成 NULL；普通 INSERT、UPDATE、DELETE 和普通 SELECT 保持第 73 块规则。列数、目标表、NOT NULL、类型转换及其他非重复冲突错误继续返回。
+
+最终同一 SHA256 `8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772`（mtime `2026-11-18 23:41:24 +0800`，size 28078146）串行回放九份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/insert/insert_ignore.sql`](../compatibility/results/2026-11-18-insert-ignore-insert-ignore-macos-arm64.json) | 18/26/14/0 | 39/5/14/0 | 21 | 0 | 0 | 2 | 1 / false |
+| [`function/func_div_by_zero_strict_mode.sql`](../compatibility/results/2026-11-18-insert-ignore-division-strict-macos-arm64.json) | 40/4/0/0 | 44/0/0/0 | 4 | 0 | 0 | 0 | 0 / true |
+| [`function/func_div_by_zero.sql`](../compatibility/results/2026-11-18-insert-ignore-division-macos-arm64.json) | 129/36/0/0 | 132/33/0/0 | 3 | 0 | 0 | 0 | 1 / false |
+| [`function/func_div_by_zero_prepare.sql`](../compatibility/results/2026-11-18-insert-ignore-division-prepare-macos-arm64.json) | 163/35/0/0 | 198/0/0/0 | 35 | 0 | 0 | 0 | 0 / true |
+| [`dtype/year.sql`](../compatibility/results/2026-11-18-insert-ignore-year-macos-arm64.json) | 81/396/0/0 | 81/396/0/0 | 0 | 0 | 0 | 1 | 1 / false |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-insert-ignore-auto-macos-arm64.json) | 321/0/0/0 | 321/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-insert-ignore-auto-columns-macos-arm64.json) | 276/10/0/0 | 276/10/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-insert-ignore-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-insert-ignore-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+九份分别记录，不加总；tester exit 依次为 **1、0、1、0、1、0、1、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。INSERT IGNORE 主文件的 14 条官方忽略不计为通过。每份证据目录各 9 个产物，共 **81** 个；审计同时复核 **81** 个基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+前五份使用本块在同一 HEAD `053aa43c7733e1994e4edd654116f10ac6d55f97` 采集的基线；其余四份使用第 73 块最终证据，代码也为同一 HEAD。九份隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制均为 `c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3`。比较器先完整重现第 73 块六组已接受差分，再用于本块；重复 SQL 的新增成功只映射到已消失的错误行，避免把仍在失败的同文本语句误标为新增成功。
+
+INSERT IGNORE 主文件从 **18/26/14** 变为 **39/5/14**。新增成功 **21**、旧成功丢失 **0**，恰好解除第 **4–7、11、12、17–20、25、26、29、45、50、70–72、90、130、133** 行；新增失败行 **0**。保留第 **61–63** 行分区 DDL 及级联失败、第 **76–77** 行一千万行 `generate_series` 中断及结果差。第 **62** 行由通用未支持子句变为目标表不存在，上游第 **61** 行分区 DDL 仍未支持；第 **76** 行由解析拒绝变为 `query interrupted`，仍是共同失败且异常为 0。其余 **3** 个共同错误块逐字一致。
+
+严格除零文件解除第 **43–46** 行并达到 **44/0/0/0**。普通除零文件只解除第 **112、113、116** 行的两条 INSERT IGNORE 及依赖 SELECT，达到 **132/33/0/0**；第 **81** 行非严格 INSERT 结果校验仍保持原失败，未计入新增成功。PREPARE 除零文件解除 **35** 条失败并达到 **198/0/0/0**，完整行号见机器审计。这三份的共同错误块均无变化。
+
+YEAR 的成功语句逐字不变，成功/失败集合不变；第 **301** 行由解析拒绝变为 `no such table year.t_year_uniq`，上游 YEAR DDL 已失败，其余 **395** 个共同错误块逐字一致。AUTO_INCREMENT 两份、ODKU edge 和事务 PREPARE 的 success/error 均与基线逐字一致，只证明各自既有范围。
+
+新增 `insert_ignore.rs` 四个测试覆盖 VALUES、SET、SELECT、已有及批内主键/唯一键冲突、无约束表、唯一键 NULL、持久索引重开、被忽略行的自增消耗、自治高水位、临时表、业务 ROLLBACK、参数化 SQL PREPARE、除零，以及 NOT NULL 3819、列数 1136 和语句原子性。最终三个 Rust 集中目标为 **13 通过、0 失败、0 忽略**，用时 **557.03 秒**；其中 INSERT IGNORE **4/4**、ODKU **5/5**、标量除法 **4/4**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。开发期九目标 **39** 项及中间 inline-action 版本 **13** 项不计入最终当前源码通过组。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **61.72 秒**。inventory 为 **435 个代码文件、124561 物理行**，内核模块无环。扩大全目标 Clippy 初次检出参数过多，收拢为局部 `DuplicateAction` 后又检出内联 `EvalContext` 的大枚举变体；最终借用求值上下文，未增加逐行堆分配或 lint 豁免。最终 Clippy 以 exit **0** 完成，用时 **611.37 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**81** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-insert-ignore-final-audit-macos-arm64.json)。
+
+`insert_ignore_duplicate_skip_subscope_accepted=true`、`insert_ignore_division_by_zero_subscope_accepted=true`、`ignored_rows_consume_autonomous_sequences_subscope_accepted=true`、`values_set_select_prepare_persistent_temporary_rollback_restart_subscope_accepted=true` 仅接受上述有界子范围。严格除零、PREPARE 除零、AUTO_INCREMENT 主文件、ODKU edge 和事务 PREPARE 五份严格验收为 true，其余四份为 false，`selected_official_files_accepted=false`。
+
+本块不接受通用错误抑制、外键、分区、越界裁剪或 IGNORE 与 ODKU 组合，也不扩展 ODKU 更新主键、唯一键或自增列的既有限制。现有 4 MiB 内部读/重塑预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 会话 sql_mode、DML 除零与显式零自增
 
 Confirmed（有界共同机制，`c81696b1…`）：固定 MO `pkg/frontend/variables.go::SystemVariableSetType` 对 SET 成员做大小写归一、末尾 ASCII 空格裁剪、去重并按声明顺序读回；`pkg/sql/plan/function/baseTemplate.go::checkDivisionByZeroBehavior` 让普通 SELECT 除零返回 NULL，INSERT/UPDATE 只在严格模式与 `ERROR_FOR_DIVISION_BY_ZERO` 同时开启时抛错；`pkg/sql/colexec/preinsert/preinsert.go` 只在未开启 `NO_AUTO_VALUE_ON_ZERO` 时把 INSERT 自增显式零转为 NULL。具体实现和边界见 [ADR 0142](adr/0142-session-sql-mode.md)，最大格式 v68，ABI 14，feature bits 31。

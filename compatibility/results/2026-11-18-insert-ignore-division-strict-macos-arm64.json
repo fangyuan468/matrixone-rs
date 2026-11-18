@@ -1,0 +1,166 @@
+{
+  "scope": "function/func_div_by_zero_strict_mode.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage74-verification/candidate-mors --scope function/func_div_by_zero_strict_mode.sql --transaction-isolation REPEATABLE-READ --label gg-stage74-final-div-strict-20261118",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 44,
+    "success": 44,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/function/func_div_by_zero_strict_mode.sql",
+    "total": 44,
+    "success": 44,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage74-final-div-strict-20261118",
+  "record": "compatibility/results/2026-11-18-insert-ignore-division-strict-macos-arm64.json",
+  "case_sha256": "64e8d6fbcb2cf08572cd44678a6d9ce3cd04e3d8c8898e5ef29a456ef37eb8ab",
+  "result_sha256": "aa2e936a0e8bb2d5c67d1d59966d57d7813c95acb82aad0817a02dfd06cd4020",
+  "case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+  "tester_exit_code": 0,
+  "seconds": 0.2877360839920584,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "6526ebc522e9f7f48b53c7a59ea8b323385238977be4ead3d33a72f458cdd3d9",
+    "server.log": "e49dce09e293f8e25986821bf6da63a66b83790fcc70c24c9121520bd1583ea7",
+    "success.txt": "c1aff6fcb56a100455fb55b7fbe4843404c2eca7a2c593ebf7439b6c06cd7872",
+    "summary.json": "cbbb278af3cd488486b91edd8adc9c3efdceb224c398e4f72df2aa91c1b01225",
+    "tester.log": "ec1a65cbccc9405631ecc909e5b5808a286d9f5530dae0f3ec0e8d5be6e0c63c",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage74-baseline-func_div_by_zero_strict_mode-20261118",
+  "comparison": {
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage74-baseline-func_div_by_zero_strict_mode-20261118",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage74-final-div-strict-20261118",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 44,
+      "success": 40,
+      "failed": 4,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 44,
+      "success": 44,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 40,
+    "final_successes": 44,
+    "added_successes": 4,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (1, 10/0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (2, 10 DIV 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (3, 10 % 0);",
+      "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 43,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (1, 10/0);"
+      },
+      {
+        "row": 44,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (2, 10 DIV 0);"
+      },
+      {
+        "row": 45,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:INSERT IGNORE INTO t_strict_div VALUES (3, 10 % 0);"
+      },
+      {
+        "row": 46,
+        "statement": "[cases/function/func_div_by_zero_strict_mode.sql]:SELECT * FROM t_strict_div ORDER BY id;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "b28daaef3c14653ece6ce9b0de32301d4067bdbfd6508f75df42f8f7c8d73b7d",
+    "final_success_sha256": "c1aff6fcb56a100455fb55b7fbe4843404c2eca7a2c593ebf7439b6c06cd7872",
+    "baseline_error_sha256": "83304cb6d2e036bef6531f8bc1c3c3dee77e4e3c7aad8d589f96e80a2b45dca3",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      43,
+      44,
+      45,
+      46
+    ],
+    "final_error_rows": [],
+    "removed_error_rows": [
+      43,
+      44,
+      45,
+      46
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+    "final_case_result_sha256": "d634be556e9bba7a2cc04ba701e9edeba94e3a581d6c606621fbc9dae50e1a0b",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3",
+    "final_binary_sha256": "8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772",
+    "baseline_artifact_sha256": {
+      "error.txt": "83304cb6d2e036bef6531f8bc1c3c3dee77e4e3c7aad8d589f96e80a2b45dca3",
+      "first-mismatches.json": "b8e0d21c536526fbb008690328188710d82b0a176e03dbb38a2dd81612887daf",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "09f5d431c85ccfedcd19ec1bda25bd4437662a77762430a1ef88ee26cf3ea3f0",
+      "server.log": "35f77b624a3fcbdd8f6cff2856124bac644da113653e53ce27de36aff63495da",
+      "success.txt": "b28daaef3c14653ece6ce9b0de32301d4067bdbfd6508f75df42f8f7c8d73b7d",
+      "summary.json": "ca125cb7bc612087a8ba61760b63d18c2f84486a4f6045e11d2443f9fbb8e352",
+      "tester.log": "e178090d203080778774345975f22acd60cb0370f326e85f7ab0fe6d3647aa13",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "6526ebc522e9f7f48b53c7a59ea8b323385238977be4ead3d33a72f458cdd3d9",
+      "server.log": "e49dce09e293f8e25986821bf6da63a66b83790fcc70c24c9121520bd1583ea7",
+      "success.txt": "c1aff6fcb56a100455fb55b7fbe4843404c2eca7a2c593ebf7439b6c06cd7872",
+      "summary.json": "cbbb278af3cd488486b91edd8adc9c3efdceb224c398e4f72df2aa91c1b01225",
+      "tester.log": "ec1a65cbccc9405631ecc909e5b5808a286d9f5530dae0f3ec0e8d5be6e0c63c",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ"
+  }
+}

@@ -1672,7 +1672,7 @@ MO 与 MySQL 并非所有行为一致，见
 
 数值 `CAST` 支持整数、浮点和字符串到数值类型的有限转换及 SIGNED/UNSIGNED 别名；浮点文本中的十六进制前缀或下划线暂明确拒绝，精度、二进制、DECIMAL、日期时间、部分特殊值、持久视图和完整错误/元数据仍有缺口。转换与列赋值规则独立，官方用例和隔离参考中的差异见 [ADR 0116](adr/0116-numeric-cast.md)。
 
-标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；普通查询除零返回 NULL。会话 `sql_mode` 支持 `ERROR_FOR_DIVISION_BY_ZERO`、`NO_AUTO_VALUE_ON_ZERO`、`STRICT_TRANS_TABLES` 三成员的字符串、DEFAULT、TEXT 用户变量及已支持标量表达式赋值和 readback，按 MO SET 顺序规范化并原子拒绝未知成员；DML 仅在严格模式与除零错误模式同时开启时返回 1365。NO_AUTO 模式下 INSERT 显式零保留且不消耗序号，NULL/省略仍生成，UPDATE 保持独立规则。GLOBAL 写入、其它模式、INSERT IGNORE、LOAD DATA、含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md) 和 [ADR 0142](adr/0142-session-sql-mode.md)。
+标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；普通查询除零返回 NULL。会话 `sql_mode` 支持 `ERROR_FOR_DIVISION_BY_ZERO`、`NO_AUTO_VALUE_ON_ZERO`、`STRICT_TRANS_TABLES` 三成员的字符串、DEFAULT、TEXT 用户变量及已支持标量表达式赋值和 readback，按 MO SET 顺序规范化并原子拒绝未知成员；DML 仅在严格模式与除零错误模式同时开启时返回 1365。NO_AUTO 模式下 INSERT 显式零保留且不消耗序号，NULL/省略仍生成，UPDATE 保持独立规则。INSERT IGNORE 复用共同冲突状态机跳过持久或批内主键/唯一键冲突，被忽略行仍消耗自增序号，严格模式下除零写为 NULL；NOT NULL、列数及其他非冲突错误保持失败。GLOBAL 写入、其它模式、LOAD DATA、含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md)、[ADR 0142](adr/0142-session-sql-mode.md) 和 [ADR 0143](adr/0143-insert-ignore.md)。
 
 `YEAR`、`MONTH`、`DAY`、`DAYOFMONTH`、`DAYOFWEEK`、`DAYOFYEAR`、`WEEKDAY`、`QUARTER`、`HOUR`、`MINUTE`、`SECOND` 和 `MICROSECOND` 有有限日期时间字段提取子集，TIMESTAMP 按会话时区处理；部分类型转换、持久视图、完整错误和元数据仍有差异。TIME 超过 24 小时的 `HOUR` 以固定 MO 源码的取模行为为基线，与隔离 4.2.8 镜像探针不同；镜像和源码是否同版未核实。参考、边界与原用例见 [ADR 0118](adr/0118-temporal-components.md)。
 
@@ -1680,7 +1680,7 @@ MO 与 MySQL 并非所有行为一致，见
 
 SELECT 中独立及相关的 `EXISTS` / `NOT EXISTS`、单列和行值 `IN` / `NOT IN` 有有限实现，相关标量子查询也可按外层行求值。本地列优先后沿外层作用域链绑定，相关条目逐行执行，独立条目复用缓存；行值 IN 使用逐列三态比较和有界复合键探测，含 NULL 右行残差复验，不兼容类型回退原扫描预算。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。通用 UNION、双重括号标量 IN、LATERAL/相关派生表、标量子查询完整能力、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
 
-`INSERT ... SELECT` 有有限实现：复用既有查询能力，在写入前于同一事务视图物化来源，预处理和执行时检查目标与来源权限。自读、失败原子性、空结果列数和事务回滚有定向覆盖；大于 4 MiB 的来源结果拒绝，CTE、UNION、完整表函数、IGNORE、冲突更新和完整类型转换仍未实现。非相关整数 `generate_series` 来源支持已有过滤、聚合、JOIN、预处理及写入路径；日期时间系列、相关 APPLY、其他表函数、流式大结果和部分参数类型仍是缺口，详见 [ADR 0115](adr/0115-integer-series.md)。多次插入可使表超过既有查询扫描预算；删表和删库已改为事务内范围清理，限制见 [ADR 0114](adr/0114-range-cleanup.md)。单写者事务与 MO 并发重试不同。NULL 与列数错误码、元数据同隔离 MO 参考有差异；范围和参考见 [ADR 0113](adr/0113-insert-select.md)。
+`INSERT ... SELECT` 有有限实现：复用既有查询能力，在写入前于同一事务视图物化来源，预处理和执行时检查目标与来源权限。自读、失败原子性、空结果列数和事务回滚有定向覆盖；大于 4 MiB 的来源结果拒绝，CTE、UNION、完整表函数、冲突更新和完整类型转换仍未实现。INSERT IGNORE 的来源复用同一物化路径，并在写入时跳过主键/唯一键冲突，规则与限制见 [ADR 0143](adr/0143-insert-ignore.md)。非相关整数 `generate_series` 来源支持已有过滤、聚合、JOIN、预处理及写入路径；日期时间系列、相关 APPLY、其他表函数、流式大结果和部分参数类型仍是缺口，详见 [ADR 0115](adr/0115-integer-series.md)。多次插入可使表超过既有查询扫描预算；删表和删库已改为事务内范围清理，限制见 [ADR 0114](adr/0114-range-cleanup.md)。单写者事务与 MO 并发重试不同。NULL 与列数错误码、元数据同隔离 MO 参考有差异；范围和参考见 [ADR 0113](adr/0113-insert-select.md)。
 
 ## 能力与替代门禁
 

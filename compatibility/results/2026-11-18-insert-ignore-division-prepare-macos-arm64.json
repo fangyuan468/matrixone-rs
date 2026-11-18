@@ -1,0 +1,383 @@
+{
+  "scope": "function/func_div_by_zero_prepare.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage74-verification/candidate-mors --scope function/func_div_by_zero_prepare.sql --transaction-isolation REPEATABLE-READ --label gg-stage74-final-division-prepare-20261118",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 198,
+    "success": 198,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/function/func_div_by_zero_prepare.sql",
+    "total": 198,
+    "success": 198,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage74-final-division-prepare-20261118",
+  "record": "compatibility/results/2026-11-18-insert-ignore-division-prepare-macos-arm64.json",
+  "case_sha256": "aa16843d1d8e41b878597b88f9e61d2f00ed68bdeb018f8f3b44af73628522db",
+  "result_sha256": "f364477ee091fb1294810dd32e55d35b7b74331830dae820dd12b5fc3890702c",
+  "case_result_sha256": "6905373536543d447332697d03d749f677fc132ddf76bb9bda863c01a427f6da",
+  "tester_exit_code": 0,
+  "seconds": 0.49957079099840485,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "70b6f71fc925a800c2e4066e987f6830c32e0a1bd4842dba2ad81d3648e8434d",
+    "server.log": "907e18ca767d89f91380c514dbb1735bee1ab900cad0e027bbc021c1684bd857",
+    "success.txt": "dbd1b836e0780039c868c0b1bcf314eb20aa97a7fd80abcfc8a6d05c606d8f6d",
+    "summary.json": "258b48838758e4d96309f3ee890423a4e4f347822d672c00006d80055fe73120",
+    "tester.log": "d9d43c94cfdef601286b0dbd037e2f9e53a78c92e929c789a38fde46214cc561",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage74-baseline-func_div_by_zero_prepare-20261118",
+  "comparison": {
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage74-baseline-func_div_by_zero_prepare-20261118",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage74-final-division-prepare-20261118",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 198,
+      "success": 163,
+      "failed": 35,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 198,
+      "success": 198,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 163,
+    "final_successes": 198,
+    "added_successes": 35,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign1 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/0)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign1 USING @id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign2 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10 DIV 0)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign2 USING @id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign3 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10 % 0)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign3 USING @id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign1;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign2;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign3;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign_param FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/?)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign_param;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_dec_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, c) VALUES (?, CAST(10.5 AS DECIMAL(10,2)) / CAST(0 AS DECIMAL(10,2)))';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_dec_ign USING @id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, c FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_dec_ign;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_flt_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, e) VALUES (?, 10.5 / 0.0)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_flt_ign USING @id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, e FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_flt_ign;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_multi_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, a, b) VALUES (?, 10/0, 5), (?, 20, 10/0), (?, 30, 6)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_multi_ign USING @id1, @id2, @id3;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a, b FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_multi_ign;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_reuse_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/?)';",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;",
+      "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;",
+      "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_reuse_ign;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 95,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign1 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/0)';"
+      },
+      {
+        "row": 97,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign1 USING @id;"
+      },
+      {
+        "row": 99,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign2 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10 DIV 0)';"
+      },
+      {
+        "row": 101,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign2 USING @id;"
+      },
+      {
+        "row": 103,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign3 FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10 % 0)';"
+      },
+      {
+        "row": 105,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign3 USING @id;"
+      },
+      {
+        "row": 107,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 109,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign1;"
+      },
+      {
+        "row": 110,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign2;"
+      },
+      {
+        "row": 111,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign3;"
+      },
+      {
+        "row": 151,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_ign_param FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/?)';"
+      },
+      {
+        "row": 153,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;"
+      },
+      {
+        "row": 155,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;"
+      },
+      {
+        "row": 157,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_ign_param USING @id, @divisor;"
+      },
+      {
+        "row": 159,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 161,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_ign_param;"
+      },
+      {
+        "row": 185,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_dec_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, c) VALUES (?, CAST(10.5 AS DECIMAL(10,2)) / CAST(0 AS DECIMAL(10,2)))';"
+      },
+      {
+        "row": 187,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_dec_ign USING @id;"
+      },
+      {
+        "row": 188,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, c FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 190,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_dec_ign;"
+      },
+      {
+        "row": 215,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_flt_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, e) VALUES (?, 10.5 / 0.0)';"
+      },
+      {
+        "row": 217,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_flt_ign USING @id;"
+      },
+      {
+        "row": 218,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, e FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 220,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_flt_ign;"
+      },
+      {
+        "row": 244,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_multi_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, a, b) VALUES (?, 10/0, 5), (?, 20, 10/0), (?, 30, 6)';"
+      },
+      {
+        "row": 246,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_multi_ign USING @id1, @id2, @id3;"
+      },
+      {
+        "row": 247,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a, b FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 249,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_multi_ign;"
+      },
+      {
+        "row": 271,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:PREPARE p_reuse_ign FROM 'INSERT IGNORE INTO t_prepare_div (id, a) VALUES (?, 10/?)';"
+      },
+      {
+        "row": 273,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;"
+      },
+      {
+        "row": 275,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;"
+      },
+      {
+        "row": 277,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;"
+      },
+      {
+        "row": 279,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:EXECUTE p_reuse_ign USING @id, @divisor;"
+      },
+      {
+        "row": 280,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:SELECT id, a FROM t_prepare_div ORDER BY id;"
+      },
+      {
+        "row": 282,
+        "statement": "[cases/function/func_div_by_zero_prepare.sql]:DEALLOCATE PREPARE p_reuse_ign;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "cd72b7041bc32f59d9a2911bc866811f794577481c82085139491f606346c2bc",
+    "final_success_sha256": "dbd1b836e0780039c868c0b1bcf314eb20aa97a7fd80abcfc8a6d05c606d8f6d",
+    "baseline_error_sha256": "a45556675785e1cc8c17a61f063f20054d540b38fa9106a303300ebf020e79f7",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      95,
+      97,
+      99,
+      101,
+      103,
+      105,
+      107,
+      109,
+      110,
+      111,
+      151,
+      153,
+      155,
+      157,
+      159,
+      161,
+      185,
+      187,
+      188,
+      190,
+      215,
+      217,
+      218,
+      220,
+      244,
+      246,
+      247,
+      249,
+      271,
+      273,
+      275,
+      277,
+      279,
+      280,
+      282
+    ],
+    "final_error_rows": [],
+    "removed_error_rows": [
+      95,
+      97,
+      99,
+      101,
+      103,
+      105,
+      107,
+      109,
+      110,
+      111,
+      151,
+      153,
+      155,
+      157,
+      159,
+      161,
+      185,
+      187,
+      188,
+      190,
+      215,
+      217,
+      218,
+      220,
+      244,
+      246,
+      247,
+      249,
+      271,
+      273,
+      275,
+      277,
+      279,
+      280,
+      282
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "6905373536543d447332697d03d749f677fc132ddf76bb9bda863c01a427f6da",
+    "final_case_result_sha256": "6905373536543d447332697d03d749f677fc132ddf76bb9bda863c01a427f6da",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "c81696b1a0274d70d7ed98e24845d2890847e3fdf573592efaba1c79ea9471e3",
+    "final_binary_sha256": "8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772",
+    "baseline_artifact_sha256": {
+      "error.txt": "a45556675785e1cc8c17a61f063f20054d540b38fa9106a303300ebf020e79f7",
+      "first-mismatches.json": "2552fc2291c6a79568a3a4c1acab49c68684a0cf5d6d01d6fb67e475fa2e19b7",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "a163d67e7235c1f8b53a0eced1124373e94b4150119a50eb75babac19cd968fe",
+      "server.log": "f12a855ef3f21a89fcf47b945f72498c8a7580d26ea215daaf58cbaeee8914cc",
+      "success.txt": "cd72b7041bc32f59d9a2911bc866811f794577481c82085139491f606346c2bc",
+      "summary.json": "f557430dd8387a933bf165e5ceffd9f59a9f3f1ed65693e859c92f494186720c",
+      "tester.log": "e4ddded705183527e18eef386d5c6b44f1d9cb174f092efc023df8ba3170a5ab",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "70b6f71fc925a800c2e4066e987f6830c32e0a1bd4842dba2ad81d3648e8434d",
+      "server.log": "907e18ca767d89f91380c514dbb1735bee1ab900cad0e027bbc021c1684bd857",
+      "success.txt": "dbd1b836e0780039c868c0b1bcf314eb20aa97a7fd80abcfc8a6d05c606d8f6d",
+      "summary.json": "258b48838758e4d96309f3ee890423a4e4f347822d672c00006d80055fe73120",
+      "tester.log": "d9d43c94cfdef601286b0dbd037e2f9e53a78c92e929c789a38fde46214cc561",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ"
+  }
+}
