@@ -164,6 +164,18 @@ fn assignment(
             column,
         );
     }
+    if schema.is_none()
+        && field.kind.is_integer()
+        && matches!(expr, Expr::Value(Value::Number(value, _)) if value.contains(['.', 'e', 'E']))
+    {
+        // MO checks a bare VALUES float before converting it toward zero.
+        // Other expressions retain the general numeric assignment rounding.
+        let Cell::Float(value) = eval(expr, schema, row, context)? else {
+            unreachable!()
+        };
+        crate::numeric_cast::cast(Cell::Float(value), &field.kind)?;
+        return crate::numeric_cast::cast(Cell::Float(value.trunc()), &field.kind);
+    }
     if (field.kind.is_integer() || matches!(field.kind, Kind::Float | Kind::Float32))
         && let Some(value) = crate::string_functions::binary_number(expr)
     {

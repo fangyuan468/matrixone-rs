@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-18 — INSERT 裸浮点字面量范围检查后向零截断
+
+- Fixed：对照固定 MO `bind_insert.go`、`eval_expr_util.go::SetInsertValueNumber` 与 `overflowForNumericToNumeric`，在现有 `assignment` 中只对整数目标列的裸 `Value::Number` 小数/科学计数 token 先复用 `numeric_cast::cast` 做范围检查，再对 `trunc()` 结果复用同一转换。INSERT SET 与 SQL PREPARE 共用该路径；表达式、UPDATE、INSERT SELECT、括号、一元号和显式 CAST 保持通用舍入。截断后的显式自增值继续驱动既有自治高水位。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0140](docs/adr/0140-insert-numeric-literals.md)。
+- Validation：同一 SHA256 `a8227d33…`（size 28061458，mtime `2026-11-18 19:37:32 +0800`）串行回放九份未改官方原文件。`dtype/bigint.test` **192 成功/13 失败/0 忽略/0 异常**，`dtype/int.test` **214/5/3/0**，`dtype/smallint.test` **208/2/12/0**，`dtype/tinyint.test` **238/3/3/0**，四份 success/error 均与同 HEAD 基线逐字一致。`auto_increment/auto_increment.sql` 从 **297/24/0/0** 变为 **300/21/0/0**，恰好解除第 **164、366、367** 行，新增成功 **3**、丢失成功 **0**、新增失败行及共同错误块变化均为 **0**。`auto_increment_columns.sql` 保持 **276/10/0/0**，索引元数据 **89/0/0/0**、ODKU edge **66/0/0/0**、事务 PREPARE **101/0/0/0**，这四份 success/error 均与基线逐字一致。九份均 0 未执行、0 基础设施诊断，官方忽略不计为通过且不跨文件加总。最终 11 个 Rust 集中目标 **57 通过/0 失败/3 个旧 reader 条件忽略**（64.30 秒）；18 项脚本单测、make build（58.53 秒）、扩大全目标 Clippy（442.38 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 432 个代码文件、123501 行；81 个证据产物纳入[机器审计](compatibility/results/2026-11-18-insert-numeric-literals-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-18-insert-裸浮点字面量范围检查后向零截断)。
+- Limitations：`selected_official_files_accepted=false`；四份 dtype 仍分别保留 13、5、2、3 条失败及 0、3、12、3 条官方忽略，两份 AUTO_INCREMENT 文件分别保留 21、10 条独立失败。只接受裸 VALUES 浮点/小数 token 写整数列的范围检查后截断及既有自增高水位后果；普通整数、超大整数、字符串、十六进制、DECIMAL/FLOAT 目标列、LOAD DATA 和其他写入来源不在本块范围。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — 自增耗尽的分配后校验与自治高水位
 
 - Added/Changed：对照固定 MO `incrservice/column_cache.go::insertAutoValues/applyAutoValues`，整数自增列先分配并推进序号，再校验目标类型范围；耗尽错误返回 MO 对应的 1690/22001、具体 SQL 类型和实际越界值。现有 `Sequences` 在返回列赋值错误前以 Immediate 提交自治 sidecar，失败语句及业务 ROLLBACK 不回退高水位，主行、主键和索引保持原事务原子性，`LAST_INSERT_ID()` 保持最后成功生成值。覆盖持久/临时表、重开和连续失败；`BIGINT UNSIGNED` 失败批次也保留零耗尽哨兵。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0139](docs/adr/0139-auto-increment-exhaustion.md)。

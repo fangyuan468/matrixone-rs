@@ -1,5 +1,31 @@
 # MO 替代能力矩阵
 
+Confirmed（INSERT 裸浮点字面量范围检查后向零截断，`a8227d33…`，2026-11-18）：固定 MO `pkg/sql/plan/bind_insert.go` 只对 `VALUES` 行中的裸 `tree.NumVal` 使用常量写入路径；`pkg/sql/util/eval_expr_util.go::SetInsertValueNumber` 对 `P_float64` 先做范围检查，再执行 Go 浮点到整数转换。范围检查经 `overflowForNumericToNumeric` 使用 `math.Round`，所以 `127.5` 不能写入 TINYINT，而 `126.5` 最终写为 126。普通小数和科学计数 token 由 lexer 形成 FLOAT；超大整数字面量的 DECIMAL_VALUE 路径不变。
+
+Rust 在现有 `assignment` 中以无行 Schema、整数目标列和裸 `Value::Number` 三个条件限定直接 INSERT VALUES。含小数点或科学计数标记的 token 先按原路径求值为 FLOAT64，复用 `numeric_cast::cast` 做既有范围检查，再对 `value.trunc()` 复用同一转换生成整数 Cell。INSERT SET 与 SQL PREPARE 复用该入口；UPDATE 传入行 Schema，INSERT SELECT 走投影赋值，括号、一元号、函数和显式 CAST 不符合裸 AST 形状，均保持通用舍入。显式自增值在截断后继续驱动现有高水位、ROLLBACK 和重开机制。详见 [ADR 0140](adr/0140-insert-numeric-literals.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `a8227d33fa23cd8b64ea0c8c696b01f4a708e312bed5e7c3de4ec8156d6c0c99`（mtime `2026-11-18 19:37:32 +0800`，size 28061458）串行回放九份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dtype/bigint.test`](../compatibility/results/2026-11-18-insert-numeric-literals-bigint-macos-arm64.json) | 192/13/0/0 | 192/13/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dtype/int.test`](../compatibility/results/2026-11-18-insert-numeric-literals-int-macos-arm64.json) | 214/5/3/0 | 214/5/3/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dtype/smallint.test`](../compatibility/results/2026-11-18-insert-numeric-literals-smallint-macos-arm64.json) | 208/2/12/0 | 208/2/12/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dtype/tinyint.test`](../compatibility/results/2026-11-18-insert-numeric-literals-tinyint-macos-arm64.json) | 238/3/3/0 | 238/3/3/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-18-insert-numeric-literals-auto-macos-arm64.json) | 297/24/0/0 | 300/21/0/0 | 3 | 0 | 0 | 0 | 1 / false |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-18-insert-numeric-literals-auto-columns-macos-arm64.json) | 276/10/0/0 | 276/10/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-18-insert-numeric-literals-index-metadata-macos-arm64.json) | 89/0/0/0 | 89/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-18-insert-numeric-literals-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-18-insert-numeric-literals-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+九份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断。每份 9 个证据产物，共 81 个。四份 dtype 使用本块同 HEAD 基线，其余五份复用第 70 块同 HEAD、同输入、同 REPEATABLE-READ 最终证据；基线二进制均为 `ea6f75bf…`。除主 AUTO_INCREMENT 文件外，其余八份 success/error 逐字一致。主文件新增成功恰好为第 **164、366、367** 行，21 个共同错误块逐字不变；旧成功丢失、新增失败及共同错误块变化均为 0。
+
+主 AUTO_INCREMENT 文件保留 **21** 条独立失败：BIGINT 大建表起点及级联 **14**（108–114、313–319），signed TINYINT 起点 254 及级联 **7**（324–330）。`auto_increment_columns.sql` 保留 **10** 条：整数字面量超界诊断差 **2**、LOAD DATA 及级联 **4**、AUTO_INCREMENT DEFAULT 校验诊断差 **4**。四份 dtype 的剩余失败和官方忽略保持基线，忽略不计为通过。
+
+最终 11 个 Rust 集中目标为 **57 通过、0 失败、3 个既有旧 reader 条件忽略**，其中 `insert_numeric_literals` 为 **3/3**，统一使用 `RUST_MIN_STACK=8388608`，用时 **64.30 秒**。候选 make build、版本、扩大全目标 Clippy（442.38 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **432 个代码文件、123501 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。81 个证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-18-insert-numeric-literals-final-audit-macos-arm64.json)。
+
+`bare_values_float_integer_range_check_then_truncate_subscope_accepted=true`、`signed_and_unsigned_integer_range_before_truncation_subscope_accepted=true`、`insert_set_and_sql_prepare_bare_values_subscope_accepted=true`、`expression_update_insert_select_parentheses_unary_and_explicit_cast_rounding_preserved=true`、`truncated_explicit_auto_increment_high_water_subscope_accepted=true` 仅接受上述有界子范围。索引元数据、ODKU edge 和事务 PREPARE 三份严格验收为 true，其余六份为 false，`selected_official_files_accepted=false`。`ordinary_and_oversized_integer_literal_semantics_changed=false`、`full_numeric_assignment_support=false`、`full_auto_increment_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-18-insert-裸浮点字面量范围检查后向零截断)。
+
 Confirmed（自增耗尽的分配后校验与自治高水位，`ea6f75bf…`，2026-11-18）：固定 MO `pkg/incrservice/column_cache.go::insertAutoValues/applyAutoValues` 先调用 `ranges.next()`，再在回调中校验目标整数范围；失败也消费序号，并以 1690/22001 报告具体 SQL 类型和实际越界值。
 
 Rust 在现有 `Sequences::fill` 保存 `allocated`、推进下一值后校验列上限，耗尽错误暂存到 Immediate sidecar 提交后返回。失败语句及业务 ROLLBACK 不回退高水位，主行、主键和索引仍由原业务事务原子失败，`LAST_INSERT_ID()` 保持最后成功生成值。持久表和临时表共用该机制；`BIGINT UNSIGNED` 失败批次也提交零耗尽哨兵。详见 [ADR 0139](adr/0139-auto-increment-exhaustion.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
