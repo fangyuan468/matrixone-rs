@@ -239,7 +239,20 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         .map(|name| view.temporary(&name).map(|v| v.is_some()))
         .transpose()?
         .unwrap_or(false);
+    // Single ALTER ADD INDEX is already classified as CreateIndex. MO restricts
+    // temporary ALTER to index ADD/DROP; other operation shapes keep their rejection.
+    let index_ddl = match command {
+        Command::CreateIndex(..) | Command::DropIndex(..) => true,
+        Command::Alter(_, operations) => {
+            !operations.is_empty()
+                && operations
+                    .iter()
+                    .all(|operation| matches!(operation, crate::sql::AlterOperation::DropIndex(_)))
+        }
+        _ => false,
+    };
     if temporary
+        && !index_ddl
         && !matches!(
             command,
             Command::Drop(..) | Command::Insert(..) | Command::Update(..) | Command::Delete(..)

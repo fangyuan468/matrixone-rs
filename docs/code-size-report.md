@@ -56,7 +56,7 @@
 | [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 668 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 533 |
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 252 |
-| [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 253 |
+| [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 266 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 717 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 1543 |
@@ -143,7 +143,7 @@
 | [crates/kernel/tests/decimal_columns.rs](../crates/kernel/tests/decimal_columns.rs) | 172 |
 | [crates/kernel/tests/derived_tables.rs](../crates/kernel/tests/derived_tables.rs) | 342 |
 | [crates/kernel/tests/display_grants.rs](../crates/kernel/tests/display_grants.rs) | 213 |
-| [crates/kernel/tests/drop_index.rs](../crates/kernel/tests/drop_index.rs) | 348 |
+| [crates/kernel/tests/drop_index.rs](../crates/kernel/tests/drop_index.rs) | 346 |
 | [crates/kernel/tests/drop_privileges.rs](../crates/kernel/tests/drop_privileges.rs) | 254 |
 | [crates/kernel/tests/dual.rs](../crates/kernel/tests/dual.rs) | 168 |
 | [crates/kernel/tests/explicit_ddl.rs](../crates/kernel/tests/explicit_ddl.rs) | 143 |
@@ -225,7 +225,7 @@
 | [crates/kernel/tests/table_grant_options.rs](../crates/kernel/tests/table_grant_options.rs) | 263 |
 | [crates/kernel/tests/table_grants.rs](../crates/kernel/tests/table_grants.rs) | 395 |
 | [crates/kernel/tests/temporal_components.rs](../crates/kernel/tests/temporal_components.rs) | 156 |
-| [crates/kernel/tests/temporary_tables.rs](../crates/kernel/tests/temporary_tables.rs) | 494 |
+| [crates/kernel/tests/temporary_tables.rs](../crates/kernel/tests/temporary_tables.rs) | 641 |
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 325 |
 | [crates/kernel/tests/time_columns.rs](../crates/kernel/tests/time_columns.rs) | 223 |
 | [crates/kernel/tests/timestamp_columns.rs](../crates/kernel/tests/timestamp_columns.rs) | 217 |
@@ -442,6 +442,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 435 个代码文件，124561 行。
+合计 435 个代码文件，124719 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

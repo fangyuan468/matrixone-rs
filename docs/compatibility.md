@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（会话临时表二级索引 DDL 的共同生命周期，`8373a15a…`，2026-11-19）：固定 MO `pkg/sql/plan/build_alter_table.go::allowTempTableAlterForIndex` 将临时表 ALTER 限定为索引 ADD/DROP；`ResolveAlterTableAlgorithm` 将独立 DROP INDEX/KEY 归为 INPLACE，`build_ddl.go` 的普通、UNIQUE、FULLTEXT 建索引及删索引复用索引目录和执行路径。
+
+Rust 的 `temporary::target` 精确放行独立 CREATE/DROP INDEX、单操作 ALTER ADD 普通/UNIQUE/FULLTEXT INDEX，以及仅含 DROP INDEX/KEY 的 ALTER，随后继续进入既有 `write::execute`。Schema、backfill/cleanup、唯一约束、FULLTEXT 目录及 MATCH 查询、权限、SQL PREPARE、事务 savepoint 和同名持久表隔离均复用原 owner；其他临时表 ALTER 保持拒绝，持久表路径不变。详见 [ADR 0144](adr/0144-temporary-secondary-index-ddl.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `8373a15a2a6594e9e33cf162c8284723d9c537cdcd7c60a80db0184368367e91`（mtime `2026-11-19 00:59:56 +0800`，size 28078146）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`table/temporary_table/temp_table_index.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-temp-index-macos-arm64.json) | 25/17/0/0 | 38/4/0/0 | 13 | 0 | 0 | 0 | 1 / false |
+| [`dml/show/IndexMetadata.test`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-show-index-macos-arm64.json) | 85/0/0/0 | 85/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-ddl-index-macos-arm64.json) | 89/0/0/0 | 89/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断。每份 9 个最终证据产物，共 36 个，并复核 36 个同 HEAD 基线产物。目标文件新增成功恰好解除第 **23、24、25、35、37、40、46、47、50、51、63、64、65** 行，保留第 **69、78、79、82** 行四条 IVF/向量索引相关失败；旧成功丢失、新增失败及共同错误块变化均为 0。三份守护 success/error 逐字一致。
+
+最终八个 Rust 集中目标为 **43 通过、0 失败、0 忽略**，其中 `temporary_tables` **10/10**、`create_index` **4/4**、`drop_index` **6/6**，统一使用 `RUST_MIN_STACK=8388608`，用时 **1046.11 秒**。候选 make build（55.35 秒）、版本、扩大全目标 Clippy（1707.58 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **435 个代码文件、124719 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。36 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-final-audit-macos-arm64.json)。
+
+`temporary_create_and_drop_secondary_index_subscope_accepted=true`、`temporary_single_alter_add_ordinary_unique_fulltext_index_subscope_accepted=true`、`temporary_drop_only_alter_index_key_subscope_accepted=true`、`shared_backfill_cleanup_unique_fulltext_prepare_rollback_subscope_accepted=true`、`persistent_shadow_and_other_alter_boundaries_preserved=true` 仅接受上述有界子范围。三份守护严格验收为 true，目标文件为 false，`selected_official_files_accepted=false`。`full_temporary_table_alter_support=false`、`multi_operation_add_index_support=false`、`ivf_vector_index_support=false`、`foreign_key_partition_and_optimizer_index_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-会话临时表二级索引-ddl-的共同生命周期)。
+
 Confirmed（64 位 AUTO_INCREMENT 建表起点与分配时列范围校验，`a782ce83…`，2026-11-18）：固定 MO `pkg/sql/parsers/tree/create.go::TableOptionAutoIncrement` 以 `uint64` 保存起点，`build_ddl.go` 在建表时设置序号偏移且不按目标列上限预检，`incrservice` 在实际分配后按目标整数类型校验。`LAST_INSERT_ID()` 在 `list_builtIn.go` 和 `func_unary.go` 中返回 `uint64`。
 
 Rust 在 MO dialect token 边界只把超出 sqlparser 0.53 `Option<u32>` 容量的合法 `u64` 表选项暂存到编译命令，AST 留零占位以保持形状往返；小值继续走原 AST。普通执行和 SQL PREPARE 共用该结果，写层把宽值或小值统一交给现有 `Sequences`。建表时不再按列上限提前拒绝，`Sequences::fill` 继续消费序号、提交自治高水位并返回具体 1690/22001。`LAST_INSERT_ID()` 绑定 `Kind::Uint64`、求值 `Cell::UInt`，复用既有文本和二进制编码。持久/临时表、ROLLBACK 和重开保持原 owner。详见 [ADR 0141](adr/0141-auto-increment-create-start.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

@@ -1,5 +1,36 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 会话临时表二级索引 DDL 的共同生命周期
+
+Confirmed（有界共同机制，`8373a15a…`）：固定 MO `pkg/sql/plan/build_alter_table.go::allowTempTableAlterForIndex` 将会话临时表 ALTER 限定为索引 ADD/DROP；`ResolveAlterTableAlgorithm` 将独立 DROP INDEX/KEY 归为 INPLACE。`pkg/sql/plan/build_ddl.go` 的普通、UNIQUE、FULLTEXT 建索引及删索引继续使用相应索引目录和执行路径。具体实现和边界见 [ADR 0144](adr/0144-temporary-secondary-index-ddl.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的 `temporary::target` 在解析临时表遮蔽关系后，精确放行独立 CREATE/DROP INDEX、已由 `sql.rs` 归类为 `Command::CreateIndex` 的单操作 ALTER ADD 普通/UNIQUE/FULLTEXT INDEX，以及非空且全部操作为 DROP INDEX/KEY 的 ALTER。`Temporary::write` 继续调用同一个 `write::execute`，复用 Schema、二级索引 backfill/cleanup、唯一约束、FULLTEXT 目录及 MATCH 查询；权限、SQL PREPARE、事务 savepoint 和同名持久表隔离保持原 owner。其他临时表 ALTER 继续拒绝，持久表路径不变。
+
+最终同一 SHA256 `8373a15a2a6594e9e33cf162c8284723d9c537cdcd7c60a80db0184368367e91`（mtime `2026-11-19 00:59:56 +0800`，size 28078146）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`table/temporary_table/temp_table_index.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-temp-index-macos-arm64.json) | 25/17/0/0 | 38/4/0/0 | 13 | 0 | 0 | 0 | 1 / false |
+| [`dml/show/IndexMetadata.test`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-show-index-macos-arm64.json) | 85/0/0/0 | 85/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-ddl-index-macos-arm64.json) | 89/0/0/0 | 89/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；tester exit 依次为 **1、0、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误，官方忽略均为 0。每份证据目录各 9 个产物，共 **36** 个；审计同时复核 **36** 个基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+四份均使用本块在同一 HEAD `8cbc80fc109266f3c4782405b6ecd0f084234a75` 采集的基线，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制均为 `8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772`。比较器先通过基线自比较，并完整复现第 74 块已接受的 21 条新增成功及第 62、76 行共同错误块变化，再用于本块。
+
+目标文件从 **25/17** 变为 **38/4**。按官方行号和重复语句出现次序比较，新增成功 **13**、旧成功丢失 **0**，恰好解除第 **23、24、25、35、37、40、46、47、50、51、63、64、65** 行；新增失败行及共同错误块变化均为 **0**。保留第 **69、78、79、82** 行四条 IVF/向量索引相关失败，未按语句、表名或错误文本特判。三份守护的 success/error 均与基线逐字一致，只证明各自既有范围。
+
+`temporary_tables.rs` 新增两个共同生命周期测试，覆盖独立复合索引、ALTER UNIQUE、重复值 1062、PREPARE ADD/DROP、显式事务回滚、多个 DROP 后半缺失 1091 的原子性、同名持久表隔离、FULLTEXT 目录和 MATCH 查询；`drop_index.rs` 的临时表 DROP INDEX 旧拒绝断言改为验证共同删除路径。初轮 `drop_index` **6/6** 通过，`temporary_tables` 为 **8 通过/2 失败**，失败来自辅助函数把复合及 FULLTEXT 索引的每个列各当成一条索引；按 SHOW INDEX 每列一行的实际协议对连续索引名去重后，两个完整目标重跑通过。开发初期误用 crate 名 `mors_kernel` 的命令在编译前被 Cargo 拒绝，修正为 `mors-kernel` 后完成验证。
+
+最终八个 Rust 集中目标为 **43 通过、0 失败、0 忽略**，用时 **1046.11 秒**；其中 `alter_multi_operation` **4/4**、`create_index` **4/4**、`drop_index` **6/6**、`fulltext` **4/4**、`secondary_indexes` **9/9**、`show_index` **2/2**、`sql_prepare` **4/4**、`temporary_tables` **10/10**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。新建测试可执行文件曾在 macOS 动态加载阶段停留，采样确认尚未进入测试体，随后正常退出；最终计数只来自完整退出的集中命令。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **55.35 秒**。inventory 为 **435 个代码文件、124719 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1707.58 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-19-temporary-secondary-index-ddl-final-audit-macos-arm64.json)。
+
+`temporary_create_and_drop_secondary_index_subscope_accepted=true`、`temporary_single_alter_add_ordinary_unique_fulltext_index_subscope_accepted=true`、`temporary_drop_only_alter_index_key_subscope_accepted=true`、`shared_backfill_cleanup_unique_fulltext_prepare_rollback_subscope_accepted=true`、`persistent_shadow_and_other_alter_boundaries_preserved=true` 仅接受上述有界子范围。三份守护严格验收为 true，目标文件为 false，`selected_official_files_accepted=false`。
+
+本块不接受完整临时表 ALTER、多操作 ADD INDEX、IVF/向量索引、外键、分区、ALTER INDEX visibility/reindex 或优化器索引选择。现有 4 MiB ALTER/索引 backfill 预算、16 MiB 写集和会话临时表资源边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-18 INSERT IGNORE 的共同冲突忽略与除零规则
 
 Confirmed（有界共同机制，`8d4eefa5…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y` 将 INSERT 后的 IGNORE 表示为冲突忽略；`pkg/sql/plan/build_constraint_util.go` 传递 `onDuplicateIsIgnore`，`pkg/sql/colexec/onduplicatekey/on_duplicate_key.go` 在 `IsIgnore` 时跳过冲突行。`pkg/sql/plan/function/baseTemplate.go::checkDivisionByZeroBehavior` 与 `pkg/frontend/mysql_cmd_executor.go::isIgnoreStatement` 使 INSERT IGNORE 即使处于严格模式也把除零结果写成 NULL。具体实现和边界见 [ADR 0143](adr/0143-insert-ignore.md)，最大格式 v68，ABI 14，feature bits 31。

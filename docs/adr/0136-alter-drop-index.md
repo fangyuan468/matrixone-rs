@@ -19,7 +19,7 @@ Rust 已有独立 `DROP INDEX ... ON ...`、Schema 目录、二级索引项清�
 
 ## 边界
 
-本块接受持久表的普通、唯一、复合及 FULLTEXT 索引删除，以及其与现有 ADD/DROP/RENAME COLUMN、ADD/DROP PRIMARY KEY 的有序组合。临时表由现有 temporary owner 继续明确拒绝；多操作 ADD INDEX、ALTER INDEX visibility/reindex、外键依赖、向量索引、分区和在线大表 ALTER 不在本块范围。Rust 二级索引条目用于唯一性和生命周期维护，本块不新增优化器索引选择。
+本块接受持久表的普通、唯一、复合及 FULLTEXT 索引删除，以及其与现有 ADD/DROP/RENAME COLUMN、ADD/DROP PRIMARY KEY 的有序组合。临时表不在本块验收范围，其后续共同路由见 [ADR 0144](0144-temporary-secondary-index-ddl.md)；多操作 ADD INDEX、ALTER INDEX visibility/reindex、外键依赖、向量索引、分区和在线大表 ALTER 不在本块范围。Rust 二级索引条目用于唯一性和生命周期维护，本块不新增优化器索引选择。
 
 没有新增依赖、存储字段、存储格式、ABI、wire 或 spill；最大格式 v68，ABI 14，feature bits 31。现有 4 MiB ALTER/索引 reshape 预算和 16 MiB 写集边界不变。真实断电、满盘及跨进程恢复不由本块声明验证。
 

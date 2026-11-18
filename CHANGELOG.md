@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-19 — 会话临时表二级索引 DDL 的共同生命周期
+
+- Added/Changed：对照固定 MO `build_alter_table.go::allowTempTableAlterForIndex`、`ResolveAlterTableAlgorithm` 和 `build_ddl.go` 索引路径，temporary owner 精确放行独立 CREATE/DROP INDEX、单操作 ALTER ADD 普通/UNIQUE/FULLTEXT INDEX，以及仅含 DROP INDEX/KEY 的 ALTER。会话临时表复用既有 Schema、backfill/cleanup、唯一约束、FULLTEXT 目录、权限、SQL PREPARE、事务 savepoint 和同名持久表隔离；其他临时表 ALTER 保持拒绝。多操作 ADD INDEX、IVF/向量、外键、分区和优化器索引选择不在范围内。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0144](docs/adr/0144-temporary-secondary-index-ddl.md)。
+
+- Validation：同一 SHA256 `8373a15a…`（size 28078146，mtime `2026-11-19 00:59:56 +0800`）串行回放四份未改官方原文件。`table/temporary_table/temp_table_index.sql` 从 **25 成功/17 失败/0 忽略/0 异常** 变为 **38/4/0/0**，恰好解除第 **23、24、25、35、37、40、46、47、50、51、63、64、65** 行，新增成功 **13**、丢失成功 **0**、新增失败行及共同错误块变化均为 **0**。`dml/show/IndexMetadata.test` **85/0/0/0**、`ddl/index_metadata.sql` **89/0/0/0**、`prepare/prepare_transaction.sql` **101/0/0/0** 严格完整通过，三份 success/error 均与基线逐字一致。四份均 0 未执行、0 未报告、0 上游跳过及 0 基础设施诊断，不跨文件加总。最终八个 Rust 集中目标 **43 通过/0 失败/0 忽略**（1046.11 秒）；18 项脚本单测、make build（55.35 秒）、扩大全目标 Clippy（1707.58 秒，仅四项既有允许）、fmt/gofmt、inventory 和 diff check 通过，inventory 为 435 个代码文件、124719 行；36 个最终证据产物及 36 个基线产物纳入[机器审计](compatibility/results/2026-11-19-temporary-secondary-index-ddl-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-19-会话临时表二级索引-ddl-的共同生命周期)。
+- Limitations：`selected_official_files_accepted=false`；目标文件保留第 **69、78、79、82** 行四条 IVF/向量索引相关失败。只接受上述临时表二级索引 DDL 及既有共同生命周期；完整临时表 ALTER、多操作 ADD INDEX、IVF/向量、外键、分区、ALTER INDEX visibility/reindex 和优化器索引选择不在本块范围。现有 4 MiB backfill 预算、16 MiB 写集及会话临时表资源边界不变，无 spill。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments，真实断电、满盘及跨进程恢复未验证。未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。本块不代表用户第一阶段完成。
+
 ### 2026-11-18 — INSERT IGNORE 的共同冲突忽略与除零规则
 
 - Added/Changed：对照固定 MO `mysql_sql.y`、`build_constraint_util.go`、`on_duplicate_key.go`、`baseTemplate.go::checkDivisionByZeroBehavior` 和 `mysql_cmd_executor.go::isIgnoreStatement`，在 VALUES、SET、SELECT、普通执行及 SQL PREPARE 中保留并执行 INSERT IGNORE。写层复用 ODKU 的 `DuplicateState`，跳过持久行及批内暂存行的主键/唯一键冲突，无冲突候选继续写入；既有 `Sequences::fill` 在过滤前分配序号，被忽略行也消耗自增值，持久/临时表、自治高水位、ROLLBACK 和重开复用原 owner。IGNORE 在严格模式下将除零写为 NULL，NOT NULL、列数、目标表和类型转换等非冲突错误仍返回。IGNORE+ODKU、通用错误抑制、外键、分区和越界裁剪不在范围内。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。详见 [ADR 0143](docs/adr/0143-insert-ignore.md)。

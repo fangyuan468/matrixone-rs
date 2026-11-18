@@ -1,9 +1,22 @@
 mod common;
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine};
+use mors_kernel::engine::{Cell, Engine, Session};
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.into())
+}
+
+fn index_names(session: &mut Session, table: &str) -> Vec<String> {
+    let mut names = sql(session, &format!("SHOW INDEX FROM {table}"))
+        .rows
+        .into_iter()
+        .map(|row| match &row[2] {
+            Cell::Text(name) => name.clone(),
+            value => panic!("unexpected index name: {value:?}"),
+        })
+        .collect::<Vec<_>>();
+    names.dedup();
+    names
 }
 
 #[test]
@@ -129,11 +142,7 @@ fn temporary_transactions_restore_ddl_data_and_keep_statement_atomicity() {
         vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
     );
     sql(&mut s, "SET autocommit=1");
-    for ddl in [
-        "TRUNCATE tmp",
-        "ALTER TABLE tmp ADD COLUMN extra INT",
-        "CREATE INDEX idx ON tmp(s)",
-    ] {
+    for ddl in ["TRUNCATE tmp", "ALTER TABLE tmp ADD COLUMN extra INT"] {
         assert!(s.execute(ddl, &[], false).is_err(), "{ddl}");
     }
     sql(
@@ -147,6 +156,144 @@ fn temporary_transactions_restore_ddl_data_and_keep_statement_atomicity() {
     assert!(
         !f.path.join("sequences.redb").exists(),
         "temporary sequences escaped to disk"
+    );
+}
+
+#[test]
+fn temporary_index_ddl_uses_shared_backfill_and_transaction_owner() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE same(id INT PRIMARY KEY,a INT,b INT,KEY durable_a(a))",
+    );
+    sql(
+        &mut s,
+        "CREATE TEMPORARY TABLE same(id INT PRIMARY KEY,a INT,b INT)",
+    );
+    sql(&mut s, "INSERT INTO same VALUES(1,10,100),(2,20,100)");
+
+    sql(&mut s, "CREATE INDEX composite ON same(a,b)");
+    sql(&mut s, "ALTER TABLE same ADD UNIQUE INDEX ua(a)");
+    assert_eq!(index_names(&mut s, "same"), ["ua", "composite", "PRIMARY"]);
+    assert_eq!(
+        s.execute("ALTER TABLE same ADD UNIQUE INDEX ub(b)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(index_names(&mut s, "same"), ["ua", "composite", "PRIMARY"]);
+
+    sql(
+        &mut s,
+        "PREPARE add_b FROM 'ALTER TABLE same ADD INDEX kb(b)'",
+    );
+    sql(&mut s, "EXECUTE add_b");
+    sql(&mut s, "DEALLOCATE PREPARE add_b");
+    assert_eq!(
+        index_names(&mut s, "same"),
+        ["ua", "composite", "kb", "PRIMARY"]
+    );
+    sql(
+        &mut s,
+        "PREPARE drop_composite FROM 'ALTER TABLE same DROP KEY composite'",
+    );
+    sql(&mut s, "EXECUTE drop_composite");
+    sql(&mut s, "DEALLOCATE PREPARE drop_composite");
+    assert_eq!(index_names(&mut s, "same"), ["ua", "kb", "PRIMARY"]);
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "CREATE INDEX rollback_index ON same(b)");
+    sql(&mut s, "ALTER TABLE same DROP INDEX ua");
+    assert_eq!(
+        index_names(&mut s, "same"),
+        ["kb", "rollback_index", "PRIMARY"]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(index_names(&mut s, "same"), ["ua", "kb", "PRIMARY"]);
+    assert_eq!(
+        s.execute("INSERT INTO same VALUES(3,10,300)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    assert_eq!(
+        s.execute(
+            "ALTER TABLE same DROP INDEX kb, DROP KEY absent",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1091
+    );
+    assert_eq!(index_names(&mut s, "same"), ["ua", "kb", "PRIMARY"]);
+    sql(&mut s, "DROP INDEX kb ON same");
+    assert_eq!(index_names(&mut s, "same"), ["ua", "PRIMARY"]);
+    for statement in [
+        "ALTER TABLE same ADD COLUMN extra INT",
+        "ALTER TABLE same DROP PRIMARY KEY",
+        "ALTER TABLE same RENAME COLUMN a TO renamed",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
+
+    sql(&mut s, "DROP TABLE same");
+    assert_eq!(index_names(&mut s, "same"), ["durable_a", "PRIMARY"]);
+}
+
+#[test]
+fn temporary_fulltext_index_shares_ddl_rollback_and_query_semantics() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TEMPORARY TABLE docs(id INT PRIMARY KEY,title VARCHAR(40),body VARCHAR(80))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES(1,'apple news','red apple and fruit'),(2,'banana news','yellow banana')",
+    );
+    sql(&mut s, "ALTER TABLE docs ADD FULLTEXT INDEX ft(title,body)");
+    assert_eq!(index_names(&mut s, "docs"), ["ft", "PRIMARY"]);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(title,body) AGAINST('apple')",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "DROP INDEX ft ON docs");
+    assert_eq!(index_names(&mut s, "docs"), ["PRIMARY"]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(index_names(&mut s, "docs"), ["ft", "PRIMARY"]);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(title,body) AGAINST('apple')",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+
+    sql(
+        &mut s,
+        "PREPARE drop_ft FROM 'ALTER TABLE docs DROP INDEX ft'",
+    );
+    sql(&mut s, "EXECUTE drop_ft");
+    sql(&mut s, "DEALLOCATE PREPARE drop_ft");
+    assert_eq!(index_names(&mut s, "docs"), ["PRIMARY"]);
+    assert!(
+        s.execute(
+            "SELECT id FROM docs WHERE MATCH(title,body) AGAINST('apple')",
+            &[],
+            false,
+        )
+        .is_err()
     );
 }
 

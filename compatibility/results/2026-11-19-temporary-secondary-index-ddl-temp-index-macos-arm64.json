@@ -1,0 +1,239 @@
+{
+  "scope": "table/temporary_table/temp_table_index.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage75-verification/candidate-mors --scope table/temporary_table/temp_table_index.sql --transaction-isolation REPEATABLE-READ --label gg-stage75-final-temp-index-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 42,
+    "success": 38,
+    "failed": 4,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/table/temporary_table/temp_table_index.sql",
+    "total": 42,
+    "success": 38,
+    "failed": 4,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage75-final-temp-index-20261119",
+  "record": "compatibility/results/2026-11-19-temporary-secondary-index-ddl-temp-index-macos-arm64.json",
+  "case_sha256": "a59ffd6fee638fc134b5335978066518d0db6309e975b9d2bb8810f358b70f83",
+  "result_sha256": "a546b03126149567336cd462e1a07f341619480b43e1f2fcacf9e990bc959b19",
+  "case_result_sha256": "0158d008ea4e333c4b8ad9323b7b8019f6b7221a58bb09a313eceb7578d3fae3",
+  "tester_exit_code": 1,
+  "seconds": 0.2873024999862537,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "8373a15a2a6594e9e33cf162c8284723d9c537cdcd7c60a80db0184368367e91",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "51e6388007153f3254d154252d89d25b34e408861d7817920c50fe5adaa71933",
+    "first-mismatches.json": "c81bd104122085c0ba156382746a44aed07ec1adc70595635fa5d81db2b276bd",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "21ee092a712cce5d6ee67e456915a4e82e68485399315f13500ecc6fc83a3602",
+    "server.log": "39d9ac64c03f35f506e3297010b3c97a6de286e6d9ea0e0053811033dd577509",
+    "success.txt": "568687012e9ed658d42146a8a46c1c7b089b698122485604945e45aeb31f42e7",
+    "summary.json": "1a06deaec61785eb9f4a7befe95178f1927572751871096631efc805b2d34669",
+    "tester.log": "423a1b6fd66e3f431d8d6dfbf341775f086df7188131951a1714623dae208364",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage75-baseline-temp-index-20261119",
+  "comparison": {
+    "scope": "table/temporary_table/temp_table_index.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage75-baseline-temp-index-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage75-final-temp-index-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 42,
+      "success": 25,
+      "failed": 17,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 42,
+      "success": 38,
+      "failed": 4,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 25,
+    "final_successes": 38,
+    "added_successes": 13,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/table/temporary_table/temp_table_index.sql]:create index idx_age on t2(age);",
+      "[cases/table/temporary_table/temp_table_index.sql]:show index from t2;",
+      "[cases/table/temporary_table/temp_table_index.sql]:show create table t2;",
+      "[cases/table/temporary_table/temp_table_index.sql]:create index idx_c2_c3 on t3(c2, c3);",
+      "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;",
+      "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;",
+      "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;",
+      "[cases/table/temporary_table/temp_table_index.sql]:create unique index idx_unique_c3 on t3(c3);",
+      "[cases/table/temporary_table/temp_table_index.sql]:drop index idx_c2_c3 on t3;",
+      "[cases/table/temporary_table/temp_table_index.sql]:alter table t3 add index idx_new (c2);",
+      "[cases/table/temporary_table/temp_table_index.sql]:create fulltext index idx_ft on t4(title, body);",
+      "[cases/table/temporary_table/temp_table_index.sql]:show create table t4;",
+      "[cases/table/temporary_table/temp_table_index.sql]:select id, title from t4 where match(title, body) against ('apple');"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 23,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:create index idx_age on t2(age);"
+      },
+      {
+        "row": 24,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show index from t2;"
+      },
+      {
+        "row": 25,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show create table t2;"
+      },
+      {
+        "row": 35,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:create index idx_c2_c3 on t3(c2, c3);"
+      },
+      {
+        "row": 37,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;"
+      },
+      {
+        "row": 40,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:create unique index idx_unique_c3 on t3(c3);"
+      },
+      {
+        "row": 46,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:drop index idx_c2_c3 on t3;"
+      },
+      {
+        "row": 47,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;"
+      },
+      {
+        "row": 50,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:alter table t3 add index idx_new (c2);"
+      },
+      {
+        "row": 51,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show index from t3;"
+      },
+      {
+        "row": 63,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:create fulltext index idx_ft on t4(title, body);"
+      },
+      {
+        "row": 64,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:show create table t4;"
+      },
+      {
+        "row": 65,
+        "statement": "[cases/table/temporary_table/temp_table_index.sql]:select id, title from t4 where match(title, body) against ('apple');"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "589d85560531150ff4f70ed4948af41cb2d49546f95365a4444e9ea2f0cab584",
+    "final_success_sha256": "568687012e9ed658d42146a8a46c1c7b089b698122485604945e45aeb31f42e7",
+    "baseline_error_sha256": "81e51127ffcdf9e27724a4e53b61d43bf652646c506479c9b5ad7f57942c3e9a",
+    "final_error_sha256": "51e6388007153f3254d154252d89d25b34e408861d7817920c50fe5adaa71933",
+    "baseline_error_rows": [
+      23,
+      24,
+      25,
+      35,
+      37,
+      40,
+      46,
+      47,
+      50,
+      51,
+      63,
+      64,
+      65,
+      69,
+      78,
+      79,
+      82
+    ],
+    "final_error_rows": [
+      69,
+      78,
+      79,
+      82
+    ],
+    "removed_error_rows": [
+      23,
+      24,
+      25,
+      35,
+      37,
+      40,
+      46,
+      47,
+      50,
+      51,
+      63,
+      64,
+      65
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "0158d008ea4e333c4b8ad9323b7b8019f6b7221a58bb09a313eceb7578d3fae3",
+    "final_case_result_sha256": "0158d008ea4e333c4b8ad9323b7b8019f6b7221a58bb09a313eceb7578d3fae3",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "8d4eefa57fc0aafda67cfd7d4371f7b56f0bde925a38666b379dd8a90b250772",
+    "final_binary_sha256": "8373a15a2a6594e9e33cf162c8284723d9c537cdcd7c60a80db0184368367e91",
+    "baseline_artifact_sha256": {
+      "error.txt": "81e51127ffcdf9e27724a4e53b61d43bf652646c506479c9b5ad7f57942c3e9a",
+      "first-mismatches.json": "e5323ebb997e1ae2777254502a958dd46f1954a34e89e41663d2b7940fc93393",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "1644938b4dcbdc5da99897e12259e4354f7a80eef3c46f01d80c66f8c6c51980",
+      "server.log": "6822d091257f0168c6b882b1249a942464f92a1c6adde1cdcf2cd44172f447b0",
+      "success.txt": "589d85560531150ff4f70ed4948af41cb2d49546f95365a4444e9ea2f0cab584",
+      "summary.json": "6a753a0475bf0e278aac96a830324ce38b1b901e489fec9a9f269521dbc1efe5",
+      "tester.log": "1d1350e8f351056af688f36ceead6aaa81c85281281cd48d6ca11e40c87fb83e",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "51e6388007153f3254d154252d89d25b34e408861d7817920c50fe5adaa71933",
+      "first-mismatches.json": "c81bd104122085c0ba156382746a44aed07ec1adc70595635fa5d81db2b276bd",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "21ee092a712cce5d6ee67e456915a4e82e68485399315f13500ecc6fc83a3602",
+      "server.log": "39d9ac64c03f35f506e3297010b3c97a6de286e6d9ea0e0053811033dd577509",
+      "success.txt": "568687012e9ed658d42146a8a46c1c7b089b698122485604945e45aeb31f42e7",
+      "summary.json": "1a06deaec61785eb9f4a7befe95178f1927572751871096631efc805b2d34669",
+      "tester.log": "423a1b6fd66e3f431d8d6dfbf341775f086df7188131951a1714623dae208364",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ"
+  }
+}

@@ -341,8 +341,6 @@ fn alter_drop_index_rejects_missing_and_unsupported_shapes() {
         &mut s,
         "CREATE TEMPORARY TABLE temporary_t(a INT, KEY ix(a))",
     );
-    assert!(
-        s.execute("ALTER TABLE temporary_t DROP INDEX ix", &[], false)
-            .is_err()
-    );
+    sql(&mut s, "ALTER TABLE temporary_t DROP INDEX ix");
+    assert!(names(&mut s, "temporary_t").is_empty());
 }
