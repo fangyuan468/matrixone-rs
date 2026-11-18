@@ -358,3 +358,83 @@ fn comma_targets_and_negative_join_limit_keep_their_errors() {
         before_t2
     );
 }
+
+#[test]
+fn update_preserves_explicit_null_positions_through_prepare_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE dst(id INT PRIMARY KEY,score INT,value INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO dst VALUES(1,NULL,0),(2,20,0),(3,10,0),(4,NULL,0),(5,20,0)",
+    );
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst SET value=id+100 ORDER BY score DESC NULLS FIRST,id ASC LIMIT 3",
+        )
+        .affected,
+        3
+    );
+    let before = sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows;
+    assert_eq!(
+        before,
+        vec![
+            vec![Cell::Int(1), Cell::Int(101)],
+            vec![Cell::Int(2), Cell::Int(102)],
+            vec![Cell::Int(3), Cell::Int(0)],
+            vec![Cell::Int(4), Cell::Int(104)],
+            vec![Cell::Int(5), Cell::Int(0)],
+        ]
+    );
+
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst SET value=id+200 ORDER BY score ASC NULLS LAST,id DESC LIMIT 2",
+        )
+        .affected,
+        2
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        before
+    );
+
+    sql(&mut s, "CREATE TABLE aux(id INT PRIMARY KEY,note INT)");
+    sql(
+        &mut s,
+        "INSERT INTO aux VALUES(1,NULL),(2,20),(3,10),(4,NULL),(5,20)",
+    );
+    sql(
+        &mut s,
+        "PREPARE null_update FROM 'UPDATE dst d JOIN aux a ON a.id=d.id SET d.value=? ORDER BY a.note ASC NULLS LAST,d.id DESC LIMIT ?'",
+    );
+    sql(&mut s, "SET @value=99,@count=1");
+    assert_eq!(
+        sql(&mut s, "EXECUTE null_update USING @value,@count").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM dst WHERE id=3").rows,
+        vec![vec![Cell::Int(99)]]
+    );
+
+    let guarded = sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows;
+    for statement in [
+        "UPDATE dst SET value=1 ORDER BY score ASC WITH FILL",
+        "UPDATE dst SET value=1 ORDER BY score ASC NULLS FIRST LAST",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        guarded
+    );
+}

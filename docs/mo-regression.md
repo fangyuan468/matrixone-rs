@@ -1,5 +1,41 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 ORDER BY NULLS FIRST/LAST 的共同排序机制
+
+Confirmed（有界共同机制，`22649ade…`）：固定 MO `pkg/sql/plan/query_builder.go::bindOrderBy` 将排序方向与 `tree.NullsFirst/NullsLast` 分别写入 `OrderBySpec`；`pkg/sql/colexec/order/order.go` 和 `pkg/sql/colexec/top/top.go` 默认 `nullsLast = DESC`，显式空位覆盖默认值。ASC 默认 NULLS FIRST、DESC 默认 NULLS LAST，空位与非空值方向独立。具体实现和边界见 [ADR 0148](adr/0148-order-by-nulls.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的共享 `SortKey` 保存表达式、`SortDirection { ascending, nulls_first }`；`RankedRow::compare_keys` 先处理 NULL/非 NULL 的位置，再仅对两个非 NULL 值复用 `expr::compare` 并应用方向。缺省空位由有效方向推导，保持旧默认结果；显式空位不再进入统一 modifier 拒绝。相等键继续后续键，既有稳定全排序、TOP-N 堆及重复键顺序不变。
+
+派生表、UNION、JOIN、聚合、CTAS 和有序 UPDATE 的源行排序继续复用 `select_rows_with`。单列 PRIMARY KEY 非空，有序扫描只按方向选择正向或反向，显式空位不改变结果。UPDATE 后置子句的内部 bracket alias marker 增加 `_nulls_first`/`_nulls_last`，分类时恢复真实 `OrderByExpr.nulls_first`，canonical SQL 与 SQL PREPARE 往返保留空位。`WITH FILL` 继续拒绝；没有新增排序执行器或按表名、语句和官方行号的特判。
+
+最终同一 SHA256 `22649adea2582b894b35bed83a55b3c905c54b8f5fcb089ad5929413564348e1`（mtime `2026-11-19 06:59:01 +0800`，size 28078194）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/select/order_by_with_nulls.sql`](../compatibility/results/2026-11-19-order-by-nulls-nulls-order-macos-arm64.json) | 117/15/0/0 | 129/3/0/0 | 12 | 0 | 0 | 0 | 1 / false |
+| [`ddl/create_table_as_select.sql`](../compatibility/results/2026-11-19-order-by-nulls-ctas-nulls-macos-arm64.json) | 313/393/30/222 | 325/381/30/222 | 12 | 0 | 0 | 0 | 1 / false |
+| [`dml/select/limit.sql`](../compatibility/results/2026-11-19-order-by-nulls-limit-macos-arm64.json) | 27/0/0/0 | 27/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-order-by-nulls-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-order-by-nulls-prepare-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；tester exit 依次为 **1、1、0、0、0**。五份均为 0 文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。CTAS 保留 **222** 条异常，其余四份为 0 异常。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个有效基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+五份基线均在本块同一 HEAD `059cc18cbcf92f855a9c57810a164aefc74cd5b5` 使用第 78 块冻结程序 `8ee11ccee14d6d3b24db2002553784243e3928dcaa0eba73a4e37d81ddc529cb` 采集，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。NULLS 目标文件从 **117/15/0/0** 变为 **129/3/0/0**，恰好新增第 **230、231、243、244、245、262、263、264、265、280、281、282** 行成功，旧成功丢失、新增失败行和共同错误块变化均为 **0**。剩余第 **32** 行是独立 `ORDER BY TRUE` 诊断，第 **151、185** 行是独立括号 UNION 形状，三处错误块与基线逐字一致。
+
+CTAS 从 **313/393/30/222** 变为 **325/381/30/222**，恰好新增第 **489–491、494–496、499–501、504–506** 行成功；其中四组各包含有序 CTAS 及结果查询。官方忽略和异常计数不变，旧成功丢失、新增失败行及共同错误块变化均为 **0**。既有 `rows_v1 already opened` 引发的存储停止及后续级联不在本块修复范围，基线与最终各 **224** 个包含 `engine stopped` 的错误块行号集合及共同错误内容保持一致。
+
+LIMIT、UPDATE、PREPARE 三份守护 success/error 与基线逐字一致，新增/丢失成功、新增失败行及共同错误块变化均为 **0**。LIMIT **27/0/0/0** 和 PREPARE **101/0/0/0** 严格完整通过；UPDATE 保持 **168/0/17/0**，17 条官方忽略不算通过。所选 UPDATE/PREPARE 文件没有显式空位的新组合，只作守护；单表/JOIN 有序 UPDATE、参数化 PREPARE、ROLLBACK 和错误原子性由 Rust 测试直接证明。
+
+`order_by_nulls.rs` 新增三个测试，覆盖多键显式空位、默认 ASC/DESC、全排序、LIMIT/OFFSET、主键有序扫描、SQL PREPARE、派生表、UNION ALL、LEFT JOIN、GROUP BY、CTAS 物理插入顺序、重开以及 `WITH FILL`/畸形修饰守护。`update_order_by.rs` 新增一个测试，覆盖单表 NULLS FIRST、事务内 NULLS LAST 后 ROLLBACK、JOIN UPDATE 参数化 PREPARE 和失败后数据不变。最终 12 个 Rust 集中目标为 **81 通过、0 失败、0 忽略**，用时 **696.18 秒**；其中 `order_by_nulls` **3/3**、`update_order_by` **6/6**、`joins` **11/11**、`limit` **5/5**、`sql_prepare` **4/4**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **83.10 秒**。inventory 为 **436 个代码文件、125609 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1314.71 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-order-by-nulls-final-audit-macos-arm64.json)。
+
+开发期首版集中测试误把 SELECT PREPARE 的参数化 LIMIT 纳入本块，准备阶段按既有边界返回 `LIMIT cannot be NULL`；将该测试改为常量 `LIMIT 2` 并直接 EXECUTE 后通过，未扩大生产范围。官方来源预检辅助脚本初次给 tester diff 多加一个换行，补丁字节比较断言失败；按 runner 的 `strip()` 规则修正后，十份 case/result 的 HEAD 比较和 tester.patch 字节比较均通过。两次辅助问题均保留日志，不作为产品测试证据。
+
+`order_by_nulls_first_last_subscope_accepted=true`、`full_sort_topn_offset_primary_scan_subscope_accepted=true`、`derived_union_join_aggregate_ctas_subscope_accepted=true`、`ordered_update_and_sql_prepare_subscope_accepted=true`、`default_null_order_and_with_fill_guards_preserved=true` 仅接受上述有界子范围。LIMIT 和事务 PREPARE 严格验收为 true，NULLS 目标、CTAS 和含官方忽略的 UPDATE 为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_order_by_nulls=true`、`ordered_update_nulls_official_direct_coverage=false`。
+
+本块不接受 `WITH FILL`、窗口排序、`ORDER BY TRUE` 诊断、独立括号 UNION 形状或 SELECT PREPARE 的参数化 LIMIT。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 ON DUPLICATE KEY IGNORE 的共同冲突忽略
 
 Confirmed（有界共同机制，`8ee11cce…`）：固定 MO `mysql_sql.y::insert_no_with_stmt/on_duplicate_key_update_opt` 接受 `ON DUPLICATE KEY IGNORE`，并以单个 `nil` 更新项表示；`build_constraint_util.go` 设置 `onDuplicateIsIgnore`，`on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 跳过旧行或批内暂存行冲突并继续后续候选。具体实现和边界见 [ADR 0147](adr/0147-on-duplicate-key-ignore.md)，最大格式 v68，ABI 14，feature bits 31。

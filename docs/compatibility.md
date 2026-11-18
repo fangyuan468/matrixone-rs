@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（ORDER BY NULLS FIRST/LAST 的共同排序机制，`22649ade…`，2026-11-19）：固定 MO `query_builder.go::bindOrderBy` 将方向与 `tree.NullsFirst/NullsLast` 分别写入 `OrderBySpec`；`colexec/order/order.go` 和 `colexec/top/top.go` 默认 `nullsLast = DESC`，显式空位覆盖默认值。因此 ASC 默认 NULLS FIRST、DESC 默认 NULLS LAST，空位与非空值方向独立。
+
+Rust 的共享 `SortKey` 保存表达式、方向和空位；`RankedRow::compare_keys` 先比较 NULL/非 NULL 的位置，再仅对非 NULL 值应用 ASC/DESC。全排序、LIMIT/OFFSET TOP-N、派生表、UNION、JOIN、聚合、CTAS 和有序 UPDATE 继续复用 `select_rows_with`，单列主键非空有序扫描保持有效。UPDATE 后置子句 marker 增加空位后缀并在分类层恢复 `OrderByExpr.nulls_first`，canonical SQL 与 SQL PREPARE 往返不丢失。`WITH FILL` 继续拒绝。详见 [ADR 0148](adr/0148-order-by-nulls.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `22649adea2582b894b35bed83a55b3c905c54b8f5fcb089ad5929413564348e1`（mtime `2026-11-19 06:59:01 +0800`，size 28078194）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/select/order_by_with_nulls.sql`](../compatibility/results/2026-11-19-order-by-nulls-nulls-order-macos-arm64.json) | 117/15/0/0 | 129/3/0/0 | 12 | 0 | 0 | 0 | 1 / false |
+| [`ddl/create_table_as_select.sql`](../compatibility/results/2026-11-19-order-by-nulls-ctas-nulls-macos-arm64.json) | 313/393/30/222 | 325/381/30/222 | 12 | 0 | 0 | 0 | 1 / false |
+| [`dml/select/limit.sql`](../compatibility/results/2026-11-19-order-by-nulls-limit-macos-arm64.json) | 27/0/0/0 | 27/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-order-by-nulls-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-order-by-nulls-prepare-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；均为 0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 超时。除 CTAS 保留既有 222 条异常外，其余四份为 0 异常。每份 9 个最终证据产物，共 45 个，并复核 45 个有效基线产物。NULLS 目标文件恰好解除第 **230、231、243、244、245、262、263、264、265、280、281、282** 行，保留第 **32、151、185** 行独立失败；CTAS 恰好解除第 **489–491、494–496、499–501、504–506** 行，既有存储停止及级联的共同错误块逐字不变。LIMIT、UPDATE、PREPARE 三份守护 success/error 均与基线逐字一致，UPDATE 的 17 条官方忽略不算通过。
+
+最终 12 个 Rust 集中目标为 **81 通过、0 失败、0 忽略**，统一使用 `RUST_MIN_STACK=8388608`，用时 **696.18 秒**；其中 `order_by_nulls` **3/3**、`update_order_by` **6/6**、`joins` **11/11**、`limit` **5/5**、`sql_prepare` **4/4**。有序 UPDATE 与 SQL PREPARE 的显式空位组合由 Rust 测试直接证明，所选官方 UPDATE/PREPARE 文件只作守护。候选 make build（83.10 秒）及 `./bin/mors version` 检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **1314.71 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **436 个代码文件、125609 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。45 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-order-by-nulls-final-audit-macos-arm64.json)。
+
+`order_by_nulls_first_last_subscope_accepted=true`、`full_sort_topn_offset_primary_scan_subscope_accepted=true`、`derived_union_join_aggregate_ctas_subscope_accepted=true`、`ordered_update_and_sql_prepare_subscope_accepted=true`、`default_null_order_and_with_fill_guards_preserved=true` 仅接受上述有界子范围。LIMIT 和事务 PREPARE 严格验收为 true，NULLS 目标、CTAS 和含官方忽略的 UPDATE 为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_order_by_nulls=true`、`ordered_update_nulls_official_direct_coverage=false`。`with_fill_support=false`、`full_order_by_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-order-by-nulls-firstlast-的共同排序机制)。
+
 Confirmed（ON DUPLICATE KEY IGNORE 的共同冲突忽略，`8ee11cce…`，2026-11-19）：固定 MO `mysql_sql.y::insert_no_with_stmt/on_duplicate_key_update_opt` 将 `ON DUPLICATE KEY IGNORE` 表示为单个 `nil` 更新项；`build_constraint_util.go` 设置 `onDuplicateIsIgnore`，`on_duplicate_key.go::resetInsertBatchForOnduplicateKey` 跳过旧行或批内暂存行冲突并继续后续候选。
 
 Rust 的 MO dialect 只规范化括号深度为零的完整 `ON DUPLICATE KEY IGNORE` 子句，在普通 INSERT 没有其他冲突标记时写入既有 `Insert.ignore`；canonical SQL 使用等价的 `INSERT IGNORE` 完成 AST 往返。VALUES、SET、SELECT、普通执行及 SQL PREPARE 因而复用同一 `DuplicateState`、序号消耗、严格 DML 除零关闭、持久/临时表、事务和重开路径。两种 IGNORE 拼写叠加、`INSERT IGNORE ... ON DUPLICATE KEY UPDATE` 和 `ON CONFLICT` 保持拒绝。详见 [ADR 0147](adr/0147-on-duplicate-key-ignore.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

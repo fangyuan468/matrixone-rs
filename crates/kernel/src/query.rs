@@ -561,8 +561,8 @@ where
     let mut orders = Vec::new();
     if let Some(order) = &query.order_by {
         for item in &order.exprs {
-            if item.nulls_first.is_some() || item.with_fill.is_some() {
-                return Err(Error::unsupported("ORDER BY modifier is not implemented"));
+            if item.with_fill.is_some() {
+                return Err(Error::unsupported("ORDER BY WITH FILL is not implemented"));
             }
             // MO ignores a NULL sort key, including parenthesized NULL.
             if distinct
@@ -623,7 +623,7 @@ where
                     "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list",
                 ));
             }
-            orders.push((expression, item.asc.unwrap_or(true)));
+            orders.push(SortKey::new(expression, item.asc, item.nulls_first));
         }
     }
     // MO turns each direct MATCH into an inner join and, without an explicit
@@ -632,16 +632,16 @@ where
         if let Some(selection) = &select.selection
             && crate::fulltext::is_projection(selection)
         {
-            orders.push((selection.clone(), false));
+            orders.push(SortKey::new(selection.clone(), Some(false), None));
         }
         for expression in &expressions {
             if crate::fulltext::is_projection(expression)
-                && !orders.iter().any(|(existing, _)| {
-                    crate::aggregate::normalized(existing)
+                && !orders.iter().any(|existing| {
+                    crate::aggregate::normalized(&existing.expression)
                         == crate::aggregate::normalized(expression)
                 })
             {
-                orders.push((expression.clone(), false));
+                orders.push(SortKey::new(expression.clone(), Some(false), None));
             }
         }
     }
@@ -710,11 +710,11 @@ where
             if schema.extended_primary_format() {
                 return None;
             }
-            let Expr::Identifier(name) = &orders[0].0 else {
+            let Expr::Identifier(name) = &orders[0].expression else {
                 return None;
             };
             (crate::schema::field_index(schema, &name.value).ok()? == primary)
-                .then_some(orders[0].1)
+                .then_some(orders[0].direction.ascending)
         })
     } else {
         None
@@ -722,7 +722,12 @@ where
     let ordered = scan_order.is_some();
     let take = usize::try_from(take).unwrap_or(usize::MAX);
     let offset_rows = usize::try_from(offset).unwrap_or(usize::MAX);
-    let directions = Rc::new(orders.iter().map(|(_, asc)| *asc).collect::<Vec<_>>());
+    let directions = Rc::new(
+        orders
+            .iter()
+            .map(|order| order.direction)
+            .collect::<Vec<_>>(),
+    );
     let comparison_error = Rc::new(RefCell::new(None));
     let mut heap = BinaryHeap::new();
     let mut top = Vec::new();
@@ -801,7 +806,7 @@ where
             }
             let keys = orders
                 .iter()
-                .map(|(e, _)| eval(e, schema.as_ref(), &input, context))
+                .map(|order| eval(&order.expression, schema.as_ref(), &input, context))
                 .collect::<Result<Row>>()?;
             if matched < offset && (orders.is_empty() || ordered) {
                 matched = matched.saturating_add(1);
@@ -887,11 +892,35 @@ pub(crate) fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &st
     }
 }
 
+#[derive(Clone, Copy)]
+struct SortDirection {
+    ascending: bool,
+    nulls_first: bool,
+}
+
+struct SortKey {
+    expression: Expr,
+    direction: SortDirection,
+}
+
+impl SortKey {
+    fn new(expression: Expr, ascending: Option<bool>, nulls_first: Option<bool>) -> Self {
+        let ascending = ascending.unwrap_or(true);
+        Self {
+            expression,
+            direction: SortDirection {
+                ascending,
+                nulls_first: nulls_first.unwrap_or(ascending),
+            },
+        }
+    }
+}
+
 struct RankedRow {
     row: Row,
     keys: Row,
     sequence: u64,
-    directions: Rc<Vec<bool>>,
+    directions: Rc<Vec<SortDirection>>,
     error: Rc<RefCell<Option<Error>>>,
 }
 impl PartialEq for RankedRow {
@@ -914,15 +943,9 @@ impl Ord for RankedRow {
 
 impl RankedRow {
     fn compare_keys(&self, other: &Self) -> Ordering {
-        for (index, ascending) in self.directions.iter().enumerate() {
-            match compare(&self.keys[index], &other.keys[index]) {
-                Ok(ordering) if !ordering.is_eq() => {
-                    return if *ascending {
-                        ordering
-                    } else {
-                        ordering.reverse()
-                    };
-                }
+        for (index, direction) in self.directions.iter().enumerate() {
+            match compare_sort_values(&self.keys[index], &other.keys[index], *direction) {
+                Ok(ordering) if !ordering.is_eq() => return ordering,
                 Err(error) => {
                     let mut slot = self.error.borrow_mut();
                     if slot.is_none() {
@@ -934,6 +957,29 @@ impl RankedRow {
             }
         }
         Ordering::Equal
+    }
+}
+
+fn compare_sort_values(a: &Cell, b: &Cell, direction: SortDirection) -> Result<Ordering> {
+    match (a, b) {
+        (Cell::Null, Cell::Null) => Ok(Ordering::Equal),
+        (Cell::Null, _) => Ok(if direction.nulls_first {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        }),
+        (_, Cell::Null) => Ok(if direction.nulls_first {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        }),
+        _ => compare(a, b).map(|ordering| {
+            if direction.ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        }),
     }
 }
 

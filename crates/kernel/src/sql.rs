@@ -28,6 +28,8 @@ const UPDATE_LIMIT_MARKER: &str = "__mors_update_limit";
 const UPDATE_ORDER_MARKER: &str = "__mors_update_order";
 const UPDATE_ORDER_ASC_MARKER: &str = "__mors_update_order_asc";
 const UPDATE_ORDER_DESC_MARKER: &str = "__mors_update_order_desc";
+const UPDATE_ORDER_NULLS_FIRST_SUFFIX: &str = "_nulls_first";
+const UPDATE_ORDER_NULLS_LAST_SUFFIX: &str = "_nulls_last";
 const PARENTHESIZED_IN_SET_MARKER: &str = "__mors_parenthesized_in_set";
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
@@ -259,16 +261,22 @@ fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Stateme
                 .parse_comma_separated(Parser::parse_order_by_expr)?
                 .into_iter()
                 .map(|item| {
-                    if item.nulls_first.is_some() || item.with_fill.is_some() {
+                    if item.with_fill.is_some() {
                         return Err(ParserError::ParserError(
-                            "UPDATE ORDER BY modifier is not implemented".into(),
+                            "UPDATE ORDER BY WITH FILL is not implemented".into(),
                         ));
                     }
-                    let marker = match item.asc {
+                    let mut marker = match item.asc {
                         None => UPDATE_ORDER_MARKER,
                         Some(true) => UPDATE_ORDER_ASC_MARKER,
                         Some(false) => UPDATE_ORDER_DESC_MARKER,
-                    };
+                    }
+                    .to_owned();
+                    match item.nulls_first {
+                        Some(true) => marker.push_str(UPDATE_ORDER_NULLS_FIRST_SUFFIX),
+                        Some(false) => marker.push_str(UPDATE_ORDER_NULLS_LAST_SUFFIX),
+                        None => {}
+                    }
                     Ok(SelectItem::ExprWithAlias {
                         expr: item.expr,
                         alias: Ident::with_quote('[', marker),
@@ -3777,7 +3785,18 @@ fn classify_with_index_options(
                     }
                     continue;
                 }
-                let asc = match alias.value.as_str() {
+                let (marker, nulls_first) = if let Some(marker) =
+                    alias.value.strip_suffix(UPDATE_ORDER_NULLS_FIRST_SUFFIX)
+                {
+                    (marker, Some(true))
+                } else if let Some(marker) =
+                    alias.value.strip_suffix(UPDATE_ORDER_NULLS_LAST_SUFFIX)
+                {
+                    (marker, Some(false))
+                } else {
+                    (alias.value.as_str(), None)
+                };
+                let asc = match marker {
                     UPDATE_ORDER_MARKER => None,
                     UPDATE_ORDER_ASC_MARKER => Some(true),
                     UPDATE_ORDER_DESC_MARKER => Some(false),
@@ -3790,7 +3809,7 @@ fn classify_with_index_options(
                 order_by.push(OrderByExpr {
                     expr: expr.clone(),
                     asc,
-                    nulls_first: None,
+                    nulls_first,
                     with_fill: None,
                 });
             }
