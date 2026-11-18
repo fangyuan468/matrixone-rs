@@ -198,9 +198,11 @@ fn parse_mo_update_from(parser: &mut Parser) -> std::result::Result<TableWithJoi
     Ok(table)
 }
 
-fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
+fn parse_mo_update(parser: &mut Parser) -> std::result::Result<(Statement, bool), ParserError> {
     let mut table = parser.parse_table_and_joins()?;
+    let mut comma_targets = false;
     while parser.consume_token(&Token::Comma) {
+        comma_targets = true;
         let right = parser.parse_table_and_joins()?;
         table.joins.push(Join {
             relation: right.relation,
@@ -226,19 +228,22 @@ fn parse_mo_update(parser: &mut Parser) -> std::result::Result<Statement, Parser
     } else {
         None
     };
-    Ok(Statement::Update {
-        table,
-        assignments,
-        from,
-        selection,
-        returning,
-        or: None,
-    })
+    Ok((
+        Statement::Update {
+            table,
+            assignments,
+            from,
+            selection,
+            returning,
+            or: None,
+        },
+        comma_targets,
+    ))
 }
 
 fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Statement, ParserError> {
     parser.expect_keyword(Keyword::UPDATE)?;
-    let mut statement = parse_mo_update(parser)?;
+    let (mut statement, comma_targets) = parse_mo_update(parser)?;
     let Statement::Update {
         returning: returning @ None,
         from,
@@ -273,7 +278,9 @@ fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Stateme
         } else {
             Vec::new()
         };
-    if allows_order_and_limit && parser.parse_keyword(Keyword::LIMIT) {
+    // MO accepts LIMIT for one table_reference, including a JOIN with multiple
+    // write targets. Its comma-separated table_references production has no LIMIT.
+    if allows_order_and_limit && !comma_targets && parser.parse_keyword(Keyword::LIMIT) {
         // sqlparser 0.53 has no UPDATE ORDER BY or LIMIT fields. Carry the
         // real expressions only until classify extracts them. The bracket
         // quote style cannot be produced by the MySQL lexer.
@@ -3724,11 +3731,6 @@ fn classify_with_index_options(
                     nulls_first: None,
                     with_fill: None,
                 });
-            }
-            if multi_update(&statement) && limit.is_some() {
-                return Err(Error::unsupported(
-                    "multi-table UPDATE LIMIT is not implemented",
-                ));
             }
             let from_clause = from
                 .as_ref()

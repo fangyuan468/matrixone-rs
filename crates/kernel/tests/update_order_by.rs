@@ -145,7 +145,7 @@ fn ordered_update_prepare_conflicts_and_rollback_are_atomic() {
 }
 
 #[test]
-fn update_join_orders_source_rows_and_pg_from_rejects_trailing_clauses() {
+fn update_join_orders_and_limits_source_rows_and_pg_from_rejects_trailing_clauses() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE dst(id INT PRIMARY KEY,value INT)");
@@ -198,12 +198,163 @@ fn update_join_orders_source_rows_and_pg_from_rejects_trailing_clauses() {
         )
         .is_err()
     );
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst d JOIN src s ON s.id=d.id SET d.value=s.value ORDER BY s.priority DESC LIMIT 1",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(99)]
+        ]
+    );
+}
+
+#[test]
+fn join_update_limit_precedes_target_dedup_and_shares_prepare_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE dst(id INT PRIMARY KEY,value INT)");
+    sql(&mut s, "CREATE TABLE aux(id INT PRIMARY KEY,value INT)");
+    sql(
+        &mut s,
+        "CREATE TABLE src(dst_id INT,aux_id INT,value INT,priority INT)",
+    );
+    sql(&mut s, "INSERT INTO dst VALUES(1,0),(2,0)");
+    sql(&mut s, "INSERT INTO aux VALUES(1,0),(2,0)");
+    sql(
+        &mut s,
+        "INSERT INTO src VALUES(1,1,100,30),(1,1,90,20),(2,2,80,10)",
+    );
+
+    sql(
+        &mut s,
+        "PREPARE limited FROM 'UPDATE dst d JOIN src s ON s.dst_id=d.id JOIN aux a ON a.id=s.aux_id SET d.value=s.value,a.value=s.value ORDER BY s.priority DESC LIMIT ?'",
+    );
+    sql(&mut s, "SET @count=2");
+    assert_eq!(sql(&mut s, "EXECUTE limited USING @count").affected, 2);
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(100)],
+            vec![Cell::Int(2), Cell::Int(0)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM aux ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(100)],
+            vec![Cell::Int(2), Cell::Int(0)]
+        ]
+    );
+
+    sql(&mut s, "SET @count=3");
+    assert_eq!(sql(&mut s, "EXECUTE limited USING @count").affected, 4);
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(100)],
+            vec![Cell::Int(2), Cell::Int(80)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM aux ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(100)],
+            vec![Cell::Int(2), Cell::Int(80)]
+        ]
+    );
+
+    sql(&mut s, "SET @count=0");
+    assert_eq!(sql(&mut s, "EXECUTE limited USING @count").affected, 0);
+    let before_dst = sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows;
+    let before_aux = sql(&mut s, "SELECT id,value FROM aux ORDER BY id").rows;
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "SET @count=1");
+    assert_eq!(sql(&mut s, "EXECUTE limited USING @count").affected, 2);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM dst ORDER BY id").rows,
+        before_dst
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM aux ORDER BY id").rows,
+        before_aux
+    );
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "WITH chosen AS (SELECT dst_id,aux_id,value,priority FROM src WHERE priority=10) UPDATE dst d JOIN chosen s ON s.dst_id=d.id JOIN aux a ON a.id=s.aux_id SET d.value=s.value+1,a.value=s.value+1 LIMIT 1",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM dst WHERE id=2").rows,
+        vec![vec![Cell::Int(81)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM aux WHERE id=2").rows,
+        vec![vec![Cell::Int(81)]]
+    );
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "UPDATE dst d JOIN src s ON s.dst_id=d.id JOIN aux a ON a.id=s.aux_id SET d.value=7,a.value=7 WHERE s.dst_id=2 AND s.priority=10 LIMIT 1",
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM dst WHERE id=2").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM aux WHERE id=2").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+}
+
+#[test]
+fn comma_targets_and_negative_join_limit_keep_their_errors() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t1(id INT PRIMARY KEY,value INT)");
+    sql(&mut s, "CREATE TABLE t2(id INT PRIMARY KEY,value INT)");
+    sql(&mut s, "INSERT INTO t1 VALUES(1,10),(2,20)");
+    sql(&mut s, "INSERT INTO t2 VALUES(1,10),(2,20)");
+    let before_t1 = sql(&mut s, "SELECT id,value FROM t1 ORDER BY id").rows;
+    let before_t2 = sql(&mut s, "SELECT id,value FROM t2 ORDER BY id").rows;
+
     assert!(
         s.execute(
-            "UPDATE dst d JOIN src s ON s.id=d.id SET d.value=0 ORDER BY s.priority LIMIT 1",
+            "UPDATE t1,t2 SET t1.value=30,t2.value=30 LIMIT 1",
             &[],
             false,
         )
         .is_err()
+    );
+    assert!(
+        s.execute(
+            "UPDATE t1 JOIN t2 ON t1.id=t2.id SET t1.value=30,t2.value=30 LIMIT -1",
+            &[],
+            false,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t1 ORDER BY id").rows,
+        before_t1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,value FROM t2 ORDER BY id").rows,
+        before_t2
     );
 }

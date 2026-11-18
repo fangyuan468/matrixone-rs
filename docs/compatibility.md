@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（JOIN UPDATE 写前 LIMIT 与多目标去重顺序，`43c948b1…`，2026-11-19）：固定 MO `mysql_sql.y::update_no_with_stmt` 在单个 `table_reference` 中接收 `order_by_opt limit_opt`，包括具有一个或多个实际写目标的 JOIN；顶层逗号 `table_references` 和 UPDATE FROM 不接收后置 LIMIT。`build_update.go::selectUpdateTables` 在内部 SELECT 上截断源行，`build_dml_util.go::makePreUpdateDeletePlan` 随后逐目标去重。
+
+Rust 在 MO dialect 中区分顶层逗号目标与单个 JOIN table_reference，分类层不再统一拒绝多来源 UPDATE LIMIT。既有共享查询先执行 ORDER BY/TOP-N，写层再按真实 redb 行键逐目标去重；重复命中占用 LIMIT 源行名额，同一目标行只写一次。JOIN 单目标/多目标、无 ORDER BY、SQL PREPARE、WITH UPDATE、LIMIT 0 和 ROLLBACK 复用同一机制，逗号多表 LIMIT、UPDATE FROM 后子句及负 LIMIT 保持错误。详见 [ADR 0146](adr/0146-join-update-limit.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `43c948b1ef9a4e2c13316a64a44b2ed0ca80a5f59b840a0c9ddd0898a2d47995`（mtime `2026-11-19 04:23:57 +0800`，size 28078146）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-join-update-limit-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-19-join-update-limit-update-from-macos-arm64.json) | 80/17/0/0 | 80/17/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-19-join-update-limit-odku-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-join-update-limit-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断。每份 9 个最终证据产物，共 36 个，并复核 36 个同 HEAD 有效基线产物。四份 success/error 均与基线逐字一致，逐成功行、逐错误行和共同错误块变化均为 0。ODKU edge 和事务 PREPARE 严格完整通过；UPDATE 保留 17 条官方忽略，UPDATE FROM 保留生成列及外键 DDL/级联 17 条失败。
+
+固定 MO 官方目录未找到 JOIN UPDATE 后置 LIMIT 的直接组合，因此新路径由 Rust 测试直接证明。最终 18 个 Rust 集中目标为 **116 通过、0 失败、2 个既有旧 reader 条件忽略**，其中 `update_order_by` **5/5**、`multi_table_update` **9/9**、`auto_increment_update` **4/4**，统一使用 `RUST_MIN_STACK=8388608`，用时 **1759.85 秒**。候选 make build（77.57 秒）、版本、扩大全目标 Clippy（1435.47 秒，仅四项既有允许）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；inventory 为 **435 个代码文件、125061 物理行**，回放后 SHA256 不变。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。36 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-join-update-limit-final-audit-macos-arm64.json)。
+
+`join_update_limit_subscope_accepted=true`、`join_multi_target_update_limit_subscope_accepted=true`、`source_limit_precedes_per_target_dedup_subscope_accepted=true`、`sql_prepare_with_update_and_rollback_subscope_accepted=true`、`comma_target_and_update_from_limit_guards_preserved=true` 仅接受上述有界子范围。`selected_official_files_accepted=false`、`official_files_directly_cover_join_update_limit=false`、`comma_table_references_update_limit_support=false`、`update_from_order_by_limit_execution_support=false`、`order_by_nulls_first_last_and_with_fill_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-join-update-写前-limit-与多目标去重顺序)。
+
 Confirmed（ODKU 非唯一自增列更新与共同高水位，`7c4992d9…`，2026-11-19）：固定 MO `pkg/sql/plan/build_dml_util.go::buildUpdatePlans` 将 ODKU 更新流接入 `PRE_INSERT(IsNewUpdate=true)`；`preinsert.go::shouldConvertZeroToNull` 保留更新显式零，`incrservice/column_cache.go::insertAutoValues/updateTo` 只推进正数高水位。主键或唯一键作为更新目标仍在绑定期拒绝。
 
 Rust 在既有主键/唯一键 1105 守卫后复用普通 UPDATE 绑定和 `updated_row`，`DuplicateState` 暂存实际赋值自增列的最大正数高水位，并在索引校验和行写入前复用 `Sequences::advance_update` 自治提交。候选 INSERT 的 `Sequences::fill`、显式零/负数、NULL 3819、无符号耗尽、持久/临时表、SQL PREPARE、ROLLBACK 和重开均沿用原 owner；INSERT IGNORE 行为不变。详见 [ADR 0145](adr/0145-odku-auto-increment-update.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

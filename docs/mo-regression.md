@@ -1,5 +1,34 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 JOIN UPDATE 写前 LIMIT 与多目标去重顺序
+
+Confirmed（有界共同机制，`43c948b1…`）：固定 MO `mysql_sql.y::update_no_with_stmt` 在单个 `table_reference` 产生式中接收 `order_by_opt limit_opt`，包括具有一个或多个实际写目标的 JOIN；顶层逗号 `table_references` 和 PostgreSQL 风格 UPDATE FROM 的产生式不接收后置 LIMIT。`build_update.go::selectUpdateTables` 将 LIMIT 附着到内部 SELECT，`build_dml_util.go::makePreUpdateDeletePlan` 随后才逐目标以 `any_value` 去重。具体实现和边界见 [ADR 0146](adr/0146-join-update-limit.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的 MO dialect 记录目标树是否经过顶层逗号扩展，只在该语法边界内保留 LIMIT 标记；分类层删除多来源 UPDATE LIMIT 的统一拒绝。既有 `multi_update` 共享查询先执行排序和 TOP-N，`execute_multi_update` 再按真实 redb 行键逐目标首次命中去重。重复命中占用 LIMIT 源行名额，每个目标行只写一次。JOIN 单目标/多目标、无 ORDER BY、SQL PREPARE、WITH UPDATE、LIMIT 0 和事务回滚均复用同一 owner；逗号多表 LIMIT、UPDATE FROM 后子句和负 LIMIT 保持错误。
+
+最终同一 SHA256 `43c948b1ef9a4e2c13316a64a44b2ed0ca80a5f59b840a0c9ddd0898a2d47995`（mtime `2026-11-19 04:23:57 +0800`，size 28078146）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-join-update-limit-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`dml/update/update_pg_style_from.sql`](../compatibility/results/2026-11-19-join-update-limit-update-from-macos-arm64.json) | 80/17/0/0 | 80/17/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-19-join-update-limit-odku-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-join-update-limit-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；tester exit 依次为 **0、1、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误。UPDATE 的 17 条官方忽略不计为通过，UPDATE FROM 保留生成列及外键 DDL/级联 17 条失败。每份证据目录各 9 个产物，共 **36** 个；审计同时复核 **36** 个有效基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+四份均使用同一 HEAD `5ac2dd3c62e4fc42b3b3812d9fc496f2beab6860` 采集的基线，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制均为第 76 块的 `7c4992d94d826f67fae5160d57c9b6861178ff4bd38a06e16062cc1841b788cd`。逐成功行、逐错误行及错误块均一致，success/error 逐字相同。固定 MO 官方目录未找到 JOIN UPDATE 后置 LIMIT 的直接组合，因此官方零差分只作相邻 UPDATE、FROM、ODKU 和 PREPARE 守护，新路径由 Rust 测试直接证明。
+
+`update_order_by.rs` 新增并保留五个测试，覆盖 JOIN 单目标和双目标 LIMIT、重复源行先截断后去重、多排序键、参数化 SQL PREPARE、WITH UPDATE、无 ORDER BY、LIMIT 0、ROLLBACK，以及负 LIMIT、逗号多表 LIMIT 和 UPDATE FROM 后子句的错误边界。最终 18 个 Rust 集中目标为 **116 通过、0 失败、2 个既有旧 reader 条件忽略**，用时 **1759.85 秒**；忽略项分别需要 v67、v32 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **77.57 秒**。inventory 为 **435 个代码文件、125061 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1435.47 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-join-update-limit-final-audit-macos-arm64.json)。
+
+首次基线编排中 UPDATE 与 UPDATE FROM 在服务端启动前以空日志退出，未执行语句且没有残留进程；集中测试结束、无并发构建负载后以新目录补采，两份分别正常完成。两个 blocked 目录不计入有效基线或最终通过组。
+
+`join_update_limit_subscope_accepted=true`、`join_multi_target_update_limit_subscope_accepted=true`、`source_limit_precedes_per_target_dedup_subscope_accepted=true`、`sql_prepare_with_update_and_rollback_subscope_accepted=true`、`comma_target_and_update_from_limit_guards_preserved=true` 仅接受上述有界子范围。ODKU edge 和事务 PREPARE 两份严格验收为 true，UPDATE 含官方忽略、UPDATE FROM 仍有失败，`selected_official_files_accepted=false`；`official_files_directly_cover_join_update_limit=false`。
+
+本块不接受顶层逗号多表 LIMIT、UPDATE FROM 后 ORDER BY/LIMIT、`NULLS FIRST/LAST`、`WITH FILL`、临时关系写入或通用大规模流式 UPDATE。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 ODKU 非唯一自增列更新与共同高水位
 
 Confirmed（有界共同机制，`7c4992d9…`）：固定 MO `pkg/sql/plan/build_dml_util.go::buildUpdatePlans` 将 ODKU 更新流接入 `PRE_INSERT(IsNewUpdate=true)`；`pkg/sql/colexec/preinsert/preinsert.go::shouldConvertZeroToNull` 保留更新显式零，`pkg/incrservice/column_cache.go::insertAutoValues/updateTo` 只推进正数高水位。主键或唯一键目标仍由 `build_constraint_util.go` 在绑定期拒绝。具体实现和边界见 [ADR 0145](adr/0145-odku-auto-increment-update.md)，最大格式 v68，ABI 14，feature bits 31。
