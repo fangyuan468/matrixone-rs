@@ -526,7 +526,7 @@ fn duplicate_assignments(
             outer: Some(&values),
             ..context
         },
-        false,
+        true,
     )?;
     Ok(assignments)
 }
@@ -541,6 +541,7 @@ struct DuplicateConflict {
 struct DuplicateState {
     rows: BTreeMap<String, Row>,
     unique: HashMap<String, String>,
+    sequence_values: HashMap<usize, u64>,
 }
 
 enum DuplicateAction<'a, 'context> {
@@ -664,8 +665,19 @@ impl DuplicateState {
             outer: Some(&values),
             ..context
         };
-        let assignments = update_assignments(assignments, schema, context, false)?;
+        let assignments = update_assignments(assignments, schema, context, true)?;
+        let auto_columns = assignments
+            .iter()
+            .filter(|(index, _)| schema.fields[*index].auto_increment)
+            .map(|(index, _)| *index)
+            .collect::<HashSet<_>>();
         let updated = updated_row(&conflict.row, &assignments, schema, context)?;
+        crate::sequences::Sequences::record_update(
+            schema,
+            &updated,
+            &auto_columns,
+            &mut self.sequence_values,
+        )?;
         self.rows.insert(conflict.key, updated);
         // MO's MultiUpdate counts the replacement row once, including a
         // conflict update whose projected values are unchanged.
@@ -2433,6 +2445,7 @@ pub(crate) fn execute(
                             affected +=
                                 state.apply(tx, &view.key(&name), &schema, (key, row), action)?;
                         }
+                        sequences.advance_update(&schema, &state.sequence_values)?;
                         for (key, row) in state.rows {
                             let bytes = serde_json::to_vec(&row).map_err(storage)?;
                             if !selected_source {

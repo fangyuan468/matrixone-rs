@@ -1,5 +1,35 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 ODKU 非唯一自增列更新与共同高水位
+
+Confirmed（有界共同机制，`7c4992d9…`）：固定 MO `pkg/sql/plan/build_dml_util.go::buildUpdatePlans` 将 ODKU 更新流接入 `PRE_INSERT(IsNewUpdate=true)`；`pkg/sql/colexec/preinsert/preinsert.go::shouldConvertZeroToNull` 保留更新显式零，`pkg/incrservice/column_cache.go::insertAutoValues/updateTo` 只推进正数高水位。主键或唯一键目标仍由 `build_constraint_util.go` 在绑定期拒绝。具体实现和边界见 [ADR 0145](adr/0145-odku-auto-increment-update.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的 `duplicate_assignments` 在既有主键/唯一键 1105 守卫之后复用普通 UPDATE 绑定，`DuplicateState::update` 复用 `updated_row`，并按实际赋值的自增列调用 `Sequences::record_update`。全部候选冲突处理完成后、索引校验和行写入前，统一以 `advance_update` 自治提交各列最大正数高水位。候选 INSERT 仍先经 `Sequences::fill`；INSERT IGNORE 没有更新赋值，行为不变。显式零和 signed 负数保留且不推进，小值及 no-op 不降低高水位，NULL 返回 3819，无符号耗尽沿用零哨兵。
+
+最终同一 SHA256 `7c4992d94d826f67fae5160d57c9b6861178ff4bd38a06e16062cc1841b788cd`（mtime `2026-11-19 03:12:50 +0800`，size 28078146）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`dml/insert/insert_duplicate.sql`](../compatibility/results/2026-11-19-odku-auto-increment-update-insert-duplicate-macos-arm64.json) | 426/144/0/0 | 426/144/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`auto_increment/auto_increment.sql`](../compatibility/results/2026-11-19-odku-auto-increment-update-auto-macos-arm64.json) | 321/0/0/0 | 321/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`auto_increment/auto_increment_columns.sql`](../compatibility/results/2026-11-19-odku-auto-increment-update-auto-columns-macos-arm64.json) | 276/10/0/0 | 276/10/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`dml/insert/on_duplicate_key_edge.sql`](../compatibility/results/2026-11-19-odku-auto-increment-update-odku-edge-macos-arm64.json) | 66/0/0/0 | 66/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-odku-auto-increment-update-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；tester exit 依次为 **1、0、1、0、0**。均无文件级超时、未报告、上游跳过、异常、未执行、结果解析诊断或基础设施错误，官方忽略均为 0。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+五份均使用本块在同一 HEAD `bcfafbdfa85cc00246746ee9f7b8ef58190dd474` 采集的基线，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致，冻结基线二进制均为 `8373a15a2a6594e9e33cf162c8284723d9c537cdcd7c60a80db0184368367e91`。比较器先通过五份基线自比较，并完整复现第 75 块 13 条新增成功、第 74 块 21 条新增成功及第 62、76 行共同错误块变化，再用于本块。五份 success/error 均与基线逐字一致，只证明相邻 ODKU、重复键、自增及 PREPARE 行为没有回归。
+
+所选官方文件没有“非唯一自增列作为 ODKU 更新目标”的直接组合，因此官方零差分不作为新路径覆盖证据。新路径由 Rust 测试直接证明。`insert_duplicate.sql` 的 **144** 条失败与已接受记录中的错误流逐字一致，分类保持动态 SQL 变量来源及 prepared 级联 **115**、分区 **18**、外键 **8**、EXPLAIN DML **1**、TINYINT 150 范围诊断 **1**、独立 SLEEP **1**；`auto_increment_columns.sql` 保留整数字面量越界诊断差 **2**（62、183）、LOAD DATA 及级联 **4**（339、350、362、363）、AUTO_INCREMENT DEFAULT 校验诊断差 **4**（367–370）。
+
+`on_duplicate_key.rs` 新增四个测试，覆盖 `VALUES()` 与表达式、多列、显式零/负数、小值和 no-op、SQL PREPARE、业务 ROLLBACK、重开、临时表、NULL 错误原子性、无符号耗尽及主键/唯一键目标守护；`auto_increment_update.rs` 保留普通 UPDATE 守护。聚焦两目标 **13 通过/0 失败/0 忽略**，用时 **428.37 秒**，单独记录且不与集中组加总。首轮 20 目标仅 `local_sql` 一条旧拒绝断言失败：第 74 块已支持的 `INSERT IGNORE INTO t VALUES(1,1,'[0,0]')` 仍在拒绝数组中；删除该单行后 `local_sql` **14/14** 通过，完整 20 目标重跑为 **104 通过、0 失败、4 个既有旧 reader 条件忽略**，用时 **379.70 秒**。忽略项分别需要 v46、v45、v58、v55 reader，不计为通过。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **97.25 秒**。inventory 为 **435 个代码文件、124908 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1406.83 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及带官方行号的逐语句差分见[机器审计](../compatibility/results/2026-11-19-odku-auto-increment-update-final-audit-macos-arm64.json)。
+
+`odku_non_unique_integer_auto_increment_update_subscope_accepted=true`、`shared_update_binding_projection_and_autonomous_high_water_subscope_accepted=true`、`zero_negative_smaller_and_noop_high_water_subscope_accepted=true`、`multiple_columns_prepare_rollback_restart_temporary_atomicity_subscope_accepted=true`、`unsigned_exhaustion_and_primary_unique_target_guards_preserved=true` 仅接受上述有界子范围。AUTO_INCREMENT 主文件、ODKU edge 和事务 PREPARE 三份严格验收为 true，duplicate 和 columns 为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_new_non_unique_auto_increment_update_path=false`。
+
+本块不接受主键或唯一键 ODKU 更新、非常量 NULL 自动生成、完整 AUTO_INCREMENT、`auto_increment_increment` 或分布式序号。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 会话临时表二级索引 DDL 的共同生命周期
 
 Confirmed（有界共同机制，`8373a15a…`）：固定 MO `pkg/sql/plan/build_alter_table.go::allowTempTableAlterForIndex` 将会话临时表 ALTER 限定为索引 ADD/DROP；`ResolveAlterTableAlgorithm` 将独立 DROP INDEX/KEY 归为 INPLACE。`pkg/sql/plan/build_ddl.go` 的普通、UNIQUE、FULLTEXT 建索引及删索引继续使用相应索引目录和执行路径。具体实现和边界见 [ADR 0144](adr/0144-temporary-secondary-index-ddl.md)，最大格式 v68，ABI 14，feature bits 31。

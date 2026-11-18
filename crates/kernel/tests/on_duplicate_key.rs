@@ -227,3 +227,198 @@ fn primary_and_unique_update_targets_are_rejected_during_prepare() {
         vec![vec![Cell::Int(1), Cell::Int(10), Cell::Int(100)]]
     );
 }
+
+#[test]
+fn non_unique_auto_increment_conflict_updates_share_update_high_water() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY,seq BIGINT AUTO_INCREMENT,value INT)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,1,10)");
+    assert_eq!(
+        sql(
+            &mut s,
+            "INSERT INTO t VALUES(1,100,20) ON DUPLICATE KEY UPDATE seq=VALUES(seq)+100,value=VALUES(value)",
+        )
+        .affected,
+        1
+    );
+    sql(&mut s, "INSERT INTO t VALUES(2,NULL,30)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,5,40) ON DUPLICATE KEY UPDATE seq=seq,value=VALUES(value)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(3,NULL,50)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(3,1,60) ON DUPLICATE KEY UPDATE seq=0,value=VALUES(value)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(4,NULL,70)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(4,1,70) ON DUPLICATE KEY UPDATE seq=-10",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(5,NULL,80)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(5,1,80) ON DUPLICATE KEY UPDATE seq=7",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(6,NULL,90)");
+    assert_eq!(
+        sql(&mut s, "SELECT id,seq,value FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(200), Cell::Int(40)],
+            vec![Cell::Int(2), Cell::Int(201), Cell::Int(30)],
+            vec![Cell::Int(3), Cell::Int(0), Cell::Int(60)],
+            vec![Cell::Int(4), Cell::Int(-10), Cell::Int(70)],
+            vec![Cell::Int(5), Cell::Int(7), Cell::Int(80)],
+            vec![Cell::Int(6), Cell::Int(205), Cell::Int(90)],
+        ]
+    );
+}
+
+#[test]
+fn odku_multiple_auto_increment_prepare_rollback_and_restart_share_sequences() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY,a INT AUTO_INCREMENT,b BIGINT AUTO_INCREMENT,v INT)",
+    );
+    sql(&mut s, "INSERT INTO t VALUES(1,1,1,0)");
+    sql(
+        &mut s,
+        "PREPARE odku_auto FROM 'INSERT INTO t VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE a=VALUES(a),b=VALUES(b),v=VALUES(v)'",
+    );
+    sql(&mut s, "SET @id=1,@a=200,@b=300,@v=9");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "EXECUTE odku_auto USING @id,@a,@b,@v");
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id,a,b,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(1), Cell::Int(1), Cell::Int(0)]]
+    );
+
+    sql(&mut s, "INSERT INTO t(id,v) VALUES(2,10)");
+    assert_eq!(
+        sql(&mut s, "SELECT a,b FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(201), Cell::Int(301)]]
+    );
+    sql(&mut s, "SET @id=2,@a=500,@b=600,@v=11");
+    sql(&mut s, "EXECUTE odku_auto USING @id,@a,@b,@v");
+    sql(&mut s, "DEALLOCATE PREPARE odku_auto");
+    sql(&mut s, "INSERT INTO t(id,v) VALUES(3,12)");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id,a,b,v FROM t WHERE id IN(2,3) ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(2), Cell::Int(500), Cell::Int(600), Cell::Int(11)],
+            vec![Cell::Int(3), Cell::Int(501), Cell::Int(601), Cell::Int(12)],
+        ]
+    );
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    sql(&mut s, "INSERT INTO t(id,v) VALUES(4,13)");
+    assert_eq!(
+        sql(&mut s, "SELECT a,b FROM t WHERE id=4").rows,
+        vec![vec![Cell::Int(502), Cell::Int(602)]]
+    );
+}
+
+#[test]
+fn odku_temporary_auto_increment_rollback_and_errors_are_atomic() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TEMPORARY TABLE tmp(id INT PRIMARY KEY,seq INT AUTO_INCREMENT,required INT NOT NULL)",
+    );
+    sql(&mut s, "INSERT INTO tmp VALUES(1,1,0)");
+    sql(
+        &mut s,
+        "INSERT INTO tmp VALUES(1,50,1) ON DUPLICATE KEY UPDATE seq=VALUES(seq),required=VALUES(required)",
+    );
+    sql(&mut s, "BEGIN");
+    sql(
+        &mut s,
+        "INSERT INTO tmp VALUES(1,100,2) ON DUPLICATE KEY UPDATE seq=VALUES(seq),required=VALUES(required)",
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id,seq,required FROM tmp").rows,
+        vec![vec![Cell::Int(1), Cell::Int(50), Cell::Int(1)]]
+    );
+
+    sql(&mut s, "INSERT INTO tmp VALUES(2,NULL,0)");
+    let error = s
+        .execute(
+            "INSERT INTO tmp VALUES(2,200,1) ON DUPLICATE KEY UPDATE seq=NULL",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 3819);
+    assert_eq!(
+        sql(&mut s, "SELECT id,seq,required FROM tmp WHERE id=2").rows,
+        vec![vec![Cell::Int(2), Cell::Int(101), Cell::Int(0)]]
+    );
+    sql(&mut s, "INSERT INTO tmp VALUES(3,NULL,0)");
+    assert_eq!(
+        sql(&mut s, "SELECT id,seq,required FROM tmp ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(50), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(101), Cell::Int(0)],
+            vec![Cell::Int(3), Cell::Int(201), Cell::Int(0)],
+        ]
+    );
+}
+
+#[test]
+fn odku_unsigned_auto_increment_exhaustion_and_unique_target_guards() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE u(id INT PRIMARY KEY,seq BIGINT UNSIGNED AUTO_INCREMENT)",
+    );
+    sql(&mut s, "INSERT INTO u VALUES(1,NULL)");
+    sql(
+        &mut s,
+        "INSERT INTO u VALUES(1,18446744073709551615) ON DUPLICATE KEY UPDATE seq=VALUES(seq)",
+    );
+    assert_eq!(
+        s.execute("INSERT INTO u VALUES(2,NULL)", &[], false)
+            .unwrap_err()
+            .code,
+        1690
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,seq FROM u").rows,
+        vec![vec![Cell::Int(1), Cell::UInt(u64::MAX)]]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE guarded(id INT PRIMARY KEY AUTO_INCREMENT,u INT UNIQUE AUTO_INCREMENT,seq INT AUTO_INCREMENT)",
+    );
+    sql(&mut s, "INSERT INTO guarded VALUES(1,1,1)");
+    for statement in [
+        "INSERT INTO guarded VALUES(1,1,1) ON DUPLICATE KEY UPDATE id=2",
+        "INSERT INTO guarded VALUES(1,1,1) ON DUPLICATE KEY UPDATE u=2",
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1105, "{statement}");
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT id,u,seq FROM guarded").rows,
+        vec![vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)]]
+    );
+}

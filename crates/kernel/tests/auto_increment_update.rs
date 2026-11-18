@@ -68,7 +68,7 @@ fn single_table_update_preserves_zero_and_autonomous_high_water() {
 }
 
 #[test]
-fn multiple_columns_reject_null_and_keep_odku_boundary() {
+fn multiple_columns_reject_null_and_advance_independently() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(
@@ -106,24 +106,6 @@ fn multiple_columns_reject_null_and_keep_odku_boundary() {
             vec![Cell::Int(500), Cell::Int(600)],
             vec![Cell::Int(501), Cell::Int(601)],
         ]
-    );
-
-    sql(
-        &mut s,
-        "CREATE TABLE o(k INT PRIMARY KEY,a INT AUTO_INCREMENT)",
-    );
-    sql(&mut s, "INSERT INTO o VALUES(1,1)");
-    assert!(
-        s.execute(
-            "INSERT INTO o VALUES(1,2) ON DUPLICATE KEY UPDATE a=3",
-            &[],
-            false,
-        )
-        .is_err()
-    );
-    assert_eq!(
-        sql(&mut s, "SELECT k,a FROM o").rows,
-        vec![vec![Cell::Int(1), Cell::Int(1)]]
     );
 }
 
