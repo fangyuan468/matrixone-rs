@@ -1,0 +1,512 @@
+# 空数据开发替换达标线与剩余能力块
+
+日期：2026-11-19
+状态：已按当前代码和实际 `rg` 证据复核；第 82 块是下一执行块。
+
+## 0. 基线、路径和证据边界
+
+本文件只回答一个问题：mo-rust 还需要交付哪些能力，才能在**空数据**条件下顶替 Matrixflow 本地开发使用的 MO 容器。它不是完整 MO 兼容声明，也不承诺任意 SQL 或性能等同。
+
+固定事实源：
+
+- mo-rust：`/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel`，基线提交 `f82035c579dca40c26fe4a3aa6e98bc19b4d744d`。
+- Matrixflow：`/Users/fangyuan/code/matrixflow`，主树 HEAD `827190e004fcce612a7cf01e16bc3bcd6f504cae`；`git worktree list --porcelain` 实际列出 59 棵树（含主树）。
+- 固定 MO：`/Users/fangyuan/code/matrixone`，HEAD 已核对为 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`。
+- 当前 Matrixflow Compose：`optools/matrixflow/docker-compose.yaml:16-20` 使用 `matrixone:4.2.6`、`matrixflow-mo` 和 `${MO_HOST_PORT:-6001}:6001`。该版本与固定 MO revision 的完整对应关系**未知/待查**；语义冲突时必须记录实测差异，不能用镜像标签推断固定源码行为。
+
+路径约定：
+
+- Matrixflow 证据路径相对 `/Users/fangyuan/code/matrixflow`；工作树新增证据保留 `.claude/worktrees/...` 前缀。
+- mo-rust 当前实现路径相对本仓库根目录。
+- MO 源码和官方用例路径相对 `/Users/fangyuan/code/matrixone`；官方用例均位于 `test/distributed/cases/`。
+- 所有行号是本次实际读取或 `rg` 命中的行号。片段只保留判定所需部分。
+
+检索方法：主树单独执行 `rg`，随后逐棵进入 `git worktree list --porcelain` 给出的工作树，对 Go/Python 和 canonical DDL 执行同类检索。工作树检索使用相对 `.` 的路径，避免绝对路径被 `.claude` 排除规则误过滤。生产 SQL、测试输入、注释和非数据库同名概念分开判定。宽检索输出被截断时不据此声明“无命中”。
+
+## 1. “空数据下顶替本地 MO 容器供开发使用”的达标线
+
+### 1.1 数据与功能范围
+
+“空数据”指使用全新的 mo-rust 数据目录和容器卷，不读取既有 MO 文件、卷或业务数据。允许且必须执行 Matrixflow 自己的 canonical schema、初始 seed、守护 DDL，以及验收用的合成数据；不允许靠导入一份已在 MO 初始化好的数据库通过验收。
+
+固定达标线包含：
+
+1. Matrixflow 主树和本次 59 棵现有工作树中，生产 Go/Python 直接发出的 SQL、GORM/`database/sql` 生成的对应 SQL，以及 fresh system/tenant schema 和 seed 所需能力。
+2. fresh 系统库安装、fresh 租户创建、账号认证、默认角色和授权、系统资源初始化、重连后的目录与权限读取。
+3. 已定位的运行期链路：向量与全文检索、embedding 重建、SQL pipeline 表替换、导出查询、SQL editor 保存结果、S3 Parquet 导入、数据共享和 IAM 行列规则。
+4. 第 82–103 块列出的部署与对比证据。
+
+明确的边界：
+
+- SQL editor 和通用 SQL pipeline 能接受用户输入；用户可能输入的完整 SQL 能力面是**未知/待查**，不能扩张成“支持全部 MO SQL”的结论。
+- 测试里的任意语句样例不自动成为生产达标依赖。反之，生产代码中的 canonical DDL 即使目前没有运行数据，也属于 fresh 达标线。
+- 未找到生产证据的 HNSW、独立 STAGE、MO SNAPSHOT、数据库 SAVEPOINT、生产 TLS 和实际启用的多语句连接，不另造固定达标块；后续出现真实调用时再重排路线图。
+- 任意工作树以后新增或修改 SQL 时，需要重新检索并更新本文件。当前顺序只对上述证据基线负责。
+
+### 1.2 最终验收条件
+
+只有全部满足以下条件，才可声明达到本文件定义的开发替换线：
+
+1. 第 82–103 块全部按顺序交付并推送；每块有真实提交哈希、集中测试、必要 ADR、兼容记录、冻结 `bin/mors` SHA256 和更新后的 `docs/code-size-report.md`。
+2. 所有受影响 MO 官方 `.sql`/`.test` 与 `.result` 保持原样，在同一冻结候选上串行回放并逐行核对；失败和 upstream ignore 分开记录，不用修改 tester、resources 或 comparator 获得通过。
+3. 在全新数据目录执行 `make check`、`make inventory`，并运行本路线图所有块的官方验收集合。该要求不代表此前每个中间块都重跑全量 1009 用例。
+4. 用未修改的 Matrixflow 代码和现有配置入口完成真实 fresh 启动：系统 schema、seed、守护 DDL、系统资源初始化全部成功；随后创建租户、用户和默认角色，重连并执行上述运行期链路。
+5. 使用独立容器名、独立卷和非 6001 宿主端口与现有 MO 并排运行；不读取或修改 `matrixflow-mo`、6001 和既有 MO 数据。
+6. 对未实现能力保持显式错误。静态目录名单、空表、`SET` 返回成功或仅接受语法，均不能代替真实语义验收。
+7. 对比框架产出同机、同数据、同负载的能力与性能原始结果。性能目标在测量前是**未知/待查**，不预设持平或更快。
+
+## 2. 已交付且必须保留的相关基础
+
+下表只列与本达标线直接相关、已在当前基线中核实的交付。哈希均来自当前分支的 `git show`/`git log`，不是计划编号。
+
+| 已有能力 | 当前代码证据 | 已交付提交 |
+|---|---|---|
+| 向量与 JSON 基础类型 | `crates/kernel/src/schema.rs:112-128` 接受 `VECF32/VECF64`；`crates/kernel/src/types.rs` 有对应 Cell | `2b4fed4496dd71f43a777c2eadb8d2ba710576f7`；JSON 列 `56fd0608d1bf03ca415ea4a389fc78d161a53af4` |
+| 普通/唯一二级索引与回填 | `crates/kernel/src/indexes.rs`、`crates/kernel/src/write.rs` | `a418ac8c266b9332b25d5430a8ac11bef2651c81`、`b283e4230bd2ea154d83f42b0467d0f46b2c1cd3` |
+| FULLTEXT default/ngram 与字面量 MATCH | `crates/kernel/src/schema.rs:218-259`、`crates/kernel/src/fulltext.rs:1-8` | `013a04496507623f4dab3a51a2db6714d7bf3d16` |
+| READ COMMITTED、writer wait 与锁读 | `crates/kernel/src/engine.rs`、事务集中测试 | `e178933273ed2924dc0ae59ee8ae4e2c4ef0b5f7`、`f5d9227bd35196961c0b369ca49a6437d23da89b` |
+| 自动时间列与算术默认值 | `crates/kernel/src/default_expr.rs`、时间列写入路径 | `8bc5ced180b303fd95335ae215e5dfd7b3e8a362`、`122f511b9b9857bd584c23d7fec72bd5de2b53d4` |
+| 时间间隔、格式和 UTC 基础 | `crates/kernel/src/temporal_interval.rs`、`crates/kernel/src/temporal_conversion.rs` | `3579374e6d6366215e38182592ec8cfab874ff0c`、`707cfa926126c0cc22bcb40b62fc78648efd625f` |
+| SQL 层 PREPARE/EXECUTE | `crates/kernel/src/engine/session_prepare.rs` | `ce324e742c4875d175589f9d3261db1698de8e94` |
+| 账号创建与租户管理员认证 | `crates/kernel/src/engine/account_sql.rs`、`internal/gateway` | `2d6d22f9903b2311dd4de6a8f4d73cb034c040fc` |
+| 用户、角色、授撤权与 grant option 基础 | `crates/kernel/src/engine/role_sql.rs`、`crates/kernel/src/engine/roles.rs` | `80f43eda6dc32637ac0ee67d2b1b880cf5e885bf`、`7181bea70b084cb3aa6950242bd6b3f209973c54`、`4e13562a9147eb1a0f80a8e331e723ff614aa2f8` |
+| `current_role()` 会话角色函数 | `crates/kernel/src/expr.rs:1416-1419`、`crates/kernel/src/bind.rs:1530-1533` | `524eceec7ac738047bebdb9607837806b92c8568` |
+| 动态基础目录与 information_schema | `crates/kernel/src/system_relations.rs:39-88,125-323`、`crates/kernel/src/engine/relation_catalog.rs` | `13bfbd8dd6194fefc2a462e292a97aa63b8833aa`、`37e23ad8363125e97660ef1097940a4ee20129fa`、`d87ddcc9d5b7ab1b83d02dc31b6eb366380adcc6` |
+| 账号/角色目录投影 | `crates/kernel/src/engine/system_catalog.rs` | `c86be4b7987f31900a8a07ef210b8c7a3dcdc0a0` |
+| utf8mb4 与基础 collation | `crates/kernel/src/schema.rs:65-81`、`internal/gateway/result.go` | `709037dedc5d304fd6f746c5b86df174f213b212` |
+| JSON arrow 与共享 JSON 依赖 | `crates/kernel/src/json.rs` | `f19b72362355c703bdd6d5e3628bb90a8c50d3d9` |
+| JOIN UPDATE 与有界 INSERT SELECT | `crates/kernel/src/engine/multi_update.rs`、`crates/kernel/src/engine/insert_select.rs` | `0278ad497a004392c5fa04621c32f7fd1949d14a`、`f27ef975b6b729226433db6a1c155bd6b2c71081` |
+| 用户变量文本读取 | `crates/kernel/src/user_variable.rs` | `f82035c579dca40c26fe4a3aa6e98bc19b4d744d` |
+
+## 3. Matrixflow 实际 SQL 能力证据
+
+### 3.1 DDL、fresh schema 与类型
+
+- `moi/pkg/dao/upgrade/registry.go:331-364`：`WithBootstrapSchema(system.Tables(), v1_0_0.SeedFreshSystem, nil)`，租户也配置 `SeedFreshTenant`；fresh 不是历史 migration 的简单重放。
+- `moi/pkg/components/upgrade/bootstrap.go:40-70`：在一个事务中逐表执行 `table.SQL`、seed 和最终版本写入。
+- `moi/pkg/components/upgrade/bootstrap.go:140-145,174-189`：查询 `information_schema.tables/columns`，缺少守护列时执行 `ALTER TABLE ... ADD COLUMN`。
+- `moi/pkg/dao/system/tables.go:1560-1582`：`embedding VECF64(1024)`、`TIMESTAMP(6)`、`ON UPDATE CURRENT_TIMESTAMP(6)`、复合主键、FULLTEXT 和普通复合索引同时出现在 canonical DDL。
+- `moi/pkg/dao/tenant/knowledge_vector_index.go:63-94`：`VECF64`、`JSON`、`LONGBLOB`、多个普通索引和 `FULLTEXT KEY`。
+- `moi/pkg/dao/tenant/tables.go:503-514`：`FULLTEXT KEY ... WITH PARSER ngram`。
+- `moi/pkg/dao/tenant/tables.go:1438-1442,1464-1465`：真实 `FOREIGN KEY ... REFERENCES ...`。
+- `moi/pkg/dao/upgrade/v1_0_0/offset178_system_column_widths.go:38-45`：多个 `ALTER TABLE ... MODIFY COLUMN`，同时改变宽度、NULL、DEFAULT、COMMENT。
+- `moi/pkg/dao/upgrade/v1_0_0/offset212_execution_status_numeric.go:134-154`：把状态列 `MODIFY COLUMN ... INT` 并配套数据转换。
+- `.claude/worktrees/codex/kb-reembed-admission/moi/pkg/dao/tenant/knowledge_embedding_update.go:214-256`：读取 `information_schema.columns/statistics`，同维执行 `CREATE TABLE ... CLONE ...`，不同维执行 LIKE、DROP IVFFLAT、`ALTER TABLE ... MODIFY COLUMN embedding <vectorType>`。
+
+当前结论：常见标量/JSON/向量类型、复合主键、普通/唯一索引、default/ngram FULLTEXT 和自动时间列已有基础；LIKE、CLONE、通用/向量 MODIFY、外键和 IVFFLAT 是剩余缺口。生产 canonical DDL 未检索到列级 COLLATE 或命名列约束的真实需求，不把它们虚列为块。
+
+最相关官方案例：
+
+- `test/distributed/cases/database/create_table_like.sql`
+- `test/distributed/cases/ddl/create_table_like.sql`
+- `test/distributed/cases/ddl/alter_table_modify_column.sql`
+- `test/distributed/cases/ddl/alter_table.sql`
+- `test/distributed/cases/pessimistic_transaction/clone/clone.sql`
+- `test/distributed/cases/foreign_key/fk_base.sql`
+
+### 3.2 普通、全文和向量索引
+
+- `workers/go-worker/pkg/workitems/retrieval_vector.go:163-194`：canonical 向量表包含 `VECF32`、普通索引和 FULLTEXT。
+- `workers/go-worker/pkg/workitems/retrieval_vector.go:234-264`：先查 `information_schema.statistics`，再查 `mo_catalog.mo_indexes/mo_tables`，最后发出 `CREATE INDEX ... USING ivfflat ... LISTS ... OP_TYPE ...`。
+- `moi/pkg/dao/tenant/knowledge_vector_index.go:123-135`：以 `LOWER(INDEX_TYPE) = 'ivfflat'` 判重，再创建 IVFFLAT。
+- `moi/pkg/dao/tenant/semantic_model_source_document.go:442-452`：`MATCH(content) AGAINST(? IN NATURAL LANGUAGE MODE)` 使用绑定参数，向量距离使用 `cosine_similarity`/`L2_distance`。
+- `moi/pkg/dao/tenant/tables.go:510-513`：ngram 是真实 fresh DDL 需求，已对应现有实现，不是新缺口。
+
+当前结论：`crates/kernel/src/fulltext.rs:130-137` 仍只接受字符串字面量；`crates/kernel/src/schema.rs` 没有 IVFFLAT 索引算法绑定。普通/唯一索引与 FULLTEXT 字面量求值已完成。生产 Go/Python 未找到 `USING HNSW`；`crates/kernel/src/bin/vector_lab.rs` 的 synthetic HNSW experiment 不能算作 SQL HNSW 交付，也不是当前固定达标依赖。
+
+最相关官方案例：
+
+- `test/distributed/cases/fulltext/fulltext.sql`
+- `test/distributed/cases/fulltext/fulltext1.sql`
+- `test/distributed/cases/fulltext/fulltext2.sql`
+- `test/distributed/cases/fulltext/fulltext_bm25.sql`
+- `test/distributed/cases/fulltext/fulltext_pushdown.sql`
+- `test/distributed/cases/vector/vector_ivf.sql`
+- `test/distributed/cases/vector/vector_ivf_f64.sql`
+- `test/distributed/cases/vector/vector_ivfflat_committed_search.sql`
+- `test/distributed/cases/vector/vector_ivfflat_inmem_search.sql`
+- 参数化 MATCH 的直接官方案例：**未知/待查**；必须增加 mo-rust 集中测试和 MOI 原语句验收。
+
+### 3.3 事务、隔离与访问模式
+
+- `moi/pkg/components/database/sqlsource/sql_source.go:57-72`：非默认隔离先执行 `SET TRANSACTION ISOLATION LEVEL <level>`；`ReadOnly` 时明确执行 `START TRANSACTION READ ONLY`，否则执行 `START TRANSACTION`。
+- `moi/pkg/components/database/sqlsource/sql_source.go:171-183`：实际映射 `REPEATABLE READ`、`READ COMMITTED`、`READ UNCOMMITTED`、`SERIALIZABLE`。
+- `moi/pkg/components/transaction/transaction.go:704-709`：GORM `Begin(&sql.TxOptions{Isolation: configured.isolation, ReadOnly: configured.readOnly})` 把选项交给上述驱动。
+- `moi/pkg/components/config/runtime.go:933-940`：生产调用 `transaction.ReadOnly()` 和 `transaction.WithIsolation(sql.LevelRepeatableRead)`。
+- `moi/pkg/service/loadtask/structured_load_runtime_api.go:254`：生产请求 READ COMMITTED。
+- `moi/pkg/service/workspacemember/sampledata_owner_transfer.go:84`：生产请求 SERIALIZABLE。
+- `workers/go-worker/pkg/workitems/data_sql_pipeline.go:296-322`：事务内 DROP target、CREATE CLONE，任一步失败回滚。
+
+当前结论：`crates/kernel/src/sql.rs:3211-3220` 只接受无修饰 `BEGIN/START TRANSACTION`。`crates/kernel/src/engine/session_vars.rs:10-70` 对 `SET TRANSACTION` 做形状检查且不施加新语义，独立 live switch 仅支持 RC/RR；固定 MO `pkg/frontend/self_handle.go:526-529` 对 SET TRANSACTION 也只有 TODO。因此本路线图不为 MOI 的 SERIALIZABLE 请求虚构一套新隔离实现，确定的剩余缺口是 START TRANSACTION 的 READ ONLY/READ WRITE 解析和真实事务访问模式。固定 MO 从 begin plan 到 txn operator 的完整传播及 READ ONLY 写入行为**未知/待查**，实施第 85 块前必须用源码继续追踪并做固定 MO 实测。
+
+数据库 SAVEPOINT 的生产 SQL 证据未找到；Flink savepoint 不计入数据库能力。
+
+最相关官方案例：
+
+- `test/distributed/cases/set/set_transaction.sql:3-4` 只直接覆盖 SET GLOBAL/SESSION TRANSACTION 的隔离与访问模式形状。
+- `test/distributed/cases/pessimistic_transaction/atomicity.sql`
+- `test/distributed/cases/pessimistic_transaction/transaction_enhance.sql`
+- `test/distributed/cases/pessimistic_transaction/isolation.sql`
+- `test/distributed/cases/pessimistic_transaction/autocommit_isolation.sql`
+- `START TRANSACTION READ ONLY` 的直接官方案例：全案例大小写不敏感检索未找到，**未知/待查**。
+
+### 3.4 Account、User、Role、GRANT/REVOKE 与行列规则
+
+- `moi/pkg/components/database/account.go:163-165,253`：`CREATE ACCOUNT ... ADMIN_NAME ... IDENTIFIED BY ...` 和 `DROP ACCOUNT IF EXISTS`。
+- `moi/pkg/components/database/account.go:302-320`：租户初始化依次执行 SET GLOBAL save_query_result、CREATE DATABASE、protectDatabase、USE、CREATE ROLE、表级 GRANT 和 fresh bootstrap。
+- `moi/pkg/components/database/workspace_member.go:41,69`：`CREATE USER ... DEFAULT ROLE ...`、`DROP USER`。
+- `moi/pkg/components/database/iam_role.go:229-253`：CONNECT、SHOW DATABASES、CREATE/DROP DATABASE、库级 DDL、TRUNCATE/REFERENCE/INDEX 和角色继承授权。
+- `moi/pkg/components/database/iam_data_privilege.go:44-60,100-118`：表/库授权、`SHOW TABLES ON DATABASE`、`WITH GRANT OPTION`。
+- `moi/pkg/components/database/iam_data_privilege.go:64-90`：`ALTER ROLE ... ADD/DROP RULE ... ON TABLE ...`。
+- `moi/pkg/service/iam/database_connection_role.go:133-138`：连接初始化真实执行 `SET ROLE` 和 `SET enable_remap_hint = 1`。
+- `moi/pkg/dao/upgrade/v1_0_0/permission_reconcile.go:457-510`：读取 `mo_role_privs`、`mo_user_grant JOIN mo_role/mo_user`、`mo_role_grant`，依赖真实 ID 和授权回读。
+
+当前结论：账号、用户、角色和多数授撤权已交付；`crates/kernel/src/engine/role_sql.rs:685-724` 的表权限缺 REFERENCE/INDEX，`:839-840` 明确拒绝 SHOW TABLES grant option。`crates/kernel/src/system_relations.rs:409-425` 没有 `mo_user_grant/mo_role_grant/mo_role_privs/mo_role_rule` 的动态 lookup，`:957-999` 的名单登记不等于可查询目录。剩余工作必须覆盖授权执行、目录回读和规则重写三条链路。
+
+最相关官方案例：
+
+- `test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`
+- `test/distributed/cases/tenant/privilege/create_user_default_role.sql`
+- `test/distributed/cases/dml/show/show6.sql`
+- `test/distributed/cases/zz_accesscontrol/role_rule.sql`
+
+### 3.5 LOAD DATA、STAGE 与 S3
+
+- `moi/pkg/components/database/parquet.go:101-113`：生产生成 `LOAD DATA URL S3OPTION`，明确包含 Parquet、bucket、filepath、endpoint、provider=minio、AK/SK 和 `PARALLEL 'TRUE'`。
+- `workers/go-worker/pkg/workitems/data_sql_pipeline_test.go:209-213` 的 CREATE STAGE/LOAD INFILE 等属于通用 pipeline 测试输入，不是已定位的生产固定调用；任意用户输入仍是**未知/待查**。
+- 主树及全部工作树生产 Go/Python 未找到独立 `CREATE/DROP STAGE` 调用。S3 达标需求来自 LOAD DATA URL 本身，不能用静态空 `mo_stages` 通过。
+
+最相关官方案例：
+
+- `test/distributed/cases/load_data/load_data_parquet.sql`
+- `test/distributed/cases/load_data/load_data.sql`（通用回归；INFILE 不是当前 MOI 固定生产需求）
+- 独立 STAGE 的 MOI 生产验收：无证据，不列入固定达标线。
+
+### 3.6 MO SNAPSHOT
+
+- 主树及全部工作树生产 Go/Python 未找到 `CREATE/DROP/RESTORE SNAPSHOT` 或 `FROM ... SNAPSHOT` 的 MO SQL。
+- `workers/go-worker/pkg/workitems/data_sql_pipeline_test.go:209` 的 `CREATE SNAPSHOT daily FOR ACCOUNT` 是通用用户语句测试样例；compute/workspace snapshot 是 Matrixflow 业务对象，不是 MO SNAPSHOT。
+
+当前结论：不设置独立 MO SNAPSHOT 能力块。任意 SQL 用户是否需要它是**未知/待查**，不能写成“MOI 已验证不需要任何未来 snapshot 能力”。
+
+最相关官方案例：当前固定达标线无；直接生产对应案例**未知/待查**。
+
+### 3.7 Publication / Subscription
+
+- `moi/pkg/components/database/data_share.go:573-584,609-628`：`SHOW PUBLICATIONS` 按 8 列 Scan。
+- `moi/pkg/components/database/data_share.go:698-725`：`SHOW SUBSCRIPTIONS ALL`，读取订阅事实。
+- `moi/pkg/components/database/data_share.go:755-794`：CREATE/ALTER/DROP PUBLICATION，以及 `CREATE DATABASE ... FROM <account> PUBLICATION ...`。
+- `moi/pkg/dao/tenant/catalog_metadata_discovery.go:53-64`：`mo_database JOIN mo_account LEFT JOIN mo_subs`，读取订阅状态、源账号、源库和发布表，再聚合 `mo_tables`。
+
+当前结论：发布订阅 DDL、SHOW 列形状、订阅库可见性以及 `mo_pubs/mo_subs` 动态目录都未完成，不能用空关系或只接受 DDL 通过。
+
+最相关官方案例：
+
+- `test/distributed/cases/publication_subscription/pub_sub.sql`
+- `test/distributed/cases/publication_subscription/pub_sub2.sql`
+- `test/distributed/cases/publication_subscription/pub_sub3.sql`
+- `test/distributed/cases/publication_subscription/pub_sub4.sql`
+- `test/distributed/cases/publication_subscription/publish_subscribe.sql`
+
+### 3.8 系统变量与保存查询结果
+
+- `moi/pkg/components/database/account.go:302`：`SET GLOBAL save_query_result = ON`。
+- `moi/pkg/components/database/sql_editor.go:125,140-143`：`SELECT last_query_id()`、`SELECT @@save_query_result`、`SET save_query_result = ON`。
+- `moi/pkg/components/database/sql_editor.go:619-630`：`SELECT * FROM result_scan('<uuid>') ... LIMIT ? OFFSET ?` 和 `SELECT query_id FROM meta_scan('<uuid>') ... LIMIT 1`。
+- `workers/go-worker/pkg/workitems/data_run_sql.go:149,205`：worker 在固定连接启用保存结果并读取 statement ID。
+- `moi/pkg/components/database/account.go:565-601`：`protected_databases` 通过 `SHOW VARIABLES LIKE ...` 读出，再以 `SET GLOBAL` 写回逗号列表。
+- `moi/pkg/dao/upgrade/v1_0_0/upgrade.go:7277-7313`：升级守护再次读改写 `protected_databases` 并验证回读。
+- `moi/pkg/components/database/data_privilege_capabilities.go:44,59-76`：`SET enable_remap_hint`、`SELECT @@enable_remap_hint`、`current_role()` 和 `mo_role_rule LIMIT 0` 是同一行列规则探针。
+
+当前结论：mo-rust 未找到这些变量和结果函数的实现。`save_query_result` 需要真实保存、ID、metadata、分页/CSV 读取和过期/大小边界；只接受 SET/SELECT 变量不构成完成。固定 MO 全 `pkg` 与官方案例检索未找到 `protected_databases` 定义，其上游 owner、DROP 保护细节和直接官方案例均为**未知/待查**，而 MOI 的读改写 SQL 需求是已确认事实。
+
+最相关官方案例：
+
+- `test/distributed/cases/save_query_result/save_query_result.sql`
+- `test/distributed/cases/query_result/query_result.sql`
+- `test/distributed/cases/query_result/query_result_cloud.sql`
+- `test/distributed/cases/system_variable/system_variables_new.sql`
+- `test/distributed/cases/zz_accesscontrol/role_rule.sql`
+- `protected_databases` 直接官方案例：**未知/待查**。
+
+### 3.9 information_schema / mo_catalog 与目录函数
+
+- `moi/pkg/components/upgrade/bootstrap.go:140-145,180-189`：fresh 检测和守护 DDL 依赖 information_schema 的真实行列。
+- `moi/pkg/dao/tenant/matrixone_table_read.go:338-344`：information_schema columns LEFT JOIN `mo_columns`，使用 `current_account_id()` 和 `att_is_hidden`。
+- `moi/pkg/dao/tenant/matrixone_table_read.go:765-775`：使用 `mo_table_rows()`、`mo_table_size()`、`rel_createsql` 和 `current_account_id()`。
+- `moi/pkg/dao/tenant/catalog_metadata_discovery.go:53-64`：需要 `mo_database/mo_account/mo_subs/mo_tables` 的 ID、版本和订阅字段。
+- `moi/pkg/dao/tenant/iam_authorization.go:618-680`：需要 `mo_role_privs`、`obj_id/privilege_level/with_grant_option`、表逻辑 ID、owner role 和 `current_account_id()`。
+- `moi/pkg/dao/upgrade/v1_0_0/permission_reconcile.go:480-510`：需要 `mo_user.user_id`、`mo_role.role_id` 和用户/角色 grant ID 回读。
+
+当前结论：`mo_database/mo_tables/mo_indexes` 和多个 information_schema 关系已有真实字段；`mo_columns` 当前 `crates/kernel/src/system_relations.rs:198-212` 只有 8 个字段，缺 `att_is_hidden`。当前代码未找到 `current_account_id()`、`mo_table_rows()`、`mo_table_size()`；`mo_user/mo_role/mo_account` 的窄投影缺查询需要的 ID。授权、规则和订阅目录另列块，避免以一个“大目录块”掩盖不同 owner。
+
+最相关官方案例：
+
+- `test/distributed/cases/metadata/information_schema.sql`
+- `test/distributed/cases/metadata/information_schema_statistics.sql`
+- `test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`
+- `test/distributed/cases/zz_accesscontrol/role_rule.sql`
+- `test/distributed/cases/publication_subscription/pub_sub.sql`
+
+### 3.10 连接、协议、PREPARE、多语句、字符集和 TLS
+
+- `moi/pkg/components/database/account.go:465-478`：Go DSN 使用 `charset=utf8mb4&parseTime=True&loc=UTC`，并设置 `config.InterpolateParams = true`。
+- `moi/pkg/components/database/sqlsource/sql_source.go:57-72`：同一驱动还负责事务 SQL；`?` 不能直接当作二进制 PREPARE 需求。
+- `workers/memory-extract-worker/pkg/config.py:26-33`、`workers/memory-extract-worker/pkg/db.py:300-309`：PyMySQL 使用 utf8mb4、租户账号和 `autocommit=False`。
+- `sdk/go-worker-sdk/workspace.go:514-518,550-562`：存在 `WithDBMultiStatements` 及配置传递；主树和全部工作树只命中各副本定义/测试，没有生产启用调用。
+- 生产连接配置未找到 TLS 启用证据。协议库含 TLS 类型或证书 helper 不代表 Matrixflow 服务启用了 TLS。
+
+当前结论：SQL PREPARE 已由 `ce324e742c4875d175589f9d3261db1698de8e94` 交付；utf8mb4 基础已存在。`internal/gateway/server.go:24-30` 强制 loopback，`cmd/mors/main.go:34-41,59-60` 也拒绝非 loopback，容器替换块必须提供显式、安全、带认证的容器网络监听配置。`internal/gateway/packet_budget.go:18` 当前不协商 TLS/compression；基于 MOI 证据不另设 TLS 块，多语句也不设固定达标块。
+
+最相关官方案例：
+
+- `test/distributed/cases/prepare/prepare_transaction.sql`
+- `test/distributed/cases/prepare/prepare_like.sql`
+- `test/distributed/cases/charset_collation/charset_collation_basic.sql`
+- `test/distributed/cases/charset_collation/charset_collation_advanced.sql`
+- `test/distributed/cases/charset_collation/charset_collation_errors.sql`
+- MOI 生产 TLS/多语句直接案例：无启用证据，**未知/待查**。
+
+### 3.11 运行期表达式与行源
+
+- `moi/pkg/dao/tenant/export_task.go:479-485`：`UNNEST(files.full_path, '$.full_path', false)` 派生行源和 `LIKE ? ESCAPE '!'`。
+- `moi/pkg/dao/tenant/agent_conversation.go:787-797`：JSON 通配路径 `$._moi_turn.facts.messages[*].parts` 和显式 LIKE ESCAPE。
+- `moi/pkg/dao/system/workflow.go:2248`：`CASE WHEN JSON_VALID(...)`。
+- `moi/pkg/dao/system/data_share.go:253-265`：JSON_VALID、嵌套 JSON_EXTRACT 和 `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)`。
+- `moi/pkg/dao/tenant/agent_runtime_outbox_claim.go:81`：`TIMESTAMPDIFF(MICROSECOND, ..., UTC_TIMESTAMP(6))`；对应时间机制已交付，不列为新缺口。
+
+当前结论：`crates/kernel/src/bind.rs:860-862` 明确拒绝 LIKE ESCAPE；`crates/kernel/src/json.rs:120-227` 只有 JSON_OBJECT/ARRAY/EXTRACT/UNQUOTE 基础，缺 JSON_VALID 和通配路径；当前执行代码未找到 UNNEST、ROW_NUMBER 实现。
+
+最相关官方案例：
+
+- `test/distributed/cases/function/func_like.test`
+- `test/distributed/cases/dtype/json.test`
+- `test/distributed/cases/function/table_func_unnest.test`
+- `test/distributed/cases/window/window.sql`
+
+### 3.12 动态 SQL 的未决边界
+
+- `moi/pkg/components/database/sql_editor.go` 执行调用方给出的 statement；`workers/go-worker/pkg/workitems/data_sql_pipeline.go:263-269,286-296` 执行 PreStatements、Statements、PostStatements。
+- 这些入口说明“任意 SQL”可能被送达数据库，但没有给出可枚举的固定语句全集。完整能力需求是**未知/待查**。
+
+因此，本文件的“顶替供开发使用”是已定位 fresh 与生产链路的可验收合同，同时保留 SQL editor/pipeline 对未覆盖语句显式报错。若产品要求任意 MO SQL，则需另行定义完整 MO 替代计划，不能把本文件 22 块解释成该目标已经完成。
+
+## 4. 剩余能力块、MO 机制和唯一顺序
+
+共同交付规则：每块优先复用固定 MO 的共同机制，在 mo-rust 现有 AST、事务和存储边界上适配，不添加按 MOI 表名或单条语句硬编码的特例。每块先跑最窄集中测试，交付时用同一冻结二进制串行回放下列官方文件并逐行审计；涉及事务、持久化或公开合同的变化先更新 ADR。下列“依赖”包含代码依赖和为控制回归范围规定的交付依赖。
+
+### 第 82 块：事务性 `CREATE TABLE ... LIKE ...` Schema 与索引克隆
+
+- **范围**：从同一事务快照解析源 BASE TABLE，复制列、默认值、自动时间属性、主键、普通/UNIQUE/FULLTEXT 索引、表注释和 charset；生成独立目标 Schema，不复制行，目标后续 DDL/DML 不反向修改源表。跨库、IF NOT EXISTS、源不存在/视图/临时表和回滚按固定 MO 验收。
+- **当前差距**：mo-rust 没有 LIKE create 执行路径。本块只克隆当前可表示的索引；IVFFLAT 在第 84 块补齐前必须显式拒绝或保留明确不支持结果，不能静默丢索引。
+- **可复用 MO 机制**：`pkg/sql/plan/build_ddl.go:732-787` 在同一 snapshot Resolve 源表，`ConstructCreateTableSQL` 重建 CREATE AST 后重新走 `buildCreateTable`。
+- **官方验收**：`test/distributed/cases/database/create_table_like.sql`、`test/distributed/cases/ddl/create_table_like.sql`；补充事务回滚和索引独立性的 mo-rust 集中测试。
+- **依赖**：第 81 块基线；保留 `a418ac8c266b9332b25d5430a8ac11bef2651c81`、`013a04496507623f4dab3a51a2db6714d7bf3d16` 的索引语义。
+
+### 第 83 块：参数化 FULLTEXT MATCH
+
+- **范围**：让预处理参数和 SQL PREPARE 参数在 FULLTEXT search string 位置获得与字符串字面量一致的绑定、空串、NULL、自然语言模式和错误语义，覆盖 SELECT 投影与 WHERE 共用求值。
+- **当前差距**：`crates/kernel/src/fulltext.rs:130-137` 只接受字符串字面量。保留 default/ngram tokenization 和现有索引选择。
+- **可复用 MO 机制**：`pkg/sql/plan/base_binder.go:1156-1171` 把 pattern/mode/columns 绑定为 `fulltext_match` 参数；`pkg/sql/colexec/table_function/fulltext.go` 是执行 owner。MOI 的 Go 参数插值证据说明可先复用 mo-rust 参数替换边界，不需要另造全文算法。
+- **官方验收**：`test/distributed/cases/fulltext/fulltext.sql`、`test/distributed/cases/fulltext/fulltext1.sql`、`test/distributed/cases/fulltext/fulltext2.sql`；参数化 MATCH 直接官方案例**未知/待查**，必须补 `semantic_model_source_document.go:442-443` 原形状测试。
+- **依赖**：第 82 块交付后执行；FULLTEXT 基础 `013a04496507623f4dab3a51a2db6714d7bf3d16`。
+
+### 第 84 块：IVFFLAT DDL、目录、搜索与 LIKE 保留
+
+- **范围**：实现 `CREATE INDEX ... USING ivfflat ... LISTS ... OP_TYPE`、DROP、事务性建索引/回填、committed/in-memory 搜索、维度与距离类型检查；向 information_schema.statistics 和 mo_indexes 投影真实算法；LIKE 源有 IVFFLAT 时保留或显式按固定 MO 报错，并向第 86 块暴露同一索引克隆机制。
+- **当前差距**：VECF32/64 和距离函数已有，SQL IVFFLAT index owner 不存在。不能把 HNSW experiment 当替代。
+- **可复用 MO 机制**：`pkg/vectorindex/ivfflat/`、`pkg/sql/colexec/table_function/ivf_create.go`、`pkg/sql/colexec/table_function/ivf_search.go:59-66`；目录沿用 `pkg/sql/plan/build_ddl.go` 的索引定义路径。
+- **官方验收**：`test/distributed/cases/vector/vector_ivf.sql`、`test/distributed/cases/vector/vector_ivf_f64.sql`、`test/distributed/cases/vector/vector_ivfflat_committed_search.sql`、`test/distributed/cases/vector/vector_ivfflat_inmem_search.sql`，以及 `test/distributed/cases/metadata/information_schema_statistics.sql` 相关部分。
+- **依赖**：第 82–83 块；向量类型基础 `2b4fed4496dd71f43a777c2eadb8d2ba710576f7`。
+
+### 第 85 块：START TRANSACTION READ ONLY / READ WRITE
+
+- **范围**：解析并执行 `START TRANSACTION READ ONLY/READ WRITE`，把访问模式绑定到本次事务而不是永久改写 session 默认；覆盖嵌套 BEGIN、COMMIT/ROLLBACK 后复位、RC/RR 组合及真实只读调用。
+- **当前差距**：`crates/kernel/src/sql.rs:3211-3220` 只接受无修饰 BEGIN。READ ONLY 的写语句行为和固定 MO plan 到 txn operator 的完整传播**未知/待查**；先取得固定 MO 实测，再定断言，禁止只接受语法。
+- **可复用 MO 机制**：`pkg/sql/parsers/tree/txn.go:18-60` 的 `ReadWriteMode`，`pkg/sql/plan/build_transation.go:22-43` 的 `TransationBegin_READ_ONLY/READ_WRITE`。`pkg/frontend/self_handle.go:526-529` 的 SET TRANSACTION TODO 说明不要把本块扩张成新 SERIALIZABLE 引擎。
+- **官方验收**：`test/distributed/cases/set/set_transaction.sql`、`test/distributed/cases/pessimistic_transaction/atomicity.sql`、`test/distributed/cases/pessimistic_transaction/transaction_enhance.sql`；START READ ONLY 直接官方案例**未知/待查**，补 MOI `sql_source.go:57-72` 原形状集成测试。
+- **依赖**：第 82–84 块；RC/RR 与锁读基线 `e178933273ed2924dc0ae59ee8ae4e2c4ef0b5f7`、`f5d9227bd35196961c0b369ca49a6437d23da89b`。
+
+### 第 86 块：事务性 `CREATE TABLE ... CLONE ...`
+
+- **范围**：克隆 Schema、索引和行数据；同事务 DROP target + CREATE CLONE 的原子性、失败回滚、auto-increment、快照和源/目标后续写入隔离；覆盖 embedding 同维重建与 SQL pipeline 表交换。
+- **当前差距**：mo-rust 没有 CLONE 执行路径；不能用 CTAS 代替完整 Schema/索引语义。
+- **可复用 MO 机制**：`pkg/sql/plan/build_table_clone.go:32-160` 的 snapshot/source plan 构造，`pkg/frontend/clone.go:160` 附近的执行编排。
+- **官方验收**：`test/distributed/cases/pessimistic_transaction/clone/clone.sql`、`test/distributed/cases/pessimistic_transaction/clone/clone_in_alter_table.sql`、`test/distributed/cases/git4data/clone/table_clone.sql`、`test/distributed/cases/git4data/clone/clone_can_rollback.sql`、`test/distributed/cases/git4data/clone/clone_autoincrement_col.sql`。
+- **依赖**：第 82–85 块，尤其 LIKE、IVFFLAT 和事务访问模式。
+
+### 第 87 块：ALTER TABLE MODIFY COLUMN 与向量维度变更
+
+- **范围**：修改类型、宽度、NULL、DEFAULT、COMMENT，并按现有数据做校验/转换；覆盖多操作 ALTER 的顺序与回滚、VECF32/64 同维/变维，以及先 DROP IVFFLAT 再 MODIFY 的 MOI 链路。
+- **当前差距**：`crates/kernel/src/sql.rs:3485-3660` 已支持多种 ADD/DROP/RENAME，但 MODIFY 落入统一不支持路径；已有 reshape 机制应复用。
+- **可复用 MO 机制**：`pkg/sql/plan/build_alter_modify_column.go:75-78`、`pkg/sql/plan/build_alter_table.go:187-188`、`pkg/sql/plan/build_ddl.go:5103-5105`。
+- **官方验收**：`test/distributed/cases/ddl/alter_table_modify_column.sql`、`test/distributed/cases/ddl/alter_table.sql`；补 `offset178...go:38-45` 和 `knowledge_embedding_update.go:245-256` 原形状。
+- **依赖**：第 82–86 块；多操作 ALTER 基线 `cc26168da5dafac8f4b1dfa4fdc61aa64082041f`。
+
+### 第 88 块：外键 Schema、目录与 DML 约束
+
+- **范围**：CREATE/ALTER/DROP FOREIGN KEY、referenced key 解析、插入/更新/删除约束和事务回滚；填充真实 `mo_foreign_keys`/information_schema key usage 所需字段，覆盖 canonical volume/file 外键。
+- **当前差距**：`crates/kernel/src/system_relations.rs:920-933` 的 `mo_foreign_keys` 是静态 EMPTY；Schema/DML 没有真实约束 owner。只复制 FOREIGN KEY 文本不算交付。
+- **可复用 MO 机制**：`pkg/sql/plan/build_ddl.go:1342-1383,1788-1801` 的 DDL 绑定，`pkg/sql/plan/build_dml_util.go:614-779` 的 DML 检查。
+- **官方验收**：`test/distributed/cases/foreign_key/fk_base.sql`、`test/distributed/cases/foreign_key/foreign_key.sql`、`test/distributed/cases/foreign_key/foreign_key_multilayer.sql`。
+- **依赖**：第 82–87 块，复用 LIKE/CLONE/MODIFY 后的统一 Schema 生命周期。
+
+### 第 89 块：显式 LIKE ... ESCAPE
+
+- **范围**：绑定并执行单字符 ESCAPE，覆盖参数化 pattern、转义 `%/_`、escape 自身、NULL、Unicode、非法 escape 和子查询中的 LIKE。
+- **当前差距**：`crates/kernel/src/bind.rs:860-862` 将 `escape_char.is_some()` 与 ANY 一起拒绝；现有 `crates/kernel/src/like.rs` 只能复用默认匹配机制。
+- **可复用 MO 机制**：`pkg/sql/parsers/tree/expr.go:306-383` 保存 Escape AST，匹配基础在 `pkg/sql/plan/function/func_builtin_regexp.go:618-657`；固定 MO plan 中 Escape 的实际绑定衔接**未知/待查**，实施时先确认，不猜测上游已完整支持。
+- **官方验收**：`test/distributed/cases/function/func_like.test`；补 `export_task.go:484-485`、`agent_conversation.go:787-797` 的参数化原形状。
+- **依赖**：第 82–88 块；表达式机制本身可独立测试，但交付顺序不提前。
+
+### 第 90 块：JSON_VALID 与 JSON 通配路径
+
+- **范围**：实现 JSON_VALID 的合法/非法/NULL 三值行为；JSON_EXTRACT 支持 `[*]` 等已证实通配路径，保持 JSON_UNQUOTE、嵌套路径和 arrow 现有语义。
+- **当前差距**：`crates/kernel/src/json.rs:120-227` 无 JSON_VALID，路径解析没有 MOI 所需通配投影。
+- **可复用 MO 机制**：`pkg/sql/plan/function/func_builtin_json.go:1226-1237`、`pkg/sql/plan/function/list_builtIn.go:1044-1089`。
+- **官方验收**：`test/distributed/cases/dtype/json.test`；补 `workflow.go:2248`、`data_share.go:253-265`、`agent_conversation.go:797` 原形状。
+- **依赖**：第 82–89 块；JSON 类型与 arrow 基线 `56fd0608d1bf03ca415ea4a389fc78d161a53af4`、`f19b72362355c703bdd6d5e3628bb90a8c50d3d9`。
+
+### 第 91 块：UNNEST 派生 JSON 行源
+
+- **范围**：实现 MOI 使用的 `UNNEST(array, path, false)` 表函数、输入关系横向展开、`this/value` 输出列、空数组/NULL/非法 JSON、子查询和 JOIN 绑定。
+- **当前差距**：当前执行代码没有 UNNEST owner；只支持 JSON_EXTRACT 不能产生派生行。
+- **可复用 MO 机制**：`pkg/sql/plan/unnest.go:83` 附近的 plan 绑定，`pkg/sql/colexec/table_function/unnest.go:104-224` 的行展开。
+- **官方验收**：`test/distributed/cases/function/table_func_unnest.test`；补 `export_task.go:479-485` 的表函数 + 子查询组合。
+- **依赖**：第 90 块的 JSON 路径语义及第 82–89 块顺序。
+
+### 第 92 块：ROW_NUMBER 窗口函数
+
+- **范围**：实现 `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)`、确定性排序、空分区、NULL 和派生表过滤 `command_rank = 1`；与现有聚合/排序边界共用执行，不添加 data_share 专用逻辑。
+- **当前差距**：sql parser 关键字表出现 row_number 不等于执行支持，当前没有窗口求值 owner。
+- **可复用 MO 机制**：`pkg/sql/plan/function/list_window.go:47-63`、`pkg/sql/colexec/aggexec/window.go:298-367`。
+- **官方验收**：`test/distributed/cases/window/window.sql`；补 `moi/pkg/dao/system/data_share.go:264-273` 原形状。
+- **依赖**：第 90–91 块及第 82–89 块顺序；目标查询同时依赖 JSON_VALID/JSON_EXTRACT。
+
+### 第 93 块：`protected_databases` 全局变量与保护语义
+
+- **范围**：支持 `SHOW [GLOBAL] VARIABLES LIKE 'protected_databases'`、`SET GLOBAL ... = '<comma-list>'`、跨连接回读和账号/数据库隔离；按实测语义保护列表内数据库，覆盖 MOI 读改写、重复添加和升级守护。
+- **当前差距**：mo-rust 无此变量。固定 MO revision 全 `pkg` 和官方案例没有检索到定义，因此 MO 源码 owner、与 Matrixflow 4.2.6 的版本来源、DROP/ALTER 保护细节和直接官方案例均为**未知/待查**。本块先取得目标 MO 实测，不能只存字符串而不执行保护。
+- **可复用 MO 机制**：变量框架可参考 `pkg/frontend/variables.go`，但 `protected_databases` 的精确定义**未知/待查**，不得虚构文件或函数。
+- **官方验收**：通用变量回归 `test/distributed/cases/system_variable/system_variables_new.sql`；直接官方案例**未知/待查**。必须补 `account.go:565-601` 和 `upgrade.go:7277-7313` 的真实 SQL 集成验收。
+- **依赖**：第 82–92 块；账号基线 `2d6d22f9903b2311dd4de6a8f4d73cb034c040fc`。
+
+### 第 94 块：保存查询结果、`last_query_id()`、`result_scan()`、`meta_scan()`
+
+- **范围**：实现 GLOBAL/SESSION save_query_result 及 `SELECT @@save_query_result`；为语句生成真实 ID，保存结果行、列和元数据，支持固定连接读取 ID、last_query_id 历史偏移、result_scan 分页/全量 CSV、meta_scan 验证、query_result_maxsize/timeout、错误/过期边界、租户与角色隔离和重连读取。
+- **当前差距**：mo-rust 未找到变量、函数或结果存储链路。`SET` 成功、`SELECT last_query_id()` 返回固定 UUID 或空表都不构成验收。
+- **可复用 MO 机制**：`pkg/frontend/query_result.go:54-130,187-303` 保存 batch/meta 和过期时间；`pkg/frontend/mysql_cmd_executor.go:196-200` 记录 query ID；`pkg/sql/plan/result_scan.go`、`pkg/sql/plan/meta_scan.go`、`pkg/sql/plan/function/func_unary.go:6728` 附近实现读取。
+- **官方验收**：`test/distributed/cases/save_query_result/save_query_result.sql`、`test/distributed/cases/query_result/query_result.sql`、`test/distributed/cases/query_result/query_result_cloud.sql`；补 `sql_editor.go:125,140-143,619-630` 和 `data_run_sql.go:149,205` 端到端链路。
+- **依赖**：第 82–93 块；存储格式、生命周期和重启持久性必须先有 ADR，测试只用合成结果。
+
+### 第 95 块：MOI 身份、隐藏列和关系统计目录函数
+
+- **范围**：实现 `current_account_id()`；补齐 mo_user/mo_role/mo_account 查询需要的稳定 ID、mo_columns.att_is_hidden、mo_table_rows/mo_table_size 及现有 rel_createsql 的真实回读；覆盖多租户同库表名和空表统计。
+- **当前差距**：`crates/kernel/src/system_relations.rs:128-143,198-212` 是窄投影；当前代码没有上述三个函数。`current_role()` 已完成，不重做。
+- **可复用 MO 机制**：`pkg/sql/plan/function/func_builtin.go:1324`、`pkg/sql/plan/function/func_mo.go:133,150` 附近目录函数；目录字段 owner 参考 `pkg/frontend/authenticate.go:1281-1340` 和固定 MO catalog 定义。
+- **官方验收**：`test/distributed/cases/metadata/information_schema.sql`、`test/distributed/cases/metadata/information_schema_statistics.sql`；直接覆盖三个函数的单一官方案例**未知/待查**，补 `matrixone_table_read.go:338-344,765-775` 和 `catalog_metadata_discovery.go:53-64`。
+- **依赖**：第 82–94 块；目录基础 `13bfbd8dd6194fefc2a462e292a97aa63b8833aa`、`c86be4b7987f31900a8a07ef210b8c7a3dcdc0a0`。
+
+### 第 96 块：授权目录动态 readback
+
+- **范围**：让 `mo_role_privs`、`mo_user_grant`、`mo_role_grant` 反映同一事务快照中的真实授权，包含 role/user IDs、obj_type/obj_id、privilege_level、with_grant_option、角色继承和撤权；支持 MOI JOIN、聚合和物理 owner 查询。
+- **当前差距**：`crates/kernel/src/system_relations.rs:409-425` 没有这些关系的动态 lookup，名单登记不能响应查询。执行授权与目录读取必须使用同一身份/权限事实源。
+- **可复用 MO 机制**：`pkg/frontend/authenticate.go:1281-1340` 的权限目录读写及固定 MO `mo_user_grant/mo_role_grant/mo_role_privs` schema；复用 mo-rust `engine/roles.rs` 的现有存储，不另建第二份授权真相。
+- **官方验收**：`test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`、`test/distributed/cases/tenant/privilege/create_user_default_role.sql`；补 `permission_reconcile.go:457-510`、`iam_authorization.go:618-680` 原查询。
+- **依赖**：第 95 块的稳定身份/对象 ID 和第 82–94 块顺序。
+
+### 第 97 块：REFERENCE、INDEX 与 SHOW TABLES grant option
+
+- **范围**：补齐 MOI 实际使用的表级 REFERENCE/INDEX 授撤权，以及 SHOW TABLES WITH GRANT OPTION 的授予、撤权、继承、目录回读和实际元数据可见性；保留已有 CREATE/DROP DATABASE 等无 grant option 形状。
+- **当前差距**：`crates/kernel/src/engine/role_sql.rs:685-724` 的权限映射没有 REFERENCE/INDEX，`:839-840` 明确拒绝 SHOW TABLES grant option。未在 MOI 证据中出现的 CREATE DATABASE/CONNECT grant option 不自动扩张本块。
+- **可复用 MO 机制**：`pkg/frontend/authenticate.go` 的 privilege 定义、对象级校验和 grant option 持久化；mo-rust 复用 `table_privileges.rs`、`database_privileges.rs` 现有位边界。
+- **官方验收**：`test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`、`test/distributed/cases/dml/show/show6.sql`；补 `iam_role.go:229-253`、`iam_data_privilege.go:44-60`。
+- **依赖**：第 96 块授权目录和第 82–95 块顺序；已有授权提交 `80f43eda6dc32637ac0ee67d2b1b880cf5e885bf`、`7181bea70b084cb3aa6950242bd6b3f209973c54`。
+
+### 第 98 块：ALTER ROLE 行列规则与 remap hint
+
+- **范围**：实现 `ALTER ROLE ... ADD/DROP RULE ... ON TABLE ...`、`mo_role_rule` 真实 readback、`SET enable_remap_hint`/`SELECT @@enable_remap_hint`，并在 SET ROLE 后按固定 MO 对查询进行行过滤/列重写；覆盖角色继承、撤权和清空规则。
+- **当前差距**：mo-rust 没有 remap/rule owner，`mo_role_rule LIMIT 0` 探针也不能仅靠静态列形状判定整个能力完成。
+- **可复用 MO 机制**：`pkg/frontend/rewrite_rule.go:76-80,121,609,671`、`pkg/frontend/types.go:1458-1459`、`pkg/frontend/variables.go:3571-3576`。
+- **官方验收**：`test/distributed/cases/zz_accesscontrol/role_rule.sql`；补 `data_privilege_capabilities.go:44-83`、`iam_data_privilege.go:64-90` 和实际行/列结果断言。
+- **依赖**：第 95–97 块的身份、规则目录与授权语义。
+
+### 第 99 块：S3 Parquet `LOAD DATA URL`
+
+- **范围**：解析并执行 MOI 的 S3OPTION、Parquet、endpoint/provider/bucket/filepath/AK/SK、PARALLEL TRUE；完成类型转换、事务原子性、错误脱敏、取消和大小预算。使用临时 MinIO/兼容服务与合成凭证，不记录真实 secrets。
+- **当前差距**：mo-rust 没有该 LOAD 执行链路；独立 STAGE 不在本块扩张。
+- **可复用 MO 机制**：`pkg/sql/plan/build_load.go:218-262,500-562`、`pkg/fileservice/` 的 S3/file service 抽象。
+- **官方验收**：`test/distributed/cases/load_data/load_data_parquet.sql`、`test/distributed/cases/load_data/load_data.sql` 相关回归；补 `parquet.go:101-113` 逐字段原语句及失败回滚。
+- **依赖**：第 82–98 块；外部依赖引入前核对许可证、内存预算、取消和权限隔离。
+
+### 第 100 块：Publication / Subscription 与动态目录
+
+- **范围**：实现 CREATE/ALTER/DROP PUBLICATION、CREATE DATABASE FROM PUBLICATION、SHOW PUBLICATIONS 8 列、SHOW SUBSCRIPTIONS ALL 9 列、目标账号订阅库和表可见性/只读边界；让 mo_pubs/mo_subs 与 metadata discovery 返回一致事实。
+- **当前差距**：当前只有目录名单，没有发布订阅 DDL、动态 rows 和跨账号可见性。空 `mo_subs` 不能满足 `catalog_metadata_discovery.go`。
+- **可复用 MO 机制**：`pkg/frontend/publication_subscription.go:227,429,639,2728` 附近的 DDL、回读和订阅执行；固定 MO catalog 的 pub/sub schema。
+- **官方验收**：`test/distributed/cases/publication_subscription/pub_sub.sql`、`test/distributed/cases/publication_subscription/pub_sub2.sql`、`test/distributed/cases/publication_subscription/pub_sub3.sql`、`test/distributed/cases/publication_subscription/pub_sub4.sql`、`test/distributed/cases/publication_subscription/publish_subscribe.sql`；补 `data_share.go:573-584,698-725,755-794`。
+- **依赖**：第 93 块数据库保护、第 95–98 块身份/权限，以及第 82–92 块 Schema/事务基础。
+
+### 第 101 块：fresh schema、真实 MOI 启动与租户链路验收
+
+- **范围**：用未修改 Matrixflow 代码和空数据执行 `BootstrapSchema`、fresh system seed、守护 DDL、系统资源初始化、账号/用户/默认角色创建、fresh tenant schema/seed；随后执行第 82–100 块对应的 MOI 原 SQL 链路。发现遗漏时先回到对应能力块修复并更新本文件证据，不用跳过启动步骤通过。
+- **当前差距**：当前没有覆盖整条 MOI fresh 链路的验收证据。静态代码清单不能替代真实启动。
+- **可复用 MO 机制**：本块是集成 gate，无新的 MO 执行算法；语义仍引用第 82–100 块 owner。Matrixflow 入口固定为 `moi/pkg/dao/upgrade/registry.go:331-364`、`moi/pkg/components/upgrade/bootstrap.go:40-70`。
+- **官方验收**：串行汇集第 82–100 块官方文件，重点包括 `test/distributed/cases/ddl/create_table_like.sql`、`test/distributed/cases/ddl/alter_table_modify_column.sql`、`test/distributed/cases/metadata/information_schema.sql`、`test/distributed/cases/query_result/query_result.sql`；MOI fresh 本身没有固定 MO 官方案例，使用现有 Matrixflow 启动/测试入口，不修改其源码。
+- **依赖**：第 82–100 块全部交付。
+
+### 第 102 块：可替换容器镜像与非 6001 Compose
+
+- **范围**：在 mo-rust 仓库提供可构建镜像、独立 Compose/override、健康检查和空卷初始化；默认使用独立容器名、数据卷、网络和非 6001 宿主端口（建议 16001），提供 Matrixflow 现有 `MATRIXONE_IMAGE/MO_CONTAINER_NAME/MO_HOST_PORT` 或显式连接配置的替换说明。测试配置只用占位凭证。
+- **当前差距**：仓库未发现现成 MOI 替换镜像/compose 入口；`internal/gateway/server.go:24-30` 与 `cmd/mors/main.go:59-60` 强制 loopback。块内必须增加显式 opt-in 的容器网络监听和认证校验，保持默认本机安全行为，不能只在宿主机 127.0.0.1 映射端口后宣称容器可替换。
+- **可复用 MO 机制**：部署块无 MO 内核算法；参考 `optools/matrixflow/docker-compose.yaml:16-20` 的覆盖入口，文件归 mo-rust 所有，不修改 Matrixflow compose、不启动或停止 `matrixflow-mo`。
+- **官方验收**：部署行为没有直接 MO 官方 SQL 文件，标记**未知/待查**；功能回归复用第 101 块集合，并在非 6001 容器上执行 fresh/重连/并行 MO 存活性检查。
+- **依赖**：第 101 块先在本地冻结候选上通过，再固化镜像；交付时记录镜像内容对应的 mo-rust commit 与二进制 SHA256。
+
+### 第 103 块：同机同负载能力与性能对比框架
+
+- **范围**：对固定 MO 与 mo-rust 使用同一台机器、同一 schema/合成数据/查询清单/客户端参数，串行或交替执行并记录环境、版本、持久化配置、warm-up、重复次数、原始时延、吞吐、错误和资源上限；能力对比覆盖第 82–101 块，性能至少包含 MOI 代表 SQL 与固定 TPCH 小数据集，不预设性能结论。
+- **当前差距**：现有 `scripts/mo_regression.py` 只回放 mo-rust 官方用例，`scripts/mo_regression_report.py` 负责完整性与逐文件报告；未发现 MO/mo-rust 同负载对比或性能框架。
+- **可复用 MO 机制**：无新内核算法；复用 `test/distributed/cases/benchmark/tpch/01_DDL/01_create_table.sql`、`02_LOAD` 和 `03_QUERIES` 的公开工作负载，以及 mo-rust 现有冻结哈希/报告字段。官方结果文件用于正确性，不作为性能数据。
+- **官方验收**：`test/distributed/cases/benchmark/tpch/01_DDL/01_create_table.sql`、`test/distributed/cases/benchmark/tpch/02_LOAD/10_select_count.sql`、`test/distributed/cases/benchmark/tpch/03_QUERIES/q1.sql`、`test/distributed/cases/benchmark/tpch/03_QUERIES/q6.sql`；对比框架自身增加可重复性、输入一致性和原始结果 schema 测试。
+- **依赖**：第 102 块的并排容器和第 82–101 块全部能力。报告必须注明未覆盖场景和测量限制。
+
+## 5. 总块数与执行顺序
+
+到达本文件完整达标线还剩 **22 块（82–103）**。其中 82–100 是 19 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+
+```text
+82 LIKE Schema/索引
+→ 83 参数化 FULLTEXT
+→ 84 IVFFLAT
+→ 85 事务访问模式
+→ 86 CLONE
+→ 87 MODIFY COLUMN
+→ 88 外键
+→ 89 LIKE ESCAPE
+→ 90 JSON_VALID/通配路径
+→ 91 UNNEST
+→ 92 ROW_NUMBER
+→ 93 protected_databases
+→ 94 保存查询结果
+→ 95 身份/隐藏列/关系统计目录
+→ 96 授权目录 readback
+→ 97 剩余授权形状
+→ 98 行列规则/remap hint
+→ 99 S3 Parquet LOAD
+→ 100 Publication/Subscription
+→ 101 fresh MOI 启动与租户链路
+→ 102 非 6001 镜像/Compose
+→ 103 同机同负载对比框架
+```
+
+## 6. 明确的未知项与放行限制
+
+- **未知/待查**：Matrixflow 默认 `matrixone:4.2.6` 与固定 MO revision 的完整语义差异。
+- **未知/待查**：固定 MO READ ONLY plan 到事务执行器的完整传播和写入行为；第 85 块先实测后定断言。
+- **未知/待查**：`protected_databases` 在固定 MO revision 中的 owner、保护细节、版本来源和直接官方案例；MOI 需求本身已确认。
+- **未知/待查**：参数化 MATCH、START TRANSACTION READ ONLY、三个目录函数、部署行为的单一官方直接案例；均需 mo-rust/MOI 原形状补测。
+- **未知/待查**：SQL editor 和通用 pipeline 的任意用户输入全集；本达标线不声称完整 MO SQL 替代。
+- **未知/待查**：性能目标与测量结果；第 103 块完成前不做性能结论。
+- 当前没有生产证据支撑新增 HNSW、独立 STAGE、MO SNAPSHOT、SAVEPOINT、TLS 或实际多语句块。这里只记录本次检索边界，不把它们声明为永久不需要。
+- 任一中间块失败时保留未提交工作和真实失败报告，不丢弃成果、不降低验收；只有当前块验证、提交并推送成功后才进入下一块。
