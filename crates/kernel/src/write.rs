@@ -1023,12 +1023,213 @@ fn require_unicode_name_format(
     Ok(())
 }
 
+fn altered_field_format(field: &Field) -> u64 {
+    (match field.kind {
+        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
+        Kind::Time(_) => 60,
+        Kind::Json => 57,
+        Kind::Uint64 => 56,
+        Kind::Bool => 55,
+        Kind::Timestamp(_) => 54,
+        Kind::DateTime(_) => 52,
+        Kind::Date => 51,
+        Kind::Decimal(..) => 49,
+        Kind::Char(_) => 48,
+        Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
+        Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
+        Kind::Float32 => 6,
+        Kind::Varchar(_) => 4,
+        Kind::Vector64(_) => 2,
+        _ => 1,
+    })
+    .max(if field.default.is_some() { 53 } else { 1 })
+    .max(if field.requires_automatic_timestamp_v68() {
+        68
+    } else {
+        1
+    })
+    .max(if field.float_display.is_some() { 64 } else { 1 })
+    .max(if field.comment.is_empty() { 1 } else { 62 })
+}
+
+fn modify_mo_type_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Bool => "BOOL",
+        Kind::Int => "BIGINT",
+        Kind::Uint64 => "BIGINT UNSIGNED",
+        Kind::Int32 => "INT",
+        Kind::Uint32 => "INT UNSIGNED",
+        Kind::Int24 => "MEDIUMINT",
+        Kind::Uint24 => "MEDIUMINT UNSIGNED",
+        Kind::Int8 => "TINYINT",
+        Kind::Uint8 => "TINYINT UNSIGNED",
+        Kind::Int16 => "SMALLINT",
+        Kind::Uint16 => "SMALLINT UNSIGNED",
+        Kind::Float => "DOUBLE",
+        Kind::Float32 => "FLOAT",
+        Kind::Decimal(..) => "DECIMAL",
+        Kind::Date => "DATE",
+        Kind::DateTime(_) => "DATETIME",
+        Kind::Timestamp(_) => "TIMESTAMP",
+        Kind::Time(_) => "TIME",
+        Kind::Json => "JSON",
+        Kind::Text => "TEXT",
+        Kind::Binary | Kind::FixedBinary(_) => "BINARY",
+        Kind::Varbinary(_) => "VARBINARY",
+        Kind::Blob => "BLOB",
+        Kind::Char(_) => "CHAR",
+        Kind::Varchar(_) => "VARCHAR",
+        Kind::Vector(_) => "VECF32",
+        Kind::Vector64(_) => "VECF64",
+    }
+}
+
+fn validate_modify_type(old: &Kind, new: &Kind) -> Result<()> {
+    if old == new {
+        return Ok(());
+    }
+    match new {
+        kind if kind.is_text() || kind.is_binary() => {
+            crate::string_cast::validate(old, new.clone()).map(|_| ())
+        }
+        kind if kind.is_integer() || matches!(kind, Kind::Float | Kind::Float32) => {
+            crate::numeric_cast::validate(
+                if old.is_binary() { &Kind::Text } else { old },
+                new.clone(),
+            )
+            .map(|_| ())
+        }
+        Kind::Decimal(..) if old.is_number() || old.is_text() || matches!(old, Kind::Bool) => {
+            Ok(())
+        }
+        Kind::Bool if old.is_number() || old.is_text() || matches!(old, Kind::Bool) => Ok(()),
+        Kind::Date
+            if matches!(
+                old,
+                Kind::Date
+                    | Kind::DateTime(_)
+                    | Kind::Timestamp(_)
+                    | Kind::Text
+                    | Kind::Char(_)
+                    | Kind::Varchar(_)
+            ) =>
+        {
+            Ok(())
+        }
+        Kind::DateTime(_) | Kind::Timestamp(_)
+            if matches!(
+                old,
+                Kind::Date
+                    | Kind::DateTime(_)
+                    | Kind::Timestamp(_)
+                    | Kind::Text
+                    | Kind::Char(_)
+                    | Kind::Varchar(_)
+            ) =>
+        {
+            Ok(())
+        }
+        Kind::Time(_)
+            if matches!(
+                old,
+                Kind::Time(_) | Kind::Text | Kind::Char(_) | Kind::Varchar(_) | Kind::Decimal(..)
+            ) =>
+        {
+            Ok(())
+        }
+        Kind::Json if old.is_text() || matches!(old, Kind::Blob | Kind::Json) => Ok(()),
+        Kind::Json => Err(Error::new(
+            20105,
+            "HY000",
+            format!(
+                "not supported: currently unsupport change from original type {} to {}",
+                modify_mo_type_name(old),
+                modify_mo_type_name(new)
+            ),
+        )),
+        Kind::Vector(_) | Kind::Vector64(_)
+            if matches!(
+                old,
+                Kind::Vector(_) | Kind::Vector64(_) | Kind::Text | Kind::Char(_) | Kind::Varchar(_)
+            ) =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::unsupported(
+            "ALTER TABLE MODIFY COLUMN type conversion is not implemented",
+        )),
+    }
+}
+
+fn modify_value(value: Cell, old: &Field, new: &Field, context: EvalContext<'_>) -> Result<Cell> {
+    if value == Cell::Null {
+        return coerce_in_session(value, new, context);
+    }
+    let converted = match &new.kind {
+        kind if kind.is_text() || kind.is_binary() => {
+            crate::string_cast::convert(value, &old.kind, kind, context.time_zone, true)?
+        }
+        kind if kind.is_integer() || matches!(kind, Kind::Float | Kind::Float32) => {
+            let value = if old.kind.is_binary() {
+                crate::string_cast::convert(value, &old.kind, &Kind::Text, context.time_zone, true)?
+            } else {
+                value
+            };
+            crate::numeric_cast::cast(value, kind)?
+        }
+        Kind::Decimal(..) => {
+            let value = match value {
+                Cell::Float(value) => Cell::Text(value.to_string()),
+                value => value,
+            };
+            crate::decimal::cast(value, &new.kind)?
+        }
+        Kind::Bool => crate::boolean::comparison(value)?,
+        Kind::Date => crate::date::cast(value)?,
+        Kind::DateTime(scale) => match value {
+            Cell::Timestamp(value) => crate::datetime::cast(
+                Cell::Text(crate::timestamp::display(&value, context.time_zone)?),
+                *scale,
+            )?,
+            value => crate::datetime::cast(value, *scale)?,
+        },
+        Kind::Timestamp(scale) => crate::timestamp::cast(value, *scale, context.time_zone)?,
+        Kind::Time(scale) => crate::time::cast(value, *scale)?,
+        Kind::Json => {
+            let value = if matches!(value, Cell::Json(_) | Cell::Text(_)) {
+                value
+            } else {
+                crate::string_cast::convert(value, &old.kind, &Kind::Text, context.time_zone, true)?
+            };
+            crate::json::assignment(value)?
+        }
+        kind @ (Kind::Vector(_) | Kind::Vector64(_)) => crate::vector::coerce(value, kind)?,
+        _ => return Err(storage("missing MODIFY COLUMN conversion")),
+    };
+    coerce_in_session(converted, new, context)
+}
+
+fn move_column(columns: &mut [usize], from: usize, to: usize) {
+    for column in columns {
+        *column = if *column == from {
+            to
+        } else if from < to && *column > from && *column <= to {
+            *column - 1
+        } else if from > to && *column >= to && *column < from {
+            *column + 1
+        } else {
+            *column
+        };
+    }
+}
+
 fn alter(
     tx: &WriteTransaction,
     context: EvalContext<'_>,
     object: &ObjectName,
     mut operations: Vec<AlterOperation>,
     cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
     initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     let view = View::Write(tx, context.tenant, None);
@@ -1063,9 +1264,11 @@ fn alter(
     let mut schema = old_schema.clone();
     let mut rows = old_rows.clone();
     let mut positions = Vec::with_capacity(operations.len());
+    let mut modify_origins = Vec::with_capacity(operations.len());
     let mut changed = false;
     let mut rows_changed = false;
     let mut primary_changed = false;
+    let mut reshape_indexes = false;
     let mut dropped_column = false;
     let mut dropped_indexes = Vec::new();
     let mut required = 1u64;
@@ -1076,6 +1279,7 @@ fn alter(
     // equivalent final mapping before the first write to an explicit transaction.
     for operation in &mut operations {
         let mut position = None;
+        let mut modify_origin = None;
         match operation {
             AlterOperation::AddColumn(field, column_position) => {
                 if schema.fields.iter().any(|old| old.name == field.name) {
@@ -1109,33 +1313,7 @@ fn alter(
                         },
                     );
                 }
-                required = required
-                    .max(match field.kind {
-                        Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
-                        Kind::Time(_) => 60,
-                        Kind::Json => 57,
-                        Kind::Uint64 => 56,
-                        Kind::Bool => 55,
-                        Kind::Timestamp(_) => 54,
-                        Kind::DateTime(_) => 52,
-                        Kind::Date => 51,
-                        Kind::Decimal(..) => 49,
-                        Kind::Char(_) => 48,
-                        Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
-                        Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
-                        Kind::Float32 => 6,
-                        Kind::Varchar(_) => 4,
-                        Kind::Vector64(_) => 2,
-                        _ => 1,
-                    })
-                    .max(if field.default.is_some() { 53 } else { 1 })
-                    .max(if field.requires_automatic_timestamp_v68() {
-                        68
-                    } else {
-                        1
-                    })
-                    .max(if field.float_display.is_some() { 64 } else { 1 })
-                    .max(if field.comment.is_empty() { 1 } else { 62 });
+                required = required.max(altered_field_format(field));
                 hyphen |= field.name.contains('-');
                 unicode |= !field.name.is_ascii();
                 schema.fields.insert(index, field.as_ref().clone());
@@ -1151,9 +1329,127 @@ fn alter(
                         }
                     }
                 }
+                for foreign_key in &mut schema.foreign_keys {
+                    for column in &mut foreign_key.columns {
+                        if *column >= index {
+                            *column += 1;
+                        }
+                    }
+                }
                 position = Some(index);
                 changed = true;
                 rows_changed = true;
+            }
+            AlterOperation::ModifyColumn {
+                column,
+                field,
+                position: column_position,
+                primary,
+                default_null,
+                indexes,
+            } => {
+                let old_index = field_index(&schema, column)?;
+                crate::foreign_keys::check_modify_definition(
+                    &view, &name, &schema, old_index, field,
+                )?;
+                let old_field = schema.fields[old_index].clone();
+                validate_modify_type(&old_field.kind, &field.kind)?;
+                if field.auto_increment
+                    && !old_field.auto_increment
+                    && old_schema.fields.iter().any(|field| field.auto_increment)
+                {
+                    return Err(Error::unsupported(
+                        "adding a second AUTO_INCREMENT column by MODIFY is not implemented",
+                    ));
+                }
+                bind_timestamp_default(field, context)?;
+                if old_field.auto_increment && field.auto_increment {
+                    field.sequence_slot = old_field
+                        .sequence_slot
+                        .or_else(|| (column_position.is_some()).then_some(old_index));
+                    if field.sequence_slot.is_some() {
+                        required = required.max(59);
+                    }
+                }
+
+                schema.fields.remove(old_index);
+                let target = match column_position {
+                    None => old_index,
+                    Some(MySQLColumnPosition::First) => 0,
+                    Some(MySQLColumnPosition::After(column)) => {
+                        field_index(&schema, &column.value)? + 1
+                    }
+                };
+                move_column(&mut schema.primary, old_index, target);
+                for index in &mut schema.indexes {
+                    move_column(&mut index.columns, old_index, target);
+                }
+                for foreign_key in &mut schema.foreign_keys {
+                    move_column(&mut foreign_key.columns, old_index, target);
+                }
+                let primary_type_changed = schema.primary.contains(&target)
+                    && (old_field.kind != field.kind
+                        || old_field.float_display != field.float_display);
+                if *primary {
+                    if !schema.primary.is_empty() {
+                        return Err(crate::schema::multiple_primary());
+                    }
+                    schema.primary = vec![target];
+                    primary_changed = true;
+                }
+                if schema.primary.contains(&target) {
+                    if *default_null {
+                        return Err(Error::new(
+                            1171,
+                            "42000",
+                            "All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead",
+                        ));
+                    }
+                    field.nullable = false;
+                }
+                required = required.max(altered_field_format(field));
+                hyphen |= field.name.contains('-');
+                unicode |= !field.name.is_ascii();
+                rows_changed |= old_field.kind != field.kind
+                    || old_field.float_display != field.float_display
+                    || old_index != target
+                    || *primary;
+                reshape_indexes |= old_field.kind != field.kind
+                    || old_field.float_display != field.float_display
+                    || old_index != target
+                    || !indexes.is_empty();
+                primary_changed |= primary_type_changed;
+                schema.fields.insert(target, field.as_ref().clone());
+                for (_, row) in &mut rows {
+                    check_cancel(cancel)?;
+                    let value = modify_value(row.remove(old_index), &old_field, field, context)?;
+                    row.insert(target, value);
+                }
+                for index in indexes {
+                    if schema.indexes.len() >= 16 {
+                        return Err(Error::unsupported(
+                            "at most 16 secondary indexes are implemented",
+                        ));
+                    }
+                    index.columns = vec![target];
+                    index.id = None;
+                    let base = crate::schema::ident(&index.name)?;
+                    let mut name = base.clone();
+                    let mut suffix = 2;
+                    while schema.indexes.iter().any(|old| old.name == name) {
+                        name = crate::schema::ident(&format!("{base}_{suffix}"))?;
+                        suffix += 1;
+                    }
+                    index.name = name;
+                    schema.indexes.push(index.clone());
+                    required = required.max(59);
+                }
+                if !schema.fields.iter().any(|field| field.auto_increment) {
+                    schema.sequence = None;
+                }
+                position = Some(target);
+                modify_origin = Some(old_index);
+                changed = true;
             }
             AlterOperation::DropColumn(column) => {
                 let index = schema
@@ -1174,6 +1470,7 @@ fn alter(
                         "A table must have at least 1 column",
                     ));
                 }
+                crate::foreign_keys::check_modify(&view, &name, &schema, index)?;
                 for (old_index, field) in schema.fields.iter_mut().enumerate().skip(index + 1) {
                     if field.auto_increment && field.sequence_slot.is_none() {
                         field.sequence_slot = Some(old_index);
@@ -1205,6 +1502,13 @@ fn alter(
                 schema
                     .indexes
                     .retain(|secondary| !secondary.columns.is_empty());
+                for foreign_key in &mut schema.foreign_keys {
+                    for column in &mut foreign_key.columns {
+                        if *column > index {
+                            *column -= 1;
+                        }
+                    }
+                }
                 if !schema.fields.iter().any(|field| field.auto_increment) {
                     schema.sequence = None;
                 }
@@ -1232,11 +1536,13 @@ fn alter(
                 let index = field_index(&schema, old)?;
                 if old == new {
                     positions.push(None);
+                    modify_origins.push(None);
                     continue;
                 }
                 if schema.fields.iter().any(|field| field.name == *new) {
                     return Err(Error::new(1060, "42S21", "duplicate column"));
                 }
+                crate::foreign_keys::check_modify(&view, &name, &schema, index)?;
                 schema.fields[index].name = new.clone();
                 hyphen |= new.contains('-');
                 unicode |= !new.is_ascii();
@@ -1272,10 +1578,13 @@ fn alter(
             }
         }
         positions.push(position);
+        modify_origins.push(modify_origin);
     }
     if !changed {
         return Ok(Reply::default());
     }
+    crate::schema::validate_primary(&schema.fields, &schema.primary)?;
+    crate::foreign_keys::validate_dependencies(&view, &name, &schema)?;
 
     if primary_changed {
         let mut keys = HashSet::new();
@@ -1327,12 +1636,20 @@ fn alter(
     let changes = operations
         .iter()
         .zip(positions)
-        .filter_map(|(operation, position)| {
+        .zip(modify_origins)
+        .filter_map(|((operation, position), modify_origin)| {
             let position = position?;
             match operation {
                 AlterOperation::AddColumn(field, _) => {
                     Some((position, crate::views::ColumnChange::Add(field)))
                 }
+                AlterOperation::ModifyColumn { field, .. } => Some((
+                    position,
+                    crate::views::ColumnChange::Modify {
+                        from: modify_origin.expect("MODIFY origin"),
+                        field,
+                    },
+                )),
                 AlterOperation::DropColumn(_) => Some((position, crate::views::ColumnChange::Drop)),
                 AlterOperation::RenameColumn(_, new) => {
                     Some((position, crate::views::ColumnChange::Rename(new)))
@@ -1349,7 +1666,7 @@ fn alter(
         &schema,
         cancel,
     )?;
-    let index_changes = if dropped_column || primary_changed {
+    let index_changes = if dropped_column || primary_changed || reshape_indexes {
         crate::indexes::prepare_reshape(
             tx,
             &view.key(&name),
@@ -1362,6 +1679,40 @@ fn alter(
     } else {
         None
     };
+    if !old_schema.fields.iter().any(|field| field.auto_increment)
+        && schema.fields.iter().any(|field| field.auto_increment)
+    {
+        let mut starts = HashMap::new();
+        for (index, _) in schema
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.auto_increment)
+        {
+            let high = rows
+                .iter()
+                .filter_map(|(_, row)| match row.get(index) {
+                    Some(Cell::Int(value)) if *value > 0 => Some(*value as u64),
+                    Some(Cell::UInt(value)) => Some(*value),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            starts.insert(
+                index,
+                high.checked_add(1).ok_or_else(|| {
+                    Error::new(1690, "22003", "AUTO_INCREMENT value out of range")
+                })?,
+            );
+        }
+        sequences.create_with_starts(
+            tx,
+            &mut schema,
+            context.auto_increment_offset,
+            Some(&starts),
+        )?;
+        required = required.max(3);
+    }
     crate::object_ids::initialize_schema(
         tx,
         &view.key(name.split('.').next().unwrap()),
@@ -1374,6 +1725,11 @@ fn alter(
         65
     } else {
         1
+    });
+    required = required.max(if schema.foreign_keys.is_empty() {
+        1
+    } else {
+        70
     });
     if required >= 46 {
         initialize_format(tx, FormatFeature::PersistedType)?;
@@ -1426,14 +1782,14 @@ fn alter(
         #[cfg(test)]
         crate::ownership::checkpoint("alter_rows_written")?;
     }
-    if dropped_column || primary_changed {
+    if dropped_column || primary_changed || reshape_indexes {
         crate::indexes::apply(tx, index_changes)?;
     } else {
         for index in &dropped_indexes {
             crate::indexes::cleanup_index(tx, &view.key(&name), index)?;
         }
     }
-    if dropped_column || primary_changed || !dropped_indexes.is_empty() {
+    if dropped_column || primary_changed || reshape_indexes || !dropped_indexes.is_empty() {
         #[cfg(test)]
         crate::ownership::checkpoint("alter_indexes_written")?;
     }
@@ -1601,6 +1957,7 @@ fn execute_multi_update(
         }
         drop(data);
         let changes = replacements.into_iter().collect::<Vec<_>>();
+        crate::foreign_keys::validate_write(&view, &target.name, &target.schema, &changes, cancel)?;
         let indexes = crate::indexes::prepare(tx, &table_key, &target.schema, &changes, cancel)?;
         prepared.push((table_key, target.schema, changes, indexes));
     }
@@ -1781,7 +2138,7 @@ pub(crate) fn execute(
             let name = table_name(&create.name, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
-            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
+            let catalog = tx.open_table(CATALOG).map_err(storage)?;
             let key = view.key(&name);
             if catalog.get(key.as_str()).map_err(storage)?.is_some() {
                 if create.if_not_exists {
@@ -1828,6 +2185,18 @@ pub(crate) fn execute(
                 &view.key(name.split('.').next().unwrap()),
                 &mut schema,
             )?;
+            drop(catalog);
+            if clone_input
+                .as_ref()
+                .is_some_and(|input| !input.schema.foreign_keys.is_empty())
+            {
+                return Err(Error::unsupported(
+                    "CREATE TABLE CLONE with foreign keys is not implemented",
+                ));
+            }
+            if create.clone.is_none() {
+                crate::foreign_keys::bind_create(&mut schema, &create, &view, database)?;
+            }
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let required = schema
                 .fields
@@ -1882,6 +2251,11 @@ pub(crate) fn execute(
                     1
                 })
                 .max(if schema.indexes.is_empty() { 1 } else { 58 })
+                .max(if schema.foreign_keys.is_empty() {
+                    1
+                } else {
+                    70
+                })
                 .max(if schema.indexes.iter().any(Index::is_ivfflat) {
                     69
                 } else {
@@ -1932,6 +2306,7 @@ pub(crate) fn execute(
             {
                 require_unicode_name_format(tx, initialize_format)?;
             }
+            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
                 .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
@@ -2121,6 +2496,7 @@ pub(crate) fn execute(
                 };
             };
             let index = schema.indexes.remove(position);
+            crate::foreign_keys::validate_dependencies(&view, &table, &schema)?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
             // Once mutation starts, storage errors discard the complete transaction.
@@ -2135,9 +2511,15 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("index_drop_catalog_written")?;
             Ok(Reply::default())
         }
-        Command::Alter(object, operations) => {
-            alter(tx, context, &object, operations, cancel, initialize_format)
-        }
+        Command::Alter(object, operations) => alter(
+            tx,
+            context,
+            &object,
+            operations,
+            cancel,
+            sequences,
+            initialize_format,
+        ),
         Command::CreateView(object, query, source) => {
             let name = table_name(&object, database)?;
             protect_system_table(&view, &name)?;
@@ -2279,6 +2661,7 @@ pub(crate) fn execute(
                 Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
                 Err(e) => return Err(e),
             }
+            crate::foreign_keys::reject_drop(&view, &name)?;
             let start = format!("{}/", view.key(&name));
             let end = format!("{}0", view.key(&name));
             check_cancel(cancel)?;
@@ -2345,6 +2728,12 @@ pub(crate) fn execute(
             if schema.view {
                 return Err(Error::unsupported("TRUNCATE VIEW is not implemented"));
             }
+            if !schema.foreign_keys.is_empty() {
+                return Err(Error::unsupported(
+                    "TRUNCATE a table with foreign keys is not implemented",
+                ));
+            }
+            crate::foreign_keys::reject_drop(&view, &name)?;
             let start = format!("{}/", view.key(&name));
             let end = format!("{}0", view.key(&name));
             check_cancel(cancel)?;
@@ -2671,6 +3060,7 @@ pub(crate) fn execute(
             if changed_bytes > MAX_SCAN {
                 return Err(Error::resource("write set exceeds 16 MiB"));
             }
+            crate::foreign_keys::validate_write(&view, &name, &schema, &changes, cancel)?;
             let index_changes =
                 crate::indexes::prepare(tx, &view.key(&name), &schema, &changes, cancel)?;
             check_cancel(cancel)?;

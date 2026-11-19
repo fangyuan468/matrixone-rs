@@ -28,6 +28,7 @@ pub(crate) fn show_names(
         }],
         primary: vec![],
         indexes: vec![],
+        foreign_keys: vec![],
         sequence: None,
         created_time: None,
         view: false,
@@ -485,6 +486,29 @@ pub(crate) fn show_create(
                 if index.unique { "UNIQUE " } else { "" },
                 index.name,
                 comment_sql(&index.comment)
+            ));
+        }
+        for foreign_key in &schema.foreign_keys {
+            let columns = foreign_key
+                .columns
+                .iter()
+                .map(|&index| format!("`{}`", schema.fields[index].name))
+                .collect::<Vec<_>>()
+                .join(",");
+            let referenced = foreign_key
+                .referred_columns
+                .iter()
+                .map(|column| format!("`{column}`"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let parent = foreign_key
+                .foreign_table
+                .rsplit('.')
+                .next()
+                .unwrap_or(&foreign_key.foreign_table);
+            definitions.push(format!(
+                "  CONSTRAINT `{}` FOREIGN KEY ({columns}) REFERENCES `{parent}` ({referenced}) ON DELETE {} ON UPDATE {}",
+                foreign_key.name, foreign_key.on_delete, foreign_key.on_update
             ));
         }
         let ddl = format!(

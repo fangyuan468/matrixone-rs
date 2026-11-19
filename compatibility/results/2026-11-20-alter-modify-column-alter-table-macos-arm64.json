@@ -1,0 +1,780 @@
+{
+  "date": "2026-11-20",
+  "scope": "ddl/alter_table.sql",
+  "stage": 87,
+  "conclusion": "Confirmed bounded ALTER TABLE MODIFY COLUMN support with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "b5304a7507f58613dd67dbd99d618abd30ec46be",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage87-baseline-alter-table-20261120",
+  "final_evidence": "target/mo-regression/gg-stage87-final4-alter-table-20261120",
+  "baseline_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "final_binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "925e6c933f1ec9a23df909e38d3fa6751b903a675de5ecd96319ea5f901127b2",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 228,
+    "success": 139,
+    "failed": 85,
+    "ignored": 4,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 228,
+    "success": 142,
+    "failed": 82,
+    "ignored": 4,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 0.8238446249742992,
+  "added_successes": 3,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 220,
+      "statement": "[cases/ddl/alter_table.sql]:create table t6(b int, c int, constraint `c1` foreign key(b) references t5(a));"
+    },
+    {
+      "row": 224,
+      "statement": "[cases/ddl/alter_table.sql]:alter table t6 add column d int;"
+    },
+    {
+      "row": 225,
+      "statement": "[cases/ddl/alter_table.sql]:drop table t6;"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    220,
+    224,
+    225
+  ],
+  "resolved_error_rows": [
+    220,
+    224,
+    225
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [
+    223
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 223,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: alter table t6 drop column b;\n[EXPECT RESULT]:\n➤ Cannot drop column 'b': needed in a foreign key constraint 'c1'[12,0,0]\n[ACTUAL RESULT]:\nno such table alter_table.t6",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: alter table t6 drop column b;\n[EXPECT RESULT]:\n➤ Cannot drop column 'b': needed in a foreign key constraint 'c1'[12,0,0]\n[ACTUAL RESULT]:\nCannot change column 'b': used in a foreign key constraint 'c1'"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 5,
+      "sql": "alter table c1 add constraint ffa foreign key f_a(ca) references f1(fa);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 49 near \" f_a(ca) references f1(fa);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: alter table c1 add constraint ffa foreign key f_a(ca) references f1(fa);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 49 near \" f_a(ca) references f1(fa);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 7,
+      "sql": "insert into c1 values (1,1);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "null",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: insert into c1 values (1,1);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 9,
+      "sql": "select ca, cb from c1 order by ca;",
+      "expected": "➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n2  ¦  2",
+      "actual": "➤ ca[4,32,0]  ¦  cb[4,32,0]  𝄀\n1  ¦  1  𝄀\n2  ¦  2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: select ca, cb from c1 order by ca;\n[EXPECT RESULT]:\n➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n2  ¦  2\n[ACTUAL RESULT]:\n➤ ca[4,32,0]  ¦  cb[4,32,0]  𝄀\n1  ¦  1  𝄀\n2  ¦  2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 10,
+      "sql": "alter table c1 drop foreign key ffa;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffa;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: alter table c1 drop foreign key ffa;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffa;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 12,
+      "sql": "select ca, cb from c1 order by ca;",
+      "expected": "➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n1  ¦  1  𝄀\n2  ¦  2",
+      "actual": "➤ ca[4,32,0]  ¦  cb[4,32,0]  𝄀\n1  ¦  1  𝄀\n1  ¦  1  𝄀\n2  ¦  2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: select ca, cb from c1 order by ca;\n[EXPECT RESULT]:\n➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n1  ¦  1  𝄀\n2  ¦  2\n[ACTUAL RESULT]:\n➤ ca[4,32,0]  ¦  cb[4,32,0]  𝄀\n1  ¦  1  𝄀\n1  ¦  1  𝄀\n2  ¦  2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 16,
+      "sql": "create table c1 (ca int, cb int, constraint ffb foreign key f_a(cb) references f1(fb));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 63 near \" f_a(cb) references f1(fb));\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 16\n[SQL STATEMENT]: create table c1 (ca int, cb int, constraint ffb foreign key f_a(cb) references f1(fb));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 63 near \" f_a(cb) references f1(fb));\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 18,
+      "sql": "insert into c1 values (2,1);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: insert into c1 values (2,1);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 19,
+      "sql": "alter table c1 add constraint ffa foreign key f_a(ca) references f1(fa);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 49 near \" f_a(ca) references f1(fa);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: alter table c1 add constraint ffa foreign key f_a(ca) references f1(fa);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 49 near \" f_a(ca) references f1(fa);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 20,
+      "sql": "insert into c1 values (1,2);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: insert into c1 values (1,2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 21,
+      "sql": "alter table c1 drop foreign key ffb;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffb;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: alter table c1 drop foreign key ffb;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffb;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 22,
+      "sql": "insert into c1 values (2,1);",
+      "expected": "null",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: insert into c1 values (2,1);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 23,
+      "sql": "insert into c1 values (1,2);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: insert into c1 values (1,2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 24,
+      "sql": "alter table c1 drop foreign key ffa;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffa;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: alter table c1 drop foreign key ffa;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" key ffa;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 25,
+      "sql": "insert into c1 values (1,2);",
+      "expected": "null",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: insert into c1 values (1,2);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 26,
+      "sql": "select ca, cb from c1 order by ca;",
+      "expected": "➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n1  ¦  2  𝄀\n2  ¦  1",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 26\n[SQL STATEMENT]: select ca, cb from c1 order by ca;\n[EXPECT RESULT]:\n➤ ca[12,0,0]  ¦  cb[12,0,0]  𝄀\n1  ¦  2  𝄀\n2  ¦  1\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 27,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table alter_table.c1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.c1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 52,
+      "sql": "alter table t1 alter index idx1 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx1 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: alter table t1 alter index idx1 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx1 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 53,
+      "sql": "show index from t1;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt1  ¦  0  ¦  idx1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt1  ¦  0  ¦  idx1  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  0  ¦  idx1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt1  ¦  0  ¦  idx1  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: show index from t1;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt1  ¦  0  ¦  idx1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt1  ¦  0  ¦  idx1  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  0  ¦  idx1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt1  ¦  0  ¦  idx1  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 54,
+      "sql": "alter table t1 alter index idx1 visible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx1 visible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: alter table t1 alter index idx1 visible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx1 visible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 61,
+      "sql": "alter table t1 alter index idx2 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx2 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 61\n[SQL STATEMENT]: alter table t1 alter index idx2 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" idx2 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 62,
+      "sql": "show index from t1;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt1  ¦  0  ¦  idx2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt1  ¦  0  ¦  idx2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  0  ¦  idx2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt1  ¦  0  ¦  idx2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 62\n[SQL STATEMENT]: show index from t1;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt1  ¦  0  ¦  idx2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt1  ¦  0  ¦  idx2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  0  ¦  idx2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt1  ¦  0  ¦  idx2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 86,
+      "sql": "alter table t2 alter index index1 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index1 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 86\n[SQL STATEMENT]: alter table t2 alter index index1 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index1 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 87,
+      "sql": "show index from t2;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt2  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt2  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 87\n[SQL STATEMENT]: show index from t2;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt2  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt2  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 94,
+      "sql": "alter table t2 alter index index2 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index2 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 94\n[SQL STATEMENT]: alter table t2 alter index index2 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index2 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 95,
+      "sql": "show index from t2;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt2  ¦  1  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt2  ¦  1  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt2  ¦  1  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt2  ¦  1  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 95\n[SQL STATEMENT]: show index from t2;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt2  ¦  1  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt2  ¦  1  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt2  ¦  1  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt2  ¦  1  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt2  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 118,
+      "sql": "alter table t3 alter index index1 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index1 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 118\n[SQL STATEMENT]: alter table t3 alter index index1 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index1 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 119,
+      "sql": "show index from t3;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt3  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 119\n[SQL STATEMENT]: show index from t3;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt3  ¦  1  ¦  index1  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 126,
+      "sql": "alter table t3 alter index index2 invisible;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index2 invisible;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 126\n[SQL STATEMENT]: alter table t3 alter index index2 invisible;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" index2 invisible;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 127,
+      "sql": "show index from t3;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt3  ¦  0  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 127\n[SQL STATEMENT]: show index from t3;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  NO  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt3  ¦  0  ¦  index2  ¦  1  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2  𝄀\nt3  ¦  0  ¦  index2  ¦  2  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt3  ¦  0  ¦  PRIMARY  ¦  2  ¦  col2  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 151,
+      "sql": "alter table t4 add constraint index (col3, col4);",
+      "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 35 near \" index (col3, col4);\";[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 37 near \" (col3, col4);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 151\n[SQL STATEMENT]: alter table t4 add constraint index (col3, col4);\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 35 near \" index (col3, col4);\";[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 37 near \" (col3, col4);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 152,
+      "sql": "alter table t4 add constraint index wwwww (col3, col4);",
+      "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 35 near \" index wwwww (col3, col4);\";[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 41 near \" wwwww (col3, col4);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: alter table t4 add constraint index wwwww (col3, col4);\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 35 near \" index wwwww (col3, col4);\";[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 41 near \" wwwww (col3, col4);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 175,
+      "sql": "alter table t5 add constraint unique key (col3, col4);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 40 near \" key (col3, col4);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 175\n[SQL STATEMENT]: alter table t5 add constraint unique key (col3, col4);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 40 near \" key (col3, col4);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 176,
+      "sql": "alter table t5 add constraint unique key wwwww (col3, col4);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 40 near \" key wwwww (col3, col4);\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 176\n[SQL STATEMENT]: alter table t5 add constraint unique key wwwww (col3, col4);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 40 near \" key wwwww (col3, col4);\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 178,
+      "sql": "show index from t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 178\n[SQL STATEMENT]: show index from t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 180,
+      "sql": "show index from t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 180\n[SQL STATEMENT]: show index from t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 181,
+      "sql": "alter table t5 add constraint idx_6dotkott2kjsp8v unique key (col3);",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: alter table t5 add constraint idx_6dotkott2kjsp8v unique key (col3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 182,
+      "sql": "alter table t5 add constraint idx_6dotkott2kjsp8v unique key (col4);",
+      "expected": "➤ duplicate key name 'idx_6dotkott2kjsp8v'[12,0,0]",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: alter table t5 add constraint idx_6dotkott2kjsp8v unique key (col4);\n[EXPECT RESULT]:\n➤ duplicate key name 'idx_6dotkott2kjsp8v'[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 183,
+      "sql": "show index from t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  idx_6dotkott2kjsp8v  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 183\n[SQL STATEMENT]: show index from t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Non_unique[12,0,0]  ¦  Key_name[12,0,0]  ¦  Seq_in_index[12,0,0]  ¦  Column_name[12,0,0]  ¦  Collation[12,0,0]  ¦  Cardinality[12,0,0]  ¦  Sub_part[12,0,0]  ¦  Packed[12,0,0]  ¦  Null[12,0,0]  ¦  Index_type[12,0,0]  ¦  Comment[12,0,0]  ¦  Index_comment[12,0,0]  ¦  Index_params[12,0,0]  ¦  Visible[12,0,0]  ¦  Expression[12,0,0]  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1  𝄀\nt5  ¦  0  ¦  col3  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  col3  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  wwwww  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  wwwww  ¦  2  ¦  col4  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col4  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  idx_6dotkott2kjsp8v  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt5  ¦  0  ¦  zxxxxx  ¦  1  ¦  col3  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col3  𝄀\nt5  ¦  0  ¦  PRIMARY  ¦  1  ¦  col1  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  col1"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 187,
+      "sql": "alter table t5 comment = \"comment_1\";",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 22 near \" comment = \"comment_1\";\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 187\n[SQL STATEMENT]: alter table t5 comment = \"comment_1\";\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 22 near \" comment = \"comment_1\";\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 188,
+      "sql": "show create table t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n) COMMENT='comment_1'",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 188\n[SQL STATEMENT]: show create table t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n) COMMENT='comment_1'\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 189,
+      "sql": "alter table t5 comment = \"comment_2\", comment = \"comment_3\";",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 22 near \" comment = \"comment_2\", comment = \"comment_3\";\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 189\n[SQL STATEMENT]: alter table t5 comment = \"comment_2\", comment = \"comment_3\";\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 22 near \" comment = \"comment_2\", comment = \"comment_3\";\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 190,
+      "sql": "show create table t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n) COMMENT='comment_3'",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 190\n[SQL STATEMENT]: show create table t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n) COMMENT='comment_3'\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 191,
+      "sql": "alter table t5 add column a int;",
+      "expected": "➤ Duplicate column name 'a'[12,0,0]",
+      "actual": "duplicate column",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 191\n[SQL STATEMENT]: alter table t5 add column a int;\n[EXPECT RESULT]:\n➤ Duplicate column name 'a'[12,0,0]\n[ACTUAL RESULT]:\nduplicate column"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 196,
+      "sql": "show create table t5;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL,\\n  `b` tinyint DEFAULT NULL,\\n  `c` smallint DEFAULT NULL,\\n  `d` int DEFAULT NULL,\\n  `e` bigint DEFAULT NULL,\\n  `f` tinyint unsigned DEFAULT NULL,\\n  `g` smallint unsigned DEFAULT NULL,\\n  `h` int unsigned DEFAULT NULL,\\n  `i` bigint unsigned DEFAULT NULL,\\n  `j` float DEFAULT NULL,\\n  `k` double DEFAULT NULL,\\n  `l` varchar(255) DEFAULT NULL,\\n  `m` date DEFAULT NULL,\\n  `n` datetime DEFAULT NULL,\\n  `o` timestamp NULL DEFAULT NULL,\\n  `p` bool DEFAULT NULL,\\n  `q` decimal(5,2) DEFAULT NULL,\\n  `r` text DEFAULT NULL\\n) COMMENT='comment_3'",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL,\\n  `b` tinyint DEFAULT NULL,\\n  `c` smallint DEFAULT NULL,\\n  `d` int DEFAULT NULL,\\n  `e` bigint DEFAULT NULL,\\n  `f` tinyint unsigned DEFAULT NULL,\\n  `g` smallint unsigned DEFAULT NULL,\\n  `h` int unsigned DEFAULT NULL,\\n  `i` bigint unsigned DEFAULT NULL,\\n  `j` float DEFAULT NULL,\\n  `k` double DEFAULT NULL,\\n  `l` varchar(255) DEFAULT NULL,\\n  `m` date DEFAULT NULL,\\n  `n` datetime DEFAULT NULL,\\n  `o` timestamp NULL DEFAULT NULL,\\n  `p` bool DEFAULT NULL,\\n  `q` decimal(5,2) DEFAULT NULL,\\n  `r` text DEFAULT NULL\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 196\n[SQL STATEMENT]: show create table t5;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL,\\n  `b` tinyint DEFAULT NULL,\\n  `c` smallint DEFAULT NULL,\\n  `d` int DEFAULT NULL,\\n  `e` bigint DEFAULT NULL,\\n  `f` tinyint unsigned DEFAULT NULL,\\n  `g` smallint unsigned DEFAULT NULL,\\n  `h` int unsigned DEFAULT NULL,\\n  `i` bigint unsigned DEFAULT NULL,\\n  `j` float DEFAULT NULL,\\n  `k` double DEFAULT NULL,\\n  `l` varchar(255) DEFAULT NULL,\\n  `m` date DEFAULT NULL,\\n  `n` datetime DEFAULT NULL,\\n  `o` timestamp NULL DEFAULT NULL,\\n  `p` bool DEFAULT NULL,\\n  `q` decimal(5,2) DEFAULT NULL,\\n  `r` text DEFAULT NULL\\n) COMMENT='comment_3'\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt5  ¦  CREATE TABLE `t5` (\\n  `a` int DEFAULT NULL,\\n  `b` tinyint DEFAULT NULL,\\n  `c` smallint DEFAULT NULL,\\n  `d` int DEFAULT NULL,\\n  `e` bigint DEFAULT NULL,\\n  `f` tinyint unsigned DEFAULT NULL,\\n  `g` smallint unsigned DEFAULT NULL,\\n  `h` int unsigned DEFAULT NULL,\\n  `i` bigint unsigned DEFAULT NULL,\\n  `j` float DEFAULT NULL,\\n  `k` double DEFAULT NULL,\\n  `l` varchar(255) DEFAULT NULL,\\n  `m` date DEFAULT NULL,\\n  `n` datetime DEFAULT NULL,\\n  `o` timestamp NULL DEFAULT NULL,\\n  `p` bool DEFAULT NULL,\\n  `q` decimal(5,2) DEFAULT NULL,\\n  `r` text DEFAULT NULL\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 223,
+      "sql": "alter table t6 drop column b;",
+      "expected": "➤ Cannot drop column 'b': needed in a foreign key constraint 'c1'[12,0,0]",
+      "actual": "Cannot change column 'b': used in a foreign key constraint 'c1'",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: alter table t6 drop column b;\n[EXPECT RESULT]:\n➤ Cannot drop column 'b': needed in a foreign key constraint 'c1'[12,0,0]\n[ACTUAL RESULT]:\nCannot change column 'b': used in a foreign key constraint 'c1'"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 235,
+      "sql": "create table t5(a int, b int) cluster by a;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 37 near \" cluster by a;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 235\n[SQL STATEMENT]: create table t5(a int, b int) cluster by a;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 37 near \" cluster by a;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 236,
+      "sql": "alter table t5 add column c int;",
+      "expected": "null",
+      "actual": "no such table alter_table.t5",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 236\n[SQL STATEMENT]: alter table t5 add column c int;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.t5"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 237,
+      "sql": "alter table t5 drop column a;",
+      "expected": "null",
+      "actual": "no such table alter_table.t5",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 237\n[SQL STATEMENT]: alter table t5 drop column a;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.t5"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 238,
+      "sql": "drop table t5;",
+      "expected": "null",
+      "actual": "no such table alter_table.t5",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 238\n[SQL STATEMENT]: drop table t5;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table alter_table.t5"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 244,
+      "sql": "alter table t6 add column b timestamp not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 244\n[SQL STATEMENT]: alter table t6 add column b timestamp not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 245,
+      "sql": "select * from t6;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 245\n[SQL STATEMENT]: select * from t6;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 246,
+      "sql": "alter table t6 add column c time not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 246\n[SQL STATEMENT]: alter table t6 add column c time not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 247,
+      "sql": "select * from t6;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 247\n[SQL STATEMENT]: select * from t6;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 248,
+      "sql": "alter table t6 add column d datetime not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 248\n[SQL STATEMENT]: alter table t6 add column d datetime not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 249,
+      "sql": "select * from t6;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 249\n[SQL STATEMENT]: select * from t6;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 250,
+      "sql": "alter table t6 add column e date not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 250\n[SQL STATEMENT]: alter table t6 add column e date not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 251,
+      "sql": "select * from t6;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 251\n[SQL STATEMENT]: select * from t6;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01  𝄀\n2  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 253,
+      "sql": "select * from t6;",
+      "expected": "➤ a[12,0,0]  ¦  f[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  null  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01  𝄀\n2  ¦  null  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01",
+      "actual": "➤ a[4,32,0]  ¦  f[93,64,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 253\n[SQL STATEMENT]: select * from t6;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  f[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  null  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01  𝄀\n2  ¦  null  ¦  0001-01-01 00:00:00  ¦  00:00:00  ¦  0001-01-01 00:00:00  ¦  0001-01-01\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  f[93,64,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 261,
+      "sql": "alter table t7 add column b int not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 261\n[SQL STATEMENT]: alter table t7 add column b int not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 262,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  0  𝄀\n2  ¦  0",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 262\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  0  𝄀\n2  ¦  0\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 263,
+      "sql": "alter table t7 add column c float not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 263\n[SQL STATEMENT]: alter table t7 add column c float not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 264,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  𝄀\n2  ¦  0  ¦  0.0",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 264\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  𝄀\n2  ¦  0  ¦  0.0\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 265,
+      "sql": "alter table t7 add column d int unsigned not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 265\n[SQL STATEMENT]: alter table t7 add column d int unsigned not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 266,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  𝄀\n2  ¦  0  ¦  0.0  ¦  0",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 266\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  𝄀\n2  ¦  0  ¦  0.0  ¦  0\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 267,
+      "sql": "alter table t7 add column e decimal(7,2) not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 267\n[SQL STATEMENT]: alter table t7 add column e decimal(7,2) not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 268,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  ¦  0.00  𝄀\n2  ¦  0  ¦  0.0  ¦  0  ¦  0.00",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 268\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  ¦  0.00  𝄀\n2  ¦  0  ¦  0.0  ¦  0  ¦  0.00\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 269,
+      "sql": "alter table t7 add column f bool not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 269\n[SQL STATEMENT]: alter table t7 add column f bool not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 270,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0  𝄀\n2  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 270\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0  𝄀\n2  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 272,
+      "sql": "select * from t7;",
+      "expected": "➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  null  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0  𝄀\n2  ¦  null  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0",
+      "actual": "➤ a[4,32,0]  ¦  g[8,54,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 272\n[SQL STATEMENT]: select * from t7;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  null  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0  𝄀\n2  ¦  null  ¦  0  ¦  0.0  ¦  0  ¦  0.00  ¦  0\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  g[8,54,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 279,
+      "sql": "alter table t8 add column b char(20) not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 279\n[SQL STATEMENT]: alter table t8 add column b char(20) not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 280,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦    𝄀\n2  ¦",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 280\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦    𝄀\n2  ¦  \n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 281,
+      "sql": "alter table t8 add column c varchar(20) not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 281\n[SQL STATEMENT]: alter table t8 add column c varchar(20) not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 282,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦    ¦    𝄀\n2  ¦    ¦",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 282\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦    ¦    𝄀\n2  ¦    ¦  \n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 283,
+      "sql": "alter table t8 add column d text not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 283\n[SQL STATEMENT]: alter table t8 add column d text not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 284,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦    ¦    ¦    𝄀\n2  ¦    ¦    ¦",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 284\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  𝄀\n1  ¦    ¦    ¦    𝄀\n2  ¦    ¦    ¦  \n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 285,
+      "sql": "alter table t8 add column e binary(2) not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 285\n[SQL STATEMENT]: alter table t8 add column e binary(2) not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 286,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦    ¦    ¦    ¦  \u0000\u0000  𝄀\n2  ¦    ¦    ¦    ¦  \u0000\u0000",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 286\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n1  ¦    ¦    ¦    ¦  \u0000\u0000  𝄀\n2  ¦    ¦    ¦    ¦  \u0000\u0000\n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 287,
+      "sql": "alter table t8 add column f blob not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 287\n[SQL STATEMENT]: alter table t8 add column f blob not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 288,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    𝄀\n2  ¦    ¦    ¦    ¦  \u0000\u0000  ¦",
+      "actual": "➤ a[4,32,0]  𝄀\n1  𝄀\n2",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 288\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    𝄀\n2  ¦    ¦    ¦    ¦  \u0000\u0000  ¦  \n[ACTUAL RESULT]:\n➤ a[4,32,0]  𝄀\n1  𝄀\n2"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 290,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    𝄀\n2  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦",
+      "actual": "➤ a[4,32,0]  ¦  g[12,-1,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 290\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n1  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    𝄀\n2  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦  \n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  g[12,-1,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 291,
+      "sql": "alter table t8 add column h json not null;",
+      "expected": "null",
+      "actual": "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 291\n[SQL STATEMENT]: alter table t8 add column h json not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nADD COLUMN requires a nullable column or a non-null literal default, without other constraints"
+    },
+    {
+      "file": "cases/ddl/alter_table.sql",
+      "row": 292,
+      "sql": "select * from t8;",
+      "expected": "➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  ¦  h[12,0,0]  𝄀\n1  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    ¦  {}  𝄀\n2  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    ¦  {}",
+      "actual": "➤ a[4,32,0]  ¦  g[12,-1,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table.sql\n[ROW    NUMBER]: 292\n[SQL STATEMENT]: select * from t8;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  g[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  ¦  h[12,0,0]  𝄀\n1  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    ¦  {}  𝄀\n2  ¦  null  ¦    ¦    ¦    ¦  \u0000\u0000  ¦    ¦  {}\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  g[12,-1,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  null"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "2e9a65c9fa2b52d27eb8459efb0b00739caf9c14895f6c12440b114bf3e7c877",
+    "first-mismatches.json": "090be9b6607553ed969719f40b7c3ef55b05e322dc0bdfc38615c380f34f400b",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "10390bb6056a20f3b30ae85ce9148beabfbc5ba6f2a4b6f8dacb693b493da0ae",
+    "server.log": "0d045d346eca735e4b550997a09b4d194f7baa9023fd4c6b81acc955504fe318",
+    "success.txt": "f7c6d246a7ccbf613e957d945e6f879ec59f7bd02757ace13f584799565dcab5",
+    "summary.json": "58821b83682dcbb1ec39cbde20fab6ced37259eeeb2743946392fa791a655c85",
+    "tester.log": "0bee5c5d63c45effc008c1e39026a664e0afe0ff8d928a34f7d8531dcb184f38",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "e5a68b94b1b5a8fa8d8ba2fee1cb58e40d1b3d9416ddf79eb72e9f702288907b",
+    "first-mismatches.json": "090be9b6607553ed969719f40b7c3ef55b05e322dc0bdfc38615c380f34f400b",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "2670b41c089cc63e70df2215af7f40013d472738ef1e3abaad3802eed93d1455",
+    "server.log": "e3fb16eb12ec126afcb8efc4c1da4ba9fc5f1cf2e70d9b4b312ac282fe115e8e",
+    "success.txt": "6f07fea12acd90e733167e15812725f479bddd1bf39e38cadee1f9ddb5e1c95d",
+    "summary.json": "eafff441d046c19491a4d6d64f8d9e103c6b3cb3ed03a196270081e626ec1fc1",
+    "tester.log": "ab4c2520cad0e6ab52e95b11d0cbf7cd8e2d81c87efeb78b822a584a3529dffe",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_modify_column": true,
+    "selected_official_file_accepted": false
+  }
+}

@@ -147,7 +147,7 @@ impl Sequences {
         self.create_with_starts(main, schema, default_start, Some(starts))
     }
 
-    fn create_with_starts(
+    pub(crate) fn create_with_starts(
         &self,
         main: &WriteTransaction,
         schema: &mut Schema,

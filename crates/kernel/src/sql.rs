@@ -876,6 +876,14 @@ impl Dialect for MoDialect {
 
 pub(crate) enum AlterOperation {
     AddColumn(Box<Field>, Option<MySQLColumnPosition>),
+    ModifyColumn {
+        column: String,
+        field: Box<Field>,
+        position: Option<MySQLColumnPosition>,
+        primary: bool,
+        default_null: bool,
+        indexes: Vec<Index>,
+    },
     AddPrimary(Vec<String>),
     DropPrimary,
     DropColumn(String),
@@ -1991,8 +1999,14 @@ fn restore_float_declarations(statement: &mut Statement) {
         }
         Statement::AlterTable { operations, .. } => {
             for operation in operations {
-                if let AlterTableOperation::AddColumn { column_def, .. } = operation {
-                    restore_float_declaration(&mut column_def.data_type);
+                match operation {
+                    AlterTableOperation::AddColumn { column_def, .. } => {
+                        restore_float_declaration(&mut column_def.data_type);
+                    }
+                    AlterTableOperation::ModifyColumn { data_type, .. } => {
+                        restore_float_declaration(data_type);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -3598,8 +3612,18 @@ fn classify_with_index_options(
             let mut shape = statement.clone();
             if let Statement::AlterTable { operations, .. } = &mut shape {
                 for operation in operations {
-                    if let AlterTableOperation::AddColumn { column_def, .. } = operation {
-                        clear_comment_values(column_def);
+                    match operation {
+                        AlterTableOperation::AddColumn { column_def, .. } => {
+                            clear_comment_values(column_def);
+                        }
+                        AlterTableOperation::ModifyColumn { options, .. } => {
+                            for option in options {
+                                if let ColumnOption::Comment(value) = option {
+                                    value.clear();
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -3626,7 +3650,7 @@ fn classify_with_index_options(
                     .join(", ")
             );
             supported(&shape, canonical)?;
-            let bind_column = |column_def: &ColumnDef| -> Result<Field> {
+            let bind_column = |column_def: &ColumnDef| -> Result<(Field, bool, Vec<Index>)> {
                 let Statement::CreateTable(mut create) =
                     parse("CREATE TABLE __mors_add (__mors_column INT)")?
                 else {
@@ -3639,16 +3663,7 @@ fn classify_with_index_options(
                 if !check_shape {
                     crate::default_expr::bind_column(column_def, &mut field)?;
                 }
-                if (!field.nullable && field.default.is_none())
-                    || field.auto_increment
-                    || !parsed.primary.is_empty()
-                    || !parsed.indexes.is_empty()
-                {
-                    return Err(Error::unsupported(
-                        "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
-                    ));
-                }
-                Ok(field)
+                Ok((field, !parsed.primary.is_empty(), parsed.indexes))
             };
             let mut bound = Vec::with_capacity(operations.len());
             for operation in operations {
@@ -3744,15 +3759,54 @@ fn classify_with_index_options(
                         crate::schema::column_ident(old_column_name)?,
                         crate::schema::column_ident(new_column_name)?,
                     ),
+                    AlterTableOperation::ModifyColumn {
+                        col_name,
+                        data_type,
+                        options,
+                        column_position,
+                    } => {
+                        let column_def = ColumnDef {
+                            name: col_name.clone(),
+                            data_type: data_type.clone(),
+                            collation: None,
+                            options: options
+                                .iter()
+                                .cloned()
+                                .map(|option| ColumnOptionDef { name: None, option })
+                                .collect(),
+                        };
+                        let (field, primary, indexes) = bind_column(&column_def)?;
+                        let default_null = options.iter().any(|option| {
+                            matches!(option, ColumnOption::Default(expr)
+                                if crate::schema::is_null_literal(expr))
+                        });
+                        AlterOperation::ModifyColumn {
+                            column: crate::schema::column_ident(col_name)?,
+                            field: Box::new(field),
+                            position: column_position.clone(),
+                            primary,
+                            default_null,
+                            indexes,
+                        }
+                    }
                     AlterTableOperation::AddColumn {
                         if_not_exists: false,
                         column_def,
                         column_position,
                         ..
-                    } => AlterOperation::AddColumn(
-                        Box::new(bind_column(column_def)?),
-                        column_position.clone(),
-                    ),
+                    } => {
+                        let (field, primary, indexes) = bind_column(column_def)?;
+                        if (!field.nullable && field.default.is_none())
+                            || field.auto_increment
+                            || primary
+                            || !indexes.is_empty()
+                        {
+                            return Err(Error::unsupported(
+                                "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
+                            ));
+                        }
+                        AlterOperation::AddColumn(Box::new(field), column_position.clone())
+                    }
                     _ => {
                         return Err(Error::unsupported(
                             "ALTER TABLE operation is not implemented",

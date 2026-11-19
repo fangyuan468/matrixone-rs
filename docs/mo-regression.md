@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 ALTER TABLE MODIFY COLUMN 的统一行转换与受限外键
+
+Confirmed（有界共同机制，`4321f37c…`）：固定 MO `pkg/sql/plan/build_alter_modify_column.go` 将 MODIFY 归为 COPY reshape，`func_cast.go` 给出转换矩阵；Rust 复用 CREATE 列绑定、共享转换和最终 Schema reshape。同一事务先转换全部旧行，再发布目录、主键、普通/UNIQUE 索引、外键列号、视图和序号。新定义省略的 NULL、DEFAULT、AUTO_INCREMENT、COMMENT、ON UPDATE 等属性按固定 MO 重置，FIRST/AFTER 和多个 MODIFY 按声明顺序执行。具体边界见 [ADR 0156](adr/0156-alter-modify-column.md)，最大格式 v70、ABI 14、feature bits 31。
+
+二进制到整数/浮点先复用 `string_cast` 再进入 `numeric_cast`；JSON 接受文本、BLOB 和 JSON 来源，INT、VARBINARY 等来源返回固定 MO 的 20105。VECF32/VECF64 同维转换保持维度，保留 IVFFLAT 时由索引 reshape 拒绝变维，DROP IVFFLAT 后可改声明维度。`Schema.foreign_keys` 保存同库 RESTRICT/NO ACTION 的 primary/unique 引用，实际保护 child 1452、parent 1451、DROP 1217、MODIFY 1832/1833 和被引用唯一索引删除；自引用使用写后行集，多父表分别解析。非空外键要求 v70，v69 降版或损坏元数据拒读。ADD/DROP FOREIGN KEY、其他动作、跨库/临时表及动态目录留给第 88 块。
+
+最终同一 SHA256 `4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c`（mtime `2026-11-20 02:49:41 +0800`，size 28388978）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_modify_column.sql`](../compatibility/results/2026-11-20-alter-modify-column-modify-macos-arm64.json) | 474/290/0/0 | 715/49/0/0 | 241 | 0 | 0 | 15 | 1 / false |
+| [`ddl/alter_table.sql`](../compatibility/results/2026-11-20-alter-modify-column-alter-table-macos-arm64.json) | 139/85/4/0 | 142/82/4/0 | 3 | 0 | 0 | 1 | 1 / false |
+
+两份 runner/tester exit 均为 **1**，最终均为 0 异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **18** 个；审计同时复核 **18** 个有效基线产物。基线使用第 86 块冻结程序 `809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c`，隔离均为 REPEATABLE-READ，socket timeout 6000 ms，输入 `case_result_sha256` 各自一致。最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。两份丢失成功、原始新增错误行、无法配对新增错误行及错误迁移均为 **0**。
+
+MODIFY 最终失败行是 **99、108、157、271、358、565、571、789、790、813、814、815、816、817、818、819、820、821、822、831、832、846、847、850、853、858、859、860、861、862、863、864、865、866、890、891、892、903、904、905、946、986、987、988、989、990、991、992、993**。共同错误块变化 **15** 处：99/271 为目录结果差，358 为缩窄诊断，571 为结果元数据，789/790 为无符号类型名，817/818 为 JSON 前置表缺失，831/832 为临时表诊断，861/862 为 CLUSTER BY 前置表缺失，890/903 为 TIME 转换缺口，990 为 ENUM 缺口。ALTER 的共同错误块变化是 **223**：真实外键保护已从缺表 1146 变为 `Cannot change column ... used in a foreign key constraint`，仍与官方 `Cannot drop column ... needed ...` 文案不同。完整前后块和 ALTER 的 **82** 个失败行见机器审计。
+
+固定 MO 独立空实例补充实测确认：INT/VARBINARY→JSON 均返回 20105，BLOB→JSON 成功且 `JSON_EXTRACT` 可读；官方 cast04 的 TEXT→DOUBLE、BLOB→FLOAT 多操作成功；CREATE 和 MODIFY 的 ON UPDATE 都保留在 SHOW CREATE，DESC Extra 均为空。本候选保留既有 DESC Extra 的 `on update current_timestamp()` 显示，作为目录差异登记。首个 ON UPDATE 辅助夹具误用两个 inline primary key，固定 MO 返回 20301；改用表级复合 PRIMARY KEY 后取得上述结果，辅助失败未计入产品验收。
+
+最终 11 个 Rust 目标为 **46 通过、0 失败、6 忽略、1 个既有文本除法差异显式排除**，排除项不计为通过；ALTER reshape 恢复测试另 **1/1**。`alter_modify_column` 为 **6/6**，覆盖标量、BLOB/JSON、自增、外键、多父表、自引用、LIKE/CLONE、DROP INDEX、向量、重启和 v70 降版。真实 MySQL 探针在冻结候选上执行 Matrixflow offset178/offset212、LIKE+DROP IVFFLAT+MODIFY 和 CLONE+同维 MODIFY，stdout 与固定 MO 逐字一致；补充探针验证 BLOB 转换值、两个 20105 和失败后的 Schema/数据不变。16186 和 16187 均已关闭，6001 与 matrixflow-mo 未触碰。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **57 秒**。inventory 为 **444 个代码文件、132141 物理行**，内核模块无环。扩大全目标 Clippy exit **0**，用时 **551 秒**，仅四项既有命令行允许，无本块源码级 lint 豁免。最终机器审计首次因 static final4 状态尚未生成而以 exit 1 停止，先完成静态检查后重试 exit 0；该辅助调用顺序失败不计为产品测试通过。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**18** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-20-alter-modify-column-final-audit-macos-arm64.json)。
+
+`modify_column_attributes_and_existing_value_conversion_subscope_accepted=true`、`ordered_multi_operation_primary_index_view_and_rollback_subscope_accepted=true`、`auto_increment_high_water_and_restart_subscope_accepted=true`、`vector_precision_dimension_and_ivfflat_subscope_accepted=true`、`bounded_foreign_key_schema_dml_and_ddl_protection_subscope_accepted=true`、`format_v70_and_downgrade_rejection_subscope_accepted=true`、`matrixflow_original_modify_shapes_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`；两份严格完整验收均为 false，`selected_official_files_accepted=false`。
+
+本块不接受 CHANGE COLUMN、任意类型转换、完整 ALTER、ADD/DROP FOREIGN KEY、CASCADE/SET NULL/SET DEFAULT、跨库/临时外键或动态外键目录。官方 ALTER 第 7 行外键插入成功是第 5 行 ADD FOREIGN KEY 尚未支持的级联，不视为完整外键验收。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及 SQL 服务进程在 MODIFY 中强杀未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表空数据开发替换达标线完成。
+
+
 ## 2026-11-19 事务性 CREATE TABLE CLONE 的独立表复制
 
 Confirmed（有界共同机制，`809c3e9b…`）：固定 MO `pkg/sql/plan/build_table_clone.go`、`pkg/frontend/clone.go`、`pkg/sql/compile/operator.go::constructTableClone` 和 `pkg/sql/colexec/table_clone/table_clone.go` 区分 Plain table 与其他 CLONE 形状，并复制表、索引及自增 offset。Rust 的分类层保留 sqlparser 0.53 原生 `CreateTable.clone`，`insert_select::materialize` 在同一授权事务 `View` 解析源 BASE TABLE，`write::execute` 在同一目标事务完成独立 Schema、目录、ownership、行和索引。具体边界见 [ADR 0155](adr/0155-create-table-clone.md)，最大格式 v69、ABI 14、feature bits 31。

@@ -170,6 +170,16 @@ pub(crate) struct Field {
     pub comment: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ForeignKey {
+    pub name: String,
+    pub columns: Vec<usize>,
+    pub foreign_table: String,
+    pub referred_columns: Vec<String>,
+    pub on_delete: String,
+    pub on_update: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Schema {
     pub fields: Vec<Field>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +198,8 @@ pub(crate) struct Schema {
     pub primary: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Index>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_keys: Vec<ForeignKey>,
     #[serde(default)]
     pub sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

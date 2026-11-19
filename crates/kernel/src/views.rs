@@ -167,6 +167,7 @@ pub(crate) fn insert(
 
 pub(crate) enum ColumnChange<'a> {
     Add(&'a Field),
+    Modify { from: usize, field: &'a Field },
     Drop,
     Rename(&'a str),
 }
@@ -305,6 +306,16 @@ pub(crate) fn altered_column_schemas(
                         view_field.sequence_slot = None;
                         view_field.default = None;
                         view_field.comment.clear();
+                        schema.fields.insert(index, view_field);
+                    }
+                    ColumnChange::Modify { from, field } => {
+                        let mut view_field = (*field).clone();
+                        view_field.auto_increment = false;
+                        view_field.sequence_slot = None;
+                        view_field.default = None;
+                        view_field.on_update = None;
+                        view_field.comment.clear();
+                        schema.fields.remove(target_offset + from);
                         schema.fields.insert(index, view_field);
                     }
                     ColumnChange::Drop => {
@@ -655,6 +666,7 @@ pub(crate) fn schema(
         primary_id: None,
         primary: vec![],
         indexes: Vec::new(),
+        foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
         view: true,

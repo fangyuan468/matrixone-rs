@@ -349,6 +349,7 @@ fn basic_schema(fields: Vec<Field>) -> Schema {
         primary_id: None,
         primary: vec![],
         indexes: vec![],
+        foreign_keys: vec![],
         sequence: None,
         created_time: None,
         view: false,

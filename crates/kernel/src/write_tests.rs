@@ -1194,6 +1194,7 @@ fn alter_reshape_fault_child() {
         "primary" => "ALTER TABLE t ADD PRIMARY KEY(id)",
         "replace_primary" => "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(id)",
         "drop_primary" => "ALTER TABLE t DROP PRIMARY KEY",
+        "modify" => "ALTER TABLE t MODIFY COLUMN id VARCHAR(30)",
         _ => panic!("unknown reshape operation"),
     };
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
@@ -1221,6 +1222,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
         "primary",
         "replace_primary",
         "drop_primary",
+        "modify",
     ] {
         for transaction in ["auto", "implicit", "explicit"] {
             if matches!(operation, "primary" | "replace_primary" | "drop_primary")
@@ -1231,7 +1233,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
             let mut stages = vec!["alter_catalog_written"];
             if matches!(
                 operation,
-                "drop" | "primary" | "replace_primary" | "drop_primary"
+                "drop" | "primary" | "replace_primary" | "drop_primary" | "modify"
             ) {
                 stages.extend(["alter_rows_written", "alter_indexes_written"]);
             }
@@ -1346,6 +1348,12 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             vec![vec![Cell::Text("x".into()), Cell::Int(7), Cell::Int(9)]]
                         } else if dropped {
                             vec![vec![Cell::Int(7), Cell::Int(9)]]
+                        } else if operation == "modify" && committed {
+                            vec![vec![
+                                Cell::Text(i64::MAX.to_string()),
+                                Cell::Int(7),
+                                Cell::Int(9),
+                            ]]
                         } else {
                             vec![vec![Cell::Int(i64::MAX), Cell::Int(7), Cell::Int(9)]]
                         }

@@ -1,0 +1,2042 @@
+{
+  "date": "2026-11-20",
+  "scope": "ddl/alter_table_modify_column.sql",
+  "stage": 87,
+  "conclusion": "Confirmed bounded ALTER TABLE MODIFY COLUMN support with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "b5304a7507f58613dd67dbd99d618abd30ec46be",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage87-baseline-modify-20261120",
+  "final_evidence": "target/mo-regression/gg-stage87-final4-modify-20261120",
+  "baseline_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "final_binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "413cff0bc558e81e99e4772d6b83cc42c15e2239082ecaf6c7951dc16c00e5c0",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 764,
+    "success": 474,
+    "failed": 290,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 764,
+    "success": 715,
+    "failed": 49,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 3.1895621249859687,
+  "added_successes": 241,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 15,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20);"
+    },
+    {
+      "row": 16,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 28,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) after b;"
+    },
+    {
+      "row": 29,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 30,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 41,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) after c;"
+    },
+    {
+      "row": 42,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 43,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 54,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) first;"
+    },
+    {
+      "row": 55,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 56,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 67,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20), modify d int unsigned;"
+    },
+    {
+      "row": 68,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 81,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) PRIMARY KEY;"
+    },
+    {
+      "row": 83,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) PRIMARY KEY;"
+    },
+    {
+      "row": 85,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) first, modify d int unsigned after b;"
+    },
+    {
+      "row": 86,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 87,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 98,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c datetime default '2023-06-21 12:34:45' on update CURRENT_TIMESTAMP;"
+    },
+    {
+      "row": 102,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c date;"
+    },
+    {
+      "row": 103,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 104,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 115,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c date first;"
+    },
+    {
+      "row": 116,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 117,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 119,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c datetime default '2023-06-21';"
+    },
+    {
+      "row": 120,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 121,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 132,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20);"
+    },
+    {
+      "row": 135,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 136,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+    },
+    {
+      "row": 138,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 139,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+    },
+    {
+      "row": 141,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 153,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20);"
+    },
+    {
+      "row": 160,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 161,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+    },
+    {
+      "row": 163,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 164,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+    },
+    {
+      "row": 166,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 199,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify empno varchar(20) after sal;"
+    },
+    {
+      "row": 200,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 201,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+    },
+    {
+      "row": 214,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a int auto_increment;"
+    },
+    {
+      "row": 215,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 218,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify d decimal(6,2);"
+    },
+    {
+      "row": 219,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 247,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:create table emp( empno int unsigned auto_increment, ename varchar(15), job varchar(10), mgr int unsigned, hiredate date, sal decimal(7,2), comm decimal(7,2), deptno varchar(20), primary key(empno), constraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno) );"
+    },
+    {
+      "row": 249,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7369,'SMITH','CLERK',7902,'1980-12-17',800,NULL,20);"
+    },
+    {
+      "row": 250,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7499,'ALLEN','SALESMAN',7698,'1981-02-20',1600,300,30);"
+    },
+    {
+      "row": 251,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7521,'WARD','SALESMAN',7698,'1981-02-22',1250,500,30);"
+    },
+    {
+      "row": 252,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7566,'JONES','MANAGER',7839,'1981-04-02',2975,NULL,20);"
+    },
+    {
+      "row": 253,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7654,'MARTIN','SALESMAN',7698,'1981-09-28',1250,1400,30);"
+    },
+    {
+      "row": 254,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7698,'BLAKE','MANAGER',7839,'1981-05-01',2850,NULL,30);"
+    },
+    {
+      "row": 255,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7782,'CLARK','MANAGER',7839,'1981-06-09',2450,NULL,10);"
+    },
+    {
+      "row": 256,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7788,'SCOTT','ANALYST',7566,'0087-07-13',3000,NULL,20);"
+    },
+    {
+      "row": 257,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7839,'KING','PRESIDENT',NULL,'1981-11-17',5000,NULL,10);"
+    },
+    {
+      "row": 258,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7844,'TURNER','SALESMAN',7698,'1981-09-08',1500,0,30);"
+    },
+    {
+      "row": 259,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7876,'ADAMS','CLERK',7788,'0087-07-13',1100,NULL,20);"
+    },
+    {
+      "row": 260,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7900,'JAMES','CLERK',7698,'1981-12-03',950,NULL,30);"
+    },
+    {
+      "row": 261,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7902,'FORD','ANALYST',7566,'1981-12-03',3000,NULL,20);"
+    },
+    {
+      "row": 262,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7934,'MILLER','CLERK',7782,'1982-01-23',1300,NULL,10);"
+    },
+    {
+      "row": 265,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno char(20);"
+    },
+    {
+      "row": 267,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno int;"
+    },
+    {
+      "row": 269,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno varchar(10);"
+    },
+    {
+      "row": 270,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno varchar(25);"
+    },
+    {
+      "row": 272,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from emp;"
+    },
+    {
+      "row": 274,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:drop table emp;"
+    },
+    {
+      "row": 283,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify col1 int primary key;"
+    },
+    {
+      "row": 287,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify col2 varchar(10) primary key;"
+    },
+    {
+      "row": 288,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+    },
+    {
+      "row": 311,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table bool01 modify col2 bool after col1;"
+    },
+    {
+      "row": 325,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char01 modify col2 varchar(20) after col1;"
+    },
+    {
+      "row": 326,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table char01;"
+    },
+    {
+      "row": 327,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into char01 values (100, '**(*(&(*UJHI');"
+    },
+    {
+      "row": 330,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'char01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 341,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char02 modify col2 char(20) first;"
+    },
+    {
+      "row": 342,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table char02;"
+    },
+    {
+      "row": 343,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into char02 values ('738fewhu&^YUH', 100);"
+    },
+    {
+      "row": 344,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from char02;"
+    },
+    {
+      "row": 346,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from char02;"
+    },
+    {
+      "row": 347,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'char02' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 375,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char04 modify col1 varchar(100) not null;"
+    },
+    {
+      "row": 376,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char04 modify col2 char(10) not null;"
+    },
+    {
+      "row": 400,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter03 modify col1 decimal after col3, modify col2 varbinary(20);"
+    },
+    {
+      "row": 401,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter03;"
+    },
+    {
+      "row": 402,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter03 values ('32143124', 42432321.000, 132432.214234);"
+    },
+    {
+      "row": 403,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter03;"
+    },
+    {
+      "row": 404,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'alter03' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 413,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter04 modify col1 int auto_increment;"
+    },
+    {
+      "row": 414,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter04;"
+    },
+    {
+      "row": 415,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter04 values ();"
+    },
+    {
+      "row": 416,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter04 values ();"
+    },
+    {
+      "row": 417,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter04;"
+    },
+    {
+      "row": 428,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter05 modify col1 int unique key;"
+    },
+    {
+      "row": 429,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter05;"
+    },
+    {
+      "row": 430,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter05 values ();"
+    },
+    {
+      "row": 431,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter05 values ();"
+    },
+    {
+      "row": 432,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter05;"
+    },
+    {
+      "row": 442,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary01 modify col1 float primary key;"
+    },
+    {
+      "row": 443,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary01;"
+    },
+    {
+      "row": 444,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into primary01 values (1, '432r2f234day89ujfw42342');"
+    },
+    {
+      "row": 446,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary01;"
+    },
+    {
+      "row": 447,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 457,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary02 modify col1 int primary key;"
+    },
+    {
+      "row": 468,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary03 modify col1 int primary key;"
+    },
+    {
+      "row": 469,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary03;"
+    },
+    {
+      "row": 471,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into primary03 values (3, 'assad');"
+    },
+    {
+      "row": 472,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary03;"
+    },
+    {
+      "row": 473,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary03' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 482,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary04 modify col1 float;"
+    },
+    {
+      "row": 483,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary04;"
+    },
+    {
+      "row": 486,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary04;"
+    },
+    {
+      "row": 487,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary04' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 496,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary05 modify col2 binary(30) primary key;"
+    },
+    {
+      "row": 507,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary06 modify col1 int unsigned primary key;"
+    },
+    {
+      "row": 508,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary06 modify col2 binary(30) primary key;"
+    },
+    {
+      "row": 519,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col1 double default null;"
+    },
+    {
+      "row": 520,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col2 int default null;"
+    },
+    {
+      "row": 531,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col1 double not null;"
+    },
+    {
+      "row": 532,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col2 decimal(28,10);"
+    },
+    {
+      "row": 533,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary07;"
+    },
+    {
+      "row": 545,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index01 modify b VARCHAR(20);"
+    },
+    {
+      "row": 546,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index01;"
+    },
+    {
+      "row": 548,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index01 modify b VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 549,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index01;"
+    },
+    {
+      "row": 550,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index01;"
+    },
+    {
+      "row": 552,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'index01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 563,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify b VARCHAR(20);"
+    },
+    {
+      "row": 566,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index02;"
+    },
+    {
+      "row": 567,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify b VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 568,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index02;"
+    },
+    {
+      "row": 569,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify c VARCHAR(20) UNIQUE KEY;"
+    },
+    {
+      "row": 570,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index02;"
+    },
+    {
+      "row": 572,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:desc index02;"
+    },
+    {
+      "row": 573,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'index02' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 588,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:create table foreign02(col1 int, col2 int, col3 int primary key, constraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "row": 590,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+    },
+    {
+      "row": 593,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into foreign02 values(1,1,1);"
+    },
+    {
+      "row": 594,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into foreign02 values(2,2,2);"
+    },
+    {
+      "row": 596,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from foreign02;"
+    },
+    {
+      "row": 597,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign01 modify col1 decimal;"
+    },
+    {
+      "row": 598,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign02 modify col1 float after col3;"
+    },
+    {
+      "row": 600,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+    },
+    {
+      "row": 601,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign01 modify col2 varchar(100);"
+    },
+    {
+      "row": 602,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign02 modify col2 double after col3;"
+    },
+    {
+      "row": 603,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign01;"
+    },
+    {
+      "row": 604,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+    },
+    {
+      "row": 606,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'foreign02' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 607,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:drop table foreign02;"
+    },
+    {
+      "row": 616,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table decimal01 modify column col1 decimal(38,6);"
+    },
+    {
+      "row": 617,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table decimal01 modify col2 decimal(38,9);"
+    },
+    {
+      "row": 618,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table decimal01;"
+    },
+    {
+      "row": 622,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table decimal01;"
+    },
+    {
+      "row": 633,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table null01 modify col1 int not null;"
+    },
+    {
+      "row": 645,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table null02 modify col1 int not null;"
+    },
+    {
+      "row": 646,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table null02;"
+    },
+    {
+      "row": 647,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into null02 values (null, '1');"
+    },
+    {
+      "row": 649,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from null02;"
+    },
+    {
+      "row": 650,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'null02' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 662,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col1 float;"
+    },
+    {
+      "row": 663,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+    },
+    {
+      "row": 665,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+    },
+    {
+      "row": 666,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col2 double first;"
+    },
+    {
+      "row": 667,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+    },
+    {
+      "row": 668,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3892843.214, 328943232, 255);"
+    },
+    {
+      "row": 669,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+    },
+    {
+      "row": 670,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col3 double;"
+    },
+    {
+      "row": 671,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+    },
+    {
+      "row": 672,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3892843.214, 328943232.3234, 255);"
+    },
+    {
+      "row": 673,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+    },
+    {
+      "row": 674,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col4 decimal(28,10) after col2;"
+    },
+    {
+      "row": 675,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+    },
+    {
+      "row": 676,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3823243.4324, 328943232.3234, -32423.43243);"
+    },
+    {
+      "row": 677,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+    },
+    {
+      "row": 678,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 689,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col1 int unsigned;"
+    },
+    {
+      "row": 690,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+    },
+    {
+      "row": 693,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col2 bigint;"
+    },
+    {
+      "row": 694,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+    },
+    {
+      "row": 697,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col3 bigint unsigned;"
+    },
+    {
+      "row": 698,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+    },
+    {
+      "row": 700,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast02;"
+    },
+    {
+      "row": 701,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col4 smallint first;"
+    },
+    {
+      "row": 702,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+    },
+    {
+      "row": 704,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast02;"
+    },
+    {
+      "row": 714,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast03 modify col1 char(50), modify col2 char(100), modify col3 varchar(50), modify col4 varchar(15) first;"
+    },
+    {
+      "row": 715,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast03;"
+    },
+    {
+      "row": 716,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast03 values ('3243342', '3242f()', '4728947234342,', '457328990r3if943i4u9owiuo4ewfr3w4r3fre');"
+    },
+    {
+      "row": 717,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast03;"
+    },
+    {
+      "row": 727,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col1 int unsigned;"
+    },
+    {
+      "row": 728,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col2 decimal(34,4) after col4;"
+    },
+    {
+      "row": 729,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast04;"
+    },
+    {
+      "row": 730,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col3 double, modify col4 float;"
+    },
+    {
+      "row": 731,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast04;"
+    },
+    {
+      "row": 733,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast04;"
+    },
+    {
+      "row": 734,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast04' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 745,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast05 modify col1 varchar(100);"
+    },
+    {
+      "row": 746,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast05 modify col1 datetime first;"
+    },
+    {
+      "row": 747,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast05;"
+    },
+    {
+      "row": 748,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast05;"
+    },
+    {
+      "row": 749,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast05' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 759,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal02 modify col1 int;"
+    },
+    {
+      "row": 760,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal02 modify col2 smallint;"
+    },
+    {
+      "row": 762,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal02;"
+    },
+    {
+      "row": 763,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal02' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 774,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col2 int;"
+    },
+    {
+      "row": 775,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col1 smallint;"
+    },
+    {
+      "row": 776,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col3 decimal(10,0);"
+    },
+    {
+      "row": 778,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal01;"
+    },
+    {
+      "row": 803,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal03 modify col1 varchar(100);"
+    },
+    {
+      "row": 804,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal03 modify col2 int;"
+    },
+    {
+      "row": 806,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal03;"
+    },
+    {
+      "row": 807,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal03' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 848,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table view01 modify a float;"
+    },
+    {
+      "row": 849,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table view01;"
+    },
+    {
+      "row": 872,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col1 float;"
+    },
+    {
+      "row": 875,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col1 float;"
+    },
+    {
+      "row": 876,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col2 decimal(30,1);"
+    },
+    {
+      "row": 877,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table insert01;"
+    },
+    {
+      "row": 879,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from insert01;"
+    },
+    {
+      "row": 913,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:prepare s1 from 'alter table prepare01 modify col1 decimal primary key';"
+    },
+    {
+      "row": 914,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:execute s1;"
+    },
+    {
+      "row": 915,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table prepare01;"
+    },
+    {
+      "row": 916,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:prepare s2 from 'alter table prepare01 modify col2 varchar(100) not null';"
+    },
+    {
+      "row": 917,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:execute s2;"
+    },
+    {
+      "row": 918,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table prepare01;"
+    },
+    {
+      "row": 939,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table test01 modify col1 int primary key;"
+    },
+    {
+      "row": 945,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table test01 modify col1 int primary key;"
+    },
+    {
+      "row": 964,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table mix01 modify column col1_2 varbinary(10) first;"
+    },
+    {
+      "row": 965,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table mix01;"
+    },
+    {
+      "row": 966,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'mix01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 969,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table mix01;"
+    },
+    {
+      "row": 970,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'mix01' and COLUMN_NAME not like '__mo%';"
+    },
+    {
+      "row": 978,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table table01 modify column col1 float;"
+    },
+    {
+      "row": 980,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from table01;"
+    },
+    {
+      "row": 981,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:select col1 from table01;"
+    },
+    {
+      "row": 1004,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:ALTER TABLE president MODIFY impeached INTEGER;"
+    },
+    {
+      "row": 1005,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table president;"
+    },
+    {
+      "row": 1006,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:ALTER TABLE president MODIFY nth JSON;"
+    },
+    {
+      "row": 1007,
+      "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table president;"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    15,
+    16,
+    28,
+    29,
+    30,
+    41,
+    42,
+    43,
+    54,
+    55,
+    56,
+    67,
+    68,
+    81,
+    83,
+    85,
+    86,
+    87,
+    98,
+    102,
+    103,
+    104,
+    115,
+    116,
+    117,
+    119,
+    120,
+    121,
+    132,
+    135,
+    136,
+    138,
+    139,
+    141,
+    153,
+    160,
+    161,
+    163,
+    164,
+    166,
+    199,
+    200,
+    201,
+    214,
+    215,
+    218,
+    219,
+    247,
+    249,
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256,
+    257,
+    258,
+    259,
+    260,
+    261,
+    262,
+    265,
+    267,
+    269,
+    270,
+    272,
+    274,
+    283,
+    287,
+    288,
+    311,
+    325,
+    326,
+    327,
+    330,
+    341,
+    342,
+    343,
+    344,
+    346,
+    347,
+    375,
+    376,
+    400,
+    401,
+    402,
+    403,
+    404,
+    413,
+    414,
+    415,
+    416,
+    417,
+    428,
+    429,
+    430,
+    431,
+    432,
+    442,
+    443,
+    444,
+    446,
+    447,
+    457,
+    468,
+    469,
+    471,
+    472,
+    473,
+    482,
+    483,
+    486,
+    487,
+    496,
+    507,
+    508,
+    519,
+    520,
+    531,
+    532,
+    533,
+    545,
+    546,
+    548,
+    549,
+    550,
+    552,
+    563,
+    566,
+    567,
+    568,
+    569,
+    570,
+    572,
+    573,
+    588,
+    590,
+    593,
+    594,
+    596,
+    597,
+    598,
+    600,
+    601,
+    602,
+    603,
+    604,
+    606,
+    607,
+    616,
+    617,
+    618,
+    622,
+    633,
+    645,
+    646,
+    647,
+    649,
+    650,
+    662,
+    663,
+    665,
+    666,
+    667,
+    668,
+    669,
+    670,
+    671,
+    672,
+    673,
+    674,
+    675,
+    676,
+    677,
+    678,
+    689,
+    690,
+    693,
+    694,
+    697,
+    698,
+    700,
+    701,
+    702,
+    704,
+    714,
+    715,
+    716,
+    717,
+    727,
+    728,
+    729,
+    730,
+    731,
+    733,
+    734,
+    745,
+    746,
+    747,
+    748,
+    749,
+    759,
+    760,
+    762,
+    763,
+    774,
+    775,
+    776,
+    778,
+    803,
+    804,
+    806,
+    807,
+    848,
+    849,
+    872,
+    875,
+    876,
+    877,
+    879,
+    913,
+    914,
+    915,
+    916,
+    917,
+    918,
+    939,
+    945,
+    964,
+    965,
+    966,
+    969,
+    970,
+    978,
+    980,
+    981,
+    1004,
+    1005,
+    1006,
+    1007
+  ],
+  "resolved_error_rows": [
+    15,
+    16,
+    28,
+    29,
+    30,
+    41,
+    42,
+    43,
+    54,
+    55,
+    56,
+    67,
+    68,
+    81,
+    83,
+    85,
+    86,
+    87,
+    98,
+    102,
+    103,
+    104,
+    115,
+    116,
+    117,
+    119,
+    120,
+    121,
+    132,
+    135,
+    136,
+    138,
+    139,
+    141,
+    153,
+    160,
+    161,
+    163,
+    164,
+    166,
+    199,
+    200,
+    201,
+    214,
+    215,
+    218,
+    219,
+    247,
+    249,
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256,
+    257,
+    258,
+    259,
+    260,
+    261,
+    262,
+    265,
+    267,
+    269,
+    270,
+    272,
+    274,
+    283,
+    287,
+    288,
+    311,
+    325,
+    326,
+    327,
+    330,
+    341,
+    342,
+    343,
+    344,
+    346,
+    347,
+    375,
+    376,
+    400,
+    401,
+    402,
+    403,
+    404,
+    413,
+    414,
+    415,
+    416,
+    417,
+    428,
+    429,
+    430,
+    431,
+    432,
+    442,
+    443,
+    444,
+    446,
+    447,
+    457,
+    468,
+    469,
+    471,
+    472,
+    473,
+    482,
+    483,
+    486,
+    487,
+    496,
+    507,
+    508,
+    519,
+    520,
+    531,
+    532,
+    533,
+    545,
+    546,
+    548,
+    549,
+    550,
+    552,
+    563,
+    566,
+    567,
+    568,
+    569,
+    570,
+    572,
+    573,
+    588,
+    590,
+    593,
+    594,
+    596,
+    597,
+    598,
+    600,
+    601,
+    602,
+    603,
+    604,
+    606,
+    607,
+    616,
+    617,
+    618,
+    622,
+    633,
+    645,
+    646,
+    647,
+    649,
+    650,
+    662,
+    663,
+    665,
+    666,
+    667,
+    668,
+    669,
+    670,
+    671,
+    672,
+    673,
+    674,
+    675,
+    676,
+    677,
+    678,
+    689,
+    690,
+    693,
+    694,
+    697,
+    698,
+    700,
+    701,
+    702,
+    704,
+    714,
+    715,
+    716,
+    717,
+    727,
+    728,
+    729,
+    730,
+    731,
+    733,
+    734,
+    745,
+    746,
+    747,
+    748,
+    749,
+    759,
+    760,
+    762,
+    763,
+    774,
+    775,
+    776,
+    778,
+    803,
+    804,
+    806,
+    807,
+    848,
+    849,
+    872,
+    875,
+    876,
+    877,
+    879,
+    913,
+    914,
+    915,
+    916,
+    917,
+    918,
+    939,
+    945,
+    964,
+    965,
+    966,
+    969,
+    970,
+    978,
+    980,
+    981,
+    1004,
+    1005,
+    1006,
+    1007
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [
+    99,
+    271,
+    358,
+    571,
+    789,
+    790,
+    817,
+    818,
+    831,
+    832,
+    861,
+    862,
+    890,
+    903,
+    990
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 99,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: desc t1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦    ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: desc t1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦    ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦  on update current_timestamp()  ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 271,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 271\n[SQL STATEMENT]: desc emp;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table db1.emp",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 271\n[SQL STATEMENT]: desc emp;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦    ¦  null  ¦    ¦"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 358,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 358\n[SQL STATEMENT]: alter table char03 modify col2 varchar(5);\n[EXPECT RESULT]:\n➤ internal error: Can't cast column from CHAR type to VARCHAR type because of one or more values in that column. Src length 10 is larger than Dest length 5[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 358\n[SQL STATEMENT]: alter table char03 modify col2 varchar(5);\n[EXPECT RESULT]:\n➤ internal error: Can't cast column from CHAR type to VARCHAR type because of one or more values in that column. Src length 10 is larger than Dest length 5[12,0,0]\n[ACTUAL RESULT]:\nData truncation: string value exceeds 5 characters"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 571,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 571\n[SQL STATEMENT]: show create table index02;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`)\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` char(10) DEFAULT NULL,\\n  `c` date DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`)\\n)",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 571\n[SQL STATEMENT]: show create table index02;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`)\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`)\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 789,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 789\n[SQL STATEMENT]: alter table abnormal02 modify col1 int unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-2147483647'[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 789\n[SQL STATEMENT]: alter table abnormal02 modify col1 int unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-2147483647'[12,0,0]\n[ACTUAL RESULT]:\nData truncation: data out of range: data type uint32, value '-2147483647'"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 790,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 790\n[SQL STATEMENT]: alter table abnormal02 modify col2 smallint unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-10'[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 790\n[SQL STATEMENT]: alter table abnormal02 modify col2 smallint unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-10'[12,0,0]\n[ACTUAL RESULT]:\nData truncation: data out of range: data type uint16, value '-10'"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 817,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 817\n[SQL STATEMENT]: alter table abnormal04 modify col1 float;\n[EXPECT RESULT]:\n➤ invalid argument operator cast, bad value [JSON -> FLOAT][12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 817\n[SQL STATEMENT]: alter table abnormal04 modify col1 float;\n[EXPECT RESULT]:\n➤ invalid argument operator cast, bad value [JSON -> FLOAT][12,0,0]\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 818,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 818\n[SQL STATEMENT]: alter table abnormal04 modify col2 int;\n[EXPECT RESULT]:\n➤ invalid argument cast to int, bad value a[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 818\n[SQL STATEMENT]: alter table abnormal04 modify col2 int;\n[EXPECT RESULT]:\n➤ invalid argument cast to int, bad value a[12,0,0]\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 831,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 831\n[SQL STATEMENT]: alter table abnormal05 modify col1 float;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 831\n[SQL STATEMENT]: alter table abnormal05 modify col1 float;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nthis DDL on temporary tables is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 832,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 832\n[SQL STATEMENT]: alter table abnormal05 modify col2 int;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 832\n[SQL STATEMENT]: alter table abnormal05 modify col2 int;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nthis DDL on temporary tables is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 861,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 861\n[SQL STATEMENT]: alter table cluster01 modify column col2 float;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 861\n[SQL STATEMENT]: alter table cluster01 modify column col2 float;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 862,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 862\n[SQL STATEMENT]: alter table cluster01 modify col1 double after col2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 862\n[SQL STATEMENT]: alter table cluster01 modify col1 double after col2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 890,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 890\n[SQL STATEMENT]: alter table time01 modify col1 int, modify col2 int first, modify col3 int after col1, modify col4 int;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 890\n[SQL STATEMENT]: alter table time01 modify col1 int, modify col2 int first, modify col3 int after col1, modify col4 int;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nnumeric CAST from this type is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 903,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 903\n[SQL STATEMENT]: alter table time02 modify col2 decimal(20,10) first, modify col3 decimal after col2, modify col4 decimal(38,0);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 903\n[SQL STATEMENT]: alter table time02 modify col2 decimal(20,10) first, modify col3 decimal after col2, modify col4 decimal(38,0);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE MODIFY COLUMN type conversion is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 990,
+      "baseline": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 990\n[SQL STATEMENT]: alter table t1 modify column b enum('abc','def','database') first;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 990\n[SQL STATEMENT]: alter table t1 modify column b enum('abc','def','database') first;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntype ENUM('abc', 'def', 'database') is not implemented"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 99,
+      "sql": "desc t1;",
+      "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦    ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦  on update current_timestamp()  ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: desc t1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦    ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  YES  ¦    ¦  2023-06-21 12:34:45  ¦  on update current_timestamp()  ¦    𝄀\nd  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 108,
+      "sql": "desc t1;",
+      "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  NO  ¦  PRI  ¦  2023-06-21  ¦    ¦",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  NO  ¦  PRI  ¦  2023-06-21  ¦  on update current_timestamp()  ¦",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: desc t1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  NO  ¦  PRI  ¦  2023-06-21  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  CHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  DATETIME(0)  ¦  NO  ¦  PRI  ¦  2023-06-21  ¦  on update current_timestamp()  ¦"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 157,
+      "sql": "alter table t1 modify b VARCHAR(20) KEY;",
+      "expected": "➤ Multiple primary key defined[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 39 near \" KEY;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: alter table t1 modify b VARCHAR(20) KEY;\n[EXPECT RESULT]:\n➤ Multiple primary key defined[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 39 near \" KEY;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 271,
+      "sql": "desc emp;",
+      "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 271\n[SQL STATEMENT]: desc emp;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nempno  ¦  INT UNSIGNED(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\nename  ¦  VARCHAR(15)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njob  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nmgr  ¦  INT UNSIGNED(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nhiredate  ¦  DATE(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nsal  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncomm  ¦  DECIMAL(7,2)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ndeptno  ¦  VARCHAR(25)  ¦  YES  ¦    ¦  null  ¦    ¦"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 358,
+      "sql": "alter table char03 modify col2 varchar(5);",
+      "expected": "➤ internal error: Can't cast column from CHAR type to VARCHAR type because of one or more values in that column. Src length 10 is larger than Dest length 5[12,0,0]",
+      "actual": "Data truncation: string value exceeds 5 characters",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 358\n[SQL STATEMENT]: alter table char03 modify col2 varchar(5);\n[EXPECT RESULT]:\n➤ internal error: Can't cast column from CHAR type to VARCHAR type because of one or more values in that column. Src length 10 is larger than Dest length 5[12,0,0]\n[ACTUAL RESULT]:\nData truncation: string value exceeds 5 characters"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 565,
+      "sql": "alter table index02 modify b VARCHAR(20) KEY;",
+      "expected": "➤ Multiple primary key defined[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 44 near \" KEY;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 565\n[SQL STATEMENT]: alter table index02 modify b VARCHAR(20) KEY;\n[EXPECT RESULT]:\n➤ Multiple primary key defined[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 44 near \" KEY;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 571,
+      "sql": "show create table index02;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`)\\n)",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`)\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 571\n[SQL STATEMENT]: show create table index02;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`)\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nindex02  ¦  CREATE TABLE `index02` (\\n  `a` int NOT NULL,\\n  `b` varchar(20) DEFAULT NULL,\\n  `c` varchar(20) DEFAULT NULL,\\n  `d` decimal(7,2) DEFAULT NULL,\\n  PRIMARY KEY (`a`),\\n  KEY `a` (`a`,`b`),\\n  KEY `c` (`c`),\\n  UNIQUE KEY `b` (`b`),\\n  UNIQUE KEY `c_2` (`c`)\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 789,
+      "sql": "alter table abnormal02 modify col1 int unsigned;",
+      "expected": "➤ Data truncation: data out of range: data type uint, value '-2147483647'[12,0,0]",
+      "actual": "Data truncation: data out of range: data type uint32, value '-2147483647'",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 789\n[SQL STATEMENT]: alter table abnormal02 modify col1 int unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-2147483647'[12,0,0]\n[ACTUAL RESULT]:\nData truncation: data out of range: data type uint32, value '-2147483647'"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 790,
+      "sql": "alter table abnormal02 modify col2 smallint unsigned;",
+      "expected": "➤ Data truncation: data out of range: data type uint, value '-10'[12,0,0]",
+      "actual": "Data truncation: data out of range: data type uint16, value '-10'",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 790\n[SQL STATEMENT]: alter table abnormal02 modify col2 smallint unsigned;\n[EXPECT RESULT]:\n➤ Data truncation: data out of range: data type uint, value '-10'[12,0,0]\n[ACTUAL RESULT]:\nData truncation: data out of range: data type uint16, value '-10'"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 813,
+      "sql": "create table abnormal04 (col1 json, col2 enum('a', 'b'));",
+      "expected": "null",
+      "actual": "type ENUM('a', 'b') is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 813\n[SQL STATEMENT]: create table abnormal04 (col1 json, col2 enum('a', 'b'));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntype ENUM('a', 'b') is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 814,
+      "sql": "insert into abnormal04 values (('{\"x\": 17, \"x\": \"red\"}'),'a');",
+      "expected": "null",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 814\n[SQL STATEMENT]: insert into abnormal04 values (('{\"x\": 17, \"x\": \"red\"}'),'a');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 815,
+      "sql": "insert into abnormal04 values (('{\"x\": 17, \"x\": \"red\", \"x\": [3, 5, 7]}'), 'b');",
+      "expected": "null",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 815\n[SQL STATEMENT]: insert into abnormal04 values (('{\"x\": 17, \"x\": \"red\", \"x\": [3, 5, 7]}'), 'b');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 816,
+      "sql": "select * from abnormal04;",
+      "expected": "➤ col1[12,0,0]  ¦  col2[12,0,0]  𝄀\n{\"x\": \"red\"}  ¦  a  𝄀\n{\"x\": [3, 5, 7]}  ¦  b",
+      "actual": "SQL parser error: table \"abnormal04\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 816\n[SQL STATEMENT]: select * from abnormal04;\n[EXPECT RESULT]:\n➤ col1[12,0,0]  ¦  col2[12,0,0]  𝄀\n{\"x\": \"red\"}  ¦  a  𝄀\n{\"x\": [3, 5, 7]}  ¦  b\n[ACTUAL RESULT]:\nSQL parser error: table \"abnormal04\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 817,
+      "sql": "alter table abnormal04 modify col1 float;",
+      "expected": "➤ invalid argument operator cast, bad value [JSON -> FLOAT][12,0,0]",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 817\n[SQL STATEMENT]: alter table abnormal04 modify col1 float;\n[EXPECT RESULT]:\n➤ invalid argument operator cast, bad value [JSON -> FLOAT][12,0,0]\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 818,
+      "sql": "alter table abnormal04 modify col2 int;",
+      "expected": "➤ invalid argument cast to int, bad value a[12,0,0]",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 818\n[SQL STATEMENT]: alter table abnormal04 modify col2 int;\n[EXPECT RESULT]:\n➤ invalid argument cast to int, bad value a[12,0,0]\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 819,
+      "sql": "select * from abnormal04;",
+      "expected": "➤ col1[12,0,0]  ¦  col2[12,0,0]  𝄀\n{\"x\": \"red\"}  ¦  a  𝄀\n{\"x\": [3, 5, 7]}  ¦  b",
+      "actual": "SQL parser error: table \"abnormal04\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 819\n[SQL STATEMENT]: select * from abnormal04;\n[EXPECT RESULT]:\n➤ col1[12,0,0]  ¦  col2[12,0,0]  𝄀\n{\"x\": \"red\"}  ¦  a  𝄀\n{\"x\": [3, 5, 7]}  ¦  b\n[ACTUAL RESULT]:\nSQL parser error: table \"abnormal04\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 820,
+      "sql": "show create table abnormal04;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nabnormal04  ¦  CREATE TABLE `abnormal04` (\\n  `col1` json DEFAULT NULL,\\n  `col2` enum('a','b') DEFAULT NULL\\n)",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 820\n[SQL STATEMENT]: show create table abnormal04;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nabnormal04  ¦  CREATE TABLE `abnormal04` (\\n  `col1` json DEFAULT NULL,\\n  `col2` enum('a','b') DEFAULT NULL\\n)\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 821,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal04' and COLUMN_NAME not like '__mo%';",
+      "expected": "➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\nabnormal04  ¦  col1  ¦  JSON  ¦  YES  𝄀\nabnormal04  ¦  col2  ¦  ENUM  ¦  YES",
+      "actual": "➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 821\n[SQL STATEMENT]: select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal04' and COLUMN_NAME not like '__mo%';\n[EXPECT RESULT]:\n➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\nabnormal04  ¦  col1  ¦  JSON  ¦  YES  𝄀\nabnormal04  ¦  col2  ¦  ENUM  ¦  YES\n[ACTUAL RESULT]:\n➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 822,
+      "sql": "drop table abnormal04;",
+      "expected": "null",
+      "actual": "no such table test.abnormal04",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 822\n[SQL STATEMENT]: drop table abnormal04;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.abnormal04"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 831,
+      "sql": "alter table abnormal05 modify col1 float;",
+      "expected": "➤ alter table for temporary table is not yet implemented[12,0,0]",
+      "actual": "this DDL on temporary tables is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 831\n[SQL STATEMENT]: alter table abnormal05 modify col1 float;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nthis DDL on temporary tables is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 832,
+      "sql": "alter table abnormal05 modify col2 int;",
+      "expected": "➤ alter table for temporary table is not yet implemented[12,0,0]",
+      "actual": "this DDL on temporary tables is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 832\n[SQL STATEMENT]: alter table abnormal05 modify col2 int;\n[EXPECT RESULT]:\n➤ alter table for temporary table is not yet implemented[12,0,0]\n[ACTUAL RESULT]:\nthis DDL on temporary tables is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 846,
+      "sql": "create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);",
+      "expected": "null",
+      "actual": "view query is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 846\n[SQL STATEMENT]: create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nview query is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 847,
+      "sql": "show create view v0;",
+      "expected": "➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nv0  ¦  create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);  ¦  utf8mb4  ¦  utf8mb4_general_ci",
+      "actual": "SQL statement is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 847\n[SQL STATEMENT]: show create view v0;\n[EXPECT RESULT]:\n➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nv0  ¦  create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);  ¦  utf8mb4  ¦  utf8mb4_general_ci\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 850,
+      "sql": "show create view v0;",
+      "expected": "➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nv0  ¦  create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);  ¦  utf8mb4  ¦  utf8mb4_general_ci",
+      "actual": "SQL statement is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 850\n[SQL STATEMENT]: show create view v0;\n[EXPECT RESULT]:\n➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nv0  ¦  create view v0 as select view01.a, view02.a as b from view01 left join view02 using(a);  ¦  utf8mb4  ¦  utf8mb4_general_ci\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 853,
+      "sql": "drop view v0;",
+      "expected": "null",
+      "actual": "no such table test.v0",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 853\n[SQL STATEMENT]: drop view v0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.v0"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 858,
+      "sql": "create table cluster01(col1 int, col2 decimal) cluster by col1;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 54 near \" cluster by col1;\";",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 858\n[SQL STATEMENT]: create table cluster01(col1 int, col2 decimal) cluster by col1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 54 near \" cluster by col1;\";"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 859,
+      "sql": "insert into cluster01 values (1, 389234924);",
+      "expected": "null",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 859\n[SQL STATEMENT]: insert into cluster01 values (1, 389234924);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 860,
+      "sql": "insert into cluster01 values (2, -2893428);",
+      "expected": "null",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 860\n[SQL STATEMENT]: insert into cluster01 values (2, -2893428);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 861,
+      "sql": "alter table cluster01 modify column col2 float;",
+      "expected": "null",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 861\n[SQL STATEMENT]: alter table cluster01 modify column col2 float;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 862,
+      "sql": "alter table cluster01 modify col1 double after col2;",
+      "expected": "null",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 862\n[SQL STATEMENT]: alter table cluster01 modify col1 double after col2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 863,
+      "sql": "show create table cluster01;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ncluster01  ¦  CREATE TABLE `cluster01` (\\n  `col2` float DEFAULT NULL,\\n  `col1` double DEFAULT NULL\\n) CLUSTER BY (`col1`)",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 863\n[SQL STATEMENT]: show create table cluster01;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ncluster01  ¦  CREATE TABLE `cluster01` (\\n  `col2` float DEFAULT NULL,\\n  `col1` double DEFAULT NULL\\n) CLUSTER BY (`col1`)\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 864,
+      "sql": "select * from cluster01;",
+      "expected": "➤ col2[12,0,0]  ¦  col1[12,0,0]  𝄀\n3.892349E8  ¦  1.0  𝄀\n-2893428.0  ¦  2.0",
+      "actual": "SQL parser error: table \"cluster01\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 864\n[SQL STATEMENT]: select * from cluster01;\n[EXPECT RESULT]:\n➤ col2[12,0,0]  ¦  col1[12,0,0]  𝄀\n3.892349E8  ¦  1.0  𝄀\n-2893428.0  ¦  2.0\n[ACTUAL RESULT]:\nSQL parser error: table \"cluster01\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 865,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cluster01' and COLUMN_NAME not like '__mo%';",
+      "expected": "➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ncluster01  ¦  col1  ¦  DOUBLE  ¦  YES  𝄀\ncluster01  ¦  col2  ¦  FLOAT  ¦  YES",
+      "actual": "➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 865\n[SQL STATEMENT]: select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cluster01' and COLUMN_NAME not like '__mo%';\n[EXPECT RESULT]:\n➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ncluster01  ¦  col1  ¦  DOUBLE  ¦  YES  𝄀\ncluster01  ¦  col2  ¦  FLOAT  ¦  YES\n[ACTUAL RESULT]:\n➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 866,
+      "sql": "drop table cluster01;",
+      "expected": "null",
+      "actual": "no such table test.cluster01",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 866\n[SQL STATEMENT]: drop table cluster01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.cluster01"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 890,
+      "sql": "alter table time01 modify col1 int, modify col2 int first, modify col3 int after col1, modify col4 int;",
+      "expected": "null",
+      "actual": "numeric CAST from this type is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 890\n[SQL STATEMENT]: alter table time01 modify col1 int, modify col2 int first, modify col3 int after col1, modify col4 int;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nnumeric CAST from this type is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 891,
+      "sql": "show create table time01;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntime01  ¦  CREATE TABLE `time01` (\\n  `col2` int DEFAULT NULL,\\n  `col1` int DEFAULT NULL,\\n  `col3` int DEFAULT NULL,\\n  `col4` int DEFAULT NULL\\n)",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ntime01  ¦  CREATE TABLE `time01` (\\n  `col1` date DEFAULT NULL,\\n  `col2` datetime DEFAULT NULL,\\n  `col3` timestamp NULL DEFAULT NULL,\\n  `col4` time DEFAULT NULL\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 891\n[SQL STATEMENT]: show create table time01;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntime01  ¦  CREATE TABLE `time01` (\\n  `col2` int DEFAULT NULL,\\n  `col1` int DEFAULT NULL,\\n  `col3` int DEFAULT NULL,\\n  `col4` int DEFAULT NULL\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ntime01  ¦  CREATE TABLE `time01` (\\n  `col1` date DEFAULT NULL,\\n  `col2` datetime DEFAULT NULL,\\n  `col3` timestamp NULL DEFAULT NULL,\\n  `col4` time DEFAULT NULL\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 892,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'time01' and COLUMN_NAME not like '__mo%';",
+      "expected": "➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ntime01  ¦  col1  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col2  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col3  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col4  ¦  INT  ¦  YES",
+      "actual": "➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]  𝄀\ntime01  ¦  col1  ¦  DATE  ¦  YES  𝄀\ntime01  ¦  col2  ¦  DATETIME  ¦  YES  𝄀\ntime01  ¦  col3  ¦  TIMESTAMP  ¦  YES  𝄀\ntime01  ¦  col4  ¦  TIME  ¦  YES",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 892\n[SQL STATEMENT]: select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'time01' and COLUMN_NAME not like '__mo%';\n[EXPECT RESULT]:\n➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ntime01  ¦  col1  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col2  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col3  ¦  INT  ¦  YES  𝄀\ntime01  ¦  col4  ¦  INT  ¦  YES\n[ACTUAL RESULT]:\n➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]  𝄀\ntime01  ¦  col1  ¦  DATE  ¦  YES  𝄀\ntime01  ¦  col2  ¦  DATETIME  ¦  YES  𝄀\ntime01  ¦  col3  ¦  TIMESTAMP  ¦  YES  𝄀\ntime01  ¦  col4  ¦  TIME  ¦  YES"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 903,
+      "sql": "alter table time02 modify col2 decimal(20,10) first, modify col3 decimal after col2, modify col4 decimal(38,0);",
+      "expected": "null",
+      "actual": "ALTER TABLE MODIFY COLUMN type conversion is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 903\n[SQL STATEMENT]: alter table time02 modify col2 decimal(20,10) first, modify col3 decimal after col2, modify col4 decimal(38,0);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE MODIFY COLUMN type conversion is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 904,
+      "sql": "show create table time02;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntime02  ¦  CREATE TABLE `time02` (\\n  `col2` decimal(20,10) DEFAULT NULL,\\n  `col3` decimal(38,0) DEFAULT NULL,\\n  `col4` decimal(38,0) DEFAULT NULL\\n)",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ntime02  ¦  CREATE TABLE `time02` (\\n  `col2` datetime DEFAULT NULL,\\n  `col3` timestamp NULL DEFAULT NULL,\\n  `col4` time DEFAULT NULL\\n)",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 904\n[SQL STATEMENT]: show create table time02;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntime02  ¦  CREATE TABLE `time02` (\\n  `col2` decimal(20,10) DEFAULT NULL,\\n  `col3` decimal(38,0) DEFAULT NULL,\\n  `col4` decimal(38,0) DEFAULT NULL\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ntime02  ¦  CREATE TABLE `time02` (\\n  `col2` datetime DEFAULT NULL,\\n  `col3` timestamp NULL DEFAULT NULL,\\n  `col4` time DEFAULT NULL\\n)"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 905,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'time02' and COLUMN_NAME not like '__mo%';",
+      "expected": "➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ntime02  ¦  col2  ¦  DECIMAL  ¦  YES  𝄀\ntime02  ¦  col3  ¦  DECIMAL  ¦  YES  𝄀\ntime02  ¦  col4  ¦  DECIMAL  ¦  YES",
+      "actual": "➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]  𝄀\ntime02  ¦  col2  ¦  DATETIME  ¦  YES  𝄀\ntime02  ¦  col3  ¦  TIMESTAMP  ¦  YES  𝄀\ntime02  ¦  col4  ¦  TIME  ¦  YES",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 905\n[SQL STATEMENT]: select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'time02' and COLUMN_NAME not like '__mo%';\n[EXPECT RESULT]:\n➤ table_name[12,0,0]  ¦  COLUMN_NAME[12,0,0]  ¦  data_type[12,0,0]  ¦  is_nullable[12,0,0]  𝄀\ntime02  ¦  col2  ¦  DECIMAL  ¦  YES  𝄀\ntime02  ¦  col3  ¦  DECIMAL  ¦  YES  𝄀\ntime02  ¦  col4  ¦  DECIMAL  ¦  YES\n[ACTUAL RESULT]:\n➤ table_name[12,-1,0]  ¦  COLUMN_NAME[12,-1,0]  ¦  data_type[12,-1,0]  ¦  is_nullable[12,-1,0]  𝄀\ntime02  ¦  col2  ¦  DATETIME  ¦  YES  𝄀\ntime02  ¦  col3  ¦  TIMESTAMP  ¦  YES  𝄀\ntime02  ¦  col4  ¦  TIME  ¦  YES"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 946,
+      "sql": "show create table test01;",
+      "expected": "➤ no such table alter_table_modify_column.test01[12,0,0]",
+      "actual": "internal error: do not have privilege to execute the statement",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 946\n[SQL STATEMENT]: show create table test01;\n[EXPECT RESULT]:\n➤ no such table alter_table_modify_column.test01[12,0,0]\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 986,
+      "sql": "create table t1 (a int,b enum('abc','def','database'));",
+      "expected": "null",
+      "actual": "type ENUM('abc', 'def', 'database') is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 986\n[SQL STATEMENT]: create table t1 (a int,b enum('abc','def','database'));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntype ENUM('abc', 'def', 'database') is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 987,
+      "sql": "insert into t1 values (1, 'abc');",
+      "expected": "null",
+      "actual": "no such table test.t1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 987\n[SQL STATEMENT]: insert into t1 values (1, 'abc');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t1"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 988,
+      "sql": "insert into t1 values (2, 'database');",
+      "expected": "null",
+      "actual": "no such table test.t1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 988\n[SQL STATEMENT]: insert into t1 values (2, 'database');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t1"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 989,
+      "sql": "select * from t1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  abc  𝄀\n2  ¦  database",
+      "actual": "SQL parser error: table \"t1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 989\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  abc  𝄀\n2  ¦  database\n[ACTUAL RESULT]:\nSQL parser error: table \"t1\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 990,
+      "sql": "alter table t1 modify column b enum('abc','def','database') first;",
+      "expected": "null",
+      "actual": "type ENUM('abc', 'def', 'database') is not implemented",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 990\n[SQL STATEMENT]: alter table t1 modify column b enum('abc','def','database') first;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntype ENUM('abc', 'def', 'database') is not implemented"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 991,
+      "sql": "show create table t1;",
+      "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `b` enum('abc','def','database') DEFAULT NULL,\\n  `a` int DEFAULT NULL\\n)",
+      "actual": "no such table test.t1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 991\n[SQL STATEMENT]: show create table t1;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `b` enum('abc','def','database') DEFAULT NULL,\\n  `a` int DEFAULT NULL\\n)\n[ACTUAL RESULT]:\nno such table test.t1"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 992,
+      "sql": "select * from t1;",
+      "expected": "➤ b[12,0,0]  ¦  a[12,0,0]  𝄀\nabc  ¦  1  𝄀\ndatabase  ¦  2",
+      "actual": "SQL parser error: table \"t1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 992\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ b[12,0,0]  ¦  a[12,0,0]  𝄀\nabc  ¦  1  𝄀\ndatabase  ¦  2\n[ACTUAL RESULT]:\nSQL parser error: table \"t1\" does not exist"
+    },
+    {
+      "file": "cases/ddl/alter_table_modify_column.sql",
+      "row": 993,
+      "sql": "drop table t1;",
+      "expected": "null",
+      "actual": "no such table test.t1",
+      "block": "[SCRIPT   FILE]: cases/ddl/alter_table_modify_column.sql\n[ROW    NUMBER]: 993\n[SQL STATEMENT]: drop table t1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t1"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "109cc1aaaba1a72462d97a5add52da4cb5bff6911fd1e86415163f715cb4e2a3",
+    "first-mismatches.json": "5d6e0a769a004f9bdd87b3ce3dd1b2c6c9e60eefeb06a83daa7e4c8a5ba0d2db",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "5597bf9a0030abe0f85e83f81c5add8febd815b95a529b319fa18c12f2d60265",
+    "server.log": "dfd27164089e4d7e25c9e1ac2a6dc735abade523dcd1b8141406f469beba1888",
+    "success.txt": "2dd016eb8db280e83655f9e9cb3da8a3ccccb104294c710f5e3309b919318b60",
+    "summary.json": "76dfc6975289466c4c32a347ce2b2498262bcfd263867e067126fc43b0b1c380",
+    "tester.log": "f264b07a66a70a1fa9766f0138013919235228ea08fa8a68bf23c7870c6b823a",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "7dbc6e2de0247ec82a1f6d8ec6c092ee7ec22612f1bf27a272ab49bacbf69bb2",
+    "first-mismatches.json": "88d6dc2e8944f6e7f305009ba9dcde923da3b4d9d75a34f0716b9e53da18e85f",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "f081a672e02fb1078231fd5b07384761514833fdb3d73fa31f7f377a957587b8",
+    "server.log": "0f186cbecc957f1b3e3ece49b83d72fc16ce783fbfd782f0d70af192b5cc2aed",
+    "success.txt": "b997f6714606965c0d09ca8f225f5d37b5081c92d2a2a4b75acd0afd1b1a399b",
+    "summary.json": "418a9105b6920178e035d449275b064d5daf93369d1caf05009e677db102aa1b",
+    "tester.log": "8ae6ab40ef7c79e506dc7db0c8d76be0eb3aa266c9f862cd2affdb2364ee44f1",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_modify_column": true,
+    "selected_official_file_accepted": false
+  }
+}

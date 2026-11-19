@@ -611,6 +611,9 @@ pub(crate) fn schema(
                 false,
                 bind_fulltext_options(extracted)?,
             ));
+        } else if matches!(constraint, TableConstraint::ForeignKey { .. }) {
+            // Reference resolution needs the catalog and table identity; the
+            // create write path binds these constraints before publishing it.
         } else {
             return Err(Error::unsupported("table constraint is not implemented"));
         }
@@ -650,6 +653,7 @@ pub(crate) fn schema(
         primary_id: None,
         primary,
         indexes,
+        foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
         view: false,
@@ -671,6 +675,8 @@ pub(crate) fn create_like_schema(mut schema: Schema, source: &str) -> Result<Sch
     schema.primary_id = None;
     schema.sequence = None;
     schema.created_time = None;
+    // LIKE copies indexes and column definitions, not referential dependencies.
+    schema.foreign_keys.clear();
     for field in &mut schema.fields {
         // LIKE and CLONE targets have fresh layouts and independent counters.
         field.sequence_slot = None;
@@ -917,7 +923,7 @@ pub(crate) fn index_definitions(
     Ok(indexes)
 }
 
-fn is_null_literal(expr: &Expr) -> bool {
+pub(crate) fn is_null_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Nested(inner) => is_null_literal(inner),
         Expr::Value(Value::Null) => true,

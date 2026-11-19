@@ -162,6 +162,21 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                 return Err(storage("invalid persisted secondary index options"));
             }
         }
+        if (!schema.foreign_keys.is_empty() && version < 70)
+            || schema.foreign_keys.iter().any(|key| {
+                key.name.is_empty()
+                    || key.columns.is_empty()
+                    || key.columns.len() != key.referred_columns.len()
+                    || key
+                        .columns
+                        .iter()
+                        .any(|&column| column >= schema.fields.len())
+                    || key.on_delete != "RESTRICT"
+                    || key.on_update != "RESTRICT"
+            })
+        {
+            return Err(storage("invalid persisted foreign-key metadata"));
+        }
     }
     Ok(())
 }

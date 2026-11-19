@@ -680,6 +680,7 @@ where
         primary_id: None,
         primary: vec![],
         indexes: vec![],
+        foreign_keys: vec![],
         sequence: None,
         created_time: None,
         view: false,

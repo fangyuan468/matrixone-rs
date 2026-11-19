@@ -1,5 +1,25 @@
 # MO 替代能力矩阵
 
+Confirmed（ALTER TABLE MODIFY COLUMN 的统一行转换与受限外键，`4321f37c…`，2026-11-20）：固定 MO 将 MODIFY 作为 COPY reshape，以新列定义替换省略属性并转换既有行。Rust 复用 CREATE 列绑定和最终 Schema reshape，在同一事务发布目录、行、主键、普通/UNIQUE 索引、外键列号、视图和序号；支持 NULL/DEFAULT/COMMENT/AUTO_INCREMENT、FIRST/AFTER、顺序多操作、标量/JSON 转换及 VECF32/VECF64 同维精度转换。保留 IVFFLAT 时拒绝变维，DROP IVFFLAT 后可修改声明维度。BLOB 等二进制来源复用字符串到数值转换；JSON 只接受文本/BLOB/JSON，INT/VARBINARY 返回 20105。受限外键元数据持久化到格式 v70，并保护相关 DML/DDL。详见 [ADR 0156](adr/0156-alter-modify-column.md)。最大格式 v70、ABI 14、feature bits 31。
+
+最终同一 SHA256 `4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c`（mtime `2026-11-20 02:49:41 +0800`，size 28388978）串行回放两份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_modify_column.sql`](../compatibility/results/2026-11-20-alter-modify-column-modify-macos-arm64.json) | 474/290/0/0 | 715/49/0/0 | 241 | 0 | 0 | 15 | 1 / false |
+| [`ddl/alter_table.sql`](../compatibility/results/2026-11-20-alter-modify-column-alter-table-macos-arm64.json) | 139/85/4/0 | 142/82/4/0 | 3 | 0 | 0 | 1 | 1 / false |
+
+两份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 文件级超时。每份 9 个最终证据产物，共 **18** 个，并复核 **18** 个有效基线产物。两份无法配对的新增错误行和错误迁移均为 **0**。MODIFY 的共同错误块变化行是 **99、271、358、571、789、790、817、818、831、832、861、862、890、903、990**；ALTER 是 **223**。完整前后块和最终 **49、82** 条失败行均保存在机器审计，不把错误文本变化算作通过。
+
+最终 11 个 Rust 目标为 **46 通过、0 失败、6 忽略、1 个既有文本除法差异显式排除**，统一使用 `RUST_MIN_STACK=8388608`；ALTER 恢复测试另 **1/1**。集中测试覆盖属性重置、转换失败原子性、多操作、主键/索引/视图、序号高水位、BLOB/JSON、自引用和多父表外键、LIKE/CLONE、重启及 v70 降版拒绝。真实 MySQL 探针的 Matrixflow 原形状 stdout 与固定 MO 逐字一致；同一候选的补充探针验证 BLOB→DOUBLE/FLOAT/JSON、INT/VARBINARY→JSON 的 20105，以及失败后 Schema/数据不变。自有 16186 固定 MO 与 16187 候选服务均已关闭。
+
+候选 make build（57 秒）及版本检查通过，回放后候选及 `bin/mors` SHA256 不变。扩大全目标 Clippy 以 exit **0** 完成，用时 **551 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有命令行允许，无本块源码级 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **444 个代码文件、132141 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**18** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-20-alter-modify-column-final-audit-macos-arm64.json)。
+
+`modify_column_attributes_and_existing_value_conversion_subscope_accepted=true`、`ordered_multi_operation_primary_index_view_and_rollback_subscope_accepted=true`、`auto_increment_high_water_and_restart_subscope_accepted=true`、`vector_precision_dimension_and_ivfflat_subscope_accepted=true`、`bounded_foreign_key_schema_dml_and_ddl_protection_subscope_accepted=true`、`format_v70_and_downgrade_rejection_subscope_accepted=true`、`matrixflow_original_modify_shapes_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`，两份严格完整验收均为 false，`selected_official_files_accepted=false`、`user_development_replacement_line_complete=false`。
+
+CHANGE COLUMN、任意类型转换、完整 ALTER、ADD/DROP FOREIGN KEY、CASCADE/SET NULL/SET DEFAULT、跨库/临时外键和动态外键目录未接受。固定 MO 的 ON UPDATE 在 DESC Extra 留空，本候选保留既有显示；SHOW CREATE 两边均保留 ON UPDATE。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。真实断电、满盘及 SQL 服务进程在 MODIFY 中强杀未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-alter-table-modify-column-的统一行转换与受限外键)。
+
+
 Confirmed（事务性 Plain table CREATE TABLE CLONE，`809c3e9b…`，2026-11-19）：固定 MO 普通表 CLONE 经 `constructTableClone` 和 `table_clone.go` 复制 Schema、行和索引，并逐列继承自增分配块。Rust 通过同一授权事务 `View` 读取源快照，复用 LIKE 的独立身份分配，保留物理 row identity；普通/UNIQUE 索引重写目标表前缀，IVFFLAT 重写目标 index ID，FULLTEXT 由目标行和 Schema 派生。目录、ownership、行和索引在同一目标事务提交，ROLLBACK、可恢复故障和子进程强杀不会暴露部分目标。每个自增列独立使用 `(next_assignable / 10000) * 10000 + 10001`。跨库、临时源/目标、PREPARE、事务快照、COMMIT/ROLLBACK、同事务 DROP+CREATE 和后续写入隔离已验收。详见 [ADR 0155](adr/0155-create-table-clone.md)。最大格式 v69、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c`（mtime `2026-11-19 23:53:16 +0800`，size 28311106）串行回放五份未改官方原文件，均 `metadata_compared=true`：

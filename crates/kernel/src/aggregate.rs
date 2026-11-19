@@ -666,6 +666,7 @@ pub(crate) fn plan(
         primary_id: None,
         primary: vec![],
         indexes: Vec::new(),
+        foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
         view: false,

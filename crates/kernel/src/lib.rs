@@ -16,6 +16,7 @@ mod decimal;
 mod default_expr;
 pub mod engine;
 mod expr;
+mod foreign_keys;
 mod fulltext;
 mod indexes;
 mod ivfflat;

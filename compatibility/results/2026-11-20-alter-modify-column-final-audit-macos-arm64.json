@@ -1,0 +1,1630 @@
+{
+  "date": "2026-11-20",
+  "stage": 87,
+  "scope": "ALTER TABLE MODIFY COLUMN scalar/vector reshape, bounded foreign-key protection and Matrixflow migration shapes",
+  "conclusion": "Confirmed bounded MODIFY COLUMN. New definitions replace omitted column attributes; existing rows are validated and converted before one transaction publishes catalog, rows, views, primary/secondary indexes and auto-increment state. IVFFLAT dimension constraints are enforced and Matrixflow DROP IVFFLAT then MODIFY is supported. Real persisted foreign keys protect the affected DML/DDL paths. Unchanged official files were replayed serially on one frozen candidate with no lost successes or unmatched added error rows.",
+  "base_head": "b5304a7507f58613dd67dbd99d618abd30ec46be",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "binary_size": 28388978,
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "baseline_scope": "Both baselines used the preserved stage-86 frozen binary under REPEATABLE-READ with unchanged official case/result hashes.",
+  "maximum_storage_format": 70,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": true,
+  "storage_format_scope": "v70 adds optional Schema foreign-key metadata. Empty metadata remains readable at older versions; nonempty foreign keys require v70 and reject a downgraded v69 header or invalid persisted metadata.",
+  "spill_changes": false,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/build_alter_modify_column.go: COPY reshape, replacement definitions and 1832/1833 foreign-key checks",
+    "pkg/sql/plan/build_ddl.go and build_dml_util.go: referenced keys and write-time referential checks",
+    "pkg/vectorindex/ivfflat: vector dimension invariants during reshape",
+    "pkg/sql/plan/function/func_cast.go: MODIFY source/target conversion matrix, including binary-to-numeric and the JSON source whitelist"
+  ],
+  "implementation": {
+    "definition": "MODIFY reuses CREATE column binding. Omitted NULL/DEFAULT/AUTO_INCREMENT/COMMENT/ON UPDATE attributes reset as fixed MO does; original primary-key identity is retained.",
+    "conversion": "Existing values use shared string, numeric, decimal, boolean, temporal, JSON, vector and session assignment coercions. Binary columns convert through the existing string boundary before integer/float casts. JSON accepts text/BLOB/JSON sources and rejects numeric/VARBINARY sources with fixed-MO 20105. NULL-to-NOT NULL, narrowing and invalid values reject the whole ALTER.",
+    "shape": "FIRST/AFTER, sequential multi-operation ALTER, primary rekeying, primary/index/foreign-key column remapping and dependent wildcard view schemas use the existing final-Schema reshape boundary.",
+    "auto_increment": "Retained AUTO_INCREMENT keeps its sequence slot. Adding the first AUTO_INCREMENT creates independent sequence state at the maximum positive existing value plus one; removing it stops implicit generation.",
+    "vectors": "VECF32/VECF64 precision conversion preserves dimensions. Retained IVFFLAT rejects dimension changes through prepare_reshape; DROP IVFFLAT before MODIFY allows a new declared dimension while existing vector values retain their original dimensions.",
+    "foreign_keys": "Schema persists same-database RESTRICT/NO ACTION references to primary/unique parent keys. DML returns 1451/1452, DROP returns 1217, referenced unique-index removal is rejected, self-references use write-after rows and multiple parents are resolved independently. LIKE drops dependencies and CLONE with foreign keys is explicitly rejected.",
+    "atomicity": "Catalog, rows, indexes and views share the authorized transaction. Focused recoverable faults and child-process kills cover automatic, implicit and explicit transactions.",
+    "excluded": "CHANGE COLUMN, generated columns, partitions, arbitrary type conversion, complete ALTER, ADD/DROP FOREIGN KEY, referential actions beyond RESTRICT/NO ACTION and dynamic foreign-key catalogs remain separate or later-block scope."
+  },
+  "fixed_mo_reference_probe": {
+    "status": "passed",
+    "sql_address": "127.0.0.1:16186",
+    "data_directory": "independent empty /tmp/stage86-mo-ref/run/mo-data",
+    "matrixflow_sql": "/tmp/stage87-mo-probe.sql",
+    "matrixflow_log": "target/stage87-verification/mo-reference-matrixflow.log",
+    "scalar_sql": "/tmp/stage87-mo-scalars.sql",
+    "scalar_log": "target/stage87-verification/mo-reference-scalars.log",
+    "vector_log": "target/stage87-verification/mo-reference-vector.log",
+    "shutdown_evidence": "target/stage87-verification/mo-reference-shutdown.txt",
+    "review_probe_sql": "target/stage87-verification/mo-review-ref-probe.sql",
+    "review_probe_output": "target/stage87-verification/mo-review-ref-probe.out",
+    "review_probe_errors": "target/stage87-verification/mo-review-ref-probe.err",
+    "review_on_update_output": "target/stage87-verification/mo-review-ref-on-update.out",
+    "review_create_on_update_output": "target/stage87-verification/mo-review-ref-create-on-update.out",
+    "review_findings": "Fixed MO rejects INT/VARBINARY to JSON with 20105, accepts BLOB to JSON, and converts TEXT/BLOB to DOUBLE/FLOAT in the official multi-operation shape. CREATE and MODIFY retain ON UPDATE in SHOW CREATE while DESC Extra remains empty.",
+    "review_shutdown_evidence": "target/stage87-verification/mo-review-ref-shutdown-final4.txt",
+    "port_16186_listeners_after_stop": 0,
+    "existing_mo_6001_or_containers_touched": false
+  },
+  "candidate_mysql_probe": {
+    "status": "passed",
+    "sql_address": "127.0.0.1:16187",
+    "sql": "target/stage87-verification/candidate-modify-probe.sql",
+    "stdout": "target/stage87-verification/candidate-modify-probe-final4.log",
+    "stderr": "target/stage87-verification/candidate-modify-probe-final4.err",
+    "checks": {
+      "mysql_exit_zero": true,
+      "stdout_matches_fixed_mo": true,
+      "exactly_two_expected_errors": true,
+      "narrowing_rejected": true,
+      "ivfflat_dimension_rejected": true,
+      "binary_probe_exit_zero": true,
+      "binary_probe_stdout_matches": true,
+      "binary_probe_exactly_two_expected_errors": true,
+      "binary_int_to_json_rejected": true,
+      "varbinary_to_json_rejected": true
+    },
+    "verified": "Matrixflow offset178/offset212 definitions and values, information_schema readback, LIKE plus DROP IVFFLAT plus MODIFY dimension change, CLONE plus same-dimension precision change, narrowing and retained-IVFFLAT rejection atomicity. Stdout is byte-identical to the fixed MO reference. A second probe on the same server verifies BLOB to DOUBLE/FLOAT/JSON values, INT/VARBINARY to JSON 20105 errors, and unchanged rejected schema/data.",
+    "binary_probe_sql": "target/stage87-verification/candidate-binary-probe.sql",
+    "binary_probe_stdout": "target/stage87-verification/candidate-binary-probe-final4.log",
+    "binary_probe_stderr": "target/stage87-verification/candidate-binary-probe-final4.err",
+    "shutdown_evidence": "target/stage87-verification/candidate-modify-shutdown-final4.txt",
+    "port_16187_listeners_after_stop": 0
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "per_file": 9,
+    "final": 18,
+    "valid_baseline": 18
+  },
+  "added_success_statement_rows": {
+    "ddl/alter_table_modify_column.sql": [
+      {
+        "row": 15,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20);"
+      },
+      {
+        "row": 16,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 28,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) after b;"
+      },
+      {
+        "row": 29,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 30,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 41,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) after c;"
+      },
+      {
+        "row": 42,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 43,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 54,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) first;"
+      },
+      {
+        "row": 55,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 56,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 67,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20), modify d int unsigned;"
+      },
+      {
+        "row": 68,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 81,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a VARCHAR(20) PRIMARY KEY;"
+      },
+      {
+        "row": 83,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) PRIMARY KEY;"
+      },
+      {
+        "row": 85,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) first, modify d int unsigned after b;"
+      },
+      {
+        "row": 86,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 87,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 98,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c datetime default '2023-06-21 12:34:45' on update CURRENT_TIMESTAMP;"
+      },
+      {
+        "row": 102,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c date;"
+      },
+      {
+        "row": 103,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 104,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 115,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c date first;"
+      },
+      {
+        "row": 116,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 117,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 119,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c datetime default '2023-06-21';"
+      },
+      {
+        "row": 120,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 121,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 132,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20);"
+      },
+      {
+        "row": 135,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 136,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+      },
+      {
+        "row": 138,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 139,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+      },
+      {
+        "row": 141,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 153,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20);"
+      },
+      {
+        "row": 160,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify b VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 161,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+      },
+      {
+        "row": 163,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify c VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 164,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from t1;"
+      },
+      {
+        "row": 166,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 199,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify empno varchar(20) after sal;"
+      },
+      {
+        "row": 200,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 201,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from t1;"
+      },
+      {
+        "row": 214,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify a int auto_increment;"
+      },
+      {
+        "row": 215,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 218,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify d decimal(6,2);"
+      },
+      {
+        "row": 219,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 247,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:create table emp( empno int unsigned auto_increment, ename varchar(15), job varchar(10), mgr int unsigned, hiredate date, sal decimal(7,2), comm decimal(7,2), deptno varchar(20), primary key(empno), constraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno) );"
+      },
+      {
+        "row": 249,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7369,'SMITH','CLERK',7902,'1980-12-17',800,NULL,20);"
+      },
+      {
+        "row": 250,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7499,'ALLEN','SALESMAN',7698,'1981-02-20',1600,300,30);"
+      },
+      {
+        "row": 251,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7521,'WARD','SALESMAN',7698,'1981-02-22',1250,500,30);"
+      },
+      {
+        "row": 252,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7566,'JONES','MANAGER',7839,'1981-04-02',2975,NULL,20);"
+      },
+      {
+        "row": 253,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7654,'MARTIN','SALESMAN',7698,'1981-09-28',1250,1400,30);"
+      },
+      {
+        "row": 254,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7698,'BLAKE','MANAGER',7839,'1981-05-01',2850,NULL,30);"
+      },
+      {
+        "row": 255,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7782,'CLARK','MANAGER',7839,'1981-06-09',2450,NULL,10);"
+      },
+      {
+        "row": 256,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7788,'SCOTT','ANALYST',7566,'0087-07-13',3000,NULL,20);"
+      },
+      {
+        "row": 257,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7839,'KING','PRESIDENT',NULL,'1981-11-17',5000,NULL,10);"
+      },
+      {
+        "row": 258,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7844,'TURNER','SALESMAN',7698,'1981-09-08',1500,0,30);"
+      },
+      {
+        "row": 259,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7876,'ADAMS','CLERK',7788,'0087-07-13',1100,NULL,20);"
+      },
+      {
+        "row": 260,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7900,'JAMES','CLERK',7698,'1981-12-03',950,NULL,30);"
+      },
+      {
+        "row": 261,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7902,'FORD','ANALYST',7566,'1981-12-03',3000,NULL,20);"
+      },
+      {
+        "row": 262,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:INSERT INTO emp VALUES (7934,'MILLER','CLERK',7782,'1982-01-23',1300,NULL,10);"
+      },
+      {
+        "row": 265,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno char(20);"
+      },
+      {
+        "row": 267,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno int;"
+      },
+      {
+        "row": 269,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno varchar(10);"
+      },
+      {
+        "row": 270,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table emp modify deptno varchar(25);"
+      },
+      {
+        "row": 272,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from emp;"
+      },
+      {
+        "row": 274,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:drop table emp;"
+      },
+      {
+        "row": 283,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify col1 int primary key;"
+      },
+      {
+        "row": 287,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table t1 modify col2 varchar(10) primary key;"
+      },
+      {
+        "row": 288,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc t1;"
+      },
+      {
+        "row": 311,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table bool01 modify col2 bool after col1;"
+      },
+      {
+        "row": 325,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char01 modify col2 varchar(20) after col1;"
+      },
+      {
+        "row": 326,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table char01;"
+      },
+      {
+        "row": 327,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into char01 values (100, '**(*(&(*UJHI');"
+      },
+      {
+        "row": 330,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'char01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 341,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char02 modify col2 char(20) first;"
+      },
+      {
+        "row": 342,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table char02;"
+      },
+      {
+        "row": 343,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into char02 values ('738fewhu&^YUH', 100);"
+      },
+      {
+        "row": 344,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from char02;"
+      },
+      {
+        "row": 346,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from char02;"
+      },
+      {
+        "row": 347,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'char02' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 375,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char04 modify col1 varchar(100) not null;"
+      },
+      {
+        "row": 376,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table char04 modify col2 char(10) not null;"
+      },
+      {
+        "row": 400,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter03 modify col1 decimal after col3, modify col2 varbinary(20);"
+      },
+      {
+        "row": 401,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter03;"
+      },
+      {
+        "row": 402,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter03 values ('32143124', 42432321.000, 132432.214234);"
+      },
+      {
+        "row": 403,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter03;"
+      },
+      {
+        "row": 404,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'alter03' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 413,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter04 modify col1 int auto_increment;"
+      },
+      {
+        "row": 414,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter04;"
+      },
+      {
+        "row": 415,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter04 values ();"
+      },
+      {
+        "row": 416,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter04 values ();"
+      },
+      {
+        "row": 417,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter04;"
+      },
+      {
+        "row": 428,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table alter05 modify col1 int unique key;"
+      },
+      {
+        "row": 429,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table alter05;"
+      },
+      {
+        "row": 430,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter05 values ();"
+      },
+      {
+        "row": 431,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into alter05 values ();"
+      },
+      {
+        "row": 432,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from alter05;"
+      },
+      {
+        "row": 442,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary01 modify col1 float primary key;"
+      },
+      {
+        "row": 443,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary01;"
+      },
+      {
+        "row": 444,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into primary01 values (1, '432r2f234day89ujfw42342');"
+      },
+      {
+        "row": 446,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary01;"
+      },
+      {
+        "row": 447,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 457,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary02 modify col1 int primary key;"
+      },
+      {
+        "row": 468,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary03 modify col1 int primary key;"
+      },
+      {
+        "row": 469,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary03;"
+      },
+      {
+        "row": 471,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into primary03 values (3, 'assad');"
+      },
+      {
+        "row": 472,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary03;"
+      },
+      {
+        "row": 473,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary03' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 482,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary04 modify col1 float;"
+      },
+      {
+        "row": 483,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary04;"
+      },
+      {
+        "row": 486,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from primary04;"
+      },
+      {
+        "row": 487,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'primary04' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 496,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary05 modify col2 binary(30) primary key;"
+      },
+      {
+        "row": 507,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary06 modify col1 int unsigned primary key;"
+      },
+      {
+        "row": 508,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary06 modify col2 binary(30) primary key;"
+      },
+      {
+        "row": 519,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col1 double default null;"
+      },
+      {
+        "row": 520,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col2 int default null;"
+      },
+      {
+        "row": 531,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col1 double not null;"
+      },
+      {
+        "row": 532,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table primary07 modify col2 decimal(28,10);"
+      },
+      {
+        "row": 533,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table primary07;"
+      },
+      {
+        "row": 545,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index01 modify b VARCHAR(20);"
+      },
+      {
+        "row": 546,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index01;"
+      },
+      {
+        "row": 548,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index01 modify b VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 549,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index01;"
+      },
+      {
+        "row": 550,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index01;"
+      },
+      {
+        "row": 552,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'index01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 563,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify b VARCHAR(20);"
+      },
+      {
+        "row": 566,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table index02;"
+      },
+      {
+        "row": 567,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify b VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 568,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index02;"
+      },
+      {
+        "row": 569,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table index02 modify c VARCHAR(20) UNIQUE KEY;"
+      },
+      {
+        "row": 570,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show index from index02;"
+      },
+      {
+        "row": 572,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:desc index02;"
+      },
+      {
+        "row": 573,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'index02' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 588,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:create table foreign02(col1 int, col2 int, col3 int primary key, constraint `c1` foreign key(col1) references foreign01(col1));"
+      },
+      {
+        "row": 590,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+      },
+      {
+        "row": 593,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into foreign02 values(1,1,1);"
+      },
+      {
+        "row": 594,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into foreign02 values(2,2,2);"
+      },
+      {
+        "row": 596,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from foreign02;"
+      },
+      {
+        "row": 597,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign01 modify col1 decimal;"
+      },
+      {
+        "row": 598,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign02 modify col1 float after col3;"
+      },
+      {
+        "row": 600,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+      },
+      {
+        "row": 601,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign01 modify col2 varchar(100);"
+      },
+      {
+        "row": 602,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table foreign02 modify col2 double after col3;"
+      },
+      {
+        "row": 603,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign01;"
+      },
+      {
+        "row": 604,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table foreign02;"
+      },
+      {
+        "row": 606,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'foreign02' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 607,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:drop table foreign02;"
+      },
+      {
+        "row": 616,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table decimal01 modify column col1 decimal(38,6);"
+      },
+      {
+        "row": 617,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table decimal01 modify col2 decimal(38,9);"
+      },
+      {
+        "row": 618,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table decimal01;"
+      },
+      {
+        "row": 622,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table decimal01;"
+      },
+      {
+        "row": 633,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table null01 modify col1 int not null;"
+      },
+      {
+        "row": 645,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table null02 modify col1 int not null;"
+      },
+      {
+        "row": 646,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table null02;"
+      },
+      {
+        "row": 647,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into null02 values (null, '1');"
+      },
+      {
+        "row": 649,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from null02;"
+      },
+      {
+        "row": 650,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'null02' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 662,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col1 float;"
+      },
+      {
+        "row": 663,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+      },
+      {
+        "row": 665,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+      },
+      {
+        "row": 666,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col2 double first;"
+      },
+      {
+        "row": 667,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+      },
+      {
+        "row": 668,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3892843.214, 328943232, 255);"
+      },
+      {
+        "row": 669,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+      },
+      {
+        "row": 670,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col3 double;"
+      },
+      {
+        "row": 671,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+      },
+      {
+        "row": 672,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3892843.214, 328943232.3234, 255);"
+      },
+      {
+        "row": 673,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+      },
+      {
+        "row": 674,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast01 modify col4 decimal(28,10) after col2;"
+      },
+      {
+        "row": 675,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast01;"
+      },
+      {
+        "row": 676,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast01 values (3271834.2134, -3823243.4324, 328943232.3234, -32423.43243);"
+      },
+      {
+        "row": 677,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast01;"
+      },
+      {
+        "row": 678,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 689,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col1 int unsigned;"
+      },
+      {
+        "row": 690,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+      },
+      {
+        "row": 693,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col2 bigint;"
+      },
+      {
+        "row": 694,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+      },
+      {
+        "row": 697,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col3 bigint unsigned;"
+      },
+      {
+        "row": 698,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+      },
+      {
+        "row": 700,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast02;"
+      },
+      {
+        "row": 701,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast02 modify col4 smallint first;"
+      },
+      {
+        "row": 702,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast02;"
+      },
+      {
+        "row": 704,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast02;"
+      },
+      {
+        "row": 714,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast03 modify col1 char(50), modify col2 char(100), modify col3 varchar(50), modify col4 varchar(15) first;"
+      },
+      {
+        "row": 715,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast03;"
+      },
+      {
+        "row": 716,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:insert into cast03 values ('3243342', '3242f()', '4728947234342,', '457328990r3if943i4u9owiuo4ewfr3w4r3fre');"
+      },
+      {
+        "row": 717,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast03;"
+      },
+      {
+        "row": 727,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col1 int unsigned;"
+      },
+      {
+        "row": 728,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col2 decimal(34,4) after col4;"
+      },
+      {
+        "row": 729,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast04;"
+      },
+      {
+        "row": 730,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast04 modify col3 double, modify col4 float;"
+      },
+      {
+        "row": 731,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast04;"
+      },
+      {
+        "row": 733,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast04;"
+      },
+      {
+        "row": 734,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast04' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 745,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast05 modify col1 varchar(100);"
+      },
+      {
+        "row": 746,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table cast05 modify col1 datetime first;"
+      },
+      {
+        "row": 747,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from cast05;"
+      },
+      {
+        "row": 748,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table cast05;"
+      },
+      {
+        "row": 749,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'cast05' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 759,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal02 modify col1 int;"
+      },
+      {
+        "row": 760,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal02 modify col2 smallint;"
+      },
+      {
+        "row": 762,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal02;"
+      },
+      {
+        "row": 763,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal02' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 774,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col2 int;"
+      },
+      {
+        "row": 775,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col1 smallint;"
+      },
+      {
+        "row": 776,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal01 modify col3 decimal(10,0);"
+      },
+      {
+        "row": 778,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal01;"
+      },
+      {
+        "row": 803,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal03 modify col1 varchar(100);"
+      },
+      {
+        "row": 804,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table abnormal03 modify col2 int;"
+      },
+      {
+        "row": 806,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table abnormal03;"
+      },
+      {
+        "row": 807,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'abnormal03' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 848,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table view01 modify a float;"
+      },
+      {
+        "row": 849,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table view01;"
+      },
+      {
+        "row": 872,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col1 float;"
+      },
+      {
+        "row": 875,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col1 float;"
+      },
+      {
+        "row": 876,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table insert01 modify col2 decimal(30,1);"
+      },
+      {
+        "row": 877,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table insert01;"
+      },
+      {
+        "row": 879,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from insert01;"
+      },
+      {
+        "row": 913,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:prepare s1 from 'alter table prepare01 modify col1 decimal primary key';"
+      },
+      {
+        "row": 914,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:execute s1;"
+      },
+      {
+        "row": 915,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table prepare01;"
+      },
+      {
+        "row": 916,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:prepare s2 from 'alter table prepare01 modify col2 varchar(100) not null';"
+      },
+      {
+        "row": 917,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:execute s2;"
+      },
+      {
+        "row": 918,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table prepare01;"
+      },
+      {
+        "row": 939,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table test01 modify col1 int primary key;"
+      },
+      {
+        "row": 945,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table test01 modify col1 int primary key;"
+      },
+      {
+        "row": 964,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table mix01 modify column col1_2 varbinary(10) first;"
+      },
+      {
+        "row": 965,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table mix01;"
+      },
+      {
+        "row": 966,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'mix01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 969,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table mix01;"
+      },
+      {
+        "row": 970,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'mix01' and COLUMN_NAME not like '__mo%';"
+      },
+      {
+        "row": 978,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:alter table table01 modify column col1 float;"
+      },
+      {
+        "row": 980,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select * from table01;"
+      },
+      {
+        "row": 981,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:select col1 from table01;"
+      },
+      {
+        "row": 1004,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:ALTER TABLE president MODIFY impeached INTEGER;"
+      },
+      {
+        "row": 1005,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table president;"
+      },
+      {
+        "row": 1006,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:ALTER TABLE president MODIFY nth JSON;"
+      },
+      {
+        "row": 1007,
+        "statement": "[cases/ddl/alter_table_modify_column.sql]:show create table president;"
+      }
+    ],
+    "ddl/alter_table.sql": [
+      {
+        "row": 220,
+        "statement": "[cases/ddl/alter_table.sql]:create table t6(b int, c int, constraint `c1` foreign key(b) references t5(a));"
+      },
+      {
+        "row": 224,
+        "statement": "[cases/ddl/alter_table.sql]:alter table t6 add column d int;"
+      },
+      {
+        "row": 225,
+        "statement": "[cases/ddl/alter_table.sql]:drop table t6;"
+      }
+    ]
+  },
+  "lost_success_statement_rows": {},
+  "added_error_rows": {},
+  "unmatched_added_error_rows": {},
+  "resolved_error_rows": {
+    "ddl/alter_table_modify_column.sql": [
+      15,
+      16,
+      28,
+      29,
+      30,
+      41,
+      42,
+      43,
+      54,
+      55,
+      56,
+      67,
+      68,
+      81,
+      83,
+      85,
+      86,
+      87,
+      98,
+      102,
+      103,
+      104,
+      115,
+      116,
+      117,
+      119,
+      120,
+      121,
+      132,
+      135,
+      136,
+      138,
+      139,
+      141,
+      153,
+      160,
+      161,
+      163,
+      164,
+      166,
+      199,
+      200,
+      201,
+      214,
+      215,
+      218,
+      219,
+      247,
+      249,
+      250,
+      251,
+      252,
+      253,
+      254,
+      255,
+      256,
+      257,
+      258,
+      259,
+      260,
+      261,
+      262,
+      265,
+      267,
+      269,
+      270,
+      272,
+      274,
+      283,
+      287,
+      288,
+      311,
+      325,
+      326,
+      327,
+      330,
+      341,
+      342,
+      343,
+      344,
+      346,
+      347,
+      375,
+      376,
+      400,
+      401,
+      402,
+      403,
+      404,
+      413,
+      414,
+      415,
+      416,
+      417,
+      428,
+      429,
+      430,
+      431,
+      432,
+      442,
+      443,
+      444,
+      446,
+      447,
+      457,
+      468,
+      469,
+      471,
+      472,
+      473,
+      482,
+      483,
+      486,
+      487,
+      496,
+      507,
+      508,
+      519,
+      520,
+      531,
+      532,
+      533,
+      545,
+      546,
+      548,
+      549,
+      550,
+      552,
+      563,
+      566,
+      567,
+      568,
+      569,
+      570,
+      572,
+      573,
+      588,
+      590,
+      593,
+      594,
+      596,
+      597,
+      598,
+      600,
+      601,
+      602,
+      603,
+      604,
+      606,
+      607,
+      616,
+      617,
+      618,
+      622,
+      633,
+      645,
+      646,
+      647,
+      649,
+      650,
+      662,
+      663,
+      665,
+      666,
+      667,
+      668,
+      669,
+      670,
+      671,
+      672,
+      673,
+      674,
+      675,
+      676,
+      677,
+      678,
+      689,
+      690,
+      693,
+      694,
+      697,
+      698,
+      700,
+      701,
+      702,
+      704,
+      714,
+      715,
+      716,
+      717,
+      727,
+      728,
+      729,
+      730,
+      731,
+      733,
+      734,
+      745,
+      746,
+      747,
+      748,
+      749,
+      759,
+      760,
+      762,
+      763,
+      774,
+      775,
+      776,
+      778,
+      803,
+      804,
+      806,
+      807,
+      848,
+      849,
+      872,
+      875,
+      876,
+      877,
+      879,
+      913,
+      914,
+      915,
+      916,
+      917,
+      918,
+      939,
+      945,
+      964,
+      965,
+      966,
+      969,
+      970,
+      978,
+      980,
+      981,
+      1004,
+      1005,
+      1006,
+      1007
+    ],
+    "ddl/alter_table.sql": [
+      220,
+      224,
+      225
+    ]
+  },
+  "error_row_migrations": {},
+  "remaining_failure_rows": {
+    "ddl/alter_table_modify_column.sql": [
+      99,
+      108,
+      157,
+      271,
+      358,
+      565,
+      571,
+      789,
+      790,
+      813,
+      814,
+      815,
+      816,
+      817,
+      818,
+      819,
+      820,
+      821,
+      822,
+      831,
+      832,
+      846,
+      847,
+      850,
+      853,
+      858,
+      859,
+      860,
+      861,
+      862,
+      863,
+      864,
+      865,
+      866,
+      890,
+      891,
+      892,
+      903,
+      904,
+      905,
+      946,
+      986,
+      987,
+      988,
+      989,
+      990,
+      991,
+      992,
+      993
+    ],
+    "ddl/alter_table.sql": [
+      5,
+      7,
+      9,
+      10,
+      12,
+      16,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      52,
+      53,
+      54,
+      61,
+      62,
+      86,
+      87,
+      94,
+      95,
+      118,
+      119,
+      126,
+      127,
+      151,
+      152,
+      175,
+      176,
+      178,
+      180,
+      181,
+      182,
+      183,
+      187,
+      188,
+      189,
+      190,
+      191,
+      196,
+      223,
+      235,
+      236,
+      237,
+      238,
+      244,
+      245,
+      246,
+      247,
+      248,
+      249,
+      250,
+      251,
+      253,
+      261,
+      262,
+      263,
+      264,
+      265,
+      266,
+      267,
+      268,
+      269,
+      270,
+      272,
+      279,
+      280,
+      281,
+      282,
+      283,
+      284,
+      285,
+      286,
+      287,
+      288,
+      290,
+      291,
+      292
+    ]
+  },
+  "remaining_failure_counts": {
+    "ddl/alter_table_modify_column.sql": 49,
+    "ddl/alter_table.sql": 82
+  },
+  "remaining_ignored_counts": {
+    "ddl/alter_table.sql": 4
+  },
+  "remaining_abnormal_counts": {},
+  "common_error_block_changes": {
+    "ddl/alter_table_modify_column.sql": [
+      99,
+      271,
+      358,
+      571,
+      789,
+      790,
+      817,
+      818,
+      831,
+      832,
+      861,
+      862,
+      890,
+      903,
+      990
+    ],
+    "ddl/alter_table.sql": [
+      223
+    ]
+  },
+  "strict_complete_scopes": [],
+  "acceptance": {
+    "modify_column_attributes_and_existing_value_conversion_subscope_accepted": true,
+    "ordered_multi_operation_primary_index_view_and_rollback_subscope_accepted": true,
+    "auto_increment_high_water_and_restart_subscope_accepted": true,
+    "vector_precision_dimension_and_ivfflat_subscope_accepted": true,
+    "bounded_foreign_key_schema_dml_and_ddl_protection_subscope_accepted": true,
+    "format_v70_and_downgrade_rejection_subscope_accepted": true,
+    "matrixflow_original_modify_shapes_subscope_accepted": true,
+    "fault_and_child_process_kill_atomic_recovery_subscope_accepted": true,
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_files_directly_cover_modify_column": true,
+    "selected_official_files_accepted": false,
+    "user_development_replacement_line_complete": false
+  },
+  "rust_guards": {
+    "command": "Serial cargo test for alter_modify_column, alter_column_reshape, alter_multi_operation, ivfflat, sequence_column_positions, catalog_queries, column_defaults, automatic_timestamp_columns, replace_dependencies, create_table_like and create_table_clone; replace_dependencies skips only text_division_reuses_double_conversion_nulls_and_atomic_writes.",
+    "status": "passed",
+    "exit_code": 0,
+    "suites": 11,
+    "passed": 46,
+    "failed": 0,
+    "ignored": 6,
+    "explicitly_filtered": 1,
+    "log": "target/stage87-verification/expanded-final4.log",
+    "status_record": "target/stage87-verification/expanded-final4-status.txt",
+    "explicitly_filtered_tests": [
+      "replace_dependencies::text_division_reuses_double_conversion_nulls_and_atomic_writes"
+    ],
+    "note": "The established text-division baseline assertion is outside this diff. It is explicitly excluded and not counted as passed."
+  },
+  "modify_fault_and_crash_guard": {
+    "command": "cargo test -p mors-kernel --lib write::tests::alter_reshape_recovers_schema_rows_indexes_views_and_slots -- --exact",
+    "status": "passed",
+    "exit_code": 0,
+    "passed": 1,
+    "failed": 0,
+    "log": "target/stage87-verification/expanded-final4.log"
+  },
+  "go_guards": {
+    "status": "not_run",
+    "note": "No Go, ABI or wire source changed. Aggregate make check and full Go race/vet are not claimed."
+  },
+  "development_notes": [
+    "The fixed MO reference confirmed attribute reset, conversion rollback, primary/view reshape, AUTO_INCREMENT high-water behavior, same-dimension vector precision changes and IVFFLAT dimension rejection.",
+    "The statement comparator normalizes whitespace only to map tester success lines and official error rows. Complete original error blocks are retained. Baseline self-comparison and final comparison both exit 0.",
+    "Earlier development-candidate replay logs are preserved. Authoritative final4 replay, comparison, report, probe and audit files bind only the final frozen candidate after the latest foreign-key and v70 fixes."
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608 for Rust tests and Clippy; the default test-thread stack risk remains open.",
+  "expanded_clippy": {
+    "command": "RUST_MIN_STACK=8388608 cargo clippy --workspace --all-targets -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 551,
+    "log": "target/stage87-verification/clippy-final4.log",
+    "status_record": "target/stage87-verification/clippy-final4-status.txt",
+    "note": "Only the four established command-line allowances were used; no stage-specific lint suppression was added."
+  },
+  "release_build": {
+    "command": "make build",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 57,
+    "log": "target/stage87-verification/build-final4.log",
+    "status_record": "target/stage87-verification/build-final4-status.txt",
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "note": "All authoritative final4 official replays and the real MySQL probe bind the exact frozen candidate. Candidate and bin/mors hashes still match afterward."
+  },
+  "inventory": {
+    "command": "make inventory",
+    "status": "passed",
+    "exit_code": 0,
+    "code_files": 444,
+    "physical_lines": 132141,
+    "kernel_module_cycles": 0,
+    "log": "target/stage87-verification/inventory-final4.log"
+  },
+  "static_checks": {
+    "cargo_fmt": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "gofmt_diff_empty": true,
+    "git_diff_check": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "python_script_unit_tests": {
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 18
+    },
+    "final_validation_log": "target/stage87-verification/validation-final4.json",
+    "final_validation_status": "target/stage87-verification/validation-final4-status.txt",
+    "final_static_log": "target/stage87-verification/static-checks-final4.log",
+    "final_static_status": "target/stage87-verification/static-checks-final4-status.txt",
+    "official_artifact_hashes_rechecked": true,
+    "official_case_and_result_hashes_rechecked": true,
+    "tester_patch_byte_identical_to_evidence": true,
+    "line_comparison": "target/stage87-verification/comparisons-final4.json",
+    "comparison_self_check": "target/stage87-verification/comparison-self-check.json",
+    "final_runner_exits": "target/stage87-verification/final4-official-exits.txt",
+    "baseline_runner_exits": "target/stage87-verification/baseline-official-exits.txt",
+    "frozen_binary": "target/stage87-verification/frozen-binary-final4.txt",
+    "post_replay_binary": "target/stage87-verification/post-replay-binary-final4.txt"
+  },
+  "official_source_status": "Fixed MO revision and both case/result pairs match HEAD and have clean scoped status. Official cases/results/resources were not modified in this stage.",
+  "tester_status": "Pinned tester revision matches. Only the pre-existing src/main/java/io/mo/result/RSMetaData.java patch is present, and raw git diff is byte-identical to the baseline evidence tester.patch.",
+  "tester_status_note": "Tester and comparator source were not edited in this stage; this is not a clean tester checkout.",
+  "make_check": {
+    "status": "not_run",
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "note": "This non-stable milestone used focused Rust suites, expanded all-target Clippy, release build, inventory and two official replays as separately recorded checks. Aggregate make check, workspace-wide tests and full Go race/vet are not claimed."
+  },
+  "known_limits": [
+    "Only the documented MODIFY COLUMN conversions and shapes are accepted. CHANGE COLUMN, generated columns, partitions, arbitrary type conversions and complete ALTER remain separate.",
+    "Foreign keys are a bounded prerequisite for MODIFY: CREATE and SHOW CREATE, same-database RESTRICT/NO ACTION, DML/DDL protection, self-reference and multiple parents are covered. ADD/DROP FOREIGN KEY, other actions, cross-database/temporary references and dynamic catalogs remain for stage 88.",
+    "Foreign-key and ALTER dependency validation uses bounded scans and the existing scan/write budgets; no spill or online large-table ALTER is added.",
+    "Fixed MO leaves DESC Extra empty for ON UPDATE on both CREATE and MODIFY, while this candidate retains the established on update current_timestamp() projection. SHOW CREATE preserves ON UPDATE on both. This pre-existing catalog display difference is recorded and was not expanded into this block.",
+    "Official remaining failures retain independent ALTER CHANGE, unsupported types/options, LOAD, partitions and other unsupported surfaces. Neither file is claimed strict-complete unless its recorded summary proves it.",
+    "Focused recoverable-fault and child-process-kill recovery passed. Real power loss, disk-full and killing a running SQL service during MODIFY were not verified.",
+    "One established text-division baseline test was explicitly filtered from the accepted expanded group and is not counted as passed.",
+    "Aggregate make check, suite 1009, historical long suites, workspace-wide tests, full Go race/vet and make experiments were not run.",
+    "The tester retains the pre-existing RSMetaData.java patch. Official inputs, tester and comparator were not modified; target was not cleaned and 6001, matrixflow-mo and existing MO data were not touched."
+  ],
+  "official_files": {
+    "ddl/alter_table_modify_column.sql": "compatibility/results/2026-11-20-alter-modify-column-modify-macos-arm64.json",
+    "ddl/alter_table.sql": "compatibility/results/2026-11-20-alter-modify-column-alter-table-macos-arm64.json"
+  }
+}
