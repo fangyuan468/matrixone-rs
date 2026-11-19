@@ -1,5 +1,16 @@
 # MO 替代能力矩阵
 
+Confirmed（JSON_VALID 与有界 JSON 通配路径，`5f7bfbbf…`，2026-11-20）：JSON_VALID 对内部 JSON 返回 1、文本完整解析返回 0/1、NULL 保持 NULL，绑定结果为 BOOL。JSON_EXTRACT 按段传播匹配集合，支持 `[*]` 和 `.*`；单匹配不包装，多匹配形成 JSON 数组，数组越界空候选与真实 JSON null 分开处理。字面量路径在绑定期校验，PREPARE 不再静默接受非法路径。Matrixflow CASE/IN、嵌套 IF 和 `messages[*].parts` + LIKE ESCAPE 原形状通过。详见 [ADR 0159](adr/0159-json-valid-and-wildcard-paths.md)。最大格式 v70、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a`（mtime `2026-11-20 06:24:17 +0800`，size 28487154）串行回放四份未改官方文件，`metadata_compared=true`。`func_json_valid.test` 从 **8/26/0/0** 变为 **34/0/0/0** 严格完整通过；`func_json_extract.test` 从 **94/108/0/0** 变为 **104/98/0/0**；`dtype/json.test` 保持 **32/32/0/0**；`ddl/json_type.sql` 从 **73/41/2/0** 变为 **76/38/2/0**。合计新增成功 **39**、丢失成功 **0**、原始/无法配对新增错误行 **0**；异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0。36 个最终产物及 36 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json)。
+
+JSON 集中测试 **5/5**；最终十个 Rust 目标为 **60 通过、0 失败、1 个条件忽略、0 排除**。候选 make build（57 秒）、版本检查、全目标 Clippy（1263 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **446 个代码文件、133952 物理行**。首轮 PREPARE 字面量路径校验、Clippy `unused_must_use` 和 inventory `json -> bind` 依赖环失败均已修正并复验；聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-json-valid-wildcard-final-audit-macos-arm64.json)。
+
+`json_valid_json_text_null_subscope_accepted=true`、`array_object_wildcard_match_set_subscope_accepted=true`、`matrixflow_case_if_in_and_wildcard_like_subscope_accepted=true` 仅接受上述有界子范围。`json_valid_official_file_accepted=true`、`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`、`official_covers_matrixflow_original_shapes=false`、`user_development_replacement_line_complete=false`。
+
+递归 `**`、范围、`last`、多路径参数和其他 JSON_EXTRACT 变体未接受；JSON_VALID 不扩张到任意 SQL 类型隐式转换。未跑 1009 或 make experiments；未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。工作树内新 Rust 测试二进制可能停在 dyld，本块复制同一二进制到 /tmp 后串行执行。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-json_valid-与-json-通配路径)。
+
+
 Confirmed（LIKE / ILIKE 显式 ESCAPE，`dad2237e…`，2026-11-20）：共享校验要求显式 ESCAPE 恰好为一个 Unicode 标量，默认仍为反斜杠；共享编译处理 `%/_`、escape 自身和末尾 escape，保留 NULL、NOT、类型检查、4096 字节 pattern、16 MiB 工作量和取消预算。每条语句的缓存键为 `(escape, pattern)`。canonical AST Display 重解析禁止二次反斜杠解码，原始 SQL 和旧视图 reader 保持原语义。Matrixflow 参数化 `ESCAPE '!'` + IN 和 `ESCAPE '\\'` + EXISTS 原形状通过。固定 MO 实测只执行默认反斜杠并忽略空/多字符 ESCAPE 校验，该差异有意登记。详见 [ADR 0158](adr/0158-like-explicit-escape.md)。最大格式 v70、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990`（mtime `2026-11-20 05:14:38 +0800`，size 28486290）串行回放未改官方 `function/func_like.test`，`metadata_compared=true`：基线 **42/6/0/0**，最终 **42/6/0/0**，新增成功 **0**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**、共同错误块变化 **0**。runner/tester exit 为 **1**，异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0；9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json)。剩余失败行是 **13、46、47、48、49、50**，共同错误块变化行是 **无**。

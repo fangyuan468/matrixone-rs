@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 JSON_VALID 与 JSON 通配路径
+
+Confirmed（有界共同机制，`5f7bfbbf…`）：固定 MO 的 JSON_VALID 和 ByteJSON 匹配集合规则适配到现有 `json.rs`。文本/内部 JSON/NULL、BOOL 绑定、数组 `[*]`、对象 `.*`、空候选、单/多匹配及 UNQUOTE 共用同一 owner；字面量路径在绑定期校验，动态路径在执行期校验。Matrixflow `workflow.go` 的 CASE/IN、`data_share.go` 的嵌套 IF、`agent_conversation.go` 的 `messages[*].parts` + 参数化 LIKE ESCAPE 均有直接断言。详见 [ADR 0159](adr/0159-json-valid-and-wildcard-paths.md)，最大格式 v70、ABI 14、feature bits 31。
+
+最终同一 SHA256 `5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a`（mtime `2026-11-20 06:24:17 +0800`，size 28487154）串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`function/func_json_valid.test`](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json) | 8/26/0/0 | 34/0/0/0 | 26 | 0 | 0 | 0 | 0 / true |
+| [`function/func_json_extract.test`](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json) | 94/108/0/0 | 104/98/0/0 | 10 | 0 | 0 | 1 | 1 / false |
+| [`dtype/json.test`](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json) | 32/32/0/0 | 32/32/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`ddl/json_type.sql`](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json) | 73/41/2/0 | 76/38/2/0 | 3 | 0 | 0 | 1 | 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致。最终异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0；36 个最终证据产物及 36 个有效基线产物全部复核。JSON_VALID 新增成功行 **2–14、17–18、21–25、28–29、35、41、44、47**，文件达到 **34/34**。JSON_EXTRACT 新增第 **8、11、13、14、15、39、44、47、54、58** 行；DDL 新增第 **172、174、175** 行。两处共同错误块（extract 第 **20** 行、DDL 第 **185** 行）从错误的 NULL 改为非法 `$.**` 路径拒绝，仍是保留失败，不构成新增错误行。完整成功 SQL、错误块和哈希见[逐文件结果](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json)。
+
+JSON 集中测试 **5/5**；最终十个 Rust 目标 **60 通过、0 失败、1 个条件忽略、0 排除**，覆盖 JSON、条件、聚合、PREPARE、LIKE、字符串组合、用户变量和视图权限。首轮测试发现 PREPARE 未执行路径解析，已在绑定期修复；首轮全目标 Clippy 因未消费解析迭代器 exit **101**，显式丢弃后复验；首次 inventory 因绑定期校验引用 `crate::bind` 形成 `json -> bind` 依赖环 exit **2**，改为 JSON 模块本地展开字面量括号后复验。最终 make build（57 秒）、`./bin/mors version`、全目标 Clippy（1263 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **446 个代码文件、133952 物理行**。测试均复制同一新二进制到 /tmp 后串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行。
+
+`json_valid_json_text_null_subscope_accepted=true`、`array_object_wildcard_match_set_subscope_accepted=true`、`matrixflow_case_if_in_and_wildcard_like_subscope_accepted=true` 只接受有界子范围。`json_valid_official_file_accepted=true`、`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`、`official_covers_matrixflow_original_shapes=false`。其余 **98、32、38** 条失败及 DDL 的 **2** 条官方忽略保持可见；递归 `**`、范围、`last`、多路径和其他提取变体未扩张。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-json-valid-wildcard-final-audit-macos-arm64.json)。
+
+
+
 ## 2026-11-20 LIKE / ILIKE 显式 ESCAPE
 
 Confirmed（有界共同机制，`dad2237e…`）：LIKE/ILIKE 在绑定与执行间共享一个 ESCAPE 校验入口和正则编译器，显式值必须是一个 Unicode 标量；每语句缓存以 `(escape, pattern)` 隔离。canonical AST Display 重解析使用禁止二次 MySQL 反斜杠解码的 dialect/tokenizer，原始 SQL 和 legacy view reader 不变。Matrixflow 两种参数化搜索原形状、IN/EXISTS、通配符、escape 自身、Unicode、NULL 和非法值均有直接断言。详见 [ADR 0158](adr/0158-like-explicit-escape.md)，最大格式 v70、ABI 14、feature bits 31。

@@ -251,3 +251,172 @@ fn constructed_json_supports_arrow_and_predicates() {
         vec![Some(u32::MAX as usize), Some(21), Some(31)]
     );
 }
+
+#[test]
+fn json_valid_preserves_three_valued_scalar_and_matrixflow_predicates() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (query, expected) in [
+        (r#"SELECT JSON_VALID('{"a":1}')"#, Cell::Int(1)),
+        (r#"SELECT JSON_VALID('[1,2,3]')"#, Cell::Int(1)),
+        (r#"SELECT JSON_VALID('"hello"')"#, Cell::Int(1)),
+        ("SELECT JSON_VALID('null')", Cell::Int(1)),
+        ("SELECT JSON_VALID('hello')", Cell::Int(0)),
+        ("SELECT JSON_VALID('')", Cell::Int(0)),
+        ("SELECT JSON_VALID('{invalid')", Cell::Int(0)),
+        ("SELECT JSON_VALID(NULL)", Cell::Null),
+        ("SELECT JSON_VALID(JSON_OBJECT('a',1))", Cell::Int(1)),
+        ("SELECT JSON_VALID(JSON_ARRAY(1,2,3))", Cell::Int(1)),
+    ] {
+        let reply = sql(&mut session, query);
+        assert_eq!(reply.rows, vec![vec![expected]], "{query}");
+        assert_eq!(reply.columns[0].kind, "boolean", "{query}");
+    }
+    for invalid in [
+        "SELECT JSON_VALID(1)",
+        "SELECT JSON_VALID()",
+        "SELECT JSON_VALID('{}','[]')",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE candidate_version(id INT PRIMARY KEY,workflow VARCHAR(500))",
+    );
+    sql(
+        &mut session,
+        r#"INSERT INTO candidate_version VALUES(1,'{"provenance":{"candidate_id":"candidate-1"}}'),(2,'{invalid'),(3,NULL)"#,
+    );
+    let query = "SELECT id FROM candidate_version WHERE CASE WHEN JSON_VALID(workflow) THEN JSON_UNQUOTE(JSON_EXTRACT(workflow,'$.provenance.candidate_id')) END IN (?) ORDER BY id";
+    assert_eq!(session.execute(query, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(query, &[Cell::Text("candidate-1".into())], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT JSON_VALID(workflow),COUNT(*) FROM candidate_version GROUP BY JSON_VALID(workflow) ORDER BY 1",
+        )
+        .rows,
+        vec![
+            vec![Cell::Null, Cell::Int(1)],
+            vec![Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+        ]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE saga_states(id INT PRIMARY KEY,context JSON)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO saga_states SELECT 1,JSON_OBJECT('command_json','{\"publication_id\":7,\"workspace_id\":\"ws\"}')",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO saga_states SELECT 2,JSON_OBJECT('command_json','bad')",
+    );
+    let snapshot = "IF(JSON_VALID(JSON_UNQUOTE(JSON_EXTRACT(context,'$.command_json'))),JSON_UNQUOTE(JSON_EXTRACT(context,'$.command_json')),NULL)";
+    let query = format!(
+        "SELECT id,JSON_UNQUOTE(JSON_EXTRACT({snapshot},'$.publication_id')) FROM saga_states ORDER BY id"
+    );
+    assert_eq!(
+        sql(&mut session, &query).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("7".into())],
+            vec![Cell::Int(2), Cell::Null],
+        ]
+    );
+}
+
+#[test]
+fn wildcard_json_paths_collect_matches_and_preserve_unquote_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (query, expected) in [
+        (
+            "SELECT JSON_EXTRACT('[1,2,3]','$[*]')",
+            Cell::Json("[1, 2, 3]".into()),
+        ),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":[1,2,3,{"a":4}]}','$.a[*].a')"#,
+            Cell::Json("4".into()),
+        ),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":[{"x":1},{"x":2}]}','$.a[*].x')"#,
+            Cell::Json("[1, 2]".into()),
+        ),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":[1,2,3,{"b":4}],"c":5}','$.*')"#,
+            Cell::Json(r#"[[1, 2, 3, {"b": 4}], 5]"#.into()),
+        ),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":1}','$[0].a')"#,
+            Cell::Json("1".into()),
+        ),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":null}','$.a')"#,
+            Cell::Json("null".into()),
+        ),
+        (r#"SELECT JSON_EXTRACT('{"a":[1,2]}','$.a[9]')"#, Cell::Null),
+        ("SELECT JSON_EXTRACT('[]','$[*]')", Cell::Null),
+        (
+            r#"SELECT JSON_EXTRACT('{"a":[1,{"b":2}]}','$.a[*].missing')"#,
+            Cell::Null,
+        ),
+        (
+            "SELECT JSON_EXTRACT('[[1,2],[3]]','$[*][1]')",
+            Cell::Json("[2, null]".into()),
+        ),
+        ("SELECT JSON_EXTRACT('[1,2]',NULL)", Cell::Null),
+    ] {
+        assert_eq!(
+            sql(&mut session, query).rows,
+            vec![vec![expected]],
+            "{query}"
+        );
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE turns(id INT PRIMARY KEY,snapshot_json JSON)",
+    );
+    sql(
+        &mut session,
+        r#"INSERT INTO turns VALUES(1,'{"_moi_turn":{"facts":{"messages":[{"parts":"First"},{"parts":"Second"},{"other":"ignored"}]}}}')"#,
+    );
+    let query = r"SELECT id FROM turns WHERE LOWER(JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$._moi_turn.facts.messages[*].parts'))) LIKE ? ESCAPE '\\'";
+    assert_eq!(session.execute(query, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(query, &[Cell::Text("%second%".into())], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$._moi_turn.facts.messages[*].parts')) FROM turns",
+        )
+        .rows,
+        vec![vec![Cell::Text(r#"["First", "Second"]"#.into())]]
+    );
+    for invalid in [
+        "SELECT JSON_EXTRACT('{\"a\":1}','$**.a')",
+        "SELECT JSON_EXTRACT('[1]','$[**]')",
+        "SELECT JSON_EXTRACT('{\"a\":1}','$.*suffix')",
+    ] {
+        let executed = session.execute(invalid, &[], false);
+        assert!(executed.is_err(), "{invalid}: {executed:?}");
+        let prepared = session.execute(invalid, &[], true);
+        assert!(prepared.is_err(), "{invalid}: {prepared:?}");
+    }
+}

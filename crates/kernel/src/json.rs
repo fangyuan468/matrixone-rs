@@ -119,7 +119,7 @@ fn checksum_node(
 pub(crate) fn is_function(name: &str) -> bool {
     matches!(
         name,
-        "json_object" | "json_array" | "json_extract" | "json_unquote"
+        "json_object" | "json_array" | "json_extract" | "json_unquote" | "json_valid"
     )
 }
 
@@ -162,6 +162,17 @@ where
             if !validate(path)?.is_text() {
                 return Err(Error::unsupported("JSON path must be text"));
             }
+            let mut literal = *path;
+            while let sqlparser::ast::Expr::Nested(inner) = literal {
+                literal = inner;
+            }
+            if let sqlparser::ast::Expr::Value(
+                sqlparser::ast::Value::SingleQuotedString(path)
+                | sqlparser::ast::Value::DoubleQuotedString(path),
+            ) = literal
+            {
+                drop(parse_path(path)?);
+            }
             Ok(Kind::Json)
         }
         "json_unquote" => {
@@ -174,7 +185,28 @@ where
             }
             Ok(Kind::Varchar(65535))
         }
+        "json_valid" => {
+            let [value] = values else {
+                return Err(Error::unsupported("JSON_VALID requires one argument"));
+            };
+            let kind = validate(value)?;
+            if kind != Kind::Json && !kind.is_text() {
+                return Err(Error::unsupported("JSON_VALID requires JSON or text"));
+            }
+            Ok(Kind::Bool)
+        }
         _ => Err(Error::unsupported("function is not implemented")),
+    }
+}
+
+pub(crate) fn valid(value: Cell) -> Result<Cell> {
+    match value {
+        Cell::Null => Ok(Cell::Null),
+        Cell::Json(_) => Ok(Cell::Int(1)),
+        Cell::Text(text) => Ok(Cell::Int(i64::from(
+            serde_json::from_str::<Value>(&text).is_ok(),
+        ))),
+        _ => Err(Error::unsupported("JSON_VALID requires JSON or text")),
     }
 }
 
@@ -191,26 +223,64 @@ pub(crate) fn extract(document: Cell, path: Cell, unquote: bool) -> Result<Cell>
     };
     let document: Value = serde_json::from_str(&text)
         .map_err(|_| Error::new(20301, "HY000", "invalid input: json document"))?;
-    let segments = parse_path(&path)?;
-    let mut current = &document;
-    for segment in segments {
-        current = match (current, segment) {
-            (Value::Object(values), Segment::Key(key)) => match values.get(&key) {
-                Some(value) => value,
-                None => return Ok(Cell::Null),
-            },
-            (Value::Array(values), Segment::Index(index)) => match values.get(index) {
-                Some(value) => value,
-                None => return Ok(Cell::Null),
-            },
-            _ => return Ok(Cell::Null),
-        };
+    let mut current = vec![Match::Value(&document)];
+    for segment in parse_path(&path)? {
+        let mut next = Vec::new();
+        for value in current {
+            match (value, &segment) {
+                (Match::Value(Value::Object(values)), Segment::Key(key)) => {
+                    if let Some(value) = values.get(key) {
+                        next.push(Match::Value(value));
+                    }
+                }
+                (Match::Value(object @ Value::Object(_)), Segment::Index(0)) => {
+                    next.push(Match::Value(object));
+                }
+                (Match::Value(Value::Array(values)), Segment::Index(index)) => {
+                    next.push(match values.get(*index) {
+                        Some(value) => Match::Value(value),
+                        None => Match::MissingNull,
+                    });
+                }
+                (Match::Value(Value::Array(values)), Segment::AnyIndex) => {
+                    next.extend(values.iter().map(Match::Value));
+                }
+                (Match::Value(Value::Object(values)), Segment::AnyKey) => {
+                    next.extend(values.values().map(Match::Value));
+                }
+                (Match::MissingNull, _) => next.push(Match::MissingNull),
+                _ => {}
+            }
+        }
+        current = next;
     }
+    if current.is_empty()
+        || current
+            .iter()
+            .all(|value| matches!(value, Match::MissingNull))
+    {
+        return Ok(Cell::Null);
+    }
+    let mut values = current
+        .into_iter()
+        .map(|value| match value {
+            Match::Value(value) => value.clone(),
+            Match::MissingNull => Value::Null,
+        })
+        .collect::<Vec<_>>();
+    let value = if values.len() == 1 {
+        values.pop().expect("one JSON match")
+    } else {
+        Value::Array(values)
+    };
     if unquote {
-        unquote_value(current)
+        unquote_value(&value)
     } else {
         let mut output = String::new();
-        render(current, &mut output);
+        render(&value, &mut output);
+        if output.len() > MAX_RESULT {
+            return Err(Error::resource("JSON result exceeds 4 MiB"));
+        }
         Ok(Cell::Json(output))
     }
 }
@@ -306,9 +376,16 @@ fn json_value(value: Cell, boolean: bool) -> Result<Value> {
     }
 }
 
+enum Match<'a> {
+    Value(&'a Value),
+    MissingNull,
+}
+
 enum Segment {
     Key(String),
     Index(usize),
+    AnyIndex,
+    AnyKey,
 }
 
 fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
@@ -321,14 +398,23 @@ fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
             let end = after
                 .find(']')
                 .ok_or_else(|| Error::unsupported("invalid JSON array path"))?;
-            let index = after[..end]
-                .parse()
-                .map_err(|_| Error::unsupported("invalid JSON array index"))?;
-            segments.push(Segment::Index(index));
+            if &after[..end] == "*" {
+                segments.push(Segment::AnyIndex);
+            } else {
+                let index = after[..end]
+                    .parse()
+                    .map_err(|_| Error::unsupported("invalid JSON array index"))?;
+                segments.push(Segment::Index(index));
+            }
             rest = &after[end + 1..];
         } else if let Some(after) = rest.strip_prefix('.') {
             if after.is_empty() {
                 return Err(Error::unsupported("empty JSON object key"));
+            }
+            if let Some(remaining) = after.strip_prefix('*') {
+                segments.push(Segment::AnyKey);
+                rest = remaining;
+                continue;
             }
             let (key, remaining) = if after.starts_with('"') {
                 let mut escaped = false;
@@ -348,7 +434,7 @@ fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
                     .map_err(|_| Error::unsupported("invalid quoted JSON key"))?;
                 (key, &after[end + 1..])
             } else {
-                let end = after.find(['.', '[']).unwrap_or(after.len());
+                let end = after.find(['.', '[', '*']).unwrap_or(after.len());
                 if end == 0 {
                     return Err(Error::unsupported("empty JSON object key"));
                 }

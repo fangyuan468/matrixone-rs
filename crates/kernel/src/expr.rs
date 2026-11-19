@@ -1105,6 +1105,7 @@ pub(crate) fn eval(
                     crate::json::extract(recurse(values[0])?, recurse(values[1])?, false)
                 }
                 "json_unquote" => crate::json::unquote(recurse(values[0])?),
+                "json_valid" => crate::json::valid(recurse(values[0])?),
                 name @ ("json_object" | "json_array") => {
                     crate::json::construct(name, &values, recurse)
                 }

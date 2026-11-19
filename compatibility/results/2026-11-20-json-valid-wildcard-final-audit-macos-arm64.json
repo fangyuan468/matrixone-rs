@@ -1,0 +1,2534 @@
+{
+  "date": "2026-11-20",
+  "stage": 90,
+  "scope": "JSON_VALID three-valued JSON/text validation and bounded JSON_EXTRACT array/object wildcard match-set evaluation, including Matrixflow CASE/IF/IN/LIKE shapes",
+  "conclusion": "Confirmed bounded JSON_VALID and wildcard path delivery. The official JSON_VALID file is strictly complete; wildcard support adds matching statements without lost successes. Recursive paths, ranges, multi-path arguments and unrelated JSON functions remain explicitly unsupported.",
+  "base_head": "60c3ede062b76935dade0b8549d133cf2faca550",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+  "binary_size": 28487154,
+  "binary_mtime": "2026-11-20 06:24:17 +0800",
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+  "maximum_storage_format": 70,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "spill_changes": false,
+  "fixed_mo_references": [
+    "pkg/sql/plan/function/func_builtin_json.go:1226-1241: internal JSON is valid and text is parsed, with framework NULL propagation",
+    "pkg/container/bytejson/bytejson.go:342-444: match-set propagation, null candidates and single/multiple result merging",
+    "pkg/container/bytejson/path.go:25-70: wildcard path flags and simple-path boundary",
+    "Matrixflow moi/pkg/dao/system/workflow.go:2250-2258: CASE JSON_VALID with parameterized IN",
+    "Matrixflow moi/pkg/dao/system/data_share.go:253-273: nested IF JSON_VALID snapshot extraction",
+    "Matrixflow moi/pkg/dao/tenant/agent_conversation.go:785-797: messages[*].parts with parameterized LIKE ESCAPE"
+  ],
+  "implementation": {
+    "json_valid": "JSON cells return 1, text is fully parsed to 0/1, NULL stays NULL, and the bound kind is BOOL; numeric and other SQL types are rejected.",
+    "match_sets": "Each path segment maps all current matches. Array [*] and object .* expand members; missing object keys produce no candidate and array overflow produces a MissingNull candidate.",
+    "result_merging": "No candidates or all MissingNull returns SQL NULL. One value remains scalar; multiple values become a JSON array with MissingNull rendered as JSON null. Existing rendering, UNQUOTE and 4 MiB result checks are reused.",
+    "literal_path_binding": "Literal paths use the same parser during binding and execution, so ordinary execution and PREPARE reject recursive **, malformed wildcards and suffixes consistently. Dynamic paths remain execution-time validated.",
+    "matrixflow_shapes": "CASE/IN, nested IF and messages[*].parts with parameterized LIKE ESCAPE pass direct Rust integration tests."
+  },
+  "focused_verification": {
+    "json_arrow_log": "target/stage90-verification/json-arrow-focused.log",
+    "json_arrow_tests_passed": 5,
+    "expanded_status": {
+      "overall_exit_code": "0",
+      "targets": {
+        "json_arrow": "0",
+        "conditional": "0",
+        "aggregate": "0",
+        "sql_prepare": "0",
+        "like": "0",
+        "string_composition": "0",
+        "user_variables": "0",
+        "view_ddl_grants": "0",
+        "view_grant_options": "0",
+        "view_ownership": "0"
+      }
+    },
+    "expanded_log": "target/stage90-verification/expanded.log",
+    "test_result_lines": 10,
+    "passed": 60,
+    "failed": 0,
+    "ignored": 1,
+    "explicit_exclusions": 0,
+    "test_binary_execution_boundary": "All newly built integration test executables were copied to /tmp and run serially with RUST_MIN_STACK=8388608; target was not cleaned."
+  },
+  "development_corrections": [
+    {
+      "issue": "The first wildcard test showed that literal recursive paths were rejected during ordinary execution but accepted by PREPARE with zero rows.",
+      "fix": "Validate literal paths in the shared JSON function binder; retain execution-time validation for dynamic paths.",
+      "evidence": "target/stage90-verification/json-arrow-initial-path-validation.log"
+    },
+    {
+      "issue": "The first full Clippy run exited 101 because the binding-time parse returned an unused iterator.",
+      "fix": "Explicitly drop the iterator after the eagerly validated path parse; no source-level lint suppression was added.",
+      "evidence": "target/stage90-verification/clippy-initial-unused-must-use.log",
+      "exit_code": "101"
+    },
+    {
+      "issue": "The first inventory run exited 2 because binding-time validation called crate::bind and introduced a json -> bind dependency cycle.",
+      "fix": "Unwrap nested literal expressions locally in the JSON module, removing the reverse dependency while retaining the same literal-path validation.",
+      "evidence": "target/stage90-verification/inventory-initial-json-bind-cycle.log",
+      "exit_code": "2"
+    }
+  ],
+  "build_and_static_verification": {
+    "build": {
+      "exit_code": "0",
+      "seconds": "57"
+    },
+    "version": {
+      "exit_code": "0"
+    },
+    "clippy": {
+      "exit_code": "0",
+      "seconds": "1263"
+    },
+    "clippy_allowed_lints": [
+      "unnecessary_map_or",
+      "collapsible_if",
+      "items_after_test_module",
+      "approx_constant"
+    ],
+    "static": {
+      "exit_code": "0"
+    },
+    "inventory": {
+      "exit_code": "0"
+    },
+    "official_source": {
+      "exit_code": "0"
+    },
+    "inventory_code_files": 446,
+    "inventory_physical_lines": 133952,
+    "code_size_report": "docs/code-size-report.md"
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "final": 36,
+    "valid_baseline": 36
+  },
+  "official_validation": {
+    "added_successes": 39,
+    "lost_successes": 0,
+    "unmatched_added_error_rows": 0,
+    "changed_common_error_blocks": 2,
+    "changed_common_error_rows": {
+      "function/func_json_valid.test": [],
+      "function/func_json_extract.test": [
+        20
+      ],
+      "dtype/json.test": [],
+      "ddl/json_type.sql": [
+        185
+      ]
+    },
+    "strict_complete_scopes": [
+      "function/func_json_valid.test"
+    ],
+    "selected_official_files_accepted": false,
+    "matrixflow_original_shapes_covered_by_official_files": false,
+    "recursive_double_star_accepted": false
+  },
+  "official_comparisons": [
+    {
+      "scope": "function/func_json_valid.test",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-baseline-json-valid-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-final2-json-valid-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 34,
+        "success": 8,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 34,
+        "success": 34,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 8,
+      "final_successes": 34,
+      "added_successes": 26,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/function/func_json_valid.test]:select json_valid('{\"a\": 1}');",
+        "[cases/function/func_json_valid.test]:select json_valid('[1, 2, 3]');",
+        "[cases/function/func_json_valid.test]:select json_valid('\"hello\"');",
+        "[cases/function/func_json_valid.test]:select json_valid('null');",
+        "[cases/function/func_json_valid.test]:select json_valid('true');",
+        "[cases/function/func_json_valid.test]:select json_valid('false');",
+        "[cases/function/func_json_valid.test]:select json_valid('42');",
+        "[cases/function/func_json_valid.test]:select json_valid('3.14');",
+        "[cases/function/func_json_valid.test]:select json_valid('{}');",
+        "[cases/function/func_json_valid.test]:select json_valid('[]');",
+        "[cases/function/func_json_valid.test]:select json_valid('hello');",
+        "[cases/function/func_json_valid.test]:select json_valid('');",
+        "[cases/function/func_json_valid.test]:select json_valid(null);",
+        "[cases/function/func_json_valid.test]:select json_valid('{\"a\": {\"b\": [1,2,3]}, \"c\": \"hello\"}');",
+        "[cases/function/func_json_valid.test]:select json_valid('[{\"a\":1}, [2,3], \"str\"]');",
+        "[cases/function/func_json_valid.test]:select json_valid('{invalid');",
+        "[cases/function/func_json_valid.test]:select json_valid('[1,2,');",
+        "[cases/function/func_json_valid.test]:select json_valid('{\"a\":}');",
+        "[cases/function/func_json_valid.test]:select json_valid('{key: \"no_quotes\"}');",
+        "[cases/function/func_json_valid.test]:select json_valid(\"'single quote'\");",
+        "[cases/function/func_json_valid.test]:select json_valid(json_object('a', 1, 'b', 2));",
+        "[cases/function/func_json_valid.test]:select json_valid(json_array(1, 2, 3));",
+        "[cases/function/func_json_valid.test]:select a, json_valid(a) from t1;",
+        "[cases/function/func_json_valid.test]:select a, json_valid(a) from t2;",
+        "[cases/function/func_json_valid.test]:select * from t1 where json_valid(a);",
+        "[cases/function/func_json_valid.test]:select json_valid(a), count(*) from t1 group by json_valid(a) order by 1;"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 2,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{\"a\": 1}');"
+        },
+        {
+          "row": 3,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('[1, 2, 3]');"
+        },
+        {
+          "row": 4,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('\"hello\"');"
+        },
+        {
+          "row": 5,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('null');"
+        },
+        {
+          "row": 6,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('true');"
+        },
+        {
+          "row": 7,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('false');"
+        },
+        {
+          "row": 8,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('42');"
+        },
+        {
+          "row": 9,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('3.14');"
+        },
+        {
+          "row": 10,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{}');"
+        },
+        {
+          "row": 11,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('[]');"
+        },
+        {
+          "row": 12,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('hello');"
+        },
+        {
+          "row": 13,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('');"
+        },
+        {
+          "row": 14,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid(null);"
+        },
+        {
+          "row": 17,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{\"a\": {\"b\": [1,2,3]}, \"c\": \"hello\"}');"
+        },
+        {
+          "row": 18,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('[{\"a\":1}, [2,3], \"str\"]');"
+        },
+        {
+          "row": 21,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{invalid');"
+        },
+        {
+          "row": 22,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('[1,2,');"
+        },
+        {
+          "row": 23,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{\"a\":}');"
+        },
+        {
+          "row": 24,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid('{key: \"no_quotes\"}');"
+        },
+        {
+          "row": 25,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid(\"'single quote'\");"
+        },
+        {
+          "row": 28,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid(json_object('a', 1, 'b', 2));"
+        },
+        {
+          "row": 29,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid(json_array(1, 2, 3));"
+        },
+        {
+          "row": 35,
+          "statement": "[cases/function/func_json_valid.test]:select a, json_valid(a) from t1;"
+        },
+        {
+          "row": 41,
+          "statement": "[cases/function/func_json_valid.test]:select a, json_valid(a) from t2;"
+        },
+        {
+          "row": 44,
+          "statement": "[cases/function/func_json_valid.test]:select * from t1 where json_valid(a);"
+        },
+        {
+          "row": 47,
+          "statement": "[cases/function/func_json_valid.test]:select json_valid(a), count(*) from t1 group by json_valid(a) order by 1;"
+        }
+      ],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "c6e23b19b3811b823a238632eea3faa67f0865b90d3fed2c073c4bf0db586a92",
+      "final_success_sha256": "cfa7812868b86bbd774df142da24458dd8f403b51267fb01174115c9bc78b6aa",
+      "baseline_error_sha256": "1bed20b0369e26d0aec403c8927c2d3fadfb888d60b4e5ce16f0e07240939aa8",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        17,
+        18,
+        21,
+        22,
+        23,
+        24,
+        25,
+        28,
+        29,
+        35,
+        41,
+        44,
+        47
+      ],
+      "final_error_rows": [],
+      "removed_error_rows": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        17,
+        18,
+        21,
+        22,
+        23,
+        24,
+        25,
+        28,
+        29,
+        35,
+        41,
+        44,
+        47
+      ],
+      "resolved_error_rows": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        17,
+        18,
+        21,
+        22,
+        23,
+        24,
+        25,
+        28,
+        29,
+        35,
+        41,
+        44,
+        47
+      ],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "4c72c903fb828e46ed1490dcbf49a4fbeede70f3a7d436fa85c5714555ace83c",
+      "final_case_result_sha256": "4c72c903fb828e46ed1490dcbf49a4fbeede70f3a7d436fa85c5714555ace83c",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+      "final_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+      "baseline_artifact_sha256": {
+        "error.txt": "1bed20b0369e26d0aec403c8927c2d3fadfb888d60b4e5ce16f0e07240939aa8",
+        "first-mismatches.json": "0ec9b09df142e7ef203801aba8770af1e6dcce5f73ef9708f33ddad9a5770a55",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "e3c939bb1ec9ebdb064963f78f5f873aa924aeff8ee2b7dc02ee656e353e01f5",
+        "server.log": "6a9bad9f9edba5342becaec420afea4f5f0a9200b56ea8f5b3bf7efeed25a453",
+        "success.txt": "c6e23b19b3811b823a238632eea3faa67f0865b90d3fed2c073c4bf0db586a92",
+        "summary.json": "26524a2be8e87dca47910fa4d55e206430cdd776d516e5863fc6b35d47cc6495",
+        "tester.log": "815fdff7cd004c55b46c49b20249899aa82b8782df198d28df1502bf11a8cc96",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "79a3b72e69bb09314d43231cb3ae5d628bdaf2033210f5388fecd85f89e0635f",
+        "server.log": "ed64be058f13c66f6beaf5438b901b101caf68e91e1cceb5453eadbd90300bae",
+        "success.txt": "cfa7812868b86bbd774df142da24458dd8f403b51267fb01174115c9bc78b6aa",
+        "summary.json": "2210360a3ca07244fa60c856a34883cf25c2d38df92f2c90e16bcfbc5d9d5b5f",
+        "tester.log": "5999963c31279eafc0d814a8a297b76b70758cb2bf04b52350e9284e323fbefb",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 0,
+      "strict_complete": true
+    },
+    {
+      "scope": "function/func_json_extract.test",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-baseline-json-extract-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-final2-json-extract-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 202,
+        "success": 94,
+        "failed": 108,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 202,
+        "success": 104,
+        "failed": 98,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 94,
+      "final_successes": 104,
+      "added_successes": 10,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/function/func_json_extract.test]:select json_extract('[1,2,3]','$[*]');",
+        "[cases/function/func_json_extract.test]:select json_extract('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');",
+        "[cases/function/func_json_extract.test]:select json_extract('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');",
+        "[cases/function/func_json_extract.test]:select json_extract('{\"a\":1}','$[0]');",
+        "[cases/function/func_json_extract.test]:select json_extract('{\"a\":1}','$[0].a');",
+        "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$[*]') from t1 where t1.b=6;",
+        "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$.*') from t1 where t1.b=8;",
+        "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$.a[*].a') from t1 where t1.b=9;",
+        "[cases/function/func_json_extract.test]:select json_extract(t1.a,t2.a) qqq,t1.a,t2.a from t2, t1;",
+        "[cases/function/func_json_extract.test]:select json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.*') from json_table_1;"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 8,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('[1,2,3]','$[*]');"
+        },
+        {
+          "row": 11,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');"
+        },
+        {
+          "row": 13,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');"
+        },
+        {
+          "row": 14,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('{\"a\":1}','$[0]');"
+        },
+        {
+          "row": 15,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('{\"a\":1}','$[0].a');"
+        },
+        {
+          "row": 39,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$[*]') from t1 where t1.b=6;"
+        },
+        {
+          "row": 44,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$.*') from t1 where t1.b=8;"
+        },
+        {
+          "row": 47,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract(t1.a,'$.a[*].a') from t1 where t1.b=9;"
+        },
+        {
+          "row": 54,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract(t1.a,t2.a) qqq,t1.a,t2.a from t2, t1;"
+        },
+        {
+          "row": 58,
+          "statement": "[cases/function/func_json_extract.test]:select json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.*') from json_table_1;"
+        }
+      ],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "9f6d9b4bd6dadc948082b8efa71e83dfdd8e3ac6556a0920472c2afd5ea3eb06",
+      "final_success_sha256": "a5c6ef66cae20b901c34812d39f67e96b82a95b94631ae129269fd1899e188dc",
+      "baseline_error_sha256": "5df84c6784b7dfb471325f37beec7ea848725c46a32a5c3cbdf3245ee72951dc",
+      "final_error_sha256": "b913ddf70033b6595d6e8f5ab67eddb1c5f8129a3cba9c97600c8db329645d90",
+      "baseline_error_rows": [
+        8,
+        11,
+        12,
+        13,
+        14,
+        15,
+        18,
+        19,
+        20,
+        21,
+        39,
+        44,
+        46,
+        47,
+        54,
+        58,
+        59,
+        60,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        131,
+        132,
+        133,
+        134,
+        135,
+        136,
+        137,
+        138,
+        140,
+        141,
+        142,
+        143,
+        144,
+        145,
+        160,
+        161,
+        163,
+        165,
+        167,
+        169,
+        171,
+        173,
+        181,
+        182,
+        183,
+        203,
+        219,
+        220,
+        221,
+        222,
+        245,
+        272,
+        297,
+        307,
+        308,
+        309
+      ],
+      "final_error_rows": [
+        12,
+        18,
+        19,
+        20,
+        21,
+        46,
+        59,
+        60,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        117,
+        118,
+        119,
+        120,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        131,
+        132,
+        133,
+        134,
+        135,
+        136,
+        137,
+        138,
+        140,
+        141,
+        142,
+        143,
+        144,
+        145,
+        160,
+        161,
+        163,
+        165,
+        167,
+        169,
+        171,
+        173,
+        181,
+        182,
+        183,
+        203,
+        219,
+        220,
+        221,
+        222,
+        245,
+        272,
+        297,
+        307,
+        308,
+        309
+      ],
+      "removed_error_rows": [
+        8,
+        11,
+        13,
+        14,
+        15,
+        39,
+        44,
+        47,
+        54,
+        58
+      ],
+      "resolved_error_rows": [
+        8,
+        11,
+        13,
+        14,
+        15,
+        39,
+        44,
+        47,
+        54,
+        58
+      ],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [
+        20
+      ],
+      "changed_common_error_blocks": [
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 20,
+          "baseline": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\n➤ json_extract({\"a\":\"a1\",\"b\":\"b1\"}, $.**)[-1,-1,0]  𝄀\nnull",
+          "final": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        }
+      ],
+      "remaining_error_blocks": [
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 12,
+          "sql": "select json_extract('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');",
+          "expected": "➤ json_extract({\"a\":[1,2,3,{\"a\":4}]}, $**.a)[12,0,0]  𝄀\n[[1, 2, 3, {\"a\": 4}], 4]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: select json_extract('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');\n[EXPECT RESULT]:\n➤ json_extract({\"a\":[1,2,3,{\"a\":4}]}, $**.a)[12,0,0]  𝄀\n[[1, 2, 3, {\"a\": 4}], 4]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 18,
+          "sql": "select json_extract('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');",
+          "expected": "➤ json_extract({\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}, $**.f)[12,0,0]  𝄀\nnull",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: select json_extract('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');\n[EXPECT RESULT]:\n➤ json_extract({\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}, $**.f)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 19,
+          "sql": "select json_extract('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');",
+          "expected": "➤ json_extract({\"a\": [1, \"2\", {\"a\": \"bb\"}]}, $**.a)[12,0,0]  𝄀\n[[1, \"2\", {\"a\": \"bb\"}], \"bb\"]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: select json_extract('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');\n[EXPECT RESULT]:\n➤ json_extract({\"a\": [1, \"2\", {\"a\": \"bb\"}]}, $**.a)[12,0,0]  𝄀\n[[1, \"2\", {\"a\": \"bb\"}], \"bb\"]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 20,
+          "sql": "select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');",
+          "expected": "➤ invalid input: invalid json path '$.**'[12,0,0]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 21,
+          "sql": "select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');",
+          "expected": "➤ invalid input: invalid json path '$**.1'[12,0,0]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$**.1'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 46,
+          "sql": "select json_extract(t1.a,'$**.a') from t1 where t1.b=9;",
+          "expected": "➤ json_extract(t1.a, $**.a)[12,0,0]  𝄀\n[[1, 2, 3, {\"a\": 4}], 4]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: select json_extract(t1.a,'$**.a') from t1 where t1.b=9;\n[EXPECT RESULT]:\n➤ json_extract(t1.a, $**.a)[12,0,0]  𝄀\n[[1, 2, 3, {\"a\": 4}], 4]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 59,
+          "sql": "create view v1 as select json_extract('{\"a\":1}','$.a');",
+          "expected": "null",
+          "actual": "view expressions require a column alias",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: create view v1 as select json_extract('{\"a\":1}','$.a');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nview expressions require a column alias"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 60,
+          "sql": "desc v1;",
+          "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\njson_extract({\"a\":1}, $.a)  ¦  JSON(0)  ¦  NO  ¦    ¦  null  ¦    ¦",
+          "actual": "no such table func_json_extract.v1",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: desc v1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\njson_extract({\"a\":1}, $.a)  ¦  JSON(0)  ¦  NO  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table func_json_extract.v1"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 67,
+          "sql": "select json_extract('[1,2,3]','$[last]');",
+          "expected": "➤ json_extract([1,2,3], $[last])[12,0,0]  𝄀\n3",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last])[12,0,0]  𝄀\n3\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 68,
+          "sql": "select json_extract('[1,2,3]','$[last-1]');",
+          "expected": "➤ json_extract([1,2,3], $[last-1])[12,0,0]  𝄀\n2",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 68\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-1]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last-1])[12,0,0]  𝄀\n2\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 69,
+          "sql": "select json_extract('[1,2,3]','$[last-2]');",
+          "expected": "➤ json_extract([1,2,3], $[last-2])[12,0,0]  𝄀\n1",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-2]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last-2])[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 70,
+          "sql": "select json_extract('[1,2,3]','$[last-3]');",
+          "expected": "➤ json_extract([1,2,3], $[last-3])[12,0,0]  𝄀\nnull",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 70\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-3]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last-3])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 71,
+          "sql": "select json_extract('[1,2,3]','$[0 to 2]');",
+          "expected": "➤ json_extract([1,2,3], $[0 to 2])[12,0,0]  𝄀\n[1, 2, 3]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 71\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[0 to 2]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[0 to 2])[12,0,0]  𝄀\n[1, 2, 3]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 72,
+          "sql": "select json_extract('[1,2,3]','$[0 to last]');",
+          "expected": "➤ json_extract([1,2,3], $[0 to last])[12,0,0]  𝄀\n[1, 2, 3]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[0 to last]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[0 to last])[12,0,0]  𝄀\n[1, 2, 3]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 73,
+          "sql": "select json_extract('[1,2,3]','$[0 to last-1]');",
+          "expected": "➤ json_extract([1,2,3], $[0 to last-1])[12,0,0]  𝄀\n[1, 2]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[0 to last-1]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[0 to last-1])[12,0,0]  𝄀\n[1, 2]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 74,
+          "sql": "select json_extract('[1,2,3]','$[last-2 to last]');",
+          "expected": "➤ json_extract([1,2,3], $[last-2 to last])[12,0,0]  𝄀\n[1, 2, 3]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-2 to last]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last-2 to last])[12,0,0]  𝄀\n[1, 2, 3]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 75,
+          "sql": "select json_extract('[1,2,3]','$[last-1 to last-2]');",
+          "expected": "➤ invalid input: invalid json path '$[last-1 to last-2]'[12,0,0]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-1 to last-2]');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$[last-1 to last-2]'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 76,
+          "sql": "select json_extract('[1,2,3]','$[last-8 to last-2]');",
+          "expected": "➤ json_extract([1,2,3], $[last-8 to last-2])[12,0,0]  𝄀\n1",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 76\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-8 to last-2]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[last-8 to last-2])[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 77,
+          "sql": "select json_extract('[1,2,3]','$[last-2 to last-8]');",
+          "expected": "➤ invalid input: invalid json path '$[last-2 to last-8]'[12,0,0]",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 77\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[last-2 to last-8]');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$[last-2 to last-8]'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 78,
+          "sql": "select json_extract('[1,2,3]','$[0 to last-8]');",
+          "expected": "➤ json_extract([1,2,3], $[0 to last-8])[12,0,0]  𝄀\nnull",
+          "actual": "invalid JSON array index",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: select json_extract('[1,2,3]','$[0 to last-8]');\n[EXPECT RESULT]:\n➤ json_extract([1,2,3], $[0 to last-8])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\ninvalid JSON array index"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 81,
+          "sql": "select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.a','$.b');",
+          "expected": "➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.a, $.b)[12,0,0]  𝄀\n[1, 2]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 81\n[SQL STATEMENT]: select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.a','$.b');\n[EXPECT RESULT]:\n➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.a, $.b)[12,0,0]  𝄀\n[1, 2]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 82,
+          "sql": "select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.a','$.b','$.c');",
+          "expected": "➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.a, $.b, $.c)[12,0,0]  𝄀\n[1, 2, 3]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 82\n[SQL STATEMENT]: select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.a','$.b','$.c');\n[EXPECT RESULT]:\n➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.a, $.b, $.c)[12,0,0]  𝄀\n[1, 2, 3]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 83,
+          "sql": "select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.c','$.d');",
+          "expected": "➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.c, $.d)[12,0,0]  𝄀\n[3]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 83\n[SQL STATEMENT]: select json_extract('{\"a\":1,\"b\":2,\"c\":3}','$.c','$.d');\n[EXPECT RESULT]:\n➤ json_extract({\"a\":1,\"b\":2,\"c\":3}, $.c, $.d)[12,0,0]  𝄀\n[3]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 84,
+          "sql": "select json_extract('[0,1,2]', '$[0]', '$[1]');",
+          "expected": "➤ json_extract([0,1,2], $[0], $[1])[12,0,0]  𝄀\n[0, 1]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 84\n[SQL STATEMENT]: select json_extract('[0,1,2]', '$[0]', '$[1]');\n[EXPECT RESULT]:\n➤ json_extract([0,1,2], $[0], $[1])[12,0,0]  𝄀\n[0, 1]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 85,
+          "sql": "select json_extract('[0,1,2]', '$[1]', '$[0]');",
+          "expected": "➤ json_extract([0,1,2], $[1], $[0])[12,0,0]  𝄀\n[1, 0]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 85\n[SQL STATEMENT]: select json_extract('[0,1,2]', '$[1]', '$[0]');\n[EXPECT RESULT]:\n➤ json_extract([0,1,2], $[1], $[0])[12,0,0]  𝄀\n[1, 0]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 86,
+          "sql": "select json_extract('[0,1,2]', '$[last-1]', '$[0]', '$[2]');",
+          "expected": "➤ json_extract([0,1,2], $[last-1], $[0], $[2])[12,0,0]  𝄀\n[1, 0, 2]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 86\n[SQL STATEMENT]: select json_extract('[0,1,2]', '$[last-1]', '$[0]', '$[2]');\n[EXPECT RESULT]:\n➤ json_extract([0,1,2], $[last-1], $[0], $[2])[12,0,0]  𝄀\n[1, 0, 2]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 93,
+          "sql": "select json_extract_string('{\"a\":1,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_string({\"a\":1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 93\n[SQL STATEMENT]: select json_extract_string('{\"a\":1,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 94,
+          "sql": "select json_extract_string('{\"a\":1,\"b\":2,\"c\":3}','$.b');",
+          "expected": "➤ json_extract_string({\"a\":1,\"b\":2,\"c\":3}, $.b)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 94\n[SQL STATEMENT]: select json_extract_string('{\"a\":1,\"b\":2,\"c\":3}','$.b');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1,\"b\":2,\"c\":3}, $.b)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 95,
+          "sql": "select json_extract_string('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.a');",
+          "expected": "➤ json_extract_string({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.a)[12,0,0]  𝄀\nx",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 95\n[SQL STATEMENT]: select json_extract_string('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.a)[12,0,0]  𝄀\nx\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 96,
+          "sql": "select json_extract_string('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.b');",
+          "expected": "➤ json_extract_string({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.b)[12,0,0]  𝄀\ny",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 96\n[SQL STATEMENT]: select json_extract_string('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.b');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.b)[12,0,0]  𝄀\ny\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 97,
+          "sql": "select json_extract_string('{\"a\":{\"q\":[1,2,3]}}','$.a.q[1]');",
+          "expected": "➤ json_extract_string({\"a\":{\"q\":[1,2,3]}}, $.a.q[1])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 97\n[SQL STATEMENT]: select json_extract_string('{\"a\":{\"q\":[1,2,3]}}','$.a.q[1]');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":{\"q\":[1,2,3]}}, $.a.q[1])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 98,
+          "sql": "select json_extract_string('[{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}]','$[1].a');",
+          "expected": "➤ json_extract_string([{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}], $[1].a)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 98\n[SQL STATEMENT]: select json_extract_string('[{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}]','$[1].a');\n[EXPECT RESULT]:\n➤ json_extract_string([{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}], $[1].a)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 99,
+          "sql": "select json_extract_string('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q[1]');",
+          "expected": "➤ json_extract_string({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q[1])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: select json_extract_string('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q[1]');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q[1])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 100,
+          "sql": "select json_extract_string('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q');",
+          "expected": "➤ json_extract_string({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 100\n[SQL STATEMENT]: select json_extract_string('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 101,
+          "sql": "select json_extract_string('[1,2,3]','$[*]');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 101\n[SQL STATEMENT]: select json_extract_string('[1,2,3]','$[*]');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 102,
+          "sql": "select json_extract_string('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].b');",
+          "expected": "➤ json_extract_string({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].b)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 102\n[SQL STATEMENT]: select json_extract_string('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].b');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].b)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 103,
+          "sql": "select json_extract_string('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].c');",
+          "expected": "➤ json_extract_string({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].c)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 103\n[SQL STATEMENT]: select json_extract_string('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].c');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].c)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 104,
+          "sql": "select json_extract_string('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 104\n[SQL STATEMENT]: select json_extract_string('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 105,
+          "sql": "select json_extract_string('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 105\n[SQL STATEMENT]: select json_extract_string('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 106,
+          "sql": "select json_extract_string('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 106\n[SQL STATEMENT]: select json_extract_string('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 107,
+          "sql": "select json_extract_string('{\"a\":1}','$[0]');",
+          "expected": "➤ json_extract_string({\"a\":1}, $[0])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 107\n[SQL STATEMENT]: select json_extract_string('{\"a\":1}','$[0]');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1}, $[0])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 108,
+          "sql": "select json_extract_string('{\"a\":1}','$[0].a');",
+          "expected": "➤ json_extract_string({\"a\":1}, $[0].a)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: select json_extract_string('{\"a\":1}','$[0].a');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1}, $[0].a)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 109,
+          "sql": "select json_extract_string('{\"a\":1}','$[0].b');",
+          "expected": "➤ json_extract_string({\"a\":1}, $[0].b)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 109\n[SQL STATEMENT]: select json_extract_string('{\"a\":1}','$[0].b');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1}, $[0].b)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 110,
+          "sql": "select json_extract_string('{\"a\":1}','$[1]');",
+          "expected": "➤ json_extract_string({\"a\":1}, $[1])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 110\n[SQL STATEMENT]: select json_extract_string('{\"a\":1}','$[1]');\n[EXPECT RESULT]:\n➤ json_extract_string({\"a\":1}, $[1])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 111,
+          "sql": "select json_extract_string('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 111\n[SQL STATEMENT]: select json_extract_string('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 112,
+          "sql": "select json_extract_string('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: select json_extract_string('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 113,
+          "sql": "select json_extract_string('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');",
+          "expected": "➤ invalid input: invalid json path '$.**'[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: select json_extract_string('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 114,
+          "sql": "select json_extract_string('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');",
+          "expected": "➤ invalid input: invalid json path '$**.1'[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 114\n[SQL STATEMENT]: select json_extract_string('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$**.1'[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 117,
+          "sql": "select json_extract_float64('{\"a\":1,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 117\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 118,
+          "sql": "select json_extract_float64('{\"a\":1,\"b\":2,\"c\":3}','$.b');",
+          "expected": "➤ json_extract_float64({\"a\":1,\"b\":2,\"c\":3}, $.b)[12,0,0]  𝄀\n2.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 118\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1,\"b\":2,\"c\":3}','$.b');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1,\"b\":2,\"c\":3}, $.b)[12,0,0]  𝄀\n2.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 119,
+          "sql": "select json_extract_float64('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.a)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 119\n[SQL STATEMENT]: select json_extract_float64('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.a)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 120,
+          "sql": "select json_extract_float64('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.b');",
+          "expected": "➤ json_extract_float64({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.b)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 120\n[SQL STATEMENT]: select json_extract_float64('{\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}','$.b');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":\"x\",\"b\":\"y\",\"c\":\"z\"}, $.b)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 121,
+          "sql": "select json_extract_float64('{\"a\":{\"q\":[1,2,3]}}','$.a.q[1]');",
+          "expected": "➤ json_extract_float64({\"a\":{\"q\":[1,2,3]}}, $.a.q[1])[12,0,0]  𝄀\n2.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 121\n[SQL STATEMENT]: select json_extract_float64('{\"a\":{\"q\":[1,2,3]}}','$.a.q[1]');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":{\"q\":[1,2,3]}}, $.a.q[1])[12,0,0]  𝄀\n2.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 122,
+          "sql": "select json_extract_float64('[{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}]','$[1].a');",
+          "expected": "➤ json_extract_float64([{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}], $[1].a)[12,0,0]  𝄀\n4.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 122\n[SQL STATEMENT]: select json_extract_float64('[{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}]','$[1].a');\n[EXPECT RESULT]:\n➤ json_extract_float64([{\"a\":1,\"b\":2,\"c\":3},{\"a\":4,\"b\":5,\"c\":6}], $[1].a)[12,0,0]  𝄀\n4.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 123,
+          "sql": "select json_extract_float64('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q[1]');",
+          "expected": "➤ json_extract_float64({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q[1])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 123\n[SQL STATEMENT]: select json_extract_float64('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q[1]');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q[1])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 124,
+          "sql": "select json_extract_float64('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q');",
+          "expected": "➤ json_extract_float64({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 124\n[SQL STATEMENT]: select json_extract_float64('{\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}','$.a.q');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":{\"q\":[{\"a\":1},{\"a\":2},{\"a\":3}]}}, $.a.q)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 125,
+          "sql": "select json_extract_float64('[1,2,3]','$[*]');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 125\n[SQL STATEMENT]: select json_extract_float64('[1,2,3]','$[*]');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 126,
+          "sql": "select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].b');",
+          "expected": "➤ json_extract_float64({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].b)[12,0,0]  𝄀\n4.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 126\n[SQL STATEMENT]: select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].b');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].b)[12,0,0]  𝄀\n4.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 127,
+          "sql": "select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].c');",
+          "expected": "➤ json_extract_float64({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].c)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 127\n[SQL STATEMENT]: select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}]}','$.a[3].c');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":[1,2,3,{\"b\":4}]}, $.a[3].c)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 128,
+          "sql": "select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 128\n[SQL STATEMENT]: select json_extract_float64('{\"a\":[1,2,3,{\"b\":4}],\"c\":5}','$.*');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 129,
+          "sql": "select json_extract_float64('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 129\n[SQL STATEMENT]: select json_extract_float64('{\"a\":[1,2,3,{\"a\":4}]}','$**.a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 130,
+          "sql": "select json_extract_float64('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 130\n[SQL STATEMENT]: select json_extract_float64('{\"a\":[1,2,3,{\"a\":4}]}','$.a[*].a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 131,
+          "sql": "select json_extract_float64('{\"a\":1}','$[0]');",
+          "expected": "➤ json_extract_float64({\"a\":1}, $[0])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 131\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1}','$[0]');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1}, $[0])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 132,
+          "sql": "select json_extract_float64('{\"a\":1}','$[0].a');",
+          "expected": "➤ json_extract_float64({\"a\":1}, $[0].a)[12,0,0]  𝄀\n1.0",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 132\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1}','$[0].a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1}, $[0].a)[12,0,0]  𝄀\n1.0\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 133,
+          "sql": "select json_extract_float64('{\"a\":1}','$[0].b');",
+          "expected": "➤ json_extract_float64({\"a\":1}, $[0].b)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 133\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1}','$[0].b');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1}, $[0].b)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 134,
+          "sql": "select json_extract_float64('{\"a\":1}','$[1]');",
+          "expected": "➤ json_extract_float64({\"a\":1}, $[1])[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 134\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1}','$[1]');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1}, $[1])[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 135,
+          "sql": "select json_extract_float64('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 135\n[SQL STATEMENT]: select json_extract_float64('{\"af\": [1, \"2\", {\"aaf\": \"bb\"}],\"eab\":\"888\"}','$**.f');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 136,
+          "sql": "select json_extract_float64('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 136\n[SQL STATEMENT]: select json_extract_float64('{\"a\": [1, \"2\", {\"a\": \"bb\"}]}','$**.a');\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 137,
+          "sql": "select json_extract_float64('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');",
+          "expected": "➤ invalid input: invalid json path '$.**'[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: select json_extract_float64('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 138,
+          "sql": "select json_extract_float64('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');",
+          "expected": "➤ invalid input: invalid json path '$**.1'[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 138\n[SQL STATEMENT]: select json_extract_float64('{\"a\":\"a1\",\"b\":\"b1\"}','$**.1');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$**.1'[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 140,
+          "sql": "select json_extract_float64('{\"a\":123456789012345678901234567890,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":123456789012345678901234567890,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.2345678901234568E29",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 140\n[SQL STATEMENT]: select json_extract_float64('{\"a\":123456789012345678901234567890,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":123456789012345678901234567890,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.2345678901234568E29\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 141,
+          "sql": "select json_extract_float64('{\"a\":-123456789012345678901234567890,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":-123456789012345678901234567890,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n-1.2345678901234568E29",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 141\n[SQL STATEMENT]: select json_extract_float64('{\"a\":-123456789012345678901234567890,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":-123456789012345678901234567890,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n-1.2345678901234568E29\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 142,
+          "sql": "select json_extract_float64('{\"a\":null,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":null,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\nnull",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 142\n[SQL STATEMENT]: select json_extract_float64('{\"a\":null,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":null,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 143,
+          "sql": "select json_extract_float64('{\"a\":NaN,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ invalid input: json text {\"a\":NaN,\"b\":2,\"c\":3}[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 143\n[SQL STATEMENT]: select json_extract_float64('{\"a\":NaN,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ invalid input: json text {\"a\":NaN,\"b\":2,\"c\":3}[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 144,
+          "sql": "select json_extract_float64('{\"a\":1e10,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":1e10,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.0E10",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 144\n[SQL STATEMENT]: select json_extract_float64('{\"a\":1e10,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":1e10,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n1.0E10\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 145,
+          "sql": "select json_extract_float64('{\"a\":3.1415926535897e1,\"b\":2,\"c\":3}','$.a');",
+          "expected": "➤ json_extract_float64({\"a\":3.1415926535897e1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n31.415926535897",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 145\n[SQL STATEMENT]: select json_extract_float64('{\"a\":3.1415926535897e1,\"b\":2,\"c\":3}','$.a');\n[EXPECT RESULT]:\n➤ json_extract_float64({\"a\":3.1415926535897e1,\"b\":2,\"c\":3}, $.a)[12,0,0]  𝄀\n31.415926535897\n[ACTUAL RESULT]:\nfunction is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 160,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags;",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n45.0  ¦  3.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 160\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags;\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n45.0  ¦  3.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 161,
+          "sql": "select count(json_extract_float64(jtags.metrics, '$.metric1')) c1, count(json_extract_float64(jtags.metrics, '$.metric33')) c33 from jtags;",
+          "expected": "➤ c1[12,0,0]  ¦  c33[12,0,0]  𝄀\n9  ¦  1",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: select count(json_extract_float64(jtags.metrics, '$.metric1')) c1, count(json_extract_float64(jtags.metrics, '$.metric33')) c33 from jtags;\n[EXPECT RESULT]:\n➤ c1[12,0,0]  ¦  c33[12,0,0]  𝄀\n9  ¦  1\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 163,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag1') = 'xxx';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n45.0  ¦  3.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 163\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag1') = 'xxx';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n45.0  ¦  3.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 165,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag2') = 'yyy3';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n3.0  ¦  3.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 165\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag2') = 'yyy3';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n3.0  ¦  3.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 167,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag2') = 'yyy5';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n5.0  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 167\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag2') = 'yyy5';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n5.0  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 169,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag33') = 'zzz';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n3.0  ¦  3.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 169\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag33') = 'zzz';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n3.0  ¦  3.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 171,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag53') = 'zzz';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n5.0  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 171\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag53') = 'zzz';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\n5.0  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 173,
+          "sql": "select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag35') = 'zzz';",
+          "expected": "➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\nnull  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: select sum(json_extract_float64(jtags.metrics, '$.metric1')) s1, sum(json_extract_float64(jtags.metrics, '$.metric33')) s33 from jtags\nwhere json_extract_string(jtags.tags, '$.tag35') = 'zzz';\n[EXPECT RESULT]:\n➤ s1[12,0,0]  ¦  s33[12,0,0]  𝄀\nnull  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 181,
+          "sql": "select json_extract_string(a, '$.LINE') from json_tab;",
+          "expected": "➤ json_extract_string(a, $.LINE)[12,0,0]  𝄀\nBOARDLINE-0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: select json_extract_string(a, '$.LINE') from json_tab;\n[EXPECT RESULT]:\n➤ json_extract_string(a, $.LINE)[12,0,0]  𝄀\nBOARDLINE-0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 182,
+          "sql": "select a from json_tab where json_extract_string(a, '$.LINE') = 'BOARDLINE-0';",
+          "expected": "➤ a[12,0,0]  𝄀\n{\"CODE\": \"BOARDCODE-3\", \"LINE\": \"BOARDLINE-0\", \"PANEL\": \"BOARDPANEL-69\"}",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: select a from json_tab where json_extract_string(a, '$.LINE') = 'BOARDLINE-0';\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n{\"CODE\": \"BOARDCODE-3\", \"LINE\": \"BOARDLINE-0\", \"PANEL\": \"BOARDPANEL-69\"}\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 183,
+          "sql": "select a from json_tab where json_extract_string(a, '$.LINE') = '\"BOARDLINE-0\"';",
+          "expected": "➤ a[12,0,0]",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 183\n[SQL STATEMENT]: select a from json_tab where json_extract_string(a, '$.LINE') = '\"BOARDLINE-0\"';\n[EXPECT RESULT]:\n➤ a[12,0,0]\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 203,
+          "sql": "SELECT\nid,\njson_data,\njson_extract_string(json_data, '$.name') AS extracted_name\nFROM test_json;",
+          "expected": "➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_name[12,0,0]  𝄀\n1  ¦  {\"age\": 25, \"name\": \"Alice\"}  ¦  Alice  𝄀\n2  ¦  {\"age\": 30, \"name\": \"Bob\"}  ¦  Bob  𝄀\n3  ¦  {\"age\": 22, \"name\": \"Charlie\"}  ¦  Charlie",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 203\n[SQL STATEMENT]: SELECT\nid,\njson_data,\njson_extract_string(json_data, '$.name') AS extracted_name\nFROM test_json;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_name[12,0,0]  𝄀\n1  ¦  {\"age\": 25, \"name\": \"Alice\"}  ¦  Alice  𝄀\n2  ¦  {\"age\": 30, \"name\": \"Bob\"}  ¦  Bob  𝄀\n3  ¦  {\"age\": 22, \"name\": \"Charlie\"}  ¦  Charlie\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 219,
+          "sql": "select c1, json_extract(c1, '$.area'), json_extract_string(c1, '$.area') from t1;",
+          "expected": "➤ c1[12,0,0]  ¦  json_extract(c1, $.area)[12,0,0]  ¦  json_extract_string(c1, $.area)[12,0,0]  𝄀\n{\"area\": \"A\"}  ¦  \"A\"  ¦  A  𝄀\n{\"area\": \"B\"}  ¦  \"B\"  ¦  B  𝄀\n{\"area\": \"C\"}  ¦  \"C\"  ¦  C  𝄀\n{\"area\": \"D\", \"length\": 10.25}  ¦  \"D\"  ¦  D  𝄀\n{\"area\": \"E\", \"length\": 20}  ¦  \"E\"  ¦  E",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 219\n[SQL STATEMENT]: select c1, json_extract(c1, '$.area'), json_extract_string(c1, '$.area') from t1;\n[EXPECT RESULT]:\n➤ c1[12,0,0]  ¦  json_extract(c1, $.area)[12,0,0]  ¦  json_extract_string(c1, $.area)[12,0,0]  𝄀\n{\"area\": \"A\"}  ¦  \"A\"  ¦  A  𝄀\n{\"area\": \"B\"}  ¦  \"B\"  ¦  B  𝄀\n{\"area\": \"C\"}  ¦  \"C\"  ¦  C  𝄀\n{\"area\": \"D\", \"length\": 10.25}  ¦  \"D\"  ¦  D  𝄀\n{\"area\": \"E\", \"length\": 20}  ¦  \"E\"  ¦  E\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 220,
+          "sql": "select c1, json_extract(c1, '$.area'), json_extract_string(c1, '$.area'), json_extract_float64(c1, '$.length') from t1;",
+          "expected": "➤ c1[12,0,0]  ¦  json_extract(c1, $.area)[12,0,0]  ¦  json_extract_string(c1, $.area)[12,0,0]  ¦  json_extract_float64(c1, $.length)[12,0,0]  𝄀\n{\"area\": \"A\"}  ¦  \"A\"  ¦  A  ¦  null  𝄀\n{\"area\": \"B\"}  ¦  \"B\"  ¦  B  ¦  null  𝄀\n{\"area\": \"C\"}  ¦  \"C\"  ¦  C  ¦  null  𝄀\n{\"area\": \"D\", \"length\": 10.25}  ¦  \"D\"  ¦  D  ¦  10.25  𝄀\n{\"area\": \"E\", \"length\": 20}  ¦  \"E\"  ¦  E  ¦  20.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 220\n[SQL STATEMENT]: select c1, json_extract(c1, '$.area'), json_extract_string(c1, '$.area'), json_extract_float64(c1, '$.length') from t1;\n[EXPECT RESULT]:\n➤ c1[12,0,0]  ¦  json_extract(c1, $.area)[12,0,0]  ¦  json_extract_string(c1, $.area)[12,0,0]  ¦  json_extract_float64(c1, $.length)[12,0,0]  𝄀\n{\"area\": \"A\"}  ¦  \"A\"  ¦  A  ¦  null  𝄀\n{\"area\": \"B\"}  ¦  \"B\"  ¦  B  ¦  null  𝄀\n{\"area\": \"C\"}  ¦  \"C\"  ¦  C  ¦  null  𝄀\n{\"area\": \"D\", \"length\": 10.25}  ¦  \"D\"  ¦  D  ¦  10.25  𝄀\n{\"area\": \"E\", \"length\": 20}  ¦  \"E\"  ¦  E  ¦  20.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 221,
+          "sql": "select json_extract_float64(c1, '$.length') from t1;",
+          "expected": "➤ json_extract_float64(c1, $.length)[12,0,0]  𝄀\nnull  𝄀\nnull  𝄀\nnull  𝄀\n10.25  𝄀\n20.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 221\n[SQL STATEMENT]: select json_extract_float64(c1, '$.length') from t1;\n[EXPECT RESULT]:\n➤ json_extract_float64(c1, $.length)[12,0,0]  𝄀\nnull  𝄀\nnull  𝄀\nnull  𝄀\n10.25  𝄀\n20.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 222,
+          "sql": "select json_extract_float64(c1, '$.length') from t1 where json_extract_string(c1, '$.area') = 'E';",
+          "expected": "➤ json_extract_float64(c1, $.length)[12,0,0]  𝄀\n20.0",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 222\n[SQL STATEMENT]: select json_extract_float64(c1, '$.length') from t1 where json_extract_string(c1, '$.area') = 'E';\n[EXPECT RESULT]:\n➤ json_extract_float64(c1, $.length)[12,0,0]  𝄀\n20.0\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 245,
+          "sql": "SELECT\nid,\njson_data,\njson_extract_float64(json_data, '$.number') AS extracted_number\nFROM test_json;",
+          "expected": "➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_number[12,0,0]  𝄀\n1  ¦  {\"number\": 25}  ¦  25.0  𝄀\n2  ¦  {\"number\": 25.5}  ¦  25.5  𝄀\n3  ¦  {\"number\": \"25\"}  ¦  null  𝄀\n4  ¦  {\"number\": \"25.5\"}  ¦  null  𝄀\n5  ¦  {\"number\": \"hello\"}  ¦  null  𝄀\n6  ¦  {\"number\": true}  ¦  null  𝄀\n7  ¦  {\"number\": null}  ¦  null  𝄀\n8  ¦  {\"number\": [1, 2, 3]}  ¦  null  𝄀\n9  ¦  {\"number\": {\"value\": 25}}  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 245\n[SQL STATEMENT]: SELECT\nid,\njson_data,\njson_extract_float64(json_data, '$.number') AS extracted_number\nFROM test_json;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_number[12,0,0]  𝄀\n1  ¦  {\"number\": 25}  ¦  25.0  𝄀\n2  ¦  {\"number\": 25.5}  ¦  25.5  𝄀\n3  ¦  {\"number\": \"25\"}  ¦  null  𝄀\n4  ¦  {\"number\": \"25.5\"}  ¦  null  𝄀\n5  ¦  {\"number\": \"hello\"}  ¦  null  𝄀\n6  ¦  {\"number\": true}  ¦  null  𝄀\n7  ¦  {\"number\": null}  ¦  null  𝄀\n8  ¦  {\"number\": [1, 2, 3]}  ¦  null  𝄀\n9  ¦  {\"number\": {\"value\": 25}}  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 272,
+          "sql": "SELECT\nid,\njson_data,\njson_extract_string(json_data, '$.name') AS extracted_name,\njson_extract_float64(json_data, '$.age') AS extracted_age\nFROM test_json;",
+          "expected": "➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_name[12,0,0]  ¦  extracted_age[12,0,0]  𝄀\n1  ¦  {\"age\": 25, \"name\": \"Alice\"}  ¦  Alice  ¦  25.0  𝄀\n2  ¦  {\"age\": 25.5, \"name\": \"Bob\"}  ¦  Bob  ¦  25.5  𝄀\n3  ¦  {\"age\": \"25\", \"name\": \"Charlie\"}  ¦  Charlie  ¦  null  𝄀\n4  ¦  {\"age\": \"25.5\", \"name\": \"David\"}  ¦  David  ¦  null  𝄀\n5  ¦  {\"age\": \"hello\", \"name\": \"Eve\"}  ¦  Eve  ¦  null  𝄀\n6  ¦  {\"age\": true, \"name\": \"Frank\"}  ¦  Frank  ¦  null  𝄀\n7  ¦  {\"age\": null, \"name\": \"Grace\"}  ¦  Grace  ¦  null  𝄀\n8  ¦  {\"age\": [1, 2, 3], \"name\": \"Hank\"}  ¦  Hank  ¦  null  𝄀\n9  ¦  {\"age\": {\"value\": 25}, \"name\": \"Ivan\"}  ¦  Ivan  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 272\n[SQL STATEMENT]: SELECT\nid,\njson_data,\njson_extract_string(json_data, '$.name') AS extracted_name,\njson_extract_float64(json_data, '$.age') AS extracted_age\nFROM test_json;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json_data[12,0,0]  ¦  extracted_name[12,0,0]  ¦  extracted_age[12,0,0]  𝄀\n1  ¦  {\"age\": 25, \"name\": \"Alice\"}  ¦  Alice  ¦  25.0  𝄀\n2  ¦  {\"age\": 25.5, \"name\": \"Bob\"}  ¦  Bob  ¦  25.5  𝄀\n3  ¦  {\"age\": \"25\", \"name\": \"Charlie\"}  ¦  Charlie  ¦  null  𝄀\n4  ¦  {\"age\": \"25.5\", \"name\": \"David\"}  ¦  David  ¦  null  𝄀\n5  ¦  {\"age\": \"hello\", \"name\": \"Eve\"}  ¦  Eve  ¦  null  𝄀\n6  ¦  {\"age\": true, \"name\": \"Frank\"}  ¦  Frank  ¦  null  𝄀\n7  ¦  {\"age\": null, \"name\": \"Grace\"}  ¦  Grace  ¦  null  𝄀\n8  ¦  {\"age\": [1, 2, 3], \"name\": \"Hank\"}  ¦  Hank  ¦  null  𝄀\n9  ¦  {\"age\": {\"value\": 25}, \"name\": \"Ivan\"}  ¦  Ivan  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 297,
+          "sql": "SELECT\nid,\njson_extract_string(json_data, '$.name') AS extracted_name,\njson_extract_float64(json_data, '$.age') AS extracted_age,\njson_extract_float64(json_data, '$.scores.math') AS extracted_math_score,\njson_extract_float64(json_data, '$.scores.science') AS extracted_science_score\nFROM test_json_simplified;",
+          "expected": "➤ id[12,0,0]  ¦  extracted_name[12,0,0]  ¦  extracted_age[12,0,0]  ¦  extracted_math_score[12,0,0]  ¦  extracted_science_score[12,0,0]  𝄀\n1  ¦  Alice  ¦  25.0  ¦  85.0  ¦  90.0  𝄀\n2  ¦  Bob  ¦  25.0  ¦  80.5  ¦  88.0  𝄀\n3  ¦  Charlie  ¦  25.0  ¦  null  ¦  null  𝄀\n4  ¦  David  ¦  25.0  ¦  80.5  ¦  null  𝄀\n5  ¦  Eve  ¦  25.0  ¦  null  ¦  92.0  𝄀\n6  ¦  Frank  ¦  25.0  ¦  85.0  ¦  88.0  𝄀\n7  ¦  Grace  ¦  25.0  ¦  null  ¦  null  𝄀\n8  ¦  Hank  ¦  25.0  ¦  80.5  ¦  88.0  𝄀\n9  ¦  Ivan  ¦  25.0  ¦  null  ¦  null",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 297\n[SQL STATEMENT]: SELECT\nid,\njson_extract_string(json_data, '$.name') AS extracted_name,\njson_extract_float64(json_data, '$.age') AS extracted_age,\njson_extract_float64(json_data, '$.scores.math') AS extracted_math_score,\njson_extract_float64(json_data, '$.scores.science') AS extracted_science_score\nFROM test_json_simplified;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  extracted_name[12,0,0]  ¦  extracted_age[12,0,0]  ¦  extracted_math_score[12,0,0]  ¦  extracted_science_score[12,0,0]  𝄀\n1  ¦  Alice  ¦  25.0  ¦  85.0  ¦  90.0  𝄀\n2  ¦  Bob  ¦  25.0  ¦  80.5  ¦  88.0  𝄀\n3  ¦  Charlie  ¦  25.0  ¦  null  ¦  null  𝄀\n4  ¦  David  ¦  25.0  ¦  80.5  ¦  null  𝄀\n5  ¦  Eve  ¦  25.0  ¦  null  ¦  92.0  𝄀\n6  ¦  Frank  ¦  25.0  ¦  85.0  ¦  88.0  𝄀\n7  ¦  Grace  ¦  25.0  ¦  null  ¦  null  𝄀\n8  ¦  Hank  ¦  25.0  ¦  80.5  ¦  88.0  𝄀\n9  ¦  Ivan  ¦  25.0  ¦  null  ¦  null\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 307,
+          "sql": "select json_extract(c1, '$.a1', '$.a2') from test_123;",
+          "expected": "➤ json_extract(c1, $.a1, $.a2)[12,0,0]  𝄀\n[10, 20]  𝄀\n[\"test\", \"test2\"]",
+          "actual": "JSON_EXTRACT requires two arguments",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 307\n[SQL STATEMENT]: select json_extract(c1, '$.a1', '$.a2') from test_123;\n[EXPECT RESULT]:\n➤ json_extract(c1, $.a1, $.a2)[12,0,0]  𝄀\n[10, 20]  𝄀\n[\"test\", \"test2\"]\n[ACTUAL RESULT]:\nJSON_EXTRACT requires two arguments"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 308,
+          "sql": "select json_extract_float64(c1, '$.a1', '$.a2') from test_123;",
+          "expected": "➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 308\n[SQL STATEMENT]: select json_extract_float64(c1, '$.a1', '$.a2') from test_123;\n[EXPECT RESULT]:\n➤ invalid input: json_extract_float64 should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/function/func_json_extract.test",
+          "row": 309,
+          "sql": "select json_extract_string(c1, '$.a1', '$.a2') from test_123;",
+          "expected": "➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/function/func_json_extract.test\n[ROW    NUMBER]: 309\n[SQL STATEMENT]: select json_extract_string(c1, '$.a1', '$.a2') from test_123;\n[EXPECT RESULT]:\n➤ invalid input: json_extract_string should use a path that retrives a single value[12,0,0]\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        }
+      ],
+      "common_error_blocks_byte_identical": false,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "dfea493c822d0378bac323e83d556405940e5f218ff11ffbf70ac72c95920b34",
+      "final_case_result_sha256": "dfea493c822d0378bac323e83d556405940e5f218ff11ffbf70ac72c95920b34",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+      "final_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+      "baseline_artifact_sha256": {
+        "error.txt": "5df84c6784b7dfb471325f37beec7ea848725c46a32a5c3cbdf3245ee72951dc",
+        "first-mismatches.json": "65a646ef0652a0f47722e3f6154526e863226f4cc01341c7388c558f6b00c0c6",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "b7618d73bab757b77cd8b9f1d25a49c80ad32af30d9fd8d4748027d92d706cd3",
+        "server.log": "1c87c332cd29929ad9e90f082e0e706b58e42ef1442e0d4d065090b2b37aa5d6",
+        "success.txt": "9f6d9b4bd6dadc948082b8efa71e83dfdd8e3ac6556a0920472c2afd5ea3eb06",
+        "summary.json": "2dda593b298d91a1e221e5d6cdc3a2b3a50a73700c5c4a4ddefc2d0fa316a0bd",
+        "tester.log": "b870556e5b539fa63438b1e5a18e5e3a261fed145d08642821064dc5c921ac2e",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "b913ddf70033b6595d6e8f5ab67eddb1c5f8129a3cba9c97600c8db329645d90",
+        "first-mismatches.json": "81c63fde4f4783dff9e106a5c4e5e924812bb40af1b6bcfc3f91d514007a5351",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "53202c21277148dea0ebe112d7a5d8140c46f6a1a9d5fd185887ca0b16017a68",
+        "server.log": "59850297231d3c211ec9e0957ebd3df6c0aa200c3cbbec27d0b0cc823e758671",
+        "success.txt": "a5c6ef66cae20b901c34812d39f67e96b82a95b94631ae129269fd1899e188dc",
+        "summary.json": "0bfa4bffb5d2c98371258fd3f542b7db411803704e659205020455f44b284b90",
+        "tester.log": "84ddf4569a31165142d26264c0835fc4ce00d10d9b9c5b481203ec1cd794a6d0",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "strict_complete": false
+    },
+    {
+      "scope": "dtype/json.test",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-baseline-dtype-json-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-final2-dtype-json-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 64,
+        "success": 32,
+        "failed": 32,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 64,
+        "success": 32,
+        "failed": 32,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 32,
+      "final_successes": 32,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "added_statement_rows": [],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "ec5ff996d817c219abebf2286906414c463e75a44e375dfd293ec953d634eb3c",
+      "final_success_sha256": "ec5ff996d817c219abebf2286906414c463e75a44e375dfd293ec953d634eb3c",
+      "baseline_error_sha256": "d4155f143b76b2a4abbf5080e090149579afb9dfad6f320343fc7481f8b9ce4b",
+      "final_error_sha256": "d4155f143b76b2a4abbf5080e090149579afb9dfad6f320343fc7481f8b9ce4b",
+      "baseline_error_rows": [
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        42,
+        43,
+        44,
+        45,
+        48,
+        49,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        78,
+        79,
+        80,
+        81
+      ],
+      "final_error_rows": [
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        42,
+        43,
+        44,
+        45,
+        48,
+        49,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        78,
+        79,
+        80,
+        81
+      ],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [
+        {
+          "file": "cases/dtype/json.test",
+          "row": 29,
+          "sql": "select * from t1 into outfile '$resources/json/export_1.csv' fields enclosed by '\"' force_quote(a);",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" outfile '<workspace>/resources/json/export_1.csv' fields enclosed by '\"' force_quote(a);\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select * from t1 into outfile '$resources/json/export_1.csv' fields enclosed by '\"' force_quote(a);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" outfile '<workspace>/resources/json/export_1.csv' fields enclosed by '\"' force_quote(a);\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 30,
+          "sql": "load data infile '$resources/json/export_1.csv' into table t1 fields terminated by ',' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile '<workspace>/resources/json/export_1.csv' into table t1 fields terminated by ',' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: load data infile '$resources/json/export_1.csv' into table t1 fields terminated by ',' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile '<workspace>/resources/json/export_1.csv' into table t1 fields terminated by ',' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 31,
+          "sql": "load data infile '$resources/json/export_1.csv' into table t2 fields terminated by ',' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile '<workspace>/resources/json/export_1.csv' into table t2 fields terminated by ',' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: load data infile '$resources/json/export_1.csv' into table t2 fields terminated by ',' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile '<workspace>/resources/json/export_1.csv' into table t2 fields terminated by ',' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 32,
+          "sql": "select * from t1;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 33,
+          "sql": "select * from t2;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: select * from t2;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 34,
+          "sql": "select * from t1 into outfile '$resources/json/export_2.csv' fields terminated by '\\t';",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" outfile '<workspace>/resources/json/export_2.csv' fields terminated by '\\t';\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: select * from t1 into outfile '$resources/json/export_2.csv' fields terminated by '\\t';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" outfile '<workspace>/resources/json/export_2.csv' fields terminated by '\\t';\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 35,
+          "sql": "load data  infile '$resources/json/export_2.csv' into table t1 fields terminated by '\\t' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/export_2.csv' into table t1 fields terminated by '\\t' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: load data  infile '$resources/json/export_2.csv' into table t1 fields terminated by '\\t' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/export_2.csv' into table t1 fields terminated by '\\t' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 36,
+          "sql": "load data  infile '$resources/json/export_2.csv' into table t2 fields terminated by '\\t' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/export_2.csv' into table t2 fields terminated by '\\t' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: load data  infile '$resources/json/export_2.csv' into table t2 fields terminated by '\\t' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/export_2.csv' into table t2 fields terminated by '\\t' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 37,
+          "sql": "select * from t1;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 38,
+          "sql": "select * from t2;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: select * from t2;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2  𝄀\n{\"t1\": \"a\"}  ¦  1  𝄀\n{\"t1\": \"b\"}  ¦  2\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 42,
+          "sql": "load data  infile '$resources/json/data_1.csv' into table t1 fields terminated by '\\t';",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_1.csv' into table t1 fields terminated by '\\t';\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: load data  infile '$resources/json/data_1.csv' into table t1 fields terminated by '\\t';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_1.csv' into table t1 fields terminated by '\\t';\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 43,
+          "sql": "select * from t1;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 44,
+          "sql": "load data  infile '$resources/json/data_2.csv' into table t1 fields terminated by ',';",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_2.csv' into table t1 fields terminated by ',';\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: load data  infile '$resources/json/data_2.csv' into table t1 fields terminated by ',';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_2.csv' into table t1 fields terminated by ',';\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 45,
+          "sql": "select * from t1;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  𝄀\n{\"a\": 1, \"b\": [1, 2, {\"c\": 1.5}, null, true, false]}  ¦  1",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: select * from t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  𝄀\n{\"a\": 1, \"b\": [1, 2, {\"c\": 1.5}, null, true, false]}  ¦  1\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 48,
+          "sql": "load data  infile '$resources/json/data_3.csv' into table t3 fields terminated by ',';",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_3.csv' into table t3 fields terminated by ',';\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: load data  infile '$resources/json/data_3.csv' into table t3 fields terminated by ',';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 17 near \"  infile '<workspace>/resources/json/data_3.csv' into table t3 fields terminated by ',';\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 49,
+          "sql": "select * from t3;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [1, 2, {\"c\": 1.5}, null, true, false]}  ¦  {\"b\": 1}",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[-1,2147483647,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 49\n[SQL STATEMENT]: select * from t3;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n{\"a\": 1, \"b\": [1, 2, {\"c\": 1.5}, null, true, false]}  ¦  {\"b\": 1}\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[-1,2147483647,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 65,
+          "sql": "create table typed_array_json(id int primary key, tags array(varchar(20)), scores array(int), nested array(array(int)));",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 61 near \"(varchar(20)), scores array(int), nested array(array(int)));\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 65\n[SQL STATEMENT]: create table typed_array_json(id int primary key, tags array(varchar(20)), scores array(int), nested array(array(int)));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 61 near \"(varchar(20)), scores array(int), nested array(array(int)));\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 66,
+          "sql": "desc typed_array_json;",
+          "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ntags  ¦  array(varchar(20))  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nscores  ¦  array(int)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nnested  ¦  array(array(int))  ¦  YES  ¦    ¦  null  ¦    ¦",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: desc typed_array_json;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ntags  ¦  array(varchar(20))  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nscores  ¦  array(int)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nnested  ¦  array(array(int))  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 67,
+          "sql": "select column_name, data_type, column_type from information_schema.columns where table_schema = database() and table_name = 'typed_array_json' and column_name in ('tags','scores','nested') order by ordinal_position;",
+          "expected": "➤ column_name[12,0,0]  ¦  data_type[12,0,0]  ¦  column_type[12,0,0]  𝄀\ntags  ¦  ARRAY  ¦  array(varchar(20))  𝄀\nscores  ¦  ARRAY  ¦  array(int)  𝄀\nnested  ¦  ARRAY  ¦  array(array(int))",
+          "actual": "➤ column_name[12,-1,0]  ¦  data_type[12,-1,0]  ¦  column_type[12,-1,0]",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: select column_name, data_type, column_type from information_schema.columns where table_schema = database() and table_name = 'typed_array_json' and column_name in ('tags','scores','nested') order by ordinal_position;\n[EXPECT RESULT]:\n➤ column_name[12,0,0]  ¦  data_type[12,0,0]  ¦  column_type[12,0,0]  𝄀\ntags  ¦  ARRAY  ¦  array(varchar(20))  𝄀\nscores  ¦  ARRAY  ¦  array(int)  𝄀\nnested  ¦  ARRAY  ¦  array(array(int))\n[ACTUAL RESULT]:\n➤ column_name[12,-1,0]  ¦  data_type[12,-1,0]  ¦  column_type[12,-1,0]"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 68,
+          "sql": "insert into typed_array_json values (1, '[\"red\",\"blue\"]', '[1,2,null]', '[[1,2],[3,null]]');",
+          "expected": "null",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 68\n[SQL STATEMENT]: insert into typed_array_json values (1, '[\"red\",\"blue\"]', '[1,2,null]', '[[1,2],[3,null]]');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 69,
+          "sql": "select id, tags, scores, nested from typed_array_json;",
+          "expected": "➤ id[12,0,0]  ¦  tags[12,0,0]  ¦  scores[12,0,0]  ¦  nested[12,0,0]  𝄀\n1  ¦  [\"red\", \"blue\"]  ¦  [1, 2, null]  ¦  [[1, 2], [3, null]]",
+          "actual": "SQL parser error: table \"typed_array_json\" does not exist",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: select id, tags, scores, nested from typed_array_json;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  tags[12,0,0]  ¦  scores[12,0,0]  ¦  nested[12,0,0]  𝄀\n1  ¦  [\"red\", \"blue\"]  ¦  [1, 2, null]  ¦  [[1, 2], [3, null]]\n[ACTUAL RESULT]:\nSQL parser error: table \"typed_array_json\" does not exist"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 70,
+          "sql": "insert into typed_array_json(id,tags) values (2, '{\"red\":true}');",
+          "expected": "➤ invalid input: cannot store JSON OBJECT in array(varchar(20)) column[12,0,0]",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 70\n[SQL STATEMENT]: insert into typed_array_json(id,tags) values (2, '{\"red\":true}');\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON OBJECT in array(varchar(20)) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 71,
+          "sql": "insert into typed_array_json(id,tags) values (3, '[1]');",
+          "expected": "➤ invalid input: cannot store JSON value with incompatible element type in array(varchar(20)) column[12,0,0]",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 71\n[SQL STATEMENT]: insert into typed_array_json(id,tags) values (3, '[1]');\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON value with incompatible element type in array(varchar(20)) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 72,
+          "sql": "insert into typed_array_json(id,scores) values (4, '[\"1\"]');",
+          "expected": "➤ invalid input: cannot store JSON value with incompatible element type in array(int) column[12,0,0]",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: insert into typed_array_json(id,scores) values (4, '[\"1\"]');\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON value with incompatible element type in array(int) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 73,
+          "sql": "update typed_array_json set tags='{\"red\":true}' where id=1;",
+          "expected": "➤ invalid input: cannot store JSON OBJECT in array(varchar(20)) column[12,0,0]",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: update typed_array_json set tags='{\"red\":true}' where id=1;\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON OBJECT in array(varchar(20)) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 74,
+          "sql": "update typed_array_json set scores='[1,\"2\"]' where id=1;",
+          "expected": "➤ invalid input: cannot store JSON value with incompatible element type in array(int) column[12,0,0]",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: update typed_array_json set scores='[1,\"2\"]' where id=1;\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON value with incompatible element type in array(int) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 75,
+          "sql": "drop table typed_array_json;",
+          "expected": "null",
+          "actual": "no such table json.typed_array_json",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: drop table typed_array_json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table json.typed_array_json"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 76,
+          "sql": "create table typed_array_unsupported(tags array(bit));",
+          "expected": "➤ invalid input: unsupported ARRAY element type bit[12,0,0]",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 48 near \"(bit));\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 76\n[SQL STATEMENT]: create table typed_array_unsupported(tags array(bit));\n[EXPECT RESULT]:\n➤ invalid input: unsupported ARRAY element type bit[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 48 near \"(bit));\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 78,
+          "sql": "create table typed_array_binary(id int primary key, payload array(varbinary(3)));",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 66 near \"(varbinary(3)));\";",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: create table typed_array_binary(id int primary key, payload array(varbinary(3)));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 66 near \"(varbinary(3)));\";"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 79,
+          "sql": "insert into typed_array_binary values (1, '[\"abc\"]');",
+          "expected": "null",
+          "actual": "no such table json.typed_array_binary",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 79\n[SQL STATEMENT]: insert into typed_array_binary values (1, '[\"abc\"]');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table json.typed_array_binary"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 80,
+          "sql": "insert into typed_array_binary values (2, '[\"\\\\u00e9\\\\u00e9\"]');",
+          "expected": "➤ invalid input: cannot store JSON value with incompatible element type in array(varbinary(3)) column[12,0,0]",
+          "actual": "no such table json.typed_array_binary",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 80\n[SQL STATEMENT]: insert into typed_array_binary values (2, '[\"\\\\u00e9\\\\u00e9\"]');\n[EXPECT RESULT]:\n➤ invalid input: cannot store JSON value with incompatible element type in array(varbinary(3)) column[12,0,0]\n[ACTUAL RESULT]:\nno such table json.typed_array_binary"
+        },
+        {
+          "file": "cases/dtype/json.test",
+          "row": 81,
+          "sql": "drop table typed_array_binary;",
+          "expected": "null",
+          "actual": "no such table json.typed_array_binary",
+          "block": "[SCRIPT   FILE]: cases/dtype/json.test\n[ROW    NUMBER]: 81\n[SQL STATEMENT]: drop table typed_array_binary;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table json.typed_array_binary"
+        }
+      ],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "0e9c71d79ed9e0f41aece23e1982a113f907c80c860277a4d97fa1c04d49c4c7",
+      "final_case_result_sha256": "0e9c71d79ed9e0f41aece23e1982a113f907c80c860277a4d97fa1c04d49c4c7",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+      "final_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+      "baseline_artifact_sha256": {
+        "error.txt": "d4155f143b76b2a4abbf5080e090149579afb9dfad6f320343fc7481f8b9ce4b",
+        "first-mismatches.json": "f5df19cc0fa93f7f5e73e92aadcffa01e23ed4e3ce7db084c2a0fa72f034e606",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "bb33787f0b91aec9647e4077f9a7057fb02df7bba764caf6a475ec46cca39c9d",
+        "server.log": "9629b951e74d3b05835f3e6feff642bea5a6169a3b154fd82e6d115949d8f123",
+        "success.txt": "ec5ff996d817c219abebf2286906414c463e75a44e375dfd293ec953d634eb3c",
+        "summary.json": "c8015ad2284cf607e26c9a679a0e70c778ccd102696aa0fc964cb51d112ed0f1",
+        "tester.log": "3700726bc14a5748f942a1224aa3e3691275cad8dcba7c28b79c069019f45498",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "d4155f143b76b2a4abbf5080e090149579afb9dfad6f320343fc7481f8b9ce4b",
+        "first-mismatches.json": "f5df19cc0fa93f7f5e73e92aadcffa01e23ed4e3ce7db084c2a0fa72f034e606",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "d085d8ba6313601f6d0115a7c56d2838fd61591347f3953f21a6c7643c4635bb",
+        "server.log": "c9797b5e1de22b31c3000152c2551a721b75e64c698f21305389ced6bd0f2573",
+        "success.txt": "ec5ff996d817c219abebf2286906414c463e75a44e375dfd293ec953d634eb3c",
+        "summary.json": "78402acd5811fa79b0e7cf7a9082987bfdc3558967b8d4dde18069399e697db3",
+        "tester.log": "1947edde901aa31304fd3f94dcdbe5dfa7a289ce1335ffa8352d3bde6f9b7092",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "strict_complete": false
+    },
+    {
+      "scope": "ddl/json_type.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-baseline-ddl-json-type-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage90-final2-ddl-json-type-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 116,
+        "success": 73,
+        "failed": 41,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 116,
+        "success": 76,
+        "failed": 38,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "baseline_successes": 73,
+      "final_successes": 76,
+      "added_successes": 3,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/ddl/json_type.sql]:select json_extract(j1,'$.*') from json_table_71;",
+        "[cases/ddl/json_type.sql]:select json_extract(j1,'$[*]') from json_table_71;",
+        "[cases/ddl/json_type.sql]:select json_extract(j1,'$[0]') from json_table_71;"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 172,
+          "statement": "[cases/ddl/json_type.sql]:select json_extract(j1,'$.*') from json_table_71;"
+        },
+        {
+          "row": 174,
+          "statement": "[cases/ddl/json_type.sql]:select json_extract(j1,'$[*]') from json_table_71;"
+        },
+        {
+          "row": 175,
+          "statement": "[cases/ddl/json_type.sql]:select json_extract(j1,'$[0]') from json_table_71;"
+        }
+      ],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "9803f7392cf46350665f4a4c379a21a46329a1581dc92abdb156dab6b6fe10a4",
+      "final_success_sha256": "cb1822b914334f46a9e4136cf478b8f72a403304f3d2a188b101bc5451b38a82",
+      "baseline_error_sha256": "9efccf06dcc790050f19723c9cc700866b01020f151fcdb5fcf3cbe3091b26ad",
+      "final_error_sha256": "03479f77ac00b5027bddbea3db0e1473bd6f15223628f684e96b031000fc97ea",
+      "baseline_error_rows": [
+        99,
+        117,
+        118,
+        123,
+        124,
+        136,
+        137,
+        140,
+        146,
+        147,
+        150,
+        151,
+        152,
+        172,
+        173,
+        174,
+        175,
+        178,
+        181,
+        182,
+        185,
+        186,
+        187,
+        192,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199,
+        200,
+        203,
+        204,
+        205,
+        208,
+        209,
+        213,
+        214,
+        217,
+        218
+      ],
+      "final_error_rows": [
+        99,
+        117,
+        118,
+        123,
+        124,
+        136,
+        137,
+        140,
+        146,
+        147,
+        150,
+        151,
+        152,
+        173,
+        178,
+        181,
+        182,
+        185,
+        186,
+        187,
+        192,
+        193,
+        194,
+        195,
+        196,
+        197,
+        198,
+        199,
+        200,
+        203,
+        204,
+        205,
+        208,
+        209,
+        213,
+        214,
+        217,
+        218
+      ],
+      "removed_error_rows": [
+        172,
+        174,
+        175
+      ],
+      "resolved_error_rows": [
+        172,
+        174,
+        175
+      ],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [
+        185
+      ],
+      "changed_common_error_blocks": [
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 185,
+          "baseline": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 185\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\n➤ json_extract({\"a\":\"a1\",\"b\":\"b1\"}, $.**)[-1,-1,0]  𝄀\nnull",
+          "final": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 185\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        }
+      ],
+      "remaining_error_blocks": [
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 99,
+          "sql": "select j1 from json_table_1 where j1>'{\"\": \"\", \"123456\": \"中文mo\"}';",
+          "expected": "➤ invalid argument operator >, bad value [JSON VARCHAR][12,0,0]",
+          "actual": "JSON operation is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: select j1 from json_table_1 where j1>'{\"\": \"\", \"123456\": \"中文mo\"}';\n[EXPECT RESULT]:\n➤ invalid argument operator >, bad value [JSON VARCHAR][12,0,0]\n[ACTUAL RESULT]:\nJSON operation is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 117,
+          "sql": "select max(j1) from json_table_1 ;",
+          "expected": "➤ invalid argument aggregate function max, bad value [JSON][12,0,0]",
+          "actual": "JSON grouping, DISTINCT and extrema are not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 117\n[SQL STATEMENT]: select max(j1) from json_table_1 ;\n[EXPECT RESULT]:\n➤ invalid argument aggregate function max, bad value [JSON][12,0,0]\n[ACTUAL RESULT]:\nJSON grouping, DISTINCT and extrema are not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 118,
+          "sql": "select min(j1) from json_table_1 ;",
+          "expected": "➤ invalid argument aggregate function min, bad value [JSON][12,0,0]",
+          "actual": "JSON grouping, DISTINCT and extrema are not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 118\n[SQL STATEMENT]: select min(j1) from json_table_1 ;\n[EXPECT RESULT]:\n➤ invalid argument aggregate function min, bad value [JSON][12,0,0]\n[ACTUAL RESULT]:\nJSON grouping, DISTINCT and extrema are not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 123,
+          "sql": "select max(d1),j1 from json_table_3b group by j1 order by j1;",
+          "expected": "➤ max(d1)[12,0,0]  ¦  j1[12,0,0]  𝄀\n34  ¦  {\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n501  ¦  {\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n1111  ¦  {\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n415  ¦  {\"\": \"\", \"123456\": \"中文mo\"}  𝄀\n22  ¦  {\"123456\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n88  ¦  {\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}",
+          "actual": "JSON grouping, DISTINCT and extrema are not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 123\n[SQL STATEMENT]: select max(d1),j1 from json_table_3b group by j1 order by j1;\n[EXPECT RESULT]:\n➤ max(d1)[12,0,0]  ¦  j1[12,0,0]  𝄀\n34  ¦  {\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n501  ¦  {\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n1111  ¦  {\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n415  ¦  {\"\": \"\", \"123456\": \"中文mo\"}  𝄀\n22  ¦  {\"123456\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n88  ¦  {\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}\n[ACTUAL RESULT]:\nJSON grouping, DISTINCT and extrema are not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 124,
+          "sql": "select j1 from json_table_3b order by j1;",
+          "expected": "➤ j1[12,0,0]  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n{\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n{\"\": \"\", \"123456\": \"中文mo\"}  𝄀\n{\"123456\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n{\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n{\"\": \"\", \"123456\": \"中文mo\"}",
+          "actual": "JSON ordering is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 124\n[SQL STATEMENT]: select j1 from json_table_3b order by j1;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n{\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n{\"\": \"\", \"123456\": \"中文mo\"}  𝄀\n{\"123456\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"123456\": \"中文mo\", \"key1\": \"@#$_%^&*()!@\"}  𝄀\n{\"123456\": \"中文mo\", \"芝士面包\": \"12abc\"}  𝄀\n{\"\": \"\", \"123456\": \"中文mo\"}\n[ACTUAL RESULT]:\nJSON ordering is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 136,
+          "sql": "load data infile'$resources/json/json_table_3.txt' into table json_table_81 fields terminated by '|' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile'<workspace>/resources/json/json_table_3.txt' into table json_table_81 fields terminated by '|' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 136\n[SQL STATEMENT]: load data infile'$resources/json/json_table_3.txt' into table json_table_81 fields terminated by '|' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile'<workspace>/resources/json/json_table_3.txt' into table json_table_81 fields terminated by '|' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 137,
+          "sql": "select * from json_table_81;",
+          "expected": "➤ d1[12,0,0]  ¦  j1[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}",
+          "actual": "➤ d1[4,32,0]  ¦  j1[-1,2147483647,0]",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: select * from json_table_81;\n[EXPECT RESULT]:\n➤ d1[12,0,0]  ¦  j1[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}\n[ACTUAL RESULT]:\n➤ d1[4,32,0]  ¦  j1[-1,2147483647,0]"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 140,
+          "sql": "select * from json_table_82;",
+          "expected": "➤ d2[12,0,0]  ¦  j2[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}",
+          "actual": "➤ d2[4,32,0]  ¦  j2[-1,2147483647,0]",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 140\n[SQL STATEMENT]: select * from json_table_82;\n[EXPECT RESULT]:\n➤ d2[12,0,0]  ¦  j2[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}\n[ACTUAL RESULT]:\n➤ d2[4,32,0]  ¦  j2[-1,2147483647,0]"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 146,
+          "sql": "create external table json_table_5a(d1 int,j1 json)infile{\"filepath\"='$resources/json/json_table_3.txt'} fields terminated by '|' lines terminated by '\\n' ignore 1 lines;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 57 near \"infile{\"filepath\"='<workspace>/resources/json/json_table_3.txt'} fields terminated by '|' lines terminated by '\\n' ignore 1 lines;\";",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 146\n[SQL STATEMENT]: create external table json_table_5a(d1 int,j1 json)infile{\"filepath\"='$resources/json/json_table_3.txt'} fields terminated by '|' lines terminated by '\\n' ignore 1 lines;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 57 near \"infile{\"filepath\"='<workspace>/resources/json/json_table_3.txt'} fields terminated by '|' lines terminated by '\\n' ignore 1 lines;\";"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 147,
+          "sql": "select * from json_table_5a;",
+          "expected": "➤ d1[12,0,0]  ¦  j1[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}",
+          "actual": "SQL parser error: table \"json_table_5a\" does not exist",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 147\n[SQL STATEMENT]: select * from json_table_5a;\n[EXPECT RESULT]:\n➤ d1[12,0,0]  ¦  j1[12,0,0]  𝄀\n1  ¦  {\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}\n[ACTUAL RESULT]:\nSQL parser error: table \"json_table_5a\" does not exist"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 150,
+          "sql": "select j1 from  json_table_1 union select j1 from  json_table_3;",
+          "expected": "➤ j1[12,0,0]  𝄀\n{}  𝄀\n{\"\": \"\", \"12_key\": \"中文mo\"}  𝄀\n{\"d1\": [true, false]}  𝄀\n{\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\": \"1234567890000000000000000000000000000000000000000000000\", \"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu\": [\"aaaaaaaaaaaaaaaaaaaaaaa11111111111111111111111111111111111111\"]}  𝄀\n{\"key_56\": 78.9, \"芝士面包\": \"12abc\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"@#$_%^&*()!@\", \"key123456\": 223}  𝄀\n{\"13key4\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}  𝄀\n{\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}",
+          "actual": "JSON grouping, DISTINCT and extrema are not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 150\n[SQL STATEMENT]: select j1 from  json_table_1 union select j1 from  json_table_3;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  𝄀\n{}  𝄀\n{\"\": \"\", \"12_key\": \"中文mo\"}  𝄀\n{\"d1\": [true, false]}  𝄀\n{\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\": \"1234567890000000000000000000000000000000000000000000000\", \"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu\": [\"aaaaaaaaaaaaaaaaaaaaaaa11111111111111111111111111111111111111\"]}  𝄀\n{\"key_56\": 78.9, \"芝士面包\": \"12abc\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"@#$_%^&*()!@\", \"key123456\": 223}  𝄀\n{\"13key4\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}  𝄀\n{\"debug\": true, \"networkTimeout\": {\"connectSocket\": 60000, \"downloadFile\": 60000, \"request\": 6000, \"uploadFile\": 60000}, \"pages\": [\"pages/news/news\", \"pages/index/index\", \"pages/movie/movie\", \"pages/logs/logs\"], \"permission\": {\"scope.userLocation\": {\"desc\": \"你的位置信息将用于小程序位置接口的效果展示\"}}, \"requiredBackgroundModes\": [\"audio\", \"location\"], \"style\": \"v2\", \"tabBar\": {\"borderStyle\": \"black\", \"color\": \"#000\", \"custom\": \"false\", \"list\": [{\"iconPath\": \"pages/images/yuedu.png\", \"pagePath\": \"pages/news/news\", \"selectedIconPath\": \"pages/images/193.jpg\", \"text\": \"新闻\"}, {\"iconPath\": \"pages/images/diany.png\", \"pagePath\": \"pages/movie/movie\", \"selectedIconPath\": \"pages/images/506.jpg\", \"text\": \"电影\"}], \"position\": \"bottom\", \"selectedColor\": \"#ff6600\"}, \"window\": {\"backgroundColor\": \"#ffffff\", \"backgroundTextStyle\": \"light\", \"navigationBarBackgroundColor\": \"white\", \"navigationBarTextStyle\": \"black\", \"navigationBarTitleText\": \"哈哈\", \"navigationStyle\": \"custom\"}}\n[ACTUAL RESULT]:\nJSON grouping, DISTINCT and extrema are not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 151,
+          "sql": "select j1 from  json_table_1 intersect select j1 from  json_table_3;",
+          "expected": "➤ j1[12,0,0]",
+          "actual": "only UNION and UNION ALL are implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 151\n[SQL STATEMENT]: select j1 from  json_table_1 intersect select j1 from  json_table_3;\n[EXPECT RESULT]:\n➤ j1[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 152,
+          "sql": "select j1 from  json_table_1 minus select j1 from  json_table_3;",
+          "expected": "➤ j1[12,0,0]  𝄀\n{}  𝄀\n{\"\": \"\", \"12_key\": \"中文mo\"}  𝄀\n{\"d1\": [true, false]}  𝄀\n{\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\": \"1234567890000000000000000000000000000000000000000000000\", \"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu\": [\"aaaaaaaaaaaaaaaaaaaaaaa11111111111111111111111111111111111111\"]}  𝄀\n{\"key_56\": 78.9, \"芝士面包\": \"12abc\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"@#$_%^&*()!@\", \"key123456\": 223}  𝄀\n{\"13key4\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 41 near \" select j1 from  json_table_3;\";",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: select j1 from  json_table_1 minus select j1 from  json_table_3;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  𝄀\n{}  𝄀\n{\"\": \"\", \"12_key\": \"中文mo\"}  𝄀\n{\"d1\": [true, false]}  𝄀\n{\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\": \"1234567890000000000000000000000000000000000000000000000\", \"uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu\": [\"aaaaaaaaaaaaaaaaaaaaaaa11111111111111111111111111111111111111\"]}  𝄀\n{\"key_56\": 78.9, \"芝士面包\": \"12abc\"}  𝄀\n{\"key10\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"@#$_%^&*()!@\", \"key123456\": 223}  𝄀\n{\"13key4\": \"中文mo\", \"a 1\": \"b 1\"}  𝄀\n{\"d1\": \"2020-10-09\", \"d2\": \"2019-08-20 12:30:00\"}\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 41 near \" select j1 from  json_table_3;\";"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 173,
+          "sql": "select  json_extract(j1,'$**.itemName') from json_table_71;",
+          "expected": "➤ json_extract(j1, $**.itemName)[12,0,0]  𝄀\n\"试用规格\"",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: select  json_extract(j1,'$**.itemName') from json_table_71;\n[EXPECT RESULT]:\n➤ json_extract(j1, $**.itemName)[12,0,0]  𝄀\n\"试用规格\"\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 178,
+          "sql": "select json_extract(j1,'$**.minOfPeople') from json_table_71;",
+          "expected": "➤ json_extract(j1, $**.minOfPeople)[12,0,0]  𝄀\n0",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 178\n[SQL STATEMENT]: select json_extract(j1,'$**.minOfPeople') from json_table_71;\n[EXPECT RESULT]:\n➤ json_extract(j1, $**.minOfPeople)[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 181,
+          "sql": "select json_extract('{\"a\":1,\"b\":2,\"c\":3,\"d\":{\"a\":\"x\"}}', '$**.a');",
+          "expected": "➤ json_extract({\"a\":1,\"b\":2,\"c\":3,\"d\":{\"a\":\"x\"}}, $**.a)[12,0,0]  𝄀\n[1, \"x\"]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: select json_extract('{\"a\":1,\"b\":2,\"c\":3,\"d\":{\"a\":\"x\"}}', '$**.a');\n[EXPECT RESULT]:\n➤ json_extract({\"a\":1,\"b\":2,\"c\":3,\"d\":{\"a\":\"x\"}}, $**.a)[12,0,0]  𝄀\n[1, \"x\"]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 182,
+          "sql": "select json_extract(' {\"a.f\": [1, \"2\", {\"aa.f\": \"bb\"}],\"e.a.b\":\"888\"} ','$**.f');",
+          "expected": "➤ json_extract( {\"a.f\": [1, \"2\", {\"aa.f\": \"bb\"}],\"e.a.b\":\"888\"} , $**.f)[12,0,0]  𝄀\nnull",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: select json_extract(' {\"a.f\": [1, \"2\", {\"aa.f\": \"bb\"}],\"e.a.b\":\"888\"} ','$**.f');\n[EXPECT RESULT]:\n➤ json_extract( {\"a.f\": [1, \"2\", {\"aa.f\": \"bb\"}],\"e.a.b\":\"888\"} , $**.f)[12,0,0]  𝄀\nnull\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 185,
+          "sql": "select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');",
+          "expected": "➤ invalid input: invalid json path '$.**'[12,0,0]",
+          "actual": "invalid JSON path",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 185\n[SQL STATEMENT]: select  json_extract('{\"a\":\"a1\",\"b\":\"b1\"}','$.**');\n[EXPECT RESULT]:\n➤ invalid input: invalid json path '$.**'[12,0,0]\n[ACTUAL RESULT]:\ninvalid JSON path"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 186,
+          "sql": "select json_extract('bar','$.*');",
+          "expected": "➤ invalid input: json text bar[12,0,0]",
+          "actual": "invalid input: json document",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 186\n[SQL STATEMENT]: select json_extract('bar','$.*');\n[EXPECT RESULT]:\n➤ invalid input: json text bar[12,0,0]\n[ACTUAL RESULT]:\ninvalid input: json document"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 187,
+          "sql": "select  json_extract(j1,'') from json_table_71;",
+          "expected": "➤ invalid input: invalid json path ''[12,0,0]",
+          "actual": "JSON path must start with $",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 187\n[SQL STATEMENT]: select  json_extract(j1,'') from json_table_71;\n[EXPECT RESULT]:\n➤ invalid input: invalid json path ''[12,0,0]\n[ACTUAL RESULT]:\nJSON path must start with $"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 192,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1) as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 192\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1) as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 193,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$\") as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 193\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$\") as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  [1, \"2\", {\"aa\": \"bb\"}]  ¦  {\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  key2  ¦  $.key2  ¦  null  ¦  \"value2\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 194,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$.*\") as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 194\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$.*\") as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 195,
+          "sql": "select * from unnest(' {\"a\": [1, \"2\", {\"aa\": [\"yyy\",56,89,{\"aa2\": [\"aa3\",{\"aa4\": [1,2,{\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]}]} ',\"$.a[2].aa\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $.a[2].aa[0]  ¦  0  ¦  \"yyy\"  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $.a[2].aa[1]  ¦  1  ¦  56  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $.a[2].aa[2]  ¦  2  ¦  89  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  3  ¦  null  ¦  $.a[2].aa[3]  ¦  3  ¦  {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: select * from unnest(' {\"a\": [1, \"2\", {\"aa\": [\"yyy\",56,89,{\"aa2\": [\"aa3\",{\"aa4\": [1,2,{\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]}]} ',\"$.a[2].aa\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $.a[2].aa[0]  ¦  0  ¦  \"yyy\"  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $.a[2].aa[1]  ¦  1  ¦  56  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $.a[2].aa[2]  ¦  2  ¦  89  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]  𝄀\nUNNEST_DEFAULT  ¦  3  ¦  null  ¦  $.a[2].aa[3]  ¦  3  ¦  {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}  ¦  [\"yyy\", 56, 89, {\"aa2\": [\"aa3\", {\"aa4\": [1, 2, {\"aa5\": [\"aa6\", {\"aa7\": \"bb\"}]}]}]}]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 196,
+          "sql": "select * from unnest(' {\"a\": [1, \"2\", {\"aa\": \"b1\"}]} ',\"$.*\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"b1\"}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"b1\"}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"b1\"}  ¦  [1, \"2\", {\"aa\": \"b1\"}]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 196\n[SQL STATEMENT]: select * from unnest(' {\"a\": [1, \"2\", {\"aa\": \"b1\"}]} ',\"$.*\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"b1\"}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"b1\"}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"b1\"}  ¦  [1, \"2\", {\"aa\": \"b1\"}]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 197,
+          "sql": "select * from unnest(' {} ',\"$.*\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 197\n[SQL STATEMENT]: select * from unnest(' {} ',\"$.*\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 198,
+          "sql": "select * from unnest(' [23,\"gooooogle\",874] ',\"$\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  23  ¦  [23, \"gooooogle\", 874]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  \"gooooogle\"  ¦  [23, \"gooooogle\", 874]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  874  ¦  [23, \"gooooogle\", 874]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 198\n[SQL STATEMENT]: select * from unnest(' [23,\"gooooogle\",874] ',\"$\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  23  ¦  [23, \"gooooogle\", 874]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  \"gooooogle\"  ¦  [23, \"gooooogle\", 874]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  874  ¦  [23, \"gooooogle\", 874]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 199,
+          "sql": "select * from unnest(' [23,\"gooooogle\",{\"k1\":89000}] ',\"$\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  23  ¦  [23, \"gooooogle\", {\"k1\": 89000}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  \"gooooogle\"  ¦  [23, \"gooooogle\", {\"k1\": 89000}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  {\"k1\": 89000}  ¦  [23, \"gooooogle\", {\"k1\": 89000}]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 199\n[SQL STATEMENT]: select * from unnest(' [23,\"gooooogle\",{\"k1\":89000}] ',\"$\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  23  ¦  [23, \"gooooogle\", {\"k1\": 89000}]  𝄀\nUNNEST_DEFAULT  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  \"gooooogle\"  ¦  [23, \"gooooogle\", {\"k1\": 89000}]  𝄀\nUNNEST_DEFAULT  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  {\"k1\": 89000}  ¦  [23, \"gooooogle\", {\"k1\": 89000}]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 200,
+          "sql": "select * from unnest(' [23,\"gooooogle\",{\"k1\":89000}] ',\"$[2]\") as u;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  k1  ¦  $[2].k1  ¦  null  ¦  89000  ¦  {\"k1\": 89000}",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 200\n[SQL STATEMENT]: select * from unnest(' [23,\"gooooogle\",{\"k1\":89000}] ',\"$[2]\") as u;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nUNNEST_DEFAULT  ¦  0  ¦  k1  ¦  $[2].k1  ¦  null  ¦  89000  ¦  {\"k1\": 89000}\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 203,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$.key1\",true) as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  null  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  \"value1\"  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  null  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  \"value1\"",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 203\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$.key1\",true) as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  null  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  \"value1\"  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  null  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.key1  ¦  null  ¦  null  ¦  \"value1\"\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 204,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$.a\",true) as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  null  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  null",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 204\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$.a\",true) as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  null  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  null\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 205,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$.a[2].aa\") as u;",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 205\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$.a[2].aa\") as u;\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 208,
+          "sql": "select * from json_table_6,unnest(json_table_6.j1,\"$\") as u where u.`key`=\"key1\";",
+          "expected": "➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 208\n[SQL STATEMENT]: select * from json_table_6,unnest(json_table_6.j1,\"$\") as u where u.`key`=\"key1\";\n[EXPECT RESULT]:\n➤ j1[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  key1  ¦  $.key1  ¦  null  ¦  \"value1\"  ¦  {\"key1\": \"value1\", \"key2\": \"value2\"}\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 209,
+          "sql": "select seq,value from json_table_6,unnest(json_table_6.j1,\"$.a\") as u where u.`path` like \"%a\";",
+          "expected": "➤ seq[12,0,0]  ¦  value[12,0,0]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 209\n[SQL STATEMENT]: select seq,value from json_table_6,unnest(json_table_6.j1,\"$.a\") as u where u.`path` like \"%a\";\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  value[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 213,
+          "sql": "insert into unnest_table_1 select * from json_table_6,unnest(json_table_6.j1,\"$.*\") as u;",
+          "expected": "null",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 213\n[SQL STATEMENT]: insert into unnest_table_1 select * from json_table_6,unnest(json_table_6.j1,\"$.*\") as u;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 214,
+          "sql": "select * from unnest_table_1;",
+          "expected": "➤ col0[12,0,0]  ¦  col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]  ¦  col4[12,0,0]  ¦  col5[12,0,0]  ¦  col6[12,0,0]  ¦  col7[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]",
+          "actual": "➤ col0[-1,2147483647,0]  ¦  col1[12,-1,0]  ¦  col2[4,32,0]  ¦  col3[12,-1,0]  ¦  col4[12,-1,0]  ¦  col5[4,32,0]  ¦  col6[-1,2147483647,0]  ¦  col7[-1,2147483647,0]",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 214\n[SQL STATEMENT]: select * from unnest_table_1;\n[EXPECT RESULT]:\n➤ col0[12,0,0]  ¦  col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]  ¦  col4[12,0,0]  ¦  col5[12,0,0]  ¦  col6[12,0,0]  ¦  col7[12,0,0]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"a\": [1, \"2\", {\"aa\": \"bb\"}]}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  0  ¦  null  ¦  $.a[0]  ¦  0  ¦  1  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  1  ¦  null  ¦  $.a[1]  ¦  1  ¦  \"2\"  ¦  [1, \"2\", {\"aa\": \"bb\"}]  𝄀\n{\"key1\": \"value1\", \"key2\": \"value2\"}  ¦  json_table_6.j1  ¦  2  ¦  null  ¦  $.a[2]  ¦  2  ¦  {\"aa\": \"bb\"}  ¦  [1, \"2\", {\"aa\": \"bb\"}]\n[ACTUAL RESULT]:\n➤ col0[-1,2147483647,0]  ¦  col1[12,-1,0]  ¦  col2[4,32,0]  ¦  col3[12,-1,0]  ¦  col4[12,-1,0]  ¦  col5[4,32,0]  ¦  col6[-1,2147483647,0]  ¦  col7[-1,2147483647,0]"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 217,
+          "sql": "select * from unnest('abc',\"$.*\") as u;",
+          "expected": "➤ invalid input: json text abc[12,0,0]",
+          "actual": "table function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 217\n[SQL STATEMENT]: select * from unnest('abc',\"$.*\") as u;\n[EXPECT RESULT]:\n➤ invalid input: json text abc[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented"
+        },
+        {
+          "file": "cases/ddl/json_type.sql",
+          "row": 218,
+          "sql": "select unnest('abc',\"$.*\") ;",
+          "expected": "➤ not supported: function or operator 'unnest'[12,0,0]",
+          "actual": "function is not implemented",
+          "block": "[SCRIPT   FILE]: cases/ddl/json_type.sql\n[ROW    NUMBER]: 218\n[SQL STATEMENT]: select unnest('abc',\"$.*\") ;\n[EXPECT RESULT]:\n➤ not supported: function or operator 'unnest'[12,0,0]\n[ACTUAL RESULT]:\nfunction is not implemented"
+        }
+      ],
+      "common_error_blocks_byte_identical": false,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "8e493c918132c598d23d2ad291f0fe7f84a374c0f539beeef76226c74a2c57f1",
+      "final_case_result_sha256": "8e493c918132c598d23d2ad291f0fe7f84a374c0f539beeef76226c74a2c57f1",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+      "final_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+      "baseline_artifact_sha256": {
+        "error.txt": "9efccf06dcc790050f19723c9cc700866b01020f151fcdb5fcf3cbe3091b26ad",
+        "first-mismatches.json": "c535462f42a23916c83bdaba89483a532e9ff2f5a73e8b713df07d2c57c87a79",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "814fd493606f97a44dbf17f862a37453f5af7bda4bcdb5f890bd8ef6619662b4",
+        "server.log": "552322d5263846947217672d1a7a3d7788689735f10949bb071bb09d7317044c",
+        "success.txt": "9803f7392cf46350665f4a4c379a21a46329a1581dc92abdb156dab6b6fe10a4",
+        "summary.json": "f65cbfb81a26b9eba16e881797ee7412bb20f7bde72fe10374cad69e65d024d9",
+        "tester.log": "ffdf6eebfb0799b85cf0f594cf010ac2103666fa0ab08624bd13b455208123fc",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "03479f77ac00b5027bddbea3db0e1473bd6f15223628f684e96b031000fc97ea",
+        "first-mismatches.json": "c535462f42a23916c83bdaba89483a532e9ff2f5a73e8b713df07d2c57c87a79",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "b9e9f82c7d306cfddd8de7b284158c71d51b7f04691102a7ac1aafa1cd21596a",
+        "server.log": "b45e891555a0a6cf4248b2e1689f3a8b7912fbef6249586e18c026b8dbb0d35f",
+        "success.txt": "cb1822b914334f46a9e4136cf478b8f72a403304f3d2a188b101bc5451b38a82",
+        "summary.json": "cc903a2318ed4968bad3a3b573f103ee3f75e049c724f4e766ddba8a4b688122",
+        "tester.log": "bb0e656cd9abd92ece3677b5015bb8fc927f09f11dcf87830e85639a7686db83",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "strict_complete": false
+    }
+  ],
+  "acceptance": {
+    "json_valid_json_text_null_subscope_accepted": true,
+    "array_object_wildcard_match_set_subscope_accepted": true,
+    "matrixflow_case_if_in_and_wildcard_like_subscope_accepted": true,
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "selected_official_files_accepted": false,
+    "user_development_replacement_line_complete": false
+  },
+  "limits": [
+    "Only JSON_VALID(JSON or text) is accepted; arbitrary SQL-type coercion is not added.",
+    "Recursive **, ranges, last indices, multi-path arguments and other JSON_EXTRACT variants remain unsupported.",
+    "func_json_extract.test, dtype/json.test and ddl/json_type.sql retain independent failures; their selected file scope is not accepted.",
+    "Aggregate make check, suite 1009, workspace full tests, full Go race/vet and make experiments were not run.",
+    "No official case/result/resource/tester/comparator was modified; target was not cleaned; port 6001, matrixflow-mo and existing MO data were not touched."
+  ],
+  "evidence": {
+    "frozen_binary": "target/stage90-verification/frozen-binary-final.txt",
+    "post_replay_binary": "target/stage90-verification/post-replay-binary-final.txt",
+    "official_exits": "target/stage90-verification/final-official-exits.txt",
+    "comparisons": "target/stage90-verification/comparisons-final.json",
+    "validation": "target/stage90-verification/validation-final.json",
+    "official_report": "compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json",
+    "static_log": "target/stage90-verification/static-checks-final.log",
+    "inventory_log": "target/stage90-verification/inventory-final.log",
+    "clippy_log": "target/stage90-verification/clippy-final.log",
+    "build_log": "target/stage90-verification/build-final.log",
+    "official_source_log": "target/stage90-verification/official-source-final.log"
+  }
+}

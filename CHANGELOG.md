@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-20 — JSON_VALID 与 JSON 通配路径
+
+- Added/Changed：新增 JSON_VALID 的 JSON/文本/NULL 三值行为和 BOOL 元数据；JSON_EXTRACT 在同一候选集合求值器中支持数组 `[*]`、对象 `.*`，保留固定下标、对象 `$[0]`、嵌套路径和 JSON_UNQUOTE。单匹配保持标量，多匹配包装 JSON 数组；区分缺失对象键、数组越界空候选和文档内 JSON null。字面量路径在绑定期校验，普通执行与 PREPARE 一致拒绝递归 `**`、非法通配及后缀；动态路径仍在执行期检查。Matrixflow CASE/IN、嵌套 IF 和 `messages[*].parts` + 参数化 LIKE ESCAPE 原形状通过。详见 [ADR 0159](docs/adr/0159-json-valid-and-wildcard-paths.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。
+- Validation：最终同一 SHA256 `5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a`（size 28487154，mtime `2026-11-20 06:24:17 +0800`）串行回放四份未改官方文件，合计新增成功 **39**、丢失成功 **0**、原始/无法配对新增错误行 **0**，共同错误块变化 **2** 处。`function/func_json_valid.test` 从 **8/26/0/0** 变为 **34/0/0/0** 严格完整通过；`func_json_extract.test` 为 **104/98/0/0**，`dtype/json.test` 保持 **32/32/0/0**，`ddl/json_type.sql` 为 **76/38/2/0**。JSON 集中测试 **5/5**；最终十个 Rust 目标 **60 通过/0 失败/1 个条件忽略/0 排除**。18 项脚本单测、make build（57 秒）、全目标 Clippy（1263 秒，仅四项既有命令行允许）、fmt/gofmt、inventory 和 diff check 通过。inventory 为 **446 个代码文件、133952 物理行**；36 个最终证据产物及 36 个有效基线产物纳入[机器审计](compatibility/results/2026-11-20-json-valid-wildcard-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-20-json_valid-与-json-通配路径)。
+- Limitations：`selected_official_files_accepted=false`，只有 `func_json_valid.test` 严格完整通过，其余三份 runner/tester exit 为 1。递归 `**`、范围、`last`、多路径参数和其他 JSON_EXTRACT 变体继续明确拒绝；任意 SQL 类型到 JSON_VALID 的隐式转换、完整 ByteJSON 数值保真及其他 JSON 函数未扩张。两处共同错误块从错误的 NULL 改为非法路径拒绝，仍保留为官方失败。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments；测试二进制复制到 /tmp 串行执行。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表开发替换达标线完成。
+
+
 ### 2026-11-20 — LIKE / ILIKE 显式 ESCAPE 与规范化字符串边界
 
 - Added/Changed：LIKE 与 ILIKE 共用显式 ESCAPE 校验和执行编译，省略时使用默认反斜杠，显式值必须恰好为一个 Unicode 标量；支持转义 `%/_`、escape 自身、NULL、ASCII ILIKE 和非法值拒绝。每条语句的四条正则缓存以 `(escape, pattern)` 为键，保留 4096 字节 pattern、16 MiB 工作量、取消及编译预算。canonical AST Display 重解析关闭 MySQL 反斜杠二次解码，客户端原始 SQL 和旧持久视图 reader 不变。Matrixflow 参数化 `ESCAPE '!'` + IN 与 `ESCAPE '\\'` + EXISTS 原形状通过。固定 MO 实测仍忽略显式 ESCAPE，本块按 Matrixflow 需求实现并登记该差异。详见 [ADR 0158](docs/adr/0158-like-explicit-escape.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。
