@@ -16,7 +16,14 @@ pub(crate) fn preserve_parameter_headings(statement: &mut Statement) {
         type Break = ();
 
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Value(Value::Placeholder(_))) {
+            if matches!(
+                expr,
+                Expr::Value(Value::Placeholder(_))
+                    | Expr::MatchAgainst {
+                        match_value: Value::Placeholder(_),
+                        ..
+                    }
+            ) {
                 self.0 = true;
             }
             ControlFlow::Continue(())

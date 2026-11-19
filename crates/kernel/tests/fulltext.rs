@@ -338,3 +338,96 @@ fn bm25_is_session_scoped_and_changes_relevancy() {
     assert_ne!(bm25.rows[0][1], tfidf.rows[0][1]);
     assert_eq!(tfidf.rows[0][1], Cell::Float(f64::from(0.09061906f32)));
 }
+
+#[test]
+fn parameterized_match_reuses_literal_semantics_in_projection_and_filter() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE document_vectors(\
+         id BIGINT PRIMARY KEY, file_id TEXT, content TEXT, `level` TEXT, disabled INT,\
+         FULLTEXT INDEX content_ft(content))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO document_vectors VALUES\
+         (1,'file-1','migration proof','chunk',0),\
+         (2,'file-1','unrelated content','chunk',0)",
+    );
+
+    // semantic_model_source_document.go uses the same keyword parameter in the
+    // projected score and the filter, followed by the ordinary GORM parameters.
+    const MOI_QUERY: &str = "SELECT *, MATCH(content) AGAINST(? IN NATURAL LANGUAGE MODE) AS retrieval_score FROM `document_vectors` WHERE COALESCE(disabled, 0) = 0 AND file_id IN (?) AND `level` = ? AND MATCH(content) AGAINST(? IN NATURAL LANGUAGE MODE) ORDER BY retrieval_score DESC LIMIT ?";
+    const LITERAL_QUERY: &str = "SELECT *, MATCH(content) AGAINST('migration proof' IN NATURAL LANGUAGE MODE) AS retrieval_score FROM `document_vectors` WHERE COALESCE(disabled, 0) = 0 AND file_id IN ('file-1') AND `level` = 'chunk' AND MATCH(content) AGAINST('migration proof' IN NATURAL LANGUAGE MODE) ORDER BY retrieval_score DESC LIMIT 5";
+    let prepared = s.execute(MOI_QUERY, &[], true).unwrap();
+    assert_eq!(prepared.parameters, 5);
+    assert!(prepared.rows.is_empty());
+    let unaliased = s
+        .execute(
+            "SELECT MATCH(content) AGAINST(?) FROM document_vectors",
+            &[],
+            true,
+        )
+        .unwrap();
+    assert_eq!(unaliased.parameters, 1);
+    assert_eq!(unaliased.columns[0].name, "MATCH (content) AGAINST (?)");
+    let parameters = [
+        Cell::Text("migration proof".into()),
+        Cell::Text("file-1".into()),
+        Cell::Text("chunk".into()),
+        Cell::Text("migration proof".into()),
+        Cell::Int(5),
+    ];
+    assert_eq!(
+        s.execute(MOI_QUERY, &parameters, false).unwrap().rows,
+        sql(&mut s, LITERAL_QUERY).rows
+    );
+
+    sql(&mut s, &format!("PREPARE retrieve FROM '{MOI_QUERY}'"));
+    sql(
+        &mut s,
+        "SET @keyword='migration proof', @file='file-1', @level='chunk', @count=5",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "EXECUTE retrieve USING @keyword,@file,@level,@keyword,@count"
+        )
+        .rows,
+        sql(&mut s, LITERAL_QUERY).rows
+    );
+
+    sql(
+        &mut s,
+        "PREPARE search_match FROM 'SELECT id FROM document_vectors WHERE MATCH(content) AGAINST(?)'",
+    );
+    for (parameter, assignment, literal) in [
+        (Cell::Text(String::new()), "SET @search=''", "''"),
+        (Cell::Null, "SET @search=NULL", "NULL"),
+        (Cell::Int(7), "SET @search=7", "7"),
+    ] {
+        let statement =
+            format!("SELECT id FROM document_vectors WHERE MATCH(content) AGAINST({literal})");
+        let expected = s.execute(&statement, &[], false).unwrap_err();
+        let actual = s
+            .execute(
+                "SELECT id FROM document_vectors WHERE MATCH(content) AGAINST(?)",
+                &[parameter],
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(
+            (actual.code, actual.state, actual.message.as_str()),
+            (expected.code, expected.state, expected.message.as_str())
+        );
+        sql(&mut s, assignment);
+        let actual = s
+            .execute("EXECUTE search_match USING @search", &[], false)
+            .unwrap_err();
+        assert_eq!(
+            (actual.code, actual.state, actual.message.as_str()),
+            (expected.code, expected.state, expected.message.as_str())
+        );
+    }
+}

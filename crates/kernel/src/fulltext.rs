@@ -130,7 +130,15 @@ fn mode(modifier: &Option<SearchModifier>) -> Result<Mode> {
 
 fn search_string(value: &Value) -> Result<&str> {
     match value {
-        Value::SingleQuotedString(value) | Value::DoubleQuotedString(value) => Ok(value),
+        Value::SingleQuotedString(value) | Value::DoubleQuotedString(value) => {
+            if value.is_empty() {
+                Err(crate::types::bad(
+                    "SQL syntax error: AGAINST('pattern') pattern is empty.",
+                ))
+            } else {
+                Ok(value)
+            }
+        }
         _ => Err(Error::unsupported(
             "MATCH AGAINST requires a string literal",
         )),

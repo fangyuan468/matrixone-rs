@@ -1,5 +1,23 @@
 # MO 替代能力矩阵
 
+Confirmed（参数化 FULLTEXT MATCH 的共同字面量绑定，`ef998572…`，2026-11-19）：固定 MO `mysql_sql.y::search_pattern` 只接受 STRING，`FullTextMatchExpr::Valid` 拒绝空 pattern，`base_binder.go` 将 pattern/mode/columns 绑定为 `fulltext_match`。Rust 在统一 `Bind` 访客中显式处理 sqlparser 直接保存于 MATCH 的 `Value::Placeholder`：执行复用普通参数到字面量的转换，准备期保留计数并以非空字符串推定元数据，未命名标题保留 `?`，SQL PREPARE 的 EXECUTE 继续编译原 SQL。SELECT score 和 WHERE 继续共用原 default/ngram 分词、索引选择、统计缓存及评分。空串返回固定 MO 的 1064 pattern-empty 错误，NULL 和非字符串与对应字面量保持相同错误。详见 [ADR 0152](adr/0152-parameterized-fulltext-match.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053`（mtime `2026-11-19 13:29:44 +0800`，size 28122786）串行回放三份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`fulltext/fulltext.sql`](../compatibility/results/2026-11-19-parameterized-fulltext-match-fulltext-macos-arm64.json) | 159/52/0/0 | 160/51/0/0 | 1 | 0 | 0 | 1 | 1 / false |
+| [`fulltext/fulltext1.sql`](../compatibility/results/2026-11-19-parameterized-fulltext-match-fulltext1-macos-arm64.json) | 47/18/0/0 | 47/18/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`fulltext/fulltext2.sql`](../compatibility/results/2026-11-19-parameterized-fulltext-match-fulltext2-macos-arm64.json) | 177/44/3/0 | 177/44/3/0 | 0 | 0 | 0 | 0 | 1 / false |
+
+三份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 文件级超时。每份 9 个最终证据产物，共 27 个，并复核 27 个有效基线产物。fulltext 恰好新增第 **379** 行 384 万行插入成功；第 **381** 行随之从空表计数 0 变为既有 `query interrupted`，其余共同错误块不变。fulltext1 和 fulltext2 的 success/error 与基线逐字一致。首份文件首轮在第 379 行遇到 6 秒客户端超时并留下活动写事务，导致后续成功丢失，该轮比较被拒绝；构建任务结束后的空载复跑使用同一冻结程序，保留首轮证据及完整选择理由。
+
+最终四个 Rust 集中目标为 **17 通过、0 失败、0 忽略**，无排除测试，统一使用 `RUST_MIN_STACK=8388608`；其中 `fulltext` **5/5**、`sql_prepare` **6/6**。新测试直接覆盖 MOI 的 SELECT score + WHERE 双关键词参数、普通参数、SQL PREPARE/EXECUTE、重复用户变量、相邻普通参数、未命名准备期标题以及空串/NULL/数字的字面量等价错误。候选 make build（137.32 秒）及版本检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **860.66 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **439 个代码文件、126766 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。27 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-parameterized-fulltext-match-final-audit-macos-arm64.json)。
+
+`parameterized_fulltext_search_string_subscope_accepted=true`、`direct_and_sql_prepare_projection_filter_subscope_accepted=true`、`literal_empty_null_and_non_string_error_subscope_accepted=true`、`prepare_parameter_heading_subscope_accepted=true` 仅接受上述有界子范围。三份官方文件严格验收均为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_parameterized_match=false`、`official_literal_fulltext_no_regression=true`、`official_common_error_blocks_byte_identical=false`。`query_expansion_or_non_literal_search_expression_support=false`、`full_fulltext_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-参数化-fulltext-match-的共同字面量绑定)。
+
 Confirmed（事务性 CREATE TABLE LIKE 的 Schema 与索引克隆，`516ec1f3…`，2026-11-19）：固定 MO `build_ddl.go` 在当前 snapshot 解析 LIKE 源表，`build_show_util.go::ConstructCreateTableSQL` 重建持久定义后重新进入建表路径。Rust 经同一授权事务 `View` 解析源 BASE TABLE，克隆当前可表示的列、默认值、自动时间属性、主键和普通/UNIQUE/FULLTEXT 索引，清除源对象及稳定序号身份后交给原 CREATE owner 重新分配。目标为空表，源行、高水位和后续 DDL/DML 不复制；跨库、临时源/目标、ROLLBACK、SQL PREPARE 的 EXECUTE 时 Schema 及目标 CREATE 权限复用同一机制。VIEW/system relation 明确拒绝，LIKE 与显式定义/AS query 混用报错。详见 [ADR 0151](adr/0151-create-table-like.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
 
 最终同一 SHA256 `516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166`（mtime `2026-11-19 12:50:50 +0800`，size 28122706）串行回放两份未改官方原文件，均 `metadata_compared=true`：

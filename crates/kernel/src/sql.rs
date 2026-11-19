@@ -2522,6 +2522,44 @@ impl VisitorMut for Bind<'_> {
     }
 
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        // sqlparser stores MATCH's search parameter as a Value, so the normal
+        // Expr::Value visitor never binds it. Reuse that binding for execution;
+        // metadata inference needs a non-empty string for literal validation.
+        let match_placeholder = match expr {
+            Expr::MatchAgainst {
+                match_value: Value::Placeholder(name),
+                ..
+            } => Some(name.clone()),
+            _ => None,
+        };
+        if let Some(name) = match_placeholder {
+            if name != "?" {
+                return ControlFlow::Break(Error::unsupported(
+                    "only positional ? parameters are supported",
+                ));
+            }
+            if self.prepare {
+                let Expr::MatchAgainst { match_value, .. } = expr else {
+                    unreachable!()
+                };
+                *match_value = Value::SingleQuotedString("fulltext".into());
+                self.count += 1;
+            } else {
+                let mut bound = Expr::Value(Value::Placeholder(name));
+                if let ControlFlow::Break(error) = self.pre_visit_expr(&mut bound) {
+                    return ControlFlow::Break(error);
+                }
+                let Expr::Value(value) = bound else {
+                    return ControlFlow::Break(Error::unsupported(
+                        "MATCH AGAINST requires a string literal",
+                    ));
+                };
+                let Expr::MatchAgainst { match_value, .. } = expr else {
+                    unreachable!()
+                };
+                *match_value = value;
+            }
+        }
         // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
         // owner retains that value, reject it rather than return a live role.
         if self.prepare

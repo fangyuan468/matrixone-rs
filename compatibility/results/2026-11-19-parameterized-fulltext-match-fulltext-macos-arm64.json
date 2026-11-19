@@ -1,0 +1,684 @@
+{
+  "date": "2026-11-19",
+  "scope": "fulltext/fulltext.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage83-verification/candidate-mors --scope fulltext/fulltext.sql --transaction-isolation REPEATABLE-READ --label gg-stage83-final-fulltext-fulltext-r2-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 211,
+    "success": 160,
+    "failed": 51,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/fulltext/fulltext.sql",
+    "total": 211,
+    "success": 160,
+    "failed": 51,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage83-final-fulltext-fulltext-r2-20261119",
+  "record": "compatibility/results/2026-11-19-parameterized-fulltext-match-fulltext-macos-arm64.json",
+  "case_sha256": "de83aa0e0c519f5db28914c0cdb874d499fc8a6a6324bc9d65f86735d86af0f8",
+  "result_sha256": "726ecca2ad485be2938e0f041654a9ad274b1ef508726a4bdc69f59d30f7e314",
+  "case_result_sha256": "b1eb2a70946b3dd4fe0f726d1ea2d0ab1b0421afd28da09eb631dfdcea214ba2",
+  "tester_exit_code": 1,
+  "seconds": 12.781076959014172,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "3c1f1ecc68ac99068c554739f944c6dc7b2a828e6a3651d9804d578d50315457",
+    "first-mismatches.json": "3bbeb3c87543adfc42334701cb0fcc4d65304bb4d59bc708d0705f829836fe80",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "e20741ebdabc52c6e7c3721d1d7c1377f667f1d1264fdb52f9ed1fbbe67f84b1",
+    "server.log": "c7dee25cb6361ab14f1bfadfa041a933dba7dfb556e2f33f368b92bc5de4b789",
+    "success.txt": "3edd80ed1d3a1099fcd50400a76db83b79bf026485d96c99f2c4f98d42cdc5cf",
+    "summary.json": "c5ed315990c433d15290677c90e78e81fb6264919e73f75af381928188729528",
+    "tester.log": "61b3fc1ddf1b0c8b6bf97bf98a30d344552e4c6fe20c5933c45e728492a8044d",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage83-baseline-fulltext-fulltext-20261119",
+  "baseline_artifact_sha256": {
+    "error.txt": "37e540461f36dbf40c211363e2b31af440b0bd5feed76c1709e5a4d16c4a5a25",
+    "first-mismatches.json": "3bbeb3c87543adfc42334701cb0fcc4d65304bb4d59bc708d0705f829836fe80",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "66ec4b1ab08e4eb4ac48ece87ee8b92b56772a6b981565148386da4eeb7fd59f",
+    "server.log": "64751e7d861a87f8641f9dca6878554a7610b76395198b92458f6f520dba5706",
+    "success.txt": "0a3eb9bead6e5d7f40bfa1e0f437ec225d29d09154b0dc737a6c3eefd7c4ae85",
+    "summary.json": "164b3ec60aa8252c300fe720bb5a83a00624a20cf98bc9cd362982582f733ad4",
+    "tester.log": "5e3f1d72e0b955a28ff35aa4f6e3362fda29897ffe768077723c0e2aecc61071",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "fulltext/fulltext.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage83-baseline-fulltext-fulltext-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage83-final-fulltext-fulltext-r2-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 211,
+      "success": 159,
+      "failed": 52,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 211,
+      "success": 160,
+      "failed": 51,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 159,
+    "final_successes": 160,
+    "added_successes": 1,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/fulltext/fulltext.sql]:insert into t1 select result, \"test create big fulltext index\" from generate_series(3840001) g;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 379,
+        "statement": "[cases/fulltext/fulltext.sql]:insert into t1 select result, \"test create big fulltext index\" from generate_series(3840001) g;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "0a3eb9bead6e5d7f40bfa1e0f437ec225d29d09154b0dc737a6c3eefd7c4ae85",
+    "final_success_sha256": "3edd80ed1d3a1099fcd50400a76db83b79bf026485d96c99f2c4f98d42cdc5cf",
+    "baseline_error_sha256": "37e540461f36dbf40c211363e2b31af440b0bd5feed76c1709e5a4d16c4a5a25",
+    "final_error_sha256": "3c1f1ecc68ac99068c554739f944c6dc7b2a828e6a3651d9804d578d50315457",
+    "baseline_error_rows": [
+      23,
+      24,
+      27,
+      31,
+      32,
+      88,
+      155,
+      194,
+      196,
+      198,
+      200,
+      201,
+      203,
+      205,
+      206,
+      216,
+      218,
+      220,
+      222,
+      223,
+      225,
+      227,
+      228,
+      245,
+      290,
+      332,
+      335,
+      337,
+      339,
+      341,
+      342,
+      344,
+      346,
+      348,
+      349,
+      351,
+      354,
+      357,
+      359,
+      361,
+      363,
+      364,
+      366,
+      368,
+      370,
+      372,
+      373,
+      375,
+      379,
+      381,
+      447,
+      453
+    ],
+    "final_error_rows": [
+      23,
+      24,
+      27,
+      31,
+      32,
+      88,
+      155,
+      194,
+      196,
+      198,
+      200,
+      201,
+      203,
+      205,
+      206,
+      216,
+      218,
+      220,
+      222,
+      223,
+      225,
+      227,
+      228,
+      245,
+      290,
+      332,
+      335,
+      337,
+      339,
+      341,
+      342,
+      344,
+      346,
+      348,
+      349,
+      351,
+      354,
+      357,
+      359,
+      361,
+      363,
+      364,
+      366,
+      368,
+      370,
+      372,
+      373,
+      375,
+      381,
+      447,
+      453
+    ],
+    "removed_error_rows": [
+      379
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [
+      381
+    ],
+    "changed_common_error_blocks": [
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 381,
+        "baseline": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 381\n[SQL STATEMENT]: select count(*) from t1 where match(b) against ('test create' in natural language mode);\n[EXPECT RESULT]:\n➤ count(*)[12,0,0]  𝄀\n3840001\n[ACTUAL RESULT]:\n➤ count(*)[-5,64,0]  𝄀\n0",
+        "final": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 381\n[SQL STATEMENT]: select count(*) from t1 where match(b) against ('test create' in natural language mode);\n[EXPECT RESULT]:\n➤ count(*)[12,0,0]  𝄀\n3840001\n[ACTUAL RESULT]:\nquery interrupted"
+      }
+    ],
+    "remaining_error_blocks": [
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 23,
+        "sql": "create fulltext index ftidx02 on src (body, title);",
+        "expected": "➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]",
+        "actual": "Fulltext index are not allowed to use the same column",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: create fulltext index ftidx02 on src (body, title);\n[EXPECT RESULT]:\n➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]\n[ACTUAL RESULT]:\nFulltext index are not allowed to use the same column"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 24,
+        "sql": "select * from src where match(body) against('red');",
+        "expected": "➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: select * from src where match(body) against('red');\n[EXPECT RESULT]:\n➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 27,
+        "sql": "select match(body) against('red') from src;",
+        "expected": "➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: select match(body) against('red') from src;\n[EXPECT RESULT]:\n➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 31,
+        "sql": "create fulltext index ftidx03 on src (body);",
+        "expected": "➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]",
+        "actual": "Fulltext index are not allowed to use the same column",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: create fulltext index ftidx03 on src (body);\n[EXPECT RESULT]:\n➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]\n[ACTUAL RESULT]:\nFulltext index are not allowed to use the same column"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 32,
+        "sql": "create fulltext index ftidx03 on src (body, title);",
+        "expected": "➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]",
+        "actual": "Fulltext index are not allowed to use the same column",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: create fulltext index ftidx03 on src (body, title);\n[EXPECT RESULT]:\n➤ not supported: Fulltext index are not allowed to use the same column[12,0,0]\n[ACTUAL RESULT]:\nFulltext index are not allowed to use the same column"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 88,
+        "sql": "explain select match(body, title) against('red') from src where match(body, title) against('red');",
+        "expected": "➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan",
+        "actual": "statement contains unsupported clauses",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 88\n[SQL STATEMENT]: explain select match(body, title) against('red') from src where match(body, title) against('red');\n[EXPECT RESULT]:\n➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 155,
+        "sql": "explain select match(body, title) against('red') from src where match(body, title) against('red');",
+        "expected": "➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan",
+        "actual": "statement contains unsupported clauses",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 155\n[SQL STATEMENT]: explain select match(body, title) against('red') from src where match(body, title) against('red');\n[EXPECT RESULT]:\n➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 194,
+        "sql": "create fulltext index ftidx on src (json1) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 194\n[SQL STATEMENT]: create fulltext index ftidx on src (json1) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 196,
+        "sql": "select * from src where match(json1) against('red' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}  𝄀\n2  ¦  {\"a\": 3, \"b\": \"red blue\"}  ¦  {\"d\": \"兒童中文\"}",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 196\n[SQL STATEMENT]: select * from src where match(json1) against('red' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}  𝄀\n2  ¦  {\"a\": 3, \"b\": \"red blue\"}  ¦  {\"d\": \"兒童中文\"}\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 198,
+        "sql": "select * from src where match(json1) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 198\n[SQL STATEMENT]: select * from src where match(json1) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 200,
+        "sql": "create fulltext index ftidx2 on src (json1, json2) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 200\n[SQL STATEMENT]: create fulltext index ftidx2 on src (json1, json2) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 201,
+        "sql": "select * from src where match(json1, json2) against('+red +winter' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 201\n[SQL STATEMENT]: select * from src where match(json1, json2) against('+red +winter' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 203,
+        "sql": "select * from src where match(json1, json2) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 203\n[SQL STATEMENT]: select * from src where match(json1, json2) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 205,
+        "sql": "desc src;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 205\n[SQL STATEMENT]: desc src;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 206,
+        "sql": "show create table src;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT `ftidx`(`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)",
+        "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`)\\n)",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 206\n[SQL STATEMENT]: show create table src;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT `ftidx`(`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`)\\n)"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 216,
+        "sql": "create fulltext index ftidx on src (json1) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 216\n[SQL STATEMENT]: create fulltext index ftidx on src (json1) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 218,
+        "sql": "select * from src where match(json1) against('red' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}  𝄀\n2  ¦  {\"a\":3, \"b\":\"red blue\"}  ¦  {\"d\":\"兒童中文\"}",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 218\n[SQL STATEMENT]: select * from src where match(json1) against('red' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}  𝄀\n2  ¦  {\"a\":3, \"b\":\"red blue\"}  ¦  {\"d\":\"兒童中文\"}\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 220,
+        "sql": "select * from src where match(json1) against('中文學習教材' in natural language  mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 220\n[SQL STATEMENT]: select * from src where match(json1) against('中文學習教材' in natural language  mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 222,
+        "sql": "create fulltext index ftidx2 on src (json1, json2) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 222\n[SQL STATEMENT]: create fulltext index ftidx2 on src (json1, json2) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 223,
+        "sql": "select * from src where match(json1, json2) against('+red +winter' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: select * from src where match(json1, json2) against('+red +winter' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 225,
+        "sql": "select * from src where match(json1, json2) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 225\n[SQL STATEMENT]: select * from src where match(json1, json2) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 227,
+        "sql": "desc src;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 227\n[SQL STATEMENT]: desc src;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 228,
+        "sql": "show create table src;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT `ftidx`(`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)",
+        "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`)\\n)",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 228\n[SQL STATEMENT]: show create table src;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT `ftidx`(`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)\n[ACTUAL RESULT]:\n➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`)\\n)"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 245,
+        "sql": "select *, match(body) against('遠東兒童中文' in natural language mode) as score from src;",
+        "expected": "➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]",
+        "actual": "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 245\n[SQL STATEMENT]: select *, match(body) against('遠東兒童中文' in natural language mode) as score from src;\n[EXPECT RESULT]:\n➤ not supported: MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.[12,0,0]\n[ACTUAL RESULT]:\nMATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet."
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 290,
+        "sql": "explain select match(body, title) against('red') from src where match(body, title) against('red');",
+        "expected": "➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan",
+        "actual": "statement contains unsupported clauses",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 290\n[SQL STATEMENT]: explain select match(body, title) against('red') from src where match(body, title) against('red');\n[EXPECT RESULT]:\n➤ TP QUERY PLAN[12,0,0]  𝄀\nProject  𝄀\n  ->  Sort  𝄀\n        Sort Key: mo_fulltext_alias_0.score DESC  𝄀\n        ->  Join  𝄀\n              Join Type: INNER  𝄀\n              Join Cond: (src.id = mo_fulltext_alias_0.doc_id)  𝄀\n              Runtime Filter Build: #[-1,0]  𝄀\n              ->  Table Scan on fulltext.src  𝄀\n                    Runtime Filter Probe: src.id  𝄀\n              ->  Table Function on fulltext_index_scan\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 332,
+        "sql": "create table src (id bigint primary key, json1 json, json2 json, FULLTEXT(json1) with parser json);",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 332\n[SQL STATEMENT]: create table src (id bigint primary key, json1 json, json2 json, FULLTEXT(json1) with parser json);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 335,
+        "sql": "insert into src values  (0, '{\"a\":1, \"b\":\"red\"}', '{\"d\": \"happy birthday\", \"f\":\"winter\"}'),\n(1, '{\"a\":2, \"b\":\"中文學習教材\"}', '[\"apple\", \"orange\", \"banana\", \"指引\"]'),\n(2, '{\"a\":3, \"b\":\"red blue\"}', '{\"d\":\"兒童中文\"}');",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 335\n[SQL STATEMENT]: insert into src values  (0, '{\"a\":1, \"b\":\"red\"}', '{\"d\": \"happy birthday\", \"f\":\"winter\"}'),\n(1, '{\"a\":2, \"b\":\"中文學習教材\"}', '[\"apple\", \"orange\", \"banana\", \"指引\"]'),\n(2, '{\"a\":3, \"b\":\"red blue\"}', '{\"d\":\"兒童中文\"}');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 337,
+        "sql": "select * from src where match(json1) against('red' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}  𝄀\n2  ¦  {\"a\": 3, \"b\": \"red blue\"}  ¦  {\"d\": \"兒童中文\"}",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 337\n[SQL STATEMENT]: select * from src where match(json1) against('red' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}  𝄀\n2  ¦  {\"a\": 3, \"b\": \"red blue\"}  ¦  {\"d\": \"兒童中文\"}\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 339,
+        "sql": "select * from src where match(json1) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 339\n[SQL STATEMENT]: select * from src where match(json1) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 341,
+        "sql": "create fulltext index ftidx2 on src (json1, json2) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 341\n[SQL STATEMENT]: create fulltext index ftidx2 on src (json1, json2) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 342,
+        "sql": "select * from src where match(json1, json2) against('+red +winter' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 342\n[SQL STATEMENT]: select * from src where match(json1, json2) against('+red +winter' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\": 1, \"b\": \"red\"}  ¦  {\"d\": \"happy birthday\", \"f\": \"winter\"}\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 344,
+        "sql": "select * from src where match(json1, json2) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 344\n[SQL STATEMENT]: select * from src where match(json1, json2) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\": 2, \"b\": \"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 346,
+        "sql": "update src set json1='{\"c\":\"update json\"}' where id=0;",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 346\n[SQL STATEMENT]: update src set json1='{\"c\":\"update json\"}' where id=0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 348,
+        "sql": "desc src;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 348\n[SQL STATEMENT]: desc src;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  JSON(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 349,
+        "sql": "show create table src;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT (`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 349\n[SQL STATEMENT]: show create table src;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` json DEFAULT NULL,\\n  `json2` json DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT (`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 351,
+        "sql": "drop table src;",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 351\n[SQL STATEMENT]: drop table src;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 354,
+        "sql": "create table src (id bigint primary key, json1 text, json2 varchar, fulltext(json1) with parser json);",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 354\n[SQL STATEMENT]: create table src (id bigint primary key, json1 text, json2 varchar, fulltext(json1) with parser json);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 357,
+        "sql": "insert into src values  (0, '{\"a\":1, \"b\":\"red\"}', '{\"d\": \"happy birthday\", \"f\":\"winter\"}'),\n(1, '{\"a\":2, \"b\":\"中文學習教材\"}', '[\"apple\", \"orange\", \"banana\", \"指引\"]'),\n(2, '{\"a\":3, \"b\":\"red blue\"}', '{\"d\":\"兒童中文\"}');",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 357\n[SQL STATEMENT]: insert into src values  (0, '{\"a\":1, \"b\":\"red\"}', '{\"d\": \"happy birthday\", \"f\":\"winter\"}'),\n(1, '{\"a\":2, \"b\":\"中文學習教材\"}', '[\"apple\", \"orange\", \"banana\", \"指引\"]'),\n(2, '{\"a\":3, \"b\":\"red blue\"}', '{\"d\":\"兒童中文\"}');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 359,
+        "sql": "select * from src where match(json1) against('red' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}  𝄀\n2  ¦  {\"a\":3, \"b\":\"red blue\"}  ¦  {\"d\":\"兒童中文\"}",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 359\n[SQL STATEMENT]: select * from src where match(json1) against('red' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}  𝄀\n2  ¦  {\"a\":3, \"b\":\"red blue\"}  ¦  {\"d\":\"兒童中文\"}\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 361,
+        "sql": "select * from src where match(json1) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 361\n[SQL STATEMENT]: select * from src where match(json1) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 363,
+        "sql": "create fulltext index ftidx2 on src (json1, json2) with parser json;",
+        "expected": "null",
+        "actual": "Fulltext parser json not supported",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 363\n[SQL STATEMENT]: create fulltext index ftidx2 on src (json1, json2) with parser json;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nFulltext parser json not supported"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 364,
+        "sql": "select * from src where match(json1, json2) against('+red +winter' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 364\n[SQL STATEMENT]: select * from src where match(json1, json2) against('+red +winter' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"a\":1, \"b\":\"red\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 366,
+        "sql": "select * from src where match(json1, json2) against('中文學習教材' in natural language mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 366\n[SQL STATEMENT]: select * from src where match(json1, json2) against('中文學習教材' in natural language mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n1  ¦  {\"a\":2, \"b\":\"中文學習教材\"}  ¦  [\"apple\", \"orange\", \"banana\", \"指引\"]\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 368,
+        "sql": "update src set json1='{\"c\":\"update json\"}' where id=0;",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 368\n[SQL STATEMENT]: update src set json1='{\"c\":\"update json\"}' where id=0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 370,
+        "sql": "select * from src where match(json1, json2) against('\"update json\"' in boolean mode);",
+        "expected": "➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"c\":\"update json\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}",
+        "actual": "SQL parser error: table \"src\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 370\n[SQL STATEMENT]: select * from src where match(json1, json2) against('\"update json\"' in boolean mode);\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  json1[12,0,0]  ¦  json2[12,0,0]  𝄀\n0  ¦  {\"c\":\"update json\"}  ¦  {\"d\": \"happy birthday\", \"f\":\"winter\"}\n[ACTUAL RESULT]:\nSQL parser error: table \"src\" does not exist"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 372,
+        "sql": "desc src;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 372\n[SQL STATEMENT]: desc src;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nid  ¦  BIGINT(64)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\njson1  ¦  TEXT(0)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\njson2  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 373,
+        "sql": "show create table src;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT (`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 373\n[SQL STATEMENT]: show create table src;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nsrc  ¦  CREATE TABLE `src` (\\n  `id` bigint NOT NULL,\\n  `json1` text DEFAULT NULL,\\n  `json2` varchar(65535) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n FULLTEXT (`json1`) WITH PARSER json,\\n FULLTEXT `ftidx2`(`json1`,`json2`) WITH PARSER json\\n)\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 375,
+        "sql": "drop table src;",
+        "expected": "null",
+        "actual": "no such table fulltext.src",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 375\n[SQL STATEMENT]: drop table src;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fulltext.src"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 381,
+        "sql": "select count(*) from t1 where match(b) against ('test create' in natural language mode);",
+        "expected": "➤ count(*)[12,0,0]  𝄀\n3840001",
+        "actual": "query interrupted",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 381\n[SQL STATEMENT]: select count(*) from t1 where match(b) against ('test create' in natural language mode);\n[EXPECT RESULT]:\n➤ count(*)[12,0,0]  𝄀\n3840001\n[ACTUAL RESULT]:\nquery interrupted"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 447,
+        "sql": "(with t as (SELECT * FROM example_table WHERE MATCH(english_text) AGAINST('+test' IN BOOLEAN MODE)) select * from t) union all (with t as (SELECT * FROM example_table WHERE MATCH(english_text) AGAINST('+test' IN BOOLEAN MODE)) select * from t) ;",
+        "expected": "➤ id[12,0,0]  ¦  english_text[12,0,0]  ¦  chinese_text[12,0,0]  ¦  json_data[12,0,0]  𝄀\n2  ¦  This is a test.  ¦  这是一个测试  ¦  {\"age\": 25, \"name\": \"Bob\"}  𝄀\n2  ¦  This is a test.  ¦  这是一个测试  ¦  {\"age\": 25, \"name\": \"Bob\"}",
+        "actual": "statement contains unsupported clauses",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 447\n[SQL STATEMENT]: (with t as (SELECT * FROM example_table WHERE MATCH(english_text) AGAINST('+test' IN BOOLEAN MODE)) select * from t) union all (with t as (SELECT * FROM example_table WHERE MATCH(english_text) AGAINST('+test' IN BOOLEAN MODE)) select * from t) ;\n[EXPECT RESULT]:\n➤ id[12,0,0]  ¦  english_text[12,0,0]  ¦  chinese_text[12,0,0]  ¦  json_data[12,0,0]  𝄀\n2  ¦  This is a test.  ¦  这是一个测试  ¦  {\"age\": 25, \"name\": \"Bob\"}  𝄀\n2  ¦  This is a test.  ¦  这是一个测试  ¦  {\"age\": 25, \"name\": \"Bob\"}\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+      },
+      {
+        "file": "cases/fulltext/fulltext.sql",
+        "row": 453,
+        "sql": "delete from empty_fulltext where b like '%story%';",
+        "expected": "null",
+        "actual": "scan exceeds local-alpha budget",
+        "block": "[SCRIPT   FILE]: cases/fulltext/fulltext.sql\n[ROW    NUMBER]: 453\n[SQL STATEMENT]: delete from empty_fulltext where b like '%story%';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nscan exceeds local-alpha budget"
+      }
+    ],
+    "common_error_blocks_byte_identical": false,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "b1eb2a70946b3dd4fe0f726d1ea2d0ab1b0421afd28da09eb631dfdcea214ba2",
+    "final_case_result_sha256": "b1eb2a70946b3dd4fe0f726d1ea2d0ab1b0421afd28da09eb631dfdcea214ba2",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166",
+    "final_binary_sha256": "ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053",
+    "baseline_artifact_sha256": {
+      "error.txt": "37e540461f36dbf40c211363e2b31af440b0bd5feed76c1709e5a4d16c4a5a25",
+      "first-mismatches.json": "3bbeb3c87543adfc42334701cb0fcc4d65304bb4d59bc708d0705f829836fe80",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "66ec4b1ab08e4eb4ac48ece87ee8b92b56772a6b981565148386da4eeb7fd59f",
+      "server.log": "64751e7d861a87f8641f9dca6878554a7610b76395198b92458f6f520dba5706",
+      "success.txt": "0a3eb9bead6e5d7f40bfa1e0f437ec225d29d09154b0dc737a6c3eefd7c4ae85",
+      "summary.json": "164b3ec60aa8252c300fe720bb5a83a00624a20cf98bc9cd362982582f733ad4",
+      "tester.log": "5e3f1d72e0b955a28ff35aa4f6e3362fda29897ffe768077723c0e2aecc61071",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "3c1f1ecc68ac99068c554739f944c6dc7b2a828e6a3651d9804d578d50315457",
+      "first-mismatches.json": "3bbeb3c87543adfc42334701cb0fcc4d65304bb4d59bc708d0705f829836fe80",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "e20741ebdabc52c6e7c3721d1d7c1377f667f1d1264fdb52f9ed1fbbe67f84b1",
+      "server.log": "c7dee25cb6361ab14f1bfadfa041a933dba7dfb556e2f33f368b92bc5de4b789",
+      "success.txt": "3edd80ed1d3a1099fcd50400a76db83b79bf026485d96c99f2c4f98d42cdc5cf",
+      "summary.json": "c5ed315990c433d15290677c90e78e81fb6264919e73f75af381928188729528",
+      "tester.log": "61b3fc1ddf1b0c8b6bf97bf98a30d344552e4c6fe20c5933c45e728492a8044d",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 1,
+    "strict_complete": false
+  }
+}
