@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
-日期：2026-11-19
-状态：第 86 块已交付（`b0ed9760996ef9244b8b20d1c5d82e0ad68c8f2f`）；第 87 块是下一执行块。
+日期：2026-11-20
+状态：第 87 块已交付（`f80778e067ae7f88d749e9bdfcd66d917ed7882e`）；第 88 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -340,12 +340,12 @@
 - **官方验收**：五份受影响文件使用同一冻结程序串行回放；table_clone 新增 19 条成功，clone_can_rollback 新增 3 条，clone_autoincrement_col 新增 8 条，另两份保持成功数。五份丢失成功和无法配对的新增错误行均为 0，45+45 个证据产物已复核。
 - **依赖**：第 82–85 块，尤其 LIKE、IVFFLAT 和事务访问模式。
 
-### 第 87 块：ALTER TABLE MODIFY COLUMN 与向量维度变更
+### 第 87 块：ALTER TABLE MODIFY COLUMN 与向量维度变更（已交付）
 
-- **范围**：修改类型、宽度、NULL、DEFAULT、COMMENT，并按现有数据做校验/转换；覆盖多操作 ALTER 的顺序与回滚、VECF32/64 同维/变维，以及先 DROP IVFFLAT 再 MODIFY 的 MOI 链路。
-- **当前差距**：`crates/kernel/src/sql.rs:3485-3660` 已支持多种 ADD/DROP/RENAME，但 MODIFY 落入统一不支持路径；已有 reshape 机制应复用。
-- **可复用 MO 机制**：`pkg/sql/plan/build_alter_modify_column.go:75-78`、`pkg/sql/plan/build_alter_table.go:187-188`、`pkg/sql/plan/build_ddl.go:5103-5105`。
-- **官方验收**：`test/distributed/cases/ddl/alter_table_modify_column.sql`、`test/distributed/cases/ddl/alter_table.sql`；补 `offset178...go:38-45` 和 `knowledge_embedding_update.go:245-256` 原形状。
+- **交付**：提交 `f80778e067ae7f88d749e9bdfcd66d917ed7882e`；[ADR 0156](../adr/0156-alter-modify-column.md)；冻结 `bin/mors` SHA256 `4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c`。
+- **实际范围**：复用 CREATE 列绑定和最终 Schema reshape，完成属性替换、既有行转换、顺序多操作、主键/索引/视图/序号重塑、自增高水位、BLOB/JSON 转换和 VECF32/VECF64 同维精度变更。受限外键持久化至 v70，保护相关 DML/DDL；Matrixflow offset178、offset212 和 DROP IVFFLAT 后 MODIFY 原形状通过真实 MySQL 探针。11 个 Rust 目标 46 通过、6 忽略、1 个既有差异显式排除，另有 ALTER 恢复测试 1 通过；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：两份官方文件仍有独立失败；完整 CHANGE、任意类型转换、临时表 ALTER、CLUSTER BY、ENUM 等未接受。ON UPDATE 的 DESC Extra 显示与固定 MO 有已登记差异。ADD/DROP FOREIGN KEY、完整 referential actions 和动态目录属于第 88 块。完整限制及逐语句比较见[机器审计](../../compatibility/results/2026-11-20-alter-modify-column-final-audit-macos-arm64.json)。
+- **官方验收**：两份受影响文件使用同一冻结程序串行回放；MODIFY 从 474/290/0/0 变为 715/49/0/0，ALTER 从 139/85/4/0 变为 142/82/4/0，分别新增 241、3 条成功。丢失成功、原始新增错误行和无法配对新增错误行均为 0，18+18 个证据产物已复核。
 - **依赖**：第 82–86 块；多操作 ALTER 基线 `cc26168da5dafac8f4b1dfa4fdc61aa64082041f`。
 
 ### 第 88 块：外键 Schema、目录与 DML 约束
@@ -478,7 +478,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **17 块（87–103）**。其中 87–100 是 14 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **16 块（88–103）**。其中 88–100 是 13 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
