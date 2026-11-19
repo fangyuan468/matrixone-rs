@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 89 块已交付（`edd776ec0ab311b4462b84d2364cd093f0cc5932`）；第 90 块是下一执行块。
+状态：第 90 块已交付（`9bcfb7a16a1878b9fcd8195d703ac4c58d5beb78`）；第 91 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -366,12 +366,13 @@
 - **官方验收**：未改 `test/distributed/cases/function/func_like.test` 在同一冻结候选保持 42/6/0/0，成功 SQL 与完整错误块逐字保持，无新增/丢失成功或新增错误行；该文件没有直接 ESCAPE 案例，Matrixflow 参数化原形状测试提供直接验收。
 - **依赖**：第 82–88 块已按序交付。
 
-### 第 90 块：JSON_VALID 与 JSON 通配路径
+### 第 90 块：JSON_VALID 与 JSON 通配路径（已交付）
 
-- **范围**：实现 JSON_VALID 的合法/非法/NULL 三值行为；JSON_EXTRACT 支持 `[*]` 等已证实通配路径，保持 JSON_UNQUOTE、嵌套路径和 arrow 现有语义。
-- **当前差距**：`crates/kernel/src/json.rs:120-227` 无 JSON_VALID，路径解析没有 MOI 所需通配投影。
-- **可复用 MO 机制**：`pkg/sql/plan/function/func_builtin_json.go:1226-1237`、`pkg/sql/plan/function/list_builtIn.go:1044-1089`。
-- **官方验收**：`test/distributed/cases/dtype/json.test`；补 `workflow.go:2248`、`data_share.go:253-265`、`agent_conversation.go:797` 原形状。
+- **交付**：提交 `9bcfb7a16a1878b9fcd8195d703ac4c58d5beb78`；[ADR 0159](../adr/0159-json-valid-and-wildcard-paths.md)；冻结 `bin/mors` SHA256 `5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a`。
+- **实际范围**：JSON_VALID 对内部 JSON 返回 1、文本完整解析返回 0/1、NULL 保持 NULL，绑定为 BOOL；JSON_EXTRACT 按段传播匹配集合，支持数组 `[*]`、对象 `.*`、固定下标和既有对象 `$[0]`。单匹配保持标量，多匹配包装 JSON 数组，数组越界空候选与真实 JSON null 分开；字面量路径在绑定期校验，普通执行与 PREPARE 一致拒绝非法路径。Matrixflow CASE/IN、嵌套 IF 和 `messages[*].parts` + 参数化 LIKE ESCAPE 原形状通过。集中测试 5/5，十个扩大目标 60 通过、0 失败、1 个条件忽略；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：递归 `**`、范围、`last`、多路径参数和其他提取变体继续明确拒绝；任意 SQL 类型到 JSON_VALID 的隐式转换及其他 JSON 函数未扩张。四份选定官方文件只有 `func_json_valid.test` 严格完整通过，其余三份保留独立失败；完整限制及两处共同错误块变化见[机器审计](../../compatibility/results/2026-11-20-json-valid-wildcard-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/plan/function/func_builtin_json.go:1226-1241` 的 JSON/文本验证和 NULL 传播；`pkg/container/bytejson/bytejson.go:342-444` 的匹配集合、空候选和单/多结果合并；`pkg/container/bytejson/path.go:25-70` 的通配路径边界。
+- **官方验收**：同一冻结候选串行回放 `function/func_json_valid.test`、`function/func_json_extract.test`、`dtype/json.test` 和 `ddl/json_type.sql`，合计新增 39 条成功，丢失成功、原始新增错误行和无法配对新增错误行均为 0。JSON_VALID 从 8/26/0/0 变为 34/0/0/0；其余为 104/98/0/0、32/32/0/0、76/38/2/0，36+36 个证据产物已复核。
 - **依赖**：第 82–89 块；JSON 类型与 arrow 基线 `56fd0608d1bf03ca415ea4a389fc78d161a53af4`、`f19b72362355c703bdd6d5e3628bb90a8c50d3d9`。
 
 ### 第 91 块：UNNEST 派生 JSON 行源
@@ -480,7 +481,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **14 块（90–103）**。其中 90–100 是 11 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **13 块（91–103）**。其中 91–100 是 10 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
