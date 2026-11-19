@@ -1,5 +1,22 @@
 # MO 替代能力矩阵
 
+Confirmed（事务性 CREATE TABLE LIKE 的 Schema 与索引克隆，`516ec1f3…`，2026-11-19）：固定 MO `build_ddl.go` 在当前 snapshot 解析 LIKE 源表，`build_show_util.go::ConstructCreateTableSQL` 重建持久定义后重新进入建表路径。Rust 经同一授权事务 `View` 解析源 BASE TABLE，克隆当前可表示的列、默认值、自动时间属性、主键和普通/UNIQUE/FULLTEXT 索引，清除源对象及稳定序号身份后交给原 CREATE owner 重新分配。目标为空表，源行、高水位和后续 DDL/DML 不复制；跨库、临时源/目标、ROLLBACK、SQL PREPARE 的 EXECUTE 时 Schema 及目标 CREATE 权限复用同一机制。VIEW/system relation 明确拒绝，LIKE 与显式定义/AS query 混用报错。详见 [ADR 0151](adr/0151-create-table-like.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166`（mtime `2026-11-19 12:50:50 +0800`，size 28122706）串行回放两份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`database/create_table_like.sql`](../compatibility/results/2026-11-19-create-table-like-database-macos-arm64.json) | 17/8/0/0 | 24/1/0/0 | 7 | 0 | 0 | 0 | 1 / false |
+| [`ddl/create_table_like.sql`](../compatibility/results/2026-11-19-create-table-like-ddl-macos-arm64.json) | 77/61/0/0 | 113/25/0/0 | 36 | 0 | 0 | 2 | 1 / false |
+
+两份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 超时。每份 9 个最终证据产物，共 18 个，并复核 18 个有效基线产物。database 恰好新增第 **3、4、6、14、15、23、26** 行；DDL 新增 **36** 行，完整行号见[机器审计](../compatibility/results/2026-11-19-create-table-like-final-audit-macos-arm64.json)。DDL 第 **59、112** 行因其分区/外键源表前置 CREATE 仍失败，错误从统一不支持变为真实缺失源表 1146，均继续计为失败；其余共同错误块不变。
+
+最终 11 个 Rust 集中目标为 **56 通过、0 失败、2 个旧 reader 条件忽略**，无排除测试，统一使用 `RUST_MIN_STACK=8388608`；其中 `create_table_like` **4/4**。集中测试直接证明 default/ngram FULLTEXT、独立 relation/index/sequence ID、稳定 sequence slot 重置、目标空表、源/目标隔离、事务/PREPARE/权限和重开。候选 make build（110.54 秒）及 `./bin/mors version` 检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **594.01 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **439 个代码文件、126620 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。
+
+`transactional_create_table_like_subscope_accepted=true`、`currently_representable_schema_default_timestamp_primary_and_secondary_fulltext_clone_subscope_accepted=true`、`independent_relation_index_sequence_identity_and_empty_target_subscope_accepted=true`、`cross_database_temporary_prepare_execute_time_and_rollback_subscope_accepted=true`、`target_create_without_source_select_privilege_subscope_accepted=true` 仅接受上述有界子范围。两份官方文件均保留独立失败，`selected_official_files_accepted=false`、`official_files_directly_cover_create_table_like=true`。`table_comment_charset_collation_persistence_added=false`、`ivfflat_hnsw_create_and_search_support=false`、`foreign_key_partition_clone_and_show_create_view_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-事务性-create-table-like-的-schema-与索引克隆)。
+
 Confirmed（会话用户变量的共同文本读取，`11c94156…`，2026-11-19）：固定 MO `pkg/sql/plan/base_binder.go` 将用户变量表达式绑定为 TEXT，`pkg/sql/util/eval_expr_util.go::GenVectorByVarValue/getVal` 将当前会话值转换为结果字节。Rust 的独立 `user_variable` 模块保存原始 Cell、赋值 Kind 和 TIMESTAMP 赋值时区，统一转换 BOOL、整数、DECIMAL、文本/二进制、JSON、DATE、DATETIME、TIME 和 TIMESTAMP。普通 SELECT、表达式、DML、子查询和 SQL PREPARE 复用同一读取入口；`EXECUTE ... USING` 继续传原始 Cell。FLOAT/FLOAT32 和向量读取继续拒绝，其他独立赋值缺口不在范围内。详见 [ADR 0150](adr/0150-user-variable-text-reads.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
 
 最终同一 SHA256 `11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f`（mtime `2026-11-19 09:10:14 +0800`，size 28122594）串行回放四份未改官方原文件，均 `metadata_compared=true`：

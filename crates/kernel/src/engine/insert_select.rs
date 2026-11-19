@@ -35,6 +35,24 @@ pub(super) fn materialize(
         )?;
         return Ok((command, Some(WriteInput::Update(Box::new(update)))));
     }
+    if let Command::Create(create, _, inferred, _, _) = &mut command
+        && let Some(source) = &create.like
+    {
+        let source = crate::schema::table_name(source, context.database)?;
+        view.database_exists(source.split('.').next().unwrap())?;
+        if view.virtual_system_table(&source)?.is_some() {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!("internal error: {source} is not BASE TABLE"),
+            ));
+        }
+        // Resolve through the authorized statement View so explicit transactions,
+        // temporary sources and persistent targets share one schema snapshot.
+        let schema = crate::schema::create_like_schema(view.schema(&source)?, &source)?;
+        *inferred = Some(schema);
+        return Ok((command, None));
+    }
     let Some(query) = source(&command).cloned() else {
         return Ok((command, None));
     };

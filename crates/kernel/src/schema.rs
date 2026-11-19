@@ -281,7 +281,9 @@ pub(crate) fn schema(
     if let Some(name) = &create.collation {
         validate_collation_name(name)?;
     }
-    if (create.columns.is_empty() && create.query.is_none()) || create.columns.len() > 64 {
+    if (create.columns.is_empty() && create.query.is_none() && create.like.is_none())
+        || create.columns.len() > 64
+    {
         return Err(Error::unsupported("table requires 1..64 columns"));
     }
     let mut fields = Vec::new();
@@ -606,6 +608,31 @@ pub(crate) fn schema(
         created_time: None,
         view: false,
     })
+}
+
+/// Clone only schema definitions. CREATE allocates fresh relation, index and
+/// sequence identities in the same transaction that writes the target catalog.
+pub(crate) fn create_like_schema(mut schema: Schema, source: &str) -> Result<Schema> {
+    if schema.view {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!("internal error: {source} is not BASE TABLE"),
+        ));
+    }
+    schema.id = None;
+    schema.database_id = None;
+    schema.primary_id = None;
+    schema.sequence = None;
+    schema.created_time = None;
+    for field in &mut schema.fields {
+        // A LIKE target has a fresh column layout and an independent counter.
+        field.sequence_slot = None;
+    }
+    for index in &mut schema.indexes {
+        index.id = None;
+    }
+    Ok(schema)
 }
 
 pub(crate) fn ctas_schema(mut schema: Schema) -> Result<Schema> {

@@ -3335,6 +3335,15 @@ fn classify_with_index_options(
                     "parameters in CREATE TABLE are not implemented",
                 ));
             }
+            if create.like.is_some()
+                && (!create.columns.is_empty()
+                    || !create.constraints.is_empty()
+                    || create.query.is_some())
+            {
+                return Err(Error::unsupported(
+                    "CREATE TABLE LIKE with explicit column definitions or AS query is not implemented",
+                ));
+            }
             let source = create
                 .query
                 .as_ref()
@@ -3368,7 +3377,7 @@ fn classify_with_index_options(
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
             definitions.extend(create.constraints.iter().map(ToString::to_string));
-            let definitions = if source.is_some() {
+            let definitions = if source.is_some() || create.like.is_some() {
                 String::new()
             } else {
                 format!(" ({})", definitions.join(", "))
@@ -3376,7 +3385,7 @@ fn classify_with_index_options(
             supported(
                 &Statement::CreateTable(shape),
                 format!(
-                    "CREATE {}TABLE {}{}{}{}{}{}{}",
+                    "CREATE {}TABLE {}{}{}{}{}{}{}{}",
                     if create.temporary { "TEMPORARY " } else { "" },
                     if create.if_not_exists {
                         "IF NOT EXISTS "
@@ -3385,6 +3394,11 @@ fn classify_with_index_options(
                     },
                     create.name,
                     definitions,
+                    create
+                        .like
+                        .as_ref()
+                        .map(|name| format!(" LIKE {name}"))
+                        .unwrap_or_default(),
                     create
                         .auto_increment_offset
                         .map(|v| format!(" AUTO_INCREMENT {v}"))

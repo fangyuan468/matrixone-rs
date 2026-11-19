@@ -1,0 +1,217 @@
+{
+  "date": "2026-11-19",
+  "scope": "database/create_table_like.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage82-verification/candidate-mors --scope database/create_table_like.sql --transaction-isolation REPEATABLE-READ --label gg-stage82-final-database-like-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 25,
+    "success": 24,
+    "failed": 1,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/database/create_table_like.sql",
+    "total": 25,
+    "success": 24,
+    "failed": 1,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage82-final-database-like-20261119",
+  "record": "compatibility/results/2026-11-19-create-table-like-database-macos-arm64.json",
+  "case_sha256": "ac81d54feecbe58fbf2212590c9eb266ddfabf99cff0c5117819aeabdf78d435",
+  "result_sha256": "cd015849f0f54ba7dba30d79830de964772c42ee5ed51aea5b530a2d0f002aa5",
+  "case_result_sha256": "bc7335b3d1a2fe81957188dd94804fa0fcd793a11563127093cb0b766cd5b801",
+  "tester_exit_code": 1,
+  "seconds": 0.5042161250021309,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "d11060ad0b374cb7ae4d7662418b0d9363a5f5eaa219ddec41b0d1f324c22d18",
+    "first-mismatches.json": "ceed69b3b5b238651495842f305e672973995885e493f49a38d03ed1c9771cdd",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "2e2e01ada51d6fc67a9a3236c3603b86961fbf71c5a29802d802ca2c088f4d7b",
+    "server.log": "e6be0d024406d3d4bf0b044ccd3a3a6ece1ff3b2386adc7277430518d829822d",
+    "success.txt": "a9b296deb4a5c65872035b23797a4b4316632fbf9cb40dc31aadc0cff5d58887",
+    "summary.json": "5e33430f156217d1d512d4d011ca0fa7abb3a049f5bdeb6909654db23de713ef",
+    "tester.log": "d61a8fa130671508db3ed03670981267957c3d9781043d59694b04c802f7e91c",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage82-baseline-database-like-20261119",
+  "baseline_artifact_sha256": {
+    "error.txt": "214686b9fc08561c8f40fae9ccba477adc34257b25daf68f41df1a5dce7a5558",
+    "first-mismatches.json": "c65eb28ac8ce90f9cef5b96a5eb29c75b52de5edd6da9bab72d82ab7293a8cb2",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "a8bc86f0dd0cbab29ec67fe5c16249b7c607f2804361b15e3cc1872abe7e6090",
+    "server.log": "b7898b635f28f622b4d918a433306789f91d0b94e306602b9acc1e02b62739fc",
+    "success.txt": "a9f21debf886adda5737b173658f8cdec2f91a97fe14b3ffad225bc64fcf2b7c",
+    "summary.json": "387a9e81361f053cec8f183f93e2f954fd714d2c8698a1aa3802ad2d125b35fc",
+    "tester.log": "d3bda760f250c5633977491a010e54d5b8f90ded804e3faf0111a1ba19146e43",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "database/create_table_like.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage82-baseline-database-like-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage82-final-database-like-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 25,
+      "success": 17,
+      "failed": 8,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 25,
+      "success": 24,
+      "failed": 1,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 17,
+    "final_successes": 24,
+    "added_successes": 7,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/database/create_table_like.sql]:create table new_test like test;",
+      "[cases/database/create_table_like.sql]:show create table new_test;",
+      "[cases/database/create_table_like.sql]:show create table new_test;",
+      "[cases/database/create_table_like.sql]:drop table new_test;",
+      "[cases/database/create_table_like.sql]:create table new_test like test1.test;",
+      "[cases/database/create_table_like.sql]:create table test like test;",
+      "[cases/database/create_table_like.sql]:create table new_test like view1;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 3,
+        "statement": "[cases/database/create_table_like.sql]:create table new_test like test;"
+      },
+      {
+        "row": 4,
+        "statement": "[cases/database/create_table_like.sql]:show create table new_test;"
+      },
+      {
+        "row": 6,
+        "statement": "[cases/database/create_table_like.sql]:drop table new_test;"
+      },
+      {
+        "row": 14,
+        "statement": "[cases/database/create_table_like.sql]:create table new_test like test1.test;"
+      },
+      {
+        "row": 15,
+        "statement": "[cases/database/create_table_like.sql]:show create table new_test;"
+      },
+      {
+        "row": 23,
+        "statement": "[cases/database/create_table_like.sql]:create table test like test;"
+      },
+      {
+        "row": 26,
+        "statement": "[cases/database/create_table_like.sql]:create table new_test like view1;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "a9f21debf886adda5737b173658f8cdec2f91a97fe14b3ffad225bc64fcf2b7c",
+    "final_success_sha256": "a9b296deb4a5c65872035b23797a4b4316632fbf9cb40dc31aadc0cff5d58887",
+    "baseline_error_sha256": "214686b9fc08561c8f40fae9ccba477adc34257b25daf68f41df1a5dce7a5558",
+    "final_error_sha256": "d11060ad0b374cb7ae4d7662418b0d9363a5f5eaa219ddec41b0d1f324c22d18",
+    "baseline_error_rows": [
+      3,
+      4,
+      6,
+      14,
+      15,
+      23,
+      25,
+      26
+    ],
+    "final_error_rows": [
+      25
+    ],
+    "removed_error_rows": [
+      3,
+      4,
+      6,
+      14,
+      15,
+      23,
+      26
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "changed_common_error_blocks": [],
+    "remaining_error_blocks": [
+      {
+        "file": "cases/database/create_table_like.sql",
+        "row": 25,
+        "sql": "show create view view1;",
+        "expected": "➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nview1  ¦  create view view1 as select * from test;  ¦  utf8mb4  ¦  utf8mb4_general_ci",
+        "actual": "SQL statement is not implemented",
+        "block": "[SCRIPT   FILE]: cases/database/create_table_like.sql\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: show create view view1;\n[EXPECT RESULT]:\n➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nview1  ¦  create view view1 as select * from test;  ¦  utf8mb4  ¦  utf8mb4_general_ci\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+      }
+    ],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "bc7335b3d1a2fe81957188dd94804fa0fcd793a11563127093cb0b766cd5b801",
+    "final_case_result_sha256": "bc7335b3d1a2fe81957188dd94804fa0fcd793a11563127093cb0b766cd5b801",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f",
+    "final_binary_sha256": "516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166",
+    "baseline_artifact_sha256": {
+      "error.txt": "214686b9fc08561c8f40fae9ccba477adc34257b25daf68f41df1a5dce7a5558",
+      "first-mismatches.json": "c65eb28ac8ce90f9cef5b96a5eb29c75b52de5edd6da9bab72d82ab7293a8cb2",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "a8bc86f0dd0cbab29ec67fe5c16249b7c607f2804361b15e3cc1872abe7e6090",
+      "server.log": "b7898b635f28f622b4d918a433306789f91d0b94e306602b9acc1e02b62739fc",
+      "success.txt": "a9f21debf886adda5737b173658f8cdec2f91a97fe14b3ffad225bc64fcf2b7c",
+      "summary.json": "387a9e81361f053cec8f183f93e2f954fd714d2c8698a1aa3802ad2d125b35fc",
+      "tester.log": "d3bda760f250c5633977491a010e54d5b8f90ded804e3faf0111a1ba19146e43",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "d11060ad0b374cb7ae4d7662418b0d9363a5f5eaa219ddec41b0d1f324c22d18",
+      "first-mismatches.json": "ceed69b3b5b238651495842f305e672973995885e493f49a38d03ed1c9771cdd",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "2e2e01ada51d6fc67a9a3236c3603b86961fbf71c5a29802d802ca2c088f4d7b",
+      "server.log": "e6be0d024406d3d4bf0b044ccd3a3a6ece1ff3b2386adc7277430518d829822d",
+      "success.txt": "a9b296deb4a5c65872035b23797a4b4316632fbf9cb40dc31aadc0cff5d58887",
+      "summary.json": "5e33430f156217d1d512d4d011ca0fa7abb3a049f5bdeb6909654db23de713ef",
+      "tester.log": "d61a8fa130671508db3ed03670981267957c3d9781043d59694b04c802f7e91c",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 1,
+    "strict_complete": false
+  }
+}

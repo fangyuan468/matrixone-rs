@@ -1,0 +1,676 @@
+{
+  "date": "2026-11-19",
+  "scope": "ddl/create_table_like.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage82-verification/candidate-mors --scope ddl/create_table_like.sql --transaction-isolation REPEATABLE-READ --label gg-stage82-final-ddl-like-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "failed",
+  "strict_complete_passed": false,
+  "with_upstream_ignored_passed": false,
+  "runner_exit": 1,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 138,
+    "success": 113,
+    "failed": 25,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/ddl/create_table_like.sql",
+    "total": 138,
+    "success": 113,
+    "failed": 25,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage82-final-ddl-like-20261119",
+  "record": "compatibility/results/2026-11-19-create-table-like-ddl-macos-arm64.json",
+  "case_sha256": "28d0889e9c2463d076b58daa84c1b778db080a499146f571e0e7bc3322550b3c",
+  "result_sha256": "44285ec923c364e90c652d1dd023c748b6e086c75b0141e68aabc6daf1fd506e",
+  "case_result_sha256": "cdbc352b3908a22a4ae126b8264f95c5c20b725215059102f6f38269caa9e306",
+  "tester_exit_code": 1,
+  "seconds": 0.8190236669906881,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "f2e5724b5f0036a829d35c20aa140d7d92fbc463c12f7a75afe9b5063f061cef",
+    "first-mismatches.json": "18460aa892c4fb06a50bb74be6ba102cb9f52f1ac9886532900d615a124048e1",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "775149add929bac6eafaf2284eea7f4fa7ac71d609313d3c8da1a8f6f1a79fa3",
+    "server.log": "a8d0cd31c3b647f4f6148694227ec961de24f526850e0ae06b701be99d0f6ea3",
+    "success.txt": "7ad15f02a5a491a22570b8d007b487af9a80e5e90e94532dd2fd28a7cfa37d56",
+    "summary.json": "d1b9f2feee4346463fbbd40f14e9dd3f59282b9d6b322285946e3f7a7a7b27ff",
+    "tester.log": "6cc9b4f85c981079752e27048ed627de39a4c2b8625bfd4941d3f3591c7d9f24",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage82-baseline-ddl-like-20261119",
+  "baseline_artifact_sha256": {
+    "error.txt": "51c22f63e791db6107d9a2f126e8c088a16e4f88b0c0ee8b4d98ee0706d002a9",
+    "first-mismatches.json": "53f9f1477d0b007bf9b01f71501a81089f0578408d69faed5aa21c2adeb34857",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "29a1e7039601c84d0d6b7de48efef51ccc69ce7878742c750637c6c3fa8f1a00",
+    "server.log": "bb8a7dd5ba18c04ee922ddf788d0b02c44fe6ff0b323d727fea18e633008f5ea",
+    "success.txt": "9da8e105a7a692a8612746dab8be43a684d47768ab155ed0db43c42673851762",
+    "summary.json": "3888d310b918fb722b4571f899cf0961eabd7450ef680c2286e66d19408aeeda",
+    "tester.log": "51321de2d0aadf0697021e48c68712f243eb617d15d90ec3a707e234dd9faec2",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "ddl/create_table_like.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage82-baseline-ddl-like-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage82-final-ddl-like-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 138,
+      "success": 77,
+      "failed": 61,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 138,
+      "success": 113,
+      "failed": 25,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 77,
+    "final_successes": 113,
+    "added_successes": 36,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/ddl/create_table_like.sql]:create table pri02 like pri01;",
+      "[cases/ddl/create_table_like.sql]:show create table pri02;",
+      "[cases/ddl/create_table_like.sql]:desc pri02;",
+      "[cases/ddl/create_table_like.sql]:select * from pri02;",
+      "[cases/ddl/create_table_like.sql]:drop table pri02;",
+      "[cases/ddl/create_table_like.sql]:create table pri04 like pri03;",
+      "[cases/ddl/create_table_like.sql]:select * from pri04;",
+      "[cases/ddl/create_table_like.sql]:show create table pri04;",
+      "[cases/ddl/create_table_like.sql]:desc pri04;",
+      "[cases/ddl/create_table_like.sql]:drop table pri04;",
+      "[cases/ddl/create_table_like.sql]:create table test08 like test07;",
+      "[cases/ddl/create_table_like.sql]:create table test08 like test07;",
+      "[cases/ddl/create_table_like.sql]:show create table test08;",
+      "[cases/ddl/create_table_like.sql]:show create table test08;",
+      "[cases/ddl/create_table_like.sql]:desc test08;",
+      "[cases/ddl/create_table_like.sql]:desc test08;",
+      "[cases/ddl/create_table_like.sql]:select * from test08;",
+      "[cases/ddl/create_table_like.sql]:select * from test08;",
+      "[cases/ddl/create_table_like.sql]:drop table test08;",
+      "[cases/ddl/create_table_like.sql]:drop table test08;",
+      "[cases/ddl/create_table_like.sql]:create table foreign03 like foreign01;",
+      "[cases/ddl/create_table_like.sql]:desc foreign03;",
+      "[cases/ddl/create_table_like.sql]:select * from foreign03;",
+      "[cases/ddl/create_table_like.sql]:drop table foreign03;",
+      "[cases/ddl/create_table_like.sql]:create table null02 like null01;",
+      "[cases/ddl/create_table_like.sql]:show create table null02;",
+      "[cases/ddl/create_table_like.sql]:desc null02;",
+      "[cases/ddl/create_table_like.sql]:select * from null02;",
+      "[cases/ddl/create_table_like.sql]:drop table null02;",
+      "[cases/ddl/create_table_like.sql]:prepare s1 from 'create table prepare02 like prepare01';",
+      "[cases/ddl/create_table_like.sql]:execute s1;",
+      "[cases/ddl/create_table_like.sql]:show create table prepare02;",
+      "[cases/ddl/create_table_like.sql]:desc prepare02;",
+      "[cases/ddl/create_table_like.sql]:select * from prepare02;",
+      "[cases/ddl/create_table_like.sql]:drop table prepare02;",
+      "[cases/ddl/create_table_like.sql]:create table table11 like view01;"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 12,
+        "statement": "[cases/ddl/create_table_like.sql]:create table pri02 like pri01;"
+      },
+      {
+        "row": 14,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table pri02;"
+      },
+      {
+        "row": 16,
+        "statement": "[cases/ddl/create_table_like.sql]:desc pri02;"
+      },
+      {
+        "row": 18,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from pri02;"
+      },
+      {
+        "row": 20,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table pri02;"
+      },
+      {
+        "row": 29,
+        "statement": "[cases/ddl/create_table_like.sql]:create table pri04 like pri03;"
+      },
+      {
+        "row": 31,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from pri04;"
+      },
+      {
+        "row": 33,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table pri04;"
+      },
+      {
+        "row": 35,
+        "statement": "[cases/ddl/create_table_like.sql]:desc pri04;"
+      },
+      {
+        "row": 37,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table pri04;"
+      },
+      {
+        "row": 74,
+        "statement": "[cases/ddl/create_table_like.sql]:create table test08 like test07;"
+      },
+      {
+        "row": 76,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table test08;"
+      },
+      {
+        "row": 78,
+        "statement": "[cases/ddl/create_table_like.sql]:desc test08;"
+      },
+      {
+        "row": 80,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from test08;"
+      },
+      {
+        "row": 82,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table test08;"
+      },
+      {
+        "row": 91,
+        "statement": "[cases/ddl/create_table_like.sql]:create table test08 like test07;"
+      },
+      {
+        "row": 93,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table test08;"
+      },
+      {
+        "row": 95,
+        "statement": "[cases/ddl/create_table_like.sql]:desc test08;"
+      },
+      {
+        "row": 97,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from test08;"
+      },
+      {
+        "row": 99,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table test08;"
+      },
+      {
+        "row": 111,
+        "statement": "[cases/ddl/create_table_like.sql]:create table foreign03 like foreign01;"
+      },
+      {
+        "row": 115,
+        "statement": "[cases/ddl/create_table_like.sql]:desc foreign03;"
+      },
+      {
+        "row": 119,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from foreign03;"
+      },
+      {
+        "row": 124,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table foreign03;"
+      },
+      {
+        "row": 132,
+        "statement": "[cases/ddl/create_table_like.sql]:create table null02 like null01;"
+      },
+      {
+        "row": 134,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table null02;"
+      },
+      {
+        "row": 136,
+        "statement": "[cases/ddl/create_table_like.sql]:desc null02;"
+      },
+      {
+        "row": 138,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from null02;"
+      },
+      {
+        "row": 140,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table null02;"
+      },
+      {
+        "row": 147,
+        "statement": "[cases/ddl/create_table_like.sql]:prepare s1 from 'create table prepare02 like prepare01';"
+      },
+      {
+        "row": 148,
+        "statement": "[cases/ddl/create_table_like.sql]:execute s1;"
+      },
+      {
+        "row": 150,
+        "statement": "[cases/ddl/create_table_like.sql]:show create table prepare02;"
+      },
+      {
+        "row": 152,
+        "statement": "[cases/ddl/create_table_like.sql]:desc prepare02;"
+      },
+      {
+        "row": 154,
+        "statement": "[cases/ddl/create_table_like.sql]:select * from prepare02;"
+      },
+      {
+        "row": 156,
+        "statement": "[cases/ddl/create_table_like.sql]:drop table prepare02;"
+      },
+      {
+        "row": 167,
+        "statement": "[cases/ddl/create_table_like.sql]:create table table11 like view01;"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "9da8e105a7a692a8612746dab8be43a684d47768ab155ed0db43c42673851762",
+    "final_success_sha256": "7ad15f02a5a491a22570b8d007b487af9a80e5e90e94532dd2fd28a7cfa37d56",
+    "baseline_error_sha256": "51c22f63e791db6107d9a2f126e8c088a16e4f88b0c0ee8b4d98ee0706d002a9",
+    "final_error_sha256": "f2e5724b5f0036a829d35c20aa140d7d92fbc463c12f7a75afe9b5063f061cef",
+    "baseline_error_rows": [
+      12,
+      14,
+      16,
+      18,
+      20,
+      29,
+      31,
+      33,
+      35,
+      37,
+      54,
+      57,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      74,
+      76,
+      78,
+      80,
+      82,
+      89,
+      91,
+      93,
+      94,
+      95,
+      96,
+      97,
+      99,
+      106,
+      108,
+      111,
+      112,
+      114,
+      115,
+      116,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      132,
+      134,
+      136,
+      138,
+      140,
+      147,
+      148,
+      150,
+      152,
+      154,
+      156,
+      167,
+      168
+    ],
+    "final_error_rows": [
+      54,
+      57,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      89,
+      94,
+      96,
+      106,
+      108,
+      112,
+      114,
+      116,
+      118,
+      120,
+      121,
+      122,
+      123,
+      168
+    ],
+    "removed_error_rows": [
+      12,
+      14,
+      16,
+      18,
+      20,
+      29,
+      31,
+      33,
+      35,
+      37,
+      74,
+      76,
+      78,
+      80,
+      82,
+      91,
+      93,
+      95,
+      97,
+      99,
+      111,
+      115,
+      119,
+      124,
+      132,
+      134,
+      136,
+      138,
+      140,
+      147,
+      148,
+      150,
+      152,
+      154,
+      156,
+      167
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [
+      59,
+      112
+    ],
+    "changed_common_error_blocks": [
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 59,
+        "baseline": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: create table test04 like test03;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nstatement contains unsupported clauses",
+        "final": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: create table test04 like test03;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 112,
+        "baseline": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: create table foreign04 like foreign02;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nstatement contains unsupported clauses",
+        "final": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: create table foreign04 like foreign02;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.foreign02"
+      }
+    ],
+    "remaining_error_blocks": [
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 54,
+        "sql": "create table test03 (\nemp_no      int             not null,\nbirth_date  date            not null,\nfirst_name  varchar(14)     not null,\nlast_name   varchar(16)     not null,\ngender      varchar(5)      not null,\nhire_date   date            not null,\nprimary key (emp_no)\n) partition by range columns (emp_no)(\npartition p01 values less than (100001),\npartition p02 values less than (200001),\npartition p03 values less than (300001),\npartition p04 values less than (400001)\n);",
+        "expected": "null",
+        "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 9 column 12 near \" partition by range columns (emp_no)(\npartition p01 values less than (100001),\npartition p02 values less than (200001),\npartition p03 values less than (300001),\npartition p04 values less than (400001)\n);\";",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: create table test03 (\nemp_no      int             not null,\nbirth_date  date            not null,\nfirst_name  varchar(14)     not null,\nlast_name   varchar(16)     not null,\ngender      varchar(5)      not null,\nhire_date   date            not null,\nprimary key (emp_no)\n) partition by range columns (emp_no)(\npartition p01 values less than (100001),\npartition p02 values less than (200001),\npartition p03 values less than (300001),\npartition p04 values less than (400001)\n);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 9 column 12 near \" partition by range columns (emp_no)(\npartition p01 values less than (100001),\npartition p02 values less than (200001),\npartition p03 values less than (300001),\npartition p04 values less than (400001)\n);\";"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 57,
+        "sql": "insert into test03 values (9001,'1980-12-17', 'SMITH', 'CLERK', 'F', '2008-12-17'),\n(9002,'1981-02-20', 'ALLEN', 'SALESMAN', 'F', '2008-02-20');",
+        "expected": "null",
+        "actual": "no such table test.test03",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 57\n[SQL STATEMENT]: insert into test03 values (9001,'1980-12-17', 'SMITH', 'CLERK', 'F', '2008-12-17'),\n(9002,'1981-02-20', 'ALLEN', 'SALESMAN', 'F', '2008-02-20');\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 59,
+        "sql": "create table test04 like test03;",
+        "expected": "null",
+        "actual": "no such table test.test03",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: create table test04 like test03;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 60,
+        "sql": "show create table test03;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntest03  ¦  CREATE TABLE `test03` (\\n  `emp_no` int NOT NULL,\\n  `birth_date` date NOT NULL,\\n  `first_name` varchar(14) NOT NULL,\\n  `last_name` varchar(16) NOT NULL,\\n  `gender` varchar(5) NOT NULL,\\n  `hire_date` date NOT NULL,\\n  PRIMARY KEY (`emp_no`)\\n) partition by range columns (`emp_no`) (partition p01 values less than (100001), partition p02 values less than (200001), partition p03 values less than (300001), partition p04 values less than (400001))",
+        "actual": "no such table test.test03",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: show create table test03;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntest03  ¦  CREATE TABLE `test03` (\\n  `emp_no` int NOT NULL,\\n  `birth_date` date NOT NULL,\\n  `first_name` varchar(14) NOT NULL,\\n  `last_name` varchar(16) NOT NULL,\\n  `gender` varchar(5) NOT NULL,\\n  `hire_date` date NOT NULL,\\n  PRIMARY KEY (`emp_no`)\\n) partition by range columns (`emp_no`) (partition p01 values less than (100001), partition p02 values less than (200001), partition p03 values less than (300001), partition p04 values less than (400001))\n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 61,
+        "sql": "show create table test04;",
+        "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntest04  ¦  CREATE TABLE `test04` (\\n  `emp_no` int NOT NULL,\\n  `birth_date` date NOT NULL,\\n  `first_name` varchar(14) NOT NULL,\\n  `last_name` varchar(16) NOT NULL,\\n  `gender` varchar(5) NOT NULL,\\n  `hire_date` date NOT NULL,\\n  PRIMARY KEY (`emp_no`)\\n) partition by range columns (`emp_no`) (partition p01 values less than (100001), partition p02 values less than (200001), partition p03 values less than (300001), partition p04 values less than (400001))",
+        "actual": "no such table test.test04",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 61\n[SQL STATEMENT]: show create table test04;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ntest04  ¦  CREATE TABLE `test04` (\\n  `emp_no` int NOT NULL,\\n  `birth_date` date NOT NULL,\\n  `first_name` varchar(14) NOT NULL,\\n  `last_name` varchar(16) NOT NULL,\\n  `gender` varchar(5) NOT NULL,\\n  `hire_date` date NOT NULL,\\n  PRIMARY KEY (`emp_no`)\\n) partition by range columns (`emp_no`) (partition p01 values less than (100001), partition p02 values less than (200001), partition p03 values less than (300001), partition p04 values less than (400001))\n[ACTUAL RESULT]:\nno such table test.test04"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 62,
+        "sql": "desc test03;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nemp_no  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nbirth_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nfirst_name  ¦  VARCHAR(14)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nlast_name  ¦  VARCHAR(16)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\ngender  ¦  VARCHAR(5)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nhire_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦",
+        "actual": "no such table test.test03",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 62\n[SQL STATEMENT]: desc test03;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nemp_no  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nbirth_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nfirst_name  ¦  VARCHAR(14)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nlast_name  ¦  VARCHAR(16)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\ngender  ¦  VARCHAR(5)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nhire_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 63,
+        "sql": "desc test04;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nemp_no  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nbirth_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nfirst_name  ¦  VARCHAR(14)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nlast_name  ¦  VARCHAR(16)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\ngender  ¦  VARCHAR(5)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nhire_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦",
+        "actual": "no such table test.test04",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 63\n[SQL STATEMENT]: desc test04;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nemp_no  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\nbirth_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nfirst_name  ¦  VARCHAR(14)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nlast_name  ¦  VARCHAR(16)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\ngender  ¦  VARCHAR(5)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\nhire_date  ¦  DATE(0)  ¦  NO  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table test.test04"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 64,
+        "sql": "select * from test03;",
+        "expected": "➤ emp_no[12,0,0]  ¦  birth_date[12,0,0]  ¦  first_name[12,0,0]  ¦  last_name[12,0,0]  ¦  gender[12,0,0]  ¦  hire_date[12,0,0]  𝄀\n9001  ¦  1980-12-17  ¦  SMITH  ¦  CLERK  ¦  F  ¦  2008-12-17  𝄀\n9002  ¦  1981-02-20  ¦  ALLEN  ¦  SALESMAN  ¦  F  ¦  2008-02-20",
+        "actual": "SQL parser error: table \"test03\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 64\n[SQL STATEMENT]: select * from test03;\n[EXPECT RESULT]:\n➤ emp_no[12,0,0]  ¦  birth_date[12,0,0]  ¦  first_name[12,0,0]  ¦  last_name[12,0,0]  ¦  gender[12,0,0]  ¦  hire_date[12,0,0]  𝄀\n9001  ¦  1980-12-17  ¦  SMITH  ¦  CLERK  ¦  F  ¦  2008-12-17  𝄀\n9002  ¦  1981-02-20  ¦  ALLEN  ¦  SALESMAN  ¦  F  ¦  2008-02-20\n[ACTUAL RESULT]:\nSQL parser error: table \"test03\" does not exist"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 65,
+        "sql": "select * from test04;",
+        "expected": "➤ emp_no[12,0,0]  ¦  birth_date[12,0,0]  ¦  first_name[12,0,0]  ¦  last_name[12,0,0]  ¦  gender[12,0,0]  ¦  hire_date[12,0,0]",
+        "actual": "SQL parser error: table \"test04\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 65\n[SQL STATEMENT]: select * from test04;\n[EXPECT RESULT]:\n➤ emp_no[12,0,0]  ¦  birth_date[12,0,0]  ¦  first_name[12,0,0]  ¦  last_name[12,0,0]  ¦  gender[12,0,0]  ¦  hire_date[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: table \"test04\" does not exist"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 66,
+        "sql": "drop table test03;",
+        "expected": "null",
+        "actual": "no such table test.test03",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: drop table test03;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.test03"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 67,
+        "sql": "drop table test04;",
+        "expected": "null",
+        "actual": "no such table test.test04",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: drop table test04;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.test04"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 89,
+        "sql": "insert into test07 values (3, null, null, null, null, null);",
+        "expected": "➤ constraint violation: Column '__mo_index_idx_col' cannot be null[12,0,0]",
+        "actual": "null",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: insert into test07 values (3, null, null, null, null, null);\n[EXPECT RESULT]:\n➤ constraint violation: Column '__mo_index_idx_col' cannot be null[12,0,0]\n[ACTUAL RESULT]:\nnull"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 94,
+        "sql": "desc test07;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]",
+        "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  YES  ¦  UNI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol3  ¦  CHAR(1)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol4  ¦  VARCHAR(20)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol5  ¦  TEXT(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol6  ¦  DOUBLE(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 94\n[SQL STATEMENT]: desc test07;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]\n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  YES  ¦  UNI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol3  ¦  CHAR(1)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol4  ¦  VARCHAR(20)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol5  ¦  TEXT(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol6  ¦  DOUBLE(0)  ¦  YES  ¦    ¦  null  ¦    ¦"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 96,
+        "sql": "select * from test07;",
+        "expected": "➤ col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]  ¦  col4[12,0,0]  ¦  col5[12,0,0]  ¦  col6[12,0,0]  𝄀\n1  ¦  2  ¦  a  ¦  23eiojf  ¦  r23v324r23rer  ¦  3923.324  𝄀\n2  ¦  3  ¦  b  ¦  32r32r  ¦  database  ¦  1111111.0",
+        "actual": "➤ col1[4,32,0]  ¦  col2[3,39,0]  ¦  col3[1,1,0]  ¦  col4[12,-1,0]  ¦  col5[12,0,0]  ¦  col6[8,54,0]  𝄀\n1  ¦  2  ¦  a  ¦  23eiojf  ¦  r23v324r23rer  ¦  3923.324  𝄀\n2  ¦  3  ¦  b  ¦  32r32r  ¦  database  ¦  1111111.0  𝄀\n3  ¦  null  ¦  null  ¦  null  ¦  null  ¦  null",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 96\n[SQL STATEMENT]: select * from test07;\n[EXPECT RESULT]:\n➤ col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]  ¦  col4[12,0,0]  ¦  col5[12,0,0]  ¦  col6[12,0,0]  𝄀\n1  ¦  2  ¦  a  ¦  23eiojf  ¦  r23v324r23rer  ¦  3923.324  𝄀\n2  ¦  3  ¦  b  ¦  32r32r  ¦  database  ¦  1111111.0\n[ACTUAL RESULT]:\n➤ col1[4,32,0]  ¦  col2[3,39,0]  ¦  col3[1,1,0]  ¦  col4[12,-1,0]  ¦  col5[12,0,0]  ¦  col6[8,54,0]  𝄀\n1  ¦  2  ¦  a  ¦  23eiojf  ¦  r23v324r23rer  ¦  3923.324  𝄀\n2  ¦  3  ¦  b  ¦  32r32r  ¦  database  ¦  1111111.0  𝄀\n3  ¦  null  ¦  null  ¦  null  ¦  null  ¦  null"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 106,
+        "sql": "create table foreign02 (a int ,b varchar(5), c int, foreign key(c) references foreign01(a));",
+        "expected": "null",
+        "actual": "table constraint is not implemented",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 106\n[SQL STATEMENT]: create table foreign02 (a int ,b varchar(5), c int, foreign key(c) references foreign01(a));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntable constraint is not implemented"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 108,
+        "sql": "insert into foreign02 values (1,'zs1',101),(2,'zs2',102);",
+        "expected": "null",
+        "actual": "no such table test.foreign02",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: insert into foreign02 values (1,'zs1',101),(2,'zs2',102);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.foreign02"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 112,
+        "sql": "create table foreign04 like foreign02;",
+        "expected": "null",
+        "actual": "no such table test.foreign02",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: create table foreign04 like foreign02;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.foreign02"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 114,
+        "sql": "desc foreign02;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VARCHAR(5)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦",
+        "actual": "no such table test.foreign02",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 114\n[SQL STATEMENT]: desc foreign02;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VARCHAR(5)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table test.foreign02"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 116,
+        "sql": "desc foreign04;",
+        "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VARCHAR(5)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦",
+        "actual": "no such table test.foreign04",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: desc foreign04;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VARCHAR(5)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table test.foreign04"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 118,
+        "sql": "select * from foreign02;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  zs1  ¦  101  𝄀\n2  ¦  zs2  ¦  102",
+        "actual": "SQL parser error: table \"foreign02\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 118\n[SQL STATEMENT]: select * from foreign02;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  𝄀\n1  ¦  zs1  ¦  101  𝄀\n2  ¦  zs2  ¦  102\n[ACTUAL RESULT]:\nSQL parser error: table \"foreign02\" does not exist"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 120,
+        "sql": "select * from foreign04;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]",
+        "actual": "SQL parser error: table \"foreign04\" does not exist",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 120\n[SQL STATEMENT]: select * from foreign04;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: table \"foreign04\" does not exist"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 121,
+        "sql": "drop table foreign02;",
+        "expected": "null",
+        "actual": "no such table test.foreign02",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 121\n[SQL STATEMENT]: drop table foreign02;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.foreign02"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 122,
+        "sql": "drop table foreign01;",
+        "expected": "➤ internal error: can not drop table 'foreign01' referenced by some foreign key constraint[12,0,0]",
+        "actual": "null",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 122\n[SQL STATEMENT]: drop table foreign01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'foreign01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 123,
+        "sql": "drop table foreign04;",
+        "expected": "null",
+        "actual": "no such table test.foreign04",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 123\n[SQL STATEMENT]: drop table foreign04;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.foreign04"
+      },
+      {
+        "file": "cases/ddl/create_table_like.sql",
+        "row": 168,
+        "sql": "show create view view01;",
+        "expected": "➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nview01  ¦  create view view01 as select * from table10;  ¦  utf8mb4  ¦  utf8mb4_general_ci",
+        "actual": "SQL statement is not implemented",
+        "block": "[SCRIPT   FILE]: cases/ddl/create_table_like.sql\n[ROW    NUMBER]: 168\n[SQL STATEMENT]: show create view view01;\n[EXPECT RESULT]:\n➤ View[12,0,0]  ¦  Create View[12,0,0]  ¦  character_set_client[12,0,0]  ¦  collation_connection[12,0,0]  𝄀\nview01  ¦  create view view01 as select * from table10;  ¦  utf8mb4  ¦  utf8mb4_general_ci\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+      }
+    ],
+    "common_error_blocks_byte_identical": false,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "cdbc352b3908a22a4ae126b8264f95c5c20b725215059102f6f38269caa9e306",
+    "final_case_result_sha256": "cdbc352b3908a22a4ae126b8264f95c5c20b725215059102f6f38269caa9e306",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f",
+    "final_binary_sha256": "516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166",
+    "baseline_artifact_sha256": {
+      "error.txt": "51c22f63e791db6107d9a2f126e8c088a16e4f88b0c0ee8b4d98ee0706d002a9",
+      "first-mismatches.json": "53f9f1477d0b007bf9b01f71501a81089f0578408d69faed5aa21c2adeb34857",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "29a1e7039601c84d0d6b7de48efef51ccc69ce7878742c750637c6c3fa8f1a00",
+      "server.log": "bb8a7dd5ba18c04ee922ddf788d0b02c44fe6ff0b323d727fea18e633008f5ea",
+      "success.txt": "9da8e105a7a692a8612746dab8be43a684d47768ab155ed0db43c42673851762",
+      "summary.json": "3888d310b918fb722b4571f899cf0961eabd7450ef680c2286e66d19408aeeda",
+      "tester.log": "51321de2d0aadf0697021e48c68712f243eb617d15d90ec3a707e234dd9faec2",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "f2e5724b5f0036a829d35c20aa140d7d92fbc463c12f7a75afe9b5063f061cef",
+      "first-mismatches.json": "18460aa892c4fb06a50bb74be6ba102cb9f52f1ac9886532900d615a124048e1",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "775149add929bac6eafaf2284eea7f4fa7ac71d609313d3c8da1a8f6f1a79fa3",
+      "server.log": "a8d0cd31c3b647f4f6148694227ec961de24f526850e0ae06b701be99d0f6ea3",
+      "success.txt": "7ad15f02a5a491a22570b8d007b487af9a80e5e90e94532dd2fd28a7cfa37d56",
+      "summary.json": "d1b9f2feee4346463fbbd40f14e9dd3f59282b9d6b322285946e3f7a7a7b27ff",
+      "tester.log": "6cc9b4f85c981079752e27048ed627de39a4c2b8625bfd4941d3f3591c7d9f24",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 1,
+    "strict_complete": false
+  }
+}

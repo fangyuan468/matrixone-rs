@@ -1,5 +1,39 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 事务性 CREATE TABLE LIKE 的 Schema 与索引克隆
+
+Confirmed（有界共同机制，`516ec1f3…`）：固定 MO `mysql_sql.y:9054-9062` 将 LIKE 表示为独立建表形状，`pkg/sql/plan/build_ddl.go:732-787` 在当前 snapshot 解析源并拒绝非 BASE TABLE，`build_show_util.go::ConstructCreateTableSQL` 重建列、主键和索引定义后重新进入 `buildCreateTable`。`pkg/frontend/authenticate.go:6139-6142` 要求目标 CREATE TABLE；只有 CTAS 追加来源 SELECT 权限。具体实现和边界见 [ADR 0151](adr/0151-create-table-like.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 在 CTAS query 处理前通过同一授权事务 `View` 解析 LIKE 源，`create_like_schema` 克隆当前可表示的列、默认值、自动时间属性、主键和全部持久索引，再清除 relation/database/primary/sequence/created_time、索引 ID 和列 `sequence_slot`。原 `write::execute` 统一处理目标权限、IF NOT EXISTS、对象分配、时间默认、序号、目录和 ownership。目标为空表且序号从独立状态开始；普通/UNIQUE/default/ngram FULLTEXT 的算法、parser 和 comment 保留，不按索引名称过滤。VIEW 和虚拟系统表返回非 BASE TABLE，缺失源返回 1146；持久表 LIKE 临时源、临时目标、显式事务及 SQL PREPARE 的 EXECUTE 时解析复用该路径。表 COMMENT、charset/collation 没有新增持久表示；IVFFLAT/HNSW、外键、分区和 CLONE 不在本块范围。
+
+最终同一 SHA256 `516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166`（mtime `2026-11-19 12:50:50 +0800`，size 28122706）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`database/create_table_like.sql`](../compatibility/results/2026-11-19-create-table-like-database-macos-arm64.json) | 17/8/0/0 | 24/1/0/0 | 7 | 0 | 0 | 0 | 1 / false |
+| [`ddl/create_table_like.sql`](../compatibility/results/2026-11-19-create-table-like-ddl-macos-arm64.json) | 77/61/0/0 | 113/25/0/0 | 36 | 0 | 0 | 2 | 1 / false |
+
+两份分别记录，不加总；runner/tester exit 均为 **1**。均为 0 异常、0 文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **18** 个；审计同时复核 **18** 个有效基线产物。两份基线均在本块基线 HEAD `1a659441ed92e3c2f1093dbcdc5ad5f5268f182b` 使用第 81 块冻结程序 `11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f` 采集，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+database 恰好新增第 **3、4、6、14、15、23、26** 行成功，覆盖普通/跨库 LIKE、目标已存在错误及 VIEW 非 BASE TABLE 错误；第 **25** 行 SHOW CREATE VIEW 保持独立失败。DDL 恰好新增以下 **36** 行：
+
+- 单列主键第 **12、14、16、18、20** 行，复合主键第 **29、31、33、35、37** 行；
+- 持久 UNIQUE 第 **74、76、78、80、82** 行，临时源第 **91、93、95、97、99** 行；
+- 不含外键定义的 foreign01 克隆及后续操作第 **111、115、119、124** 行；
+- AUTO_INCREMENT 第 **132、134、136、138、140** 行；SQL PREPARE 第 **147、148、150、152、154、156** 行；VIEW 拒绝第 **167** 行。
+
+DDL 保留 **25** 条独立失败：分区及级联第 **54、57、59–67** 行共 **11** 条；外键及级联第 **106、108、112、114、116、118、120–123** 行共 **10** 条；临时源既有 INSERT/DESC/SELECT 结果或诊断差第 **89、94、96** 行共 **3** 条；SHOW CREATE VIEW 第 **168** 行 **1** 条。第 **59** 行因分区源 `test03` 未建立而返回真实 1146，第 **112** 行因外键源 `foreign02` 未建立而返回真实 1146，两处共同错误块变化已逐字保留；它们仍是失败。其余共同错误块不变，两份丢失成功和新增错误行均为 **0**。
+
+`create_table_like.rs` 新增四个测试，覆盖跨库、字面量/算术默认、TIMESTAMP 自动更新、列/索引 COMMENT、普通/UNIQUE/default/ngram FULLTEXT、raw relation/primary/index/sequence 独立身份、空目标、稳定 sequence slot 重置、独立计数器、DML/DDL 隔离、重开、SQL PREPARE 后 ALTER 的 EXECUTE 时 Schema、显式事务读己之写及 ROLLBACK、IF NOT EXISTS、临时源/目标、VIEW/system relation 和目标 CREATE 权限。最终 11 个 Rust 集中目标为 **56 通过、0 失败、2 个旧 reader 条件忽略、0 个显式排除**，串行命令观察用时 **941.72 秒**；其中 `create_table_like` **4/4**、`fulltext` **4/4**、`temporary_tables` **10/10**、`sql_prepare` **6/6**、`relation_catalog` **11 通过/1 忽略**。另一个忽略来自 `sequence_column_positions` 的 v58 reader 条件。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **110.54 秒**。inventory 为 **439 个代码文件、126620 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **594.01 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**18** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-create-table-like-final-audit-macos-arm64.json)。
+
+开发期首轮集中测试为 1 通过、3 失败，分别修正 ngram 查询词、目标创建者既有 ownership 断言和 default 数据库 raw-catalog 键后得到 4/4；畸形 LIKE 组合改由 admin 验证，避免 REVOKE 权限掩盖语法检查。基线编排初次误加 runner 未声明的 `--quiet`，exit **2** 且未生成证据；去掉该参数后重新采集两份有效基线。逐语句比较器先通过两份基线自比较，再核对成功 SQL multiset、官方行号及完整错误块。辅助问题均保留日志，不作为产品通过证据。
+
+`transactional_create_table_like_subscope_accepted=true`、`currently_representable_schema_default_timestamp_primary_and_secondary_fulltext_clone_subscope_accepted=true`、`independent_relation_index_sequence_identity_and_empty_target_subscope_accepted=true`、`cross_database_temporary_prepare_execute_time_and_rollback_subscope_accepted=true`、`target_create_without_source_select_privilege_subscope_accepted=true` 仅接受上述有界子范围。两份官方文件严格验收均为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_create_table_like=true`。
+
+本块不接受表 COMMENT、charset/collation 的新持久表示、IVFFLAT/HNSW 建索引与搜索、外键、分区、CLONE 或 SHOW CREATE VIEW。现有 4 MiB 内部读预算、16 MiB 写集和会话临时资源边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 会话用户变量的共同文本读取
 
 Confirmed（有界共同机制，`11c94156…`）：固定 MO `pkg/sql/plan/base_binder.go` 将用户变量表达式绑定为 TEXT，`pkg/sql/colexec/evalExpression.go::VarExpressionExecutor` 读取当前会话值，`pkg/sql/util/eval_expr_util.go::GenVectorByVarValue/getVal` 转为结果字节。BOOL 使用 `true/false`，TIME、DATETIME 使用 scale 0，TIMESTAMP 使用声明 scale 和赋值时区。具体实现和边界见 [ADR 0150](adr/0150-user-variable-text-reads.md)，最大格式 v68，ABI 14，feature bits 31。
