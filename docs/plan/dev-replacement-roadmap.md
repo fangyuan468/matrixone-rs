@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 87 块已交付（`f80778e067ae7f88d749e9bdfcd66d917ed7882e`）；第 88 块是下一执行块。
+状态：第 88 块已交付（`dd1942f61914348a90c0e12139e6fd1b54a88603`）；第 89 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -348,12 +348,13 @@
 - **官方验收**：两份受影响文件使用同一冻结程序串行回放；MODIFY 从 474/290/0/0 变为 715/49/0/0，ALTER 从 139/85/4/0 变为 142/82/4/0，分别新增 241、3 条成功。丢失成功、原始新增错误行和无法配对新增错误行均为 0，18+18 个证据产物已复核。
 - **依赖**：第 82–86 块；多操作 ALTER 基线 `cc26168da5dafac8f4b1dfa4fdc61aa64082041f`。
 
-### 第 88 块：外键 Schema、目录与 DML 约束
+### 第 88 块：外键 Schema、目录与 DML 约束（已交付）
 
-- **范围**：CREATE/ALTER/DROP FOREIGN KEY、referenced key 解析、插入/更新/删除约束和事务回滚；填充真实 `mo_foreign_keys`/information_schema key usage 所需字段，覆盖 canonical volume/file 外键。
-- **当前差距**：`crates/kernel/src/system_relations.rs:920-933` 的 `mo_foreign_keys` 是静态 EMPTY；Schema/DML 没有真实约束 owner。只复制 FOREIGN KEY 文本不算交付。
-- **可复用 MO 机制**：`pkg/sql/plan/build_ddl.go:1342-1383,1788-1801` 的 DDL 绑定，`pkg/sql/plan/build_dml_util.go:614-779` 的 DML 检查。
-- **官方验收**：`test/distributed/cases/foreign_key/fk_base.sql`、`test/distributed/cases/foreign_key/foreign_key.sql`、`test/distributed/cases/foreign_key/foreign_key_multilayer.sql`。
+- **交付**：提交 `dd1942f61914348a90c0e12139e6fd1b54a88603`；[ADR 0157](../adr/0157-foreign-key-actions-and-catalogs.md)；冻结 `bin/mors` SHA256 `850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f`。
+- **实际范围**：CREATE/ALTER ADD 共用外键绑定，支持同库持久表、类型族、VARCHAR 宽度差异及 primary/unique key 非空列子集；ALTER DROP 移除命名约束。单表和多表写入统一计算 root 与 CASCADE/SET NULL 最终行集，再发布物理 diff 并维护索引。动态 `mo_foreign_keys`、KEY_COLUMN_USAGE、REFERENTIAL_CONSTRAINTS 覆盖 canonical volume/file。17 个 Rust 目标 70 通过、5 忽略，其中外键行为 6/6、恢复矩阵 16/16；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：SET DEFAULT 按固定 MO 当前分支拒绝；跨库/临时表外键、constraint characteristics 和无界/分布式级联未接受，最多处理 64 个级联事件。三份官方文件仍保留独立失败，完整限制及逐语句比较见[机器审计](../../compatibility/results/2026-11-20-foreign-key-actions-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/plan/build_ddl.go` 的 DDL 绑定，`pkg/sql/plan/build_dml_util.go:614-779` 的 DML 检查。
+- **官方验收**：三份受影响文件使用同一冻结程序串行回放，分别新增 36、112、48 条成功；丢失成功、原始新增错误行和无法配对新增错误行均为 0，27+27 个证据产物已复核。
 - **依赖**：第 82–87 块，复用 LIKE/CLONE/MODIFY 后的统一 Schema 生命周期。
 
 ### 第 89 块：显式 LIKE ... ESCAPE
@@ -478,7 +479,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **16 块（88–103）**。其中 88–100 是 13 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **15 块（89–103）**。其中 89–100 是 12 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
