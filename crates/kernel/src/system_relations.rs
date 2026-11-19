@@ -193,6 +193,9 @@ impl SystemTable {
                     comment: String::new(),
                     parser: String::new(),
                     generated: false,
+                    lists: 0,
+                    op_type: String::new(),
+                    ivfflat_catalog_ids: None,
                 });
                 Ok(schema)
             }

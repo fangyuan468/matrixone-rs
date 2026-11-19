@@ -129,31 +129,35 @@ pub(crate) fn show_index(
     .collect();
     let mut rows = Vec::new();
     if !prepare {
-        let mut add =
-            |index: &str, unique: bool, fields: &[usize], algorithm: &str, comment: &str| {
-                for (position, &field) in fields.iter().enumerate() {
-                    let field = &schema.fields[field];
-                    let text = |value: &str| Cell::Text(value.into());
-                    rows.push(vec![
-                        text(&table),
-                        Cell::Int(i64::from(!unique)),
-                        text(index),
-                        Cell::Int((position + 1) as i64),
-                        text(&field.name),
-                        text("A"),
-                        Cell::Int(0),
-                        text("NULL"),
-                        text("NULL"),
-                        text(if field.nullable { "YES" } else { "" }),
-                        text(algorithm),
-                        text(""),
-                        text(comment),
-                        text(""),
-                        text("YES"),
-                        text(&field.name),
-                    ]);
-                }
-            };
+        let mut add = |index: &str,
+                       unique: bool,
+                       fields: &[usize],
+                       algorithm: &str,
+                       comment: &str,
+                       params: &str| {
+            for (position, &field) in fields.iter().enumerate() {
+                let field = &schema.fields[field];
+                let text = |value: &str| Cell::Text(value.into());
+                rows.push(vec![
+                    text(&table),
+                    Cell::Int(i64::from(!unique)),
+                    text(index),
+                    Cell::Int((position + 1) as i64),
+                    text(&field.name),
+                    text("A"),
+                    Cell::Int(0),
+                    text("NULL"),
+                    text("NULL"),
+                    text(if field.nullable { "YES" } else { "" }),
+                    text(algorithm),
+                    text(""),
+                    text(comment),
+                    text(params),
+                    text("YES"),
+                    text(&field.name),
+                ]);
+            }
+        };
         for index in &schema.indexes {
             add(
                 &index.name,
@@ -165,10 +169,11 @@ pub(crate) fn show_index(
                     &index.algorithm
                 },
                 &index.comment,
+                &index.ivfflat_params(),
             );
         }
         if !schema.primary.is_empty() {
-            add("PRIMARY", true, &schema.primary, "", "");
+            add("PRIMARY", true, &schema.primary, "", "", "");
         }
     }
     Ok(Reply {
@@ -456,6 +461,16 @@ pub(crate) fn show_create(
                 };
                 definitions.push(format!(
                     " FULLTEXT{name}({columns}){parser}{}",
+                    comment_sql(&index.comment)
+                ));
+                continue;
+            }
+            if index.is_ivfflat() {
+                definitions.push(format!(
+                    "  KEY `{}` USING ivfflat ({columns}) lists = {}  op_type '{}'{}",
+                    index.name,
+                    index.lists,
+                    index.op_type,
                     comment_sql(&index.comment)
                 ));
                 continue;

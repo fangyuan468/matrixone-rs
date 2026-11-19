@@ -1,5 +1,25 @@
 # MO 替代能力矩阵
 
+Confirmed（事务性 IVFFLAT DDL、目录、搜索与 LIKE 保留，`107ea5bf…`，2026-11-19）：固定 MO 的 IVFFLAT 质心/entry/probe 机制适配到 mo-rust 同事务 redb owner，格式升至 v69，ABI 14、feature bits 31。支持五种 op type 的 DDL 校验、非空快照回填、事务内增量、DROP/TRUNCATE/reshape 和真实三行 `mo_indexes` 目录；information_schema 与 SHOW INDEX 仅投影用户主索引。LIKE 清除源及内部 ID 并生成独立空索引。L2/L2 squared、IP、cosine 的距离 ASC + LIMIT 使用 probe `min(5,lists)` 的有界候选，L1 回退精确扫描；候选恢复 row-key 顺序后交外层过滤和 Top-N。详见 [ADR 0153](adr/0153-transactional-ivfflat.md)。
+
+最终同一 SHA256 `107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4`（mtime `2026-11-19 19:07:32 +0800`，size 28275890）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`vector/vector_ivf.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-vector-ivf-macos-arm64.json) | 1/17/1/0 | 6/12/1/0 | 5 | 0 | 0 | 8 | 1 / false |
+| [`vector/vector_ivf_f64.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-vector-ivf-f64-macos-arm64.json) | 1/17/1/0 | 6/12/1/0 | 5 | 0 | 0 | 8 | 1 / false |
+| [`vector/vector_ivfflat_committed_search.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-committed-search-macos-arm64.json) | 32/1/0/0 | 33/0/0/0 | 1 | 0 | 0 | 0 | 0 / true |
+| [`vector/vector_ivfflat_inmem_search.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-inmem-search-macos-arm64.json) | 8/1/0/0 | 9/0/0/0 | 1 | 0 | 0 | 0 | 0 / true |
+| [`metadata/information_schema_statistics.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-information-schema-statistics-macos-arm64.json) | 32/0/0/0 | 32/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 文件级超时。每份 9 个最终证据产物，共 **45** 个，并复核 **45** 个有效基线产物。committed 新增第 **14** 行，in-memory 新增第 **12** 行，均严格完整通过；information_schema 保持逐字一致。f32 新增第 **13、122、135、140、142** 行，f64 新增第 **13、124、137、142、144** 行，均无丢失成功或新增错误行。
+
+最终 17 个 Rust 集中目标为 **187 通过、0 失败、4 个条件忽略**，统一使用 `RUST_MIN_STACK=8388608`。覆盖非空回填、空索引事务内搜索、重启、DDL/DML 回滚、增量维护、真实目录、LIKE 独立性、reshape、TRUNCATE、f64/IP/cosine/L1、维度与非有限值、官方 12,503/12,000 行 Top-N，以及 v69 缺表、降版、损坏编码和 entries/catalog/commit 故障恢复。候选 make build（150 秒）及版本检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **940 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有命令行允许，无本块源码级 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **441 个代码文件、129101 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-transactional-ivfflat-final-audit-macos-arm64.json)。
+
+`transactional_ivfflat_ddl_backfill_incremental_and_drop_subscope_accepted=true`、`committed_and_in_memory_bounded_candidate_search_subscope_accepted=true`、`real_catalog_and_like_independent_index_subscope_accepted=true`、`format_v69_fault_and_rollback_subscope_accepted=true` 仅接受上述有界子范围。`official_committed_in_memory_and_statistics_strict_complete=true`，但两份通用 IVF 严格验收均为 false，`selected_official_files_accepted=false`、`official_no_lost_success_or_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`。`large_table_centroid_byte_equivalence=false`、`complete_load_data_support=false`、`runtime_probes_or_complete_vector_optimizer_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-事务性-ivfflat-ddl目录搜索与-like-保留)。
+
 Confirmed（参数化 FULLTEXT MATCH 的共同字面量绑定，`ef998572…`，2026-11-19）：固定 MO `mysql_sql.y::search_pattern` 只接受 STRING，`FullTextMatchExpr::Valid` 拒绝空 pattern，`base_binder.go` 将 pattern/mode/columns 绑定为 `fulltext_match`。Rust 在统一 `Bind` 访客中显式处理 sqlparser 直接保存于 MATCH 的 `Value::Placeholder`：执行复用普通参数到字面量的转换，准备期保留计数并以非空字符串推定元数据，未命名标题保留 `?`，SQL PREPARE 的 EXECUTE 继续编译原 SQL。SELECT score 和 WHERE 继续共用原 default/ngram 分词、索引选择、统计缓存及评分。空串返回固定 MO 的 1064 pattern-empty 错误，NULL 和非字符串与对应字面量保持相同错误。详见 [ADR 0152](adr/0152-parameterized-fulltext-match.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
 
 最终同一 SHA256 `ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053`（mtime `2026-11-19 13:29:44 +0800`，size 28122786）串行回放三份未改官方原文件，均 `metadata_compared=true`：

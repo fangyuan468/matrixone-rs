@@ -1423,3 +1423,237 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
         }
     }
 }
+
+#[test]
+fn ivfflat_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_IVFFLAT_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    let statement = match std::env::var("MORS_TEST_IVFFLAT_OPERATION")
+        .unwrap()
+        .as_str()
+    {
+        "backfill" => {
+            "CREATE INDEX embedding_ivf USING ivfflat ON t(embedding) LISTS=2 OP_TYPE 'vector_l2_ops'"
+        }
+        "insert" => "INSERT INTO t VALUES(3,'[0.2,0,0]')",
+        "drop" => "DROP INDEX embedding_ivf ON t",
+        _ => panic!("unknown IVFFLAT operation"),
+    };
+    let error = session.execute(statement, &[], false).unwrap_err();
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
+    use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
+
+    let executable = std::env::current_exe().unwrap();
+    for operation in ["backfill", "insert", "drop"] {
+        let stages: &[&str] = match operation {
+            "backfill" => &[
+                "index_backfill_entries_written",
+                "index_backfill_catalog_written",
+                "index_create_before_commit",
+                "index_create_after_commit",
+            ],
+            "insert" => &[
+                "index_rows_written",
+                "index_entries_written",
+                "index_before_commit",
+                "index_after_commit",
+            ],
+            "drop" => &[
+                "index_drop_entries_written",
+                "index_drop_catalog_written",
+                "index_drop_before_commit",
+                "index_drop_after_commit",
+            ],
+            _ => unreachable!(),
+        };
+        for stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-ivfflat-{}-{operation}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                let create = if operation == "backfill" {
+                    "CREATE TABLE t(id INT PRIMARY KEY,embedding VECF32(3))"
+                } else {
+                    "CREATE TABLE t(id INT PRIMARY KEY,embedding VECF32(3),KEY embedding_ivf USING ivfflat(embedding) LISTS=2 OP_TYPE 'vector_l2_ops')"
+                };
+                session.execute(create, &[], false).unwrap();
+                session
+                    .execute(
+                        "INSERT INTO t VALUES(1,'[0,0,0]'),(2,'[10,10,10]')",
+                        &[],
+                        false,
+                    )
+                    .unwrap();
+                drop((session, engine));
+
+                let log_path = path.join("child.log");
+                let mut command = Command::new(&executable);
+                command
+                    .args([
+                        "--exact",
+                        "write::tests::ivfflat_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_IVFFLAT_PATH", &path)
+                    .env("MORS_TEST_IVFFLAT_OPERATION", operation)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
+                let mut child = command.spawn().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if mode == "crash"
+                        && fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                        break;
+                    }
+                    if let Some(status) = child.try_wait().unwrap() {
+                        assert!(
+                            mode == "fail" && status.success(),
+                            "{}",
+                            fs::read_to_string(&log_path).unwrap()
+                        );
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("IVFFLAT checkpoint timed out: {operation} {stage} {mode}");
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+
+                let committed = stage.ends_with("after_commit");
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                let index_count = session
+                    .execute("SHOW INDEX FROM t", &[], false)
+                    .unwrap()
+                    .rows
+                    .len();
+                let has_ivfflat = match operation {
+                    "backfill" => committed,
+                    "insert" => true,
+                    "drop" => !committed,
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    index_count,
+                    1 + usize::from(has_ivfflat),
+                    "primary plus optional IVFFLAT: {operation} {stage} {mode}"
+                );
+                let ids = session
+                    .execute("SELECT id FROM t ORDER BY id", &[], false)
+                    .unwrap()
+                    .rows
+                    .into_iter()
+                    .map(|row| row[0].clone())
+                    .collect::<Vec<_>>();
+                let expected = if operation == "insert" && committed {
+                    vec![Cell::Int(1), Cell::Int(2), Cell::Int(3)]
+                } else {
+                    vec![Cell::Int(1), Cell::Int(2)]
+                };
+                assert_eq!(ids, expected, "{operation} {stage} {mode}");
+                if operation != "drop" || !committed {
+                    let nearest = session
+                        .execute(
+                            "SELECT id FROM t ORDER BY l2_distance(embedding,'[0,0,0]') LIMIT 1",
+                            &[],
+                            false,
+                        )
+                        .unwrap();
+                    assert_eq!(nearest.rows, vec![vec![Cell::Int(1)]]);
+                }
+                drop((session, engine));
+
+                let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                let read = db.begin_read().unwrap();
+                let names = read
+                    .list_tables()
+                    .unwrap()
+                    .map(|table| table.name().to_owned())
+                    .collect::<Vec<_>>();
+                let has_entries = names.contains(&"ivfflat_entries_v1".to_owned());
+                let (entries, centroids) = if has_entries {
+                    let entries = read
+                        .open_table(TableDefinition::<&str, &[u8]>::new("ivfflat_entries_v1"))
+                        .unwrap()
+                        .len()
+                        .unwrap();
+                    let centroids = read
+                        .open_table(TableDefinition::<&str, &[u8]>::new("ivfflat_centroids_v1"))
+                        .unwrap()
+                        .len()
+                        .unwrap();
+                    (entries, centroids)
+                } else {
+                    (0, 0)
+                };
+                let expected_entries = match (operation, committed) {
+                    ("backfill", false) => 0,
+                    ("insert", true) => 3,
+                    ("drop", true) => 0,
+                    _ => 2,
+                };
+                let expected_centroids = u64::from(operation == "backfill" && committed);
+                assert_eq!(entries, expected_entries, "{operation} {stage} {mode}");
+                assert_eq!(centroids, expected_centroids, "{operation} {stage} {mode}");
+                let format = read
+                    .open_table(TableDefinition::<&str, u64>::new("format"))
+                    .unwrap();
+                assert_eq!(
+                    format.get("version").unwrap().unwrap().value(),
+                    if operation == "backfill" && !committed {
+                        67
+                    } else {
+                        69
+                    }
+                );
+                drop((format, read, db));
+                if operation == "backfill" && !committed {
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    session.execute(
+                        "CREATE INDEX embedding_ivf USING ivfflat ON t(embedding) LISTS=2 OP_TYPE 'vector_l2_ops'",
+                        &[],
+                        false,
+                    ).unwrap();
+                    let nearest = session
+                        .execute(
+                            "SELECT id FROM t ORDER BY l2_distance(embedding,'[0,0,0]') LIMIT 1",
+                            &[],
+                            false,
+                        )
+                        .unwrap();
+                    assert_eq!(nearest.rows, vec![vec![Cell::Int(1)]]);
+                }
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}

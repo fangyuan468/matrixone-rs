@@ -133,8 +133,27 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                             .get(column)
                             .is_some_and(|field| field.kind.is_text())
                     })
+                    && index.lists == 0
+                    && index.op_type.is_empty()
+                    && index.ivfflat_catalog_ids.is_none()
+            } else if index.is_ivfflat() {
+                version >= 69
+                    && !index.unique
+                    && index.id.is_some()
+                    && index.ivfflat_catalog_ids.is_some()
+                    && index.lists > 0
+                    && crate::schema::IVFFLAT_OP_TYPES.contains(&index.op_type.as_str())
+                    && index.parser.is_empty()
+                    && index.columns.len() == 1
+                    && schema.fields.get(index.columns[0]).is_some_and(|field| {
+                        matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_))
+                    })
             } else {
-                matches!(index.algorithm.as_str(), "" | "btree") && index.parser.is_empty()
+                matches!(index.algorithm.as_str(), "" | "btree")
+                    && index.parser.is_empty()
+                    && index.lists == 0
+                    && index.op_type.is_empty()
+                    && index.ivfflat_catalog_ids.is_none()
             };
             if !valid_options || index.comment.chars().count() > 2048 {
                 return Err(storage("invalid persisted secondary index options"));
@@ -382,6 +401,42 @@ impl View<'_> {
                 cancel,
                 row_limit,
             ),
+        }
+    }
+
+    pub(crate) fn rows_by_keys(&self, name: &str, keys: &[String]) -> Result<Vec<(String, Row)>> {
+        if self.temporary(name)?.is_some() {
+            return Err(storage("IVFFLAT candidate source is temporary"));
+        }
+        fn get(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            keys: &[String],
+        ) -> Result<Vec<(String, Row)>> {
+            let mut rows = Vec::with_capacity(keys.len());
+            let mut bytes = 0usize;
+            for key in keys {
+                let value = table
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .ok_or_else(|| storage("IVFFLAT candidate row is missing"))?;
+                bytes = bytes
+                    .saturating_add(key.len())
+                    .saturating_add(value.value().len());
+                if bytes > MAX_SCAN {
+                    return Err(Error::resource(
+                        "IVFFLAT candidate scan exceeds local-alpha budget",
+                    ));
+                }
+                rows.push((
+                    key.clone(),
+                    serde_json::from_slice(value.value()).map_err(storage)?,
+                ));
+            }
+            Ok(rows)
+        }
+        match self {
+            Self::Read(tx, _, _) => get(&tx.open_table(ROWS).map_err(storage)?, keys),
+            Self::Write(tx, _, _) => get(&tx.open_table(ROWS).map_err(storage)?, keys),
         }
     }
 

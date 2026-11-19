@@ -1,5 +1,35 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 事务性 IVFFLAT DDL、目录、搜索与 LIKE 保留
+
+Confirmed（有界共同机制，`107ea5bf…`）：固定 MO `pkg/vectorindex/ivfflat/`、`pkg/sql/colexec/table_function/ivf_create.go`、`ivf_search.go` 和 `pkg/vectorindex/metric/` 提供质心、entry、probe 与距离语义。Rust 以独立 redb centroids/entries 表和同事务 changes 实现，不使用普通唯一索引替代。具体边界见 [ADR 0153](adr/0153-transactional-ivfflat.md)，最大格式 v69，ABI 14，feature bits 31。
+
+每个主索引分配两个内部目录 ID，`mo_indexes` 因而有 metadata/centroids/entries 三条记录；information_schema 和 SHOW INDEX 只显示用户主索引。非空 CREATE INDEX 从当前事务快照训练并回填，空索引使用不持久化的质心哨兵分组，后续 INSERT/UPDATE/DELETE 维护 entries。LIKE 通过既有 Schema 克隆清除源及内部 ID，目标索引独立且为空。候选按距离选集后恢复 row-key 顺序，外层表达式、过滤及 Top-N 保持原 owner；L1、DESC、聚合、DISTINCT、临时表及未识别形状回退原路径。
+
+最终同一 SHA256 `107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4`（mtime `2026-11-19 19:07:32 +0800`，size 28275890）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`vector/vector_ivf.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-vector-ivf-macos-arm64.json) | 1/17/1/0 | 6/12/1/0 | 5 | 0 | 0 | 8 | 1 / false |
+| [`vector/vector_ivf_f64.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-vector-ivf-f64-macos-arm64.json) | 1/17/1/0 | 6/12/1/0 | 5 | 0 | 0 | 8 | 1 / false |
+| [`vector/vector_ivfflat_committed_search.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-committed-search-macos-arm64.json) | 32/1/0/0 | 33/0/0/0 | 1 | 0 | 0 | 0 | 0 / true |
+| [`vector/vector_ivfflat_inmem_search.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-inmem-search-macos-arm64.json) | 8/1/0/0 | 9/0/0/0 | 1 | 0 | 0 | 0 | 0 / true |
+| [`metadata/information_schema_statistics.sql`](../compatibility/results/2026-11-19-transactional-ivfflat-information-schema-statistics-macos-arm64.json) | 32/0/0/0 | 32/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+committed/in-memory runner/tester exit 均为 **0** 且严格完整通过，information_schema 同样严格完整通过；两份通用 IVF runner/tester exit 均为 **1**。五份最终均为 0 异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个有效基线产物。五份基线均在本块基线 HEAD `bc44832393d57fad7bc59b728c1ab418f18ce362` 使用第 83 块冻结程序 `ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053` 采集，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+committed 恰好新增第 **14** 行独立 CREATE INDEX，in-memory 新增第 **12** 行，最终分别为 **33/0/0/0**、**9/0/0/0**。f32 新增第 **13、122、135、140、142** 行，保留失败行 **14、27、53、69、85、101、114、124、131、134、141、143**；f64 新增第 **13、124、137、142、144** 行，保留失败行 **15、29、55、71、87、103、116、126、133、136、143、145**。两份各有 8 个共同错误块变化：f32 **27、53、114、124、131、134、141、143**，f64 **29、55、116、126、133、136、143、145**。原因是表已能创建但 LOAD DATA 仍失败，后续语句从缺表级联变为空表结果或不支持的 CTE；完整原始块保存在逐文件记录，不能据此宣称通用文件通过。
+
+最终 17 个 Rust 集中目标为 **187 通过、0 失败、4 个条件忽略**，无显式排除。非空回填与重启、空索引事务、DDL/DML 回滚、真实目录、LIKE/TRUNCATE/reshape、f64/IP/cosine/L1、官方大规模 Top-N、格式损坏和故障注入均由集中测试覆盖。VECF32 L2 精确断言 `0.5477225411817617` 和平方和 `0.29999998211860657`，标量与索引共用同一精度实现。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **150 秒**。inventory 为 **441 个代码文件、129101 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **940 秒**，仅四项既有命令行允许，无本块源码级 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-transactional-ivfflat-final-audit-macos-arm64.json)。
+
+开发期首轮扩大 Clippy exit **101**，修正取整判断、候选扫描参数分组及生命周期；`make inventory` 随后发现 `query → ivfflat → query` 环，将共用 `row_count` 移到 `expr` 后 exit **0**。首轮五份最终回放使用 lint 修正前冻结程序 `8e2249f7…`，证据保留但不作为本块最终证据；所有源码修正后重新构建、冻结并串行执行 r2 回放。逐语句比较器以 whitespace collapse 仅映射 tester 成功行和官方错误行，完整错误块保持原文；基线自比较与最终比较均 exit **0**，五份丢失成功和新增错误行均为 **0**。
+
+`transactional_ivfflat_ddl_backfill_incremental_and_drop_subscope_accepted=true`、`committed_and_in_memory_bounded_candidate_search_subscope_accepted=true`、`real_catalog_and_like_independent_index_subscope_accepted=true`、`format_v69_fault_and_rollback_subscope_accepted=true` 仅接受上述有界子范围。`official_committed_in_memory_and_statistics_strict_complete=true`、`official_no_lost_success_or_added_error_rows=true`、`official_files_directly_cover_ivfflat=true`；两份通用 IVF 严格验收为 false，`selected_official_files_accepted=false`、`official_common_error_blocks_byte_identical=false`。
+
+本块不接受大表质心与 MO 完整 SAMPLE 逐值一致、完整 LOAD DATA、运行时 PROBES、临时表 IVFFLAT、HNSW 或完整向量优化器。训练最多取前 `max(lists*50,10000)` 个非空样本。现有 16 MiB 扫描/写集和 100,000 候选边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表空数据开发替换达标线完成。
+
 ## 2026-11-19 参数化 FULLTEXT MATCH 的共同字面量绑定
 
 Confirmed（有界共同机制，`ef998572…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y:11051-11068` 将 MATCH search pattern 限定为 STRING，`pkg/sql/parsers/tree/expr.go:1901-1917` 拒绝空 pattern，`pkg/sql/plan/base_binder.go:1156-1171` 绑定 pattern、mode 和 columns。Matrixflow `semantic_model_source_document.go:442-443` 在 SELECT score 与 WHERE 各使用一个关键词参数。具体实现和边界见 [ADR 0152](adr/0152-parameterized-fulltext-match.md)，最大格式 v68，ABI 14，feature bits 31。

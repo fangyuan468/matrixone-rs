@@ -1568,6 +1568,28 @@ fn scan_index_tail(
     while cursor + 1 < end {
         let option = positions[cursor];
         let value = positions[cursor + 1];
+        if word(option, "lists") {
+            let (number, consumed) = if tokens[value].token == Token::Eq && cursor + 2 < end {
+                (positions[cursor + 2], 3)
+            } else {
+                (value, 2)
+            };
+            let Token::Number(number, _) = &tokens[number].token else {
+                break;
+            };
+            options.lists = Some(number.clone());
+            removals.extend((0..consumed).map(|offset| positions[cursor + offset]));
+            cursor += consumed;
+            continue;
+        }
+        if word(option, "op_type")
+            && let Some(op_type) = index_comment_literal(&tokens[value].token)
+        {
+            options.op_type = op_type;
+            removals.extend([option, value]);
+            cursor += 2;
+            continue;
+        }
         if word(option, "with")
             && word(value, "parser")
             && cursor + 2 < end
@@ -1657,6 +1679,15 @@ fn table_constraint_options(
         fulltext: word(first, "fulltext"),
         ..IndexOptions::default()
     };
+    if open >= first + 2 && word(open - 2, "using") {
+        let algorithm = positions[open - 1];
+        if let Token::Word(algorithm) = &tokens[algorithm].token
+            && algorithm.quote_style.is_none()
+        {
+            options.algorithm.clone_from(&algorithm.value);
+            removals.extend([positions[open - 2], positions[open - 1]]);
+        }
+    }
     scan_index_tail(tokens, positions, close + 1, end, &mut options, removals);
     Some(options)
 }
@@ -1799,6 +1830,15 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
                     fulltext: word(first, "fulltext"),
                     ..IndexOptions::default()
                 };
+                if open >= first + 2 && word(open - 2, "using") {
+                    let algorithm = positions[open - 1];
+                    if let Token::Word(algorithm) = &tokens[algorithm].token
+                        && algorithm.quote_style.is_none()
+                    {
+                        index_options.algorithm.clone_from(&algorithm.value);
+                        removals.extend([positions[open - 2], positions[open - 1]]);
+                    }
+                }
                 scan_index_tail(
                     tokens,
                     &positions,

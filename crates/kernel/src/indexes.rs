@@ -198,10 +198,22 @@ pub(crate) fn find_unique(
 pub(crate) struct Changes {
     remove: HashSet<String>,
     insert: Vec<String>,
+    ivfflat: Option<crate::ivfflat::Changes>,
+}
+
+impl Changes {
+    pub(crate) fn ivfflat(changes: crate::ivfflat::Changes) -> Self {
+        Self {
+            remove: HashSet::new(),
+            insert: Vec::new(),
+            ivfflat: Some(changes),
+        }
+    }
 }
 
 pub(crate) struct PreparedWrite {
     kind: PreparedWriteKind,
+    ivfflat: Option<crate::ivfflat::Changes>,
 }
 
 enum PreparedWriteKind {
@@ -239,7 +251,7 @@ pub(crate) fn prepare_reshape(
     let mut size = 0usize;
     for (key, row) in old_rows {
         for index in &old_schema.indexes {
-            if index.is_fulltext() {
+            if !index.is_regular() {
                 continue;
             }
             check_cancel(cancel)?;
@@ -271,7 +283,7 @@ pub(crate) fn prepare_reshape(
     }
     for (key, row) in new_rows {
         for index in &new_schema.indexes {
-            if index.is_fulltext() {
+            if !index.is_regular() {
                 continue;
             }
             check_cancel(cancel)?;
@@ -291,7 +303,13 @@ pub(crate) fn prepare_reshape(
             }
         }
     }
-    Ok(Some(Changes { remove, insert }))
+    let ivfflat =
+        crate::ivfflat::prepare_reshape(tx, table, old_schema, new_schema, new_rows, cancel)?;
+    Ok(Some(Changes {
+        remove,
+        insert,
+        ivfflat,
+    }))
 }
 
 /// Stage all new entries before changing the format, catalog, or an explicit transaction.
@@ -303,7 +321,7 @@ pub(crate) fn prepare_backfill(
     rows: Vec<(String, Row)>,
     cancel: &AtomicBool,
 ) -> Result<Option<Changes>> {
-    if index.is_fulltext() {
+    if !index.is_regular() {
         return Ok(None);
     }
     if version(tx)? >= VERSION {
@@ -347,6 +365,7 @@ pub(crate) fn prepare_backfill(
     Ok(Some(Changes {
         remove: HashSet::new(),
         insert,
+        ivfflat: None,
     }))
 }
 
@@ -369,6 +388,8 @@ pub(crate) fn prepare(
     let mut remove = HashSet::new();
     let mut add = Vec::new();
     let mut size = 0usize;
+    let track_ivfflat = schema.indexes.iter().any(Index::is_ivfflat);
+    let mut ivfflat_rows = Vec::new();
     for (key, value) in changes {
         check_cancel(cancel)?;
         let old = rows
@@ -380,8 +401,11 @@ pub(crate) fn prepare(
             .as_ref()
             .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
             .transpose()?;
+        if track_ivfflat {
+            ivfflat_rows.push((key.clone(), old.clone(), new.clone()));
+        }
         for index in &schema.indexes {
-            if index.is_fulltext() {
+            if !index.is_regular() {
                 continue;
             }
             if let Some(row) = &old {
@@ -406,11 +430,14 @@ pub(crate) fn prepare(
                 drop(entries);
                 drop(rows);
                 validate_batched(tx, table, schema, changes, cancel)?;
+                let ivfflat =
+                    crate::ivfflat::prepare_write(tx, table, schema, &ivfflat_rows, cancel)?;
                 return Ok(Some(PreparedWrite {
                     kind: PreparedWriteKind::Batched {
                         table: table.to_owned(),
                         schema: schema.clone(),
                     },
+                    ivfflat,
                 }));
             }
         }
@@ -443,11 +470,14 @@ pub(crate) fn prepare(
             return Err(storage("unexpected secondary index entry"));
         }
     }
+    let ivfflat = crate::ivfflat::prepare_write(tx, table, schema, &ivfflat_rows, cancel)?;
     Ok(Some(PreparedWrite {
         kind: PreparedWriteKind::Inline(Changes {
             remove,
             insert: add.into_iter().map(|e| e.key).collect(),
+            ivfflat: None,
         }),
+        ivfflat,
     }))
 }
 
@@ -472,7 +502,7 @@ fn validate_batched(
             .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
             .transpose()?;
         for index in &schema.indexes {
-            if index.is_fulltext() {
+            if !index.is_regular() {
                 continue;
             }
             check_cancel(cancel)?;
@@ -517,7 +547,7 @@ fn apply_batched(
     let rows = tx.open_table(ROWS).map_err(storage)?;
     let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
     for index in &schema.indexes {
-        if index.is_fulltext() {
+        if !index.is_regular() {
             continue;
         }
         for chunk in changes.chunks(WRITE_BATCH_ROWS) {
@@ -564,35 +594,61 @@ pub(crate) fn apply_prepared(
     prepared: Option<&PreparedWrite>,
     changes: &[(String, Option<Vec<u8>>)],
 ) -> Result<()> {
-    match prepared.map(|prepared| &prepared.kind) {
-        None => Ok(()),
-        Some(PreparedWriteKind::Inline(changes)) => apply_changes(tx, changes),
-        Some(PreparedWriteKind::Batched { table, schema }) => {
-            apply_batched(tx, table, schema, changes)
+    let Some(prepared) = prepared else {
+        return Ok(());
+    };
+    match &prepared.kind {
+        PreparedWriteKind::Inline(changes) => apply_changes(tx, changes)?,
+        PreparedWriteKind::Batched { table, schema } => {
+            apply_batched(tx, table, schema, changes)?;
         }
     }
+    crate::ivfflat::apply(tx, prepared.ivfflat.as_ref())
 }
 
 pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<()> {
-    changes
-        .as_ref()
-        .map_or(Ok(()), |changes| apply_changes(tx, changes))
+    if let Some(changes) = changes {
+        apply_changes(tx, &changes)?;
+        crate::ivfflat::apply(tx, changes.ivfflat.as_ref())?;
+    }
+    Ok(())
 }
 
 /// Remove one object range inside the caller's transaction.
 pub(crate) fn cleanup_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
+    cleanup_range_impl(tx, start, end, false)
+}
+
+pub(crate) fn cleanup_range_preserving_ivfflat_centroids(
+    tx: &WriteTransaction,
+    start: &str,
+    end: &str,
+) -> Result<()> {
+    cleanup_range_impl(tx, start, end, true)
+}
+
+fn cleanup_range_impl(
+    tx: &WriteTransaction,
+    start: &str,
+    end: &str,
+    preserve_ivfflat_centroids: bool,
+) -> Result<()> {
     if version(tx)? < VERSION {
         return Ok(());
     }
     tx.open_table(ENTRIES)
         .map_err(storage)?
         .retain_in(start..end, |_, _| false)
-        .map_err(storage)
+        .map_err(storage)?;
+    crate::ivfflat::cleanup_range(tx, start, end, preserve_ivfflat_centroids)
 }
 
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
     if index.is_fulltext() {
         return Ok(());
+    }
+    if index.is_ivfflat() {
+        return crate::ivfflat::cleanup_index(tx, table, index);
     }
     if version(tx)? < VERSION {
         return Err(storage("index definition predates its storage format"));
@@ -614,5 +670,6 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
             cancel.load(Ordering::Acquire)
         })
         .map_err(storage)?;
-    check_cancel(cancel)
+    check_cancel(cancel)?;
+    crate::ivfflat::remove_tenant(tx, &start, &end)
 }

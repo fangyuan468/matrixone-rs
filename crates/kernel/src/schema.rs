@@ -200,14 +200,25 @@ fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatD
 }
 
 fn apply_index_algorithm(options: &mut IndexOptions, algorithm: &str) -> Result<()> {
-    if !algorithm.eq_ignore_ascii_case("btree") {
+    if algorithm.eq_ignore_ascii_case("btree") {
+        options.algorithm = "btree".into();
+    } else if algorithm.eq_ignore_ascii_case("ivfflat") {
+        options.algorithm = "ivfflat".into();
+    } else {
         return Err(Error::unsupported(format!(
             "index algorithm {algorithm} is not implemented"
         )));
     }
-    options.algorithm = "btree".into();
     Ok(())
 }
+
+pub(crate) const IVFFLAT_OP_TYPES: [&str; 5] = [
+    "vector_l2_ops",
+    "vector_l2sq_ops",
+    "vector_ip_ops",
+    "vector_cosine_ops",
+    "vector_l1_ops",
+];
 
 pub(crate) fn bind_index_options(
     algorithm: Option<&str>,
@@ -242,11 +253,43 @@ pub(crate) fn bind_index_options(
             "invalid input: comment for index is too long",
         ));
     }
+    if options.algorithm == "ivfflat" {
+        let lists = options.lists.as_deref().unwrap_or("1");
+        let lists = lists.parse::<u32>().ok().filter(|lists| *lists > 0);
+        let Some(lists) = lists else {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: lists must be an integer greater than 0",
+            ));
+        };
+        options.lists = Some(lists.to_string());
+        if options.op_type.is_empty() {
+            options.op_type = "vector_l2_ops".into();
+        } else {
+            options.op_type = options.op_type.to_ascii_lowercase();
+        }
+        if !IVFFLAT_OP_TYPES.contains(&options.op_type.as_str()) {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!("internal error: invalid op_type: '{}'", options.op_type),
+            ));
+        }
+    } else if options.lists.is_some() || !options.op_type.is_empty() {
+        return Err(Error::unsupported(
+            "IVFFLAT options require an IVFFLAT index",
+        ));
+    }
     Ok(options)
 }
 
 pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOptions> {
-    if !extracted.fulltext || !extracted.algorithm.is_empty() {
+    if !extracted.fulltext
+        || !extracted.algorithm.is_empty()
+        || extracted.lists.is_some()
+        || !extracted.op_type.is_empty()
+    {
         return Err(Error::unsupported(
             "FULLTEXT index options are not implemented",
         ));
@@ -631,6 +674,7 @@ pub(crate) fn create_like_schema(mut schema: Schema, source: &str) -> Result<Sch
     }
     for index in &mut schema.indexes {
         index.id = None;
+        index.ivfflat_catalog_ids = None;
     }
     Ok(schema)
 }
@@ -724,6 +768,13 @@ pub(crate) fn duplicate_fulltext(indexes: &[Index], candidate: &Index) -> bool {
     })
 }
 
+pub(crate) fn duplicate_ivfflat(indexes: &[Index], candidate: &Index) -> bool {
+    candidate.is_ivfflat()
+        && indexes
+            .iter()
+            .any(|existing| existing.is_ivfflat() && existing.columns == candidate.columns)
+}
+
 pub(crate) fn index_definitions(
     fields: &[Field],
     primary: &[usize],
@@ -757,6 +808,17 @@ pub(crate) fn index_definitions(
             return Err(Error::unsupported("index requires 1..16 columns"));
         }
         let fulltext = options.algorithm == "fulltext";
+        let ivfflat = options.algorithm == "ivfflat";
+        if ivfflat && columns.len() != 1 {
+            return Err(Error::unsupported(
+                "don't support multi column  IVF vector index",
+            ));
+        }
+        if ivfflat && unique {
+            return Err(Error::unsupported(
+                "UNIQUE IVFFLAT index is not implemented",
+            ));
+        }
         if fulltext && primary.is_empty() {
             return Err(Error::new(
                 20101,
@@ -783,6 +845,12 @@ pub(crate) fn index_definitions(
                 if !fields[index].kind.is_text() {
                     return Err(Error::unsupported(
                         "fulltext index currently supports char, varchar and text with default/ngram parser",
+                    ));
+                }
+            } else if ivfflat {
+                if !matches!(fields[index].kind, Kind::Vector(_) | Kind::Vector64(_)) {
+                    return Err(Error::unsupported(
+                        "IVFFLAT only supports VECFXX column types",
                     ));
                 }
             } else {
@@ -826,10 +894,18 @@ pub(crate) fn index_definitions(
             comment: options.comment,
             parser: options.parser,
             generated: generated && fulltext,
+            lists: options.lists.as_deref().unwrap_or("0").parse().unwrap_or(0),
+            op_type: options.op_type,
+            ivfflat_catalog_ids: None,
         };
         if duplicate_fulltext(&indexes, &candidate) {
             return Err(Error::unsupported(
                 "Fulltext index are not allowed to use the same column",
+            ));
+        }
+        if duplicate_ivfflat(&indexes, &candidate) {
+            return Err(Error::unsupported(
+                "Multiple IVFFLAT indexes are not allowed to use the same column",
             ));
         }
         indexes.push(candidate);

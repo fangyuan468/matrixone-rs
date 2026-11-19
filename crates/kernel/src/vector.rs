@@ -217,6 +217,46 @@ pub(crate) fn sqrt(cell: Cell) -> Result<Cell> {
     Ok(Cell::Vector64(values.into_iter().map(f64::sqrt).collect()))
 }
 
+// MO keeps VECF32 subtraction and accumulation in f32, then widens for square root.
+pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool) -> f64 {
+    if wide {
+        let mut sum = 0.0;
+        let mut i = 0;
+        while i + 8 <= a.len() {
+            let d = |j| a[i + j] - b[i + j];
+            sum += (d(0) * d(0) + d(1) * d(1))
+                + (d(2) * d(2) + d(3) * d(3))
+                + (d(4) * d(4) + d(5) * d(5))
+                + (d(6) * d(6) + d(7) * d(7));
+            i += 8;
+        }
+        while i < a.len() {
+            let d = a[i] - b[i];
+            sum += d * d;
+            i += 1;
+        }
+        if squared { sum } else { sum.sqrt() }
+    } else {
+        let mut sum = 0.0f32;
+        let mut i = 0;
+        while i + 8 <= a.len() {
+            let d = |j| (a[i + j] - b[i + j]) as f32;
+            sum += (d(0) * d(0) + d(1) * d(1))
+                + (d(2) * d(2) + d(3) * d(3))
+                + (d(4) * d(4) + d(5) * d(5))
+                + (d(6) * d(6) + d(7) * d(7));
+            i += 8;
+        }
+        while i < a.len() {
+            let d = (a[i] - b[i]) as f32;
+            sum += d * d;
+            i += 1;
+        }
+        let sum = f64::from(sum);
+        if squared { sum } else { sum.sqrt() }
+    }
+}
+
 pub(crate) fn distance(a: Cell, b: Cell, squared: bool) -> Result<f64> {
     let wide = matches!(a, Cell::Vector64(_)) || matches!(b, Cell::Vector64(_));
     let a = decode(a, wide)?;
@@ -231,12 +271,12 @@ pub(crate) fn distance(a: Cell, b: Cell, squared: bool) -> Result<f64> {
     if a.is_empty() {
         return Ok(0.0);
     }
-    let sum: f64 = a.iter().zip(&b).map(|(a, b)| (a - b).powi(2)).sum();
+    let distance = l2_distance_values(&a, &b, wide, squared);
     // JSON cannot represent infinity: reject overflow rather than serialize NULL.
-    if !sum.is_finite() {
+    if !distance.is_finite() {
         return Err(Error::new(1264, "22003", "vector distance overflow"));
     }
-    Ok(if squared { sum } else { sum.sqrt() })
+    Ok(distance)
 }
 
 #[cfg(test)]

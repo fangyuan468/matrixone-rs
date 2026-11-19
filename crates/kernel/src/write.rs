@@ -1861,6 +1861,11 @@ pub(crate) fn execute(
                     1
                 })
                 .max(if schema.indexes.is_empty() { 1 } else { 58 })
+                .max(if schema.indexes.iter().any(Index::is_ivfflat) {
+                    69
+                } else {
+                    1
+                })
                 .max(if schema.extended_primary_format() {
                     65
                 } else {
@@ -1880,6 +1885,9 @@ pub(crate) fn execute(
             // even when this particular schema has no indexes.
             if required >= 58 {
                 crate::indexes::initialize(tx)?;
+            }
+            if required >= 69 {
+                crate::ivfflat::initialize(tx)?;
             }
             if required > 1 {
                 // Atomically prevent older readers from opening an unknown value/schema type.
@@ -1982,7 +1990,7 @@ pub(crate) fn execute(
             let mut indexes = crate::schema::index_definitions(
                 &schema.fields,
                 &schema.primary,
-                vec![(Some(name), columns, unique, options)],
+                vec![(Some(name.clone()), columns, unique, options)],
             )?;
             let index = indexes.pop().expect("one index definition");
             if crate::schema::duplicate_fulltext(&schema.indexes, &index) {
@@ -1990,19 +1998,11 @@ pub(crate) fn execute(
                     "Fulltext index are not allowed to use the same column",
                 ));
             }
-            let changes = if index.is_fulltext() {
-                None
-            } else {
-                let rows = view.rows(&table, cancel, None)?;
-                crate::indexes::prepare_backfill(
-                    tx,
-                    &view.key(&table),
-                    &schema,
-                    &index,
-                    rows,
-                    cancel,
-                )?
-            };
+            if crate::schema::duplicate_ivfflat(&schema.indexes, &index) {
+                return Err(Error::unsupported(
+                    "Multiple IVFFLAT indexes are not allowed to use the same column",
+                ));
+            }
             schema.indexes.push(index);
             schema.indexes.sort_by_key(|index| !index.unique);
             crate::object_ids::initialize_schema(
@@ -2010,11 +2010,41 @@ pub(crate) fn execute(
                 &view.key(table.split('.').next().unwrap()),
                 &mut schema,
             )?;
+            let index = schema
+                .indexes
+                .iter()
+                .find(|index| index.name == name)
+                .ok_or_else(|| storage("new index definition is missing"))?;
+            let changes = if index.is_fulltext() {
+                None
+            } else if index.is_ivfflat() {
+                if view.temporary(&table)?.is_some() {
+                    return Err(Error::unsupported(
+                        "IVFFLAT indexes on temporary tables are not implemented",
+                    ));
+                }
+                Some(crate::indexes::Changes::ivfflat(
+                    crate::ivfflat::prepare_backfill(tx, &view, &table, &schema, index, cancel)?,
+                ))
+            } else {
+                let rows = view.rows(&table, cancel, None)?;
+                crate::indexes::prepare_backfill(
+                    tx,
+                    &view.key(&table),
+                    &schema,
+                    index,
+                    rows,
+                    cancel,
+                )?
+            };
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
             // From here, storage errors are fatal and the complete write transaction is discarded.
             initialize_format(tx, FormatFeature::PersistedType)?;
             crate::indexes::initialize(tx)?;
+            if index.is_ivfflat() {
+                crate::ivfflat::initialize(tx)?;
+            }
             if schema.indexes.iter().any(|index| !index.name.is_ascii()) {
                 require_unicode_name_format(tx, initialize_format)?;
             }
@@ -2290,7 +2320,7 @@ pub(crate) fn execute(
                 .map_err(storage)?;
             #[cfg(test)]
             crate::ownership::checkpoint("cleanup_rows_removed")?;
-            crate::indexes::cleanup_range(tx, &start, &end)?;
+            crate::indexes::cleanup_range_preserving_ivfflat_centroids(tx, &start, &end)?;
             #[cfg(test)]
             crate::ownership::checkpoint("cleanup_indexes_removed")?;
             #[cfg(test)]
@@ -2496,7 +2526,7 @@ pub(crate) fn execute(
                 Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
                     let assignments = update_assignments(assignments, &schema, context, true)?;
                     let limit = limit.as_ref().map_or(Ok(u64::MAX), |limit| {
-                        crate::query::row_count(
+                        crate::expr::row_count(
                             limit,
                             EvalContext {
                                 subqueries: None,

@@ -48,6 +48,17 @@ fn scalar_metrics_preserve_input_precision_and_nulls() {
     );
     assert_eq!(literal.columns[0].name, "inner_product([1,2,3], [3,1,2])");
     assert_eq!(literal.columns[0].kind, "vector_metric");
+    let distance = sql(
+        &mut s,
+        "SELECT l2_distance(CAST('[0.1,0.2,0.3,0.4]' AS VECF32(4)),CAST('[0.5,0.5,0.5,0.5]' AS VECF32(4))),l2_distance_sq(CAST('[0.1,0.2,0.3,0.4]' AS VECF32(4)),CAST('[0.5,0.5,0.5,0.5]' AS VECF32(4)))",
+    );
+    assert_eq!(
+        distance.rows[0],
+        vec![
+            Cell::Float(0.5477225411817617),
+            Cell::Float(0.29999998211860657),
+        ]
+    );
     let null = sql(
         &mut s,
         "SELECT summation(a),l1_norm(a),l2_norm(b),inner_product(a,b),cosine_similarity(a,b),cosine_distance(a,b) FROM v WHERE id=2",

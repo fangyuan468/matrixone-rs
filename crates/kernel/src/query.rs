@@ -1,6 +1,6 @@
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
-use crate::expr::{compare, eval, truth};
+use crate::expr::{compare, eval, row_count, truth};
 use crate::labels;
 use crate::schema::table_name;
 use crate::sql::relation;
@@ -219,6 +219,18 @@ where
         fulltext_filter: false,
         ..context
     };
+    let ivfflat = if prepare {
+        None
+    } else {
+        crate::ivfflat::plan(
+            query,
+            schema.as_ref(),
+            view,
+            name.as_deref(),
+            context,
+            cancel,
+        )?
+    };
     let input_schema = schema.clone();
     // redb write transactions permit one open rows table at a time. Finish the
     // outer scan before MATCH builds its statement statistics on the same view.
@@ -239,26 +251,29 @@ where
         if let Some(name) = &name {
             match virtual_rows(name)? {
                 Some(rows) => batches(rows),
-                None if materialize || materialize_fulltext => batches(view.rows(
-                    name,
-                    cancel,
-                    crate::expr::primary_key(
-                        select.selection.as_ref(),
-                        input_schema.as_ref().unwrap(),
-                        context,
+                None => match &ivfflat {
+                    Some(search) => batches(search.rows(view, name)?),
+                    None if materialize || materialize_fulltext => batches(view.rows(
+                        name,
+                        cancel,
+                        crate::expr::primary_key(
+                            select.selection.as_ref(),
+                            input_schema.as_ref().unwrap(),
+                            context,
+                        ),
+                    )?),
+                    None => view.for_each_row(
+                        name,
+                        cancel,
+                        crate::expr::primary_key(
+                            select.selection.as_ref(),
+                            input_schema.as_ref().unwrap(),
+                            context,
+                        ),
+                        order,
+                        emit,
                     ),
-                )?),
-                None => view.for_each_row(
-                    name,
-                    cancel,
-                    crate::expr::primary_key(
-                        select.selection.as_ref(),
-                        input_schema.as_ref().unwrap(),
-                        context,
-                    ),
-                    order,
-                    emit,
-                ),
+                },
             }
         } else {
             batches(vec![(String::new(), vec![])])
@@ -879,21 +894,6 @@ where
         },
         output,
     ))
-}
-
-pub(crate) fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &str) -> Result<u64> {
-    match eval(expression, None, &[], context)? {
-        Cell::Int(value) if value >= 0 => Ok(value as u64),
-        Cell::UInt(value) => Ok(value),
-        Cell::Text(value) => match crate::numeric_cast::cast(Cell::Text(value), &Kind::Uint64)? {
-            Cell::UInt(value) => Ok(value),
-            _ => unreachable!(),
-        },
-        Cell::Null => Err(bad(format!("SQL syntax error: {clause} cannot be NULL"))),
-        _ => Err(bad(format!(
-            "SQL syntax error: {clause} must be a non-negative integer"
-        ))),
-    }
 }
 
 #[derive(Clone, Copy)]

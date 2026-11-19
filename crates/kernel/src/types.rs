@@ -202,6 +202,8 @@ pub(crate) struct IndexOptions {
     pub fulltext: bool,
     pub parser: String,
     pub generated: bool,
+    pub lists: Option<String>,
+    pub op_type: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,11 +221,40 @@ pub(crate) struct Index {
     pub parser: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub generated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub lists: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub op_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ivfflat_catalog_ids: Option<[u64; 2]>,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Index {
     pub(crate) fn is_fulltext(&self) -> bool {
         self.algorithm == "fulltext"
+    }
+
+    pub(crate) fn is_ivfflat(&self) -> bool {
+        self.algorithm == "ivfflat"
+    }
+
+    pub(crate) fn is_regular(&self) -> bool {
+        !self.is_fulltext() && !self.is_ivfflat()
+    }
+
+    pub(crate) fn ivfflat_params(&self) -> String {
+        if self.is_ivfflat() {
+            format!(
+                "{{\"lists\":\"{}\",\"op_type\":\"{}\"}}",
+                self.lists, self.op_type
+            )
+        } else {
+            String::new()
+        }
     }
 }
 

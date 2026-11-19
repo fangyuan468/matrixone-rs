@@ -621,6 +621,8 @@ struct IndexColumn<'a> {
     name: &'a str,
     kind: &'static str,
     algorithm: &'a str,
+    algo_table_type: &'a str,
+    algo_params: String,
     comment: &'a str,
     column: &'a str,
     column_index: usize,
@@ -645,6 +647,8 @@ fn visit_index_columns(
                 name: "PRIMARY",
                 kind: "PRIMARY",
                 algorithm: "",
+                algo_table_type: "",
+                algo_params: String::new(),
                 comment: "",
                 column: &field.name,
                 column_index: column,
@@ -668,6 +672,35 @@ fn visit_index_columns(
     for index in &schema.indexes {
         let id = persistent_id(index.id, "secondary index")?;
         let kind = if index.unique { "UNIQUE" } else { "MULTIPLE" };
+        if index.is_ivfflat() {
+            let ids = index
+                .ivfflat_catalog_ids
+                .ok_or_else(|| storage("missing IVFFLAT catalog identities"))?;
+            let field = schema
+                .fields
+                .get(index.columns[0])
+                .ok_or_else(|| storage("invalid IVFFLAT column"))?;
+            let params = index.ivfflat_params();
+            for (id, algo_table_type) in
+                [(id, "metadata"), (ids[0], "centroids"), (ids[1], "entries")]
+            {
+                visit(IndexColumn {
+                    id,
+                    name: &index.name,
+                    kind,
+                    algorithm: &index.algorithm,
+                    algo_table_type,
+                    algo_params: params.clone(),
+                    comment: &index.comment,
+                    column: &field.name,
+                    column_index: index.columns[0],
+                    position: 0,
+                    nullable: field.nullable,
+                    alias: false,
+                })?;
+            }
+            continue;
+        }
         for (position, &column) in index.columns.iter().enumerate() {
             let field = schema
                 .fields
@@ -678,6 +711,8 @@ fn visit_index_columns(
                 name: &index.name,
                 kind,
                 algorithm: &index.algorithm,
+                algo_table_type: "",
+                algo_params: String::new(),
                 comment: &index.comment,
                 column: &field.name,
                 column_index: column,
@@ -698,6 +733,8 @@ fn visit_index_columns(
                 name: &index.name,
                 kind,
                 algorithm: &index.algorithm,
+                algo_table_type: "",
+                algo_params: String::new(),
                 comment: &index.comment,
                 column: &alias,
                 column_index: usize::MAX,
@@ -746,6 +783,8 @@ fn index_rows(
                 index.name.len()
                     + index.kind.len()
                     + index.algorithm.len()
+                    + index.algo_table_type.len()
+                    + index.algo_params.len()
                     + index.comment.len()
                     + index.column.len()
                     + 96,
@@ -759,8 +798,8 @@ fn index_rows(
                     Cell::Text(index.name.into()),
                     Cell::Text(index.kind.into()),
                     Cell::Text(index.algorithm.into()),
-                    Cell::Text(String::new()),
-                    Cell::Text(String::new()),
+                    Cell::Text(index.algo_table_type.into()),
+                    Cell::Text(index.algo_params),
                     Cell::Int(1),
                     Cell::Int(0),
                     Cell::Text(index.comment.into()),
@@ -1126,7 +1165,7 @@ fn push_statistics_row(
     index: IndexColumn<'_>,
     system: Option<crate::system_relations::SystemTable>,
 ) -> Result<()> {
-    if index.alias {
+    if index.alias || matches!(index.algo_table_type, "centroids" | "entries") {
         return Ok(());
     }
     let column = match system {
@@ -1139,6 +1178,7 @@ fn push_statistics_row(
             + table.len()
             + index.name.len()
             + index.algorithm.len()
+            + index.algo_params.len()
             + index.comment.len()
             + column.len()
             + 64,
@@ -1167,7 +1207,11 @@ fn push_statistics_row(
             Cell::Text(String::new()),
             Cell::Text(index.comment.into()),
             Cell::Text("YES".into()),
-            Cell::Null,
+            if index.algo_params.is_empty() {
+                Cell::Null
+            } else {
+                Cell::Text(index.algo_params)
+            },
         ],
     )
 }

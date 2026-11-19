@@ -1,0 +1,163 @@
+{
+  "date": "2026-11-19",
+  "scope": "vector/vector_ivfflat_inmem_search.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage84-verification/candidate-mors --scope vector/vector_ivfflat_inmem_search.sql --transaction-isolation REPEATABLE-READ --label gg-stage84-final-ivf-inmem-r2-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 9,
+    "success": 9,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+    "total": 9,
+    "success": 9,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage84-final-ivf-inmem-r2-20261119",
+  "record": "compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-inmem-search-macos-arm64.json",
+  "case_sha256": "c58e4024d6806b2cfe9cd0402bc8bde2198e6c1117a61974ad8d7641a1535802",
+  "result_sha256": "e1adf21945d5e65bc3e1f14b44a8758ccd62e632c319b02121bded67e03a7662",
+  "case_result_sha256": "97205b3173653326d1b1c94c702a78321e35b5ca07d81c0c04aa747372682029",
+  "tester_exit_code": 0,
+  "seconds": 0.6482808339933399,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "4afc851330ff249c21645db71c50382a815e4144ab301fd7a47d200087b0ef6f",
+    "server.log": "6eb6e23718d1c9811117433b85b003fa6f920bc04fb16285d1622d2a9ced39d4",
+    "success.txt": "8df6ff80a4faecb1affaf285a7823ac0759d263b22faa1869c79988d4359c8de",
+    "summary.json": "894fa87767940225c7478860329ac16303873aae1a4affd81587b68ea5f37d99",
+    "tester.log": "12382bf30a733d9ef9bf3dfa05eefe65f3b46e12b79f2ad268ba2c52eb4343ab",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage84-baseline-ivf-inmem-20261119",
+  "baseline_artifact_sha256": {
+    "error.txt": "7d8a555a83691307c6f85670ab4c414f6345b784e45d6dd5a06bdb2876caefc4",
+    "first-mismatches.json": "2d0c9c6ca627abe4e07f6a18ae10987fdfc2058e5276d4145bd33c3a131fa74a",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "3a510cee6c1b0a6d1702cc36f238ba887a61c52499689fa7beff32429947251e",
+    "server.log": "9b026da7618e89fb3db9b6249542aa7c5f93141b8c58128cdd2a53320ebb9a6e",
+    "success.txt": "6f2798e97d1a31a8be6d5a78b88dcb51ae41ed7a2ab3f820c368696e6314abad",
+    "summary.json": "8a368e26c16b6642d3b048117b2ff1212e7f9f0f152bab783e605a4a1c3498bd",
+    "tester.log": "48da126630b745889ad236c1581d2e360dac5b43d04166b8a21c1f43a36989a1",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "vector/vector_ivfflat_inmem_search.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage84-baseline-ivf-inmem-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage84-final-ivf-inmem-r2-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 9,
+      "success": 8,
+      "failed": 1,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 9,
+      "success": 9,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 8,
+    "final_successes": 9,
+    "added_successes": 1,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/vector/vector_ivfflat_inmem_search.sql]:CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 12,
+        "statement": "[cases/vector/vector_ivfflat_inmem_search.sql]:CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "6f2798e97d1a31a8be6d5a78b88dcb51ae41ed7a2ab3f820c368696e6314abad",
+    "final_success_sha256": "8df6ff80a4faecb1affaf285a7823ac0759d263b22faa1869c79988d4359c8de",
+    "baseline_error_sha256": "7d8a555a83691307c6f85670ab4c414f6345b784e45d6dd5a06bdb2876caefc4",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      12
+    ],
+    "final_error_rows": [],
+    "removed_error_rows": [
+      12
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "changed_common_error_blocks": [],
+    "remaining_error_blocks": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "97205b3173653326d1b1c94c702a78321e35b5ca07d81c0c04aa747372682029",
+    "final_case_result_sha256": "97205b3173653326d1b1c94c702a78321e35b5ca07d81c0c04aa747372682029",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053",
+    "final_binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+    "baseline_artifact_sha256": {
+      "error.txt": "7d8a555a83691307c6f85670ab4c414f6345b784e45d6dd5a06bdb2876caefc4",
+      "first-mismatches.json": "2d0c9c6ca627abe4e07f6a18ae10987fdfc2058e5276d4145bd33c3a131fa74a",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "3a510cee6c1b0a6d1702cc36f238ba887a61c52499689fa7beff32429947251e",
+      "server.log": "9b026da7618e89fb3db9b6249542aa7c5f93141b8c58128cdd2a53320ebb9a6e",
+      "success.txt": "6f2798e97d1a31a8be6d5a78b88dcb51ae41ed7a2ab3f820c368696e6314abad",
+      "summary.json": "8a368e26c16b6642d3b048117b2ff1212e7f9f0f152bab783e605a4a1c3498bd",
+      "tester.log": "48da126630b745889ad236c1581d2e360dac5b43d04166b8a21c1f43a36989a1",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "4afc851330ff249c21645db71c50382a815e4144ab301fd7a47d200087b0ef6f",
+      "server.log": "6eb6e23718d1c9811117433b85b003fa6f920bc04fb16285d1622d2a9ced39d4",
+      "success.txt": "8df6ff80a4faecb1affaf285a7823ac0759d263b22faa1869c79988d4359c8de",
+      "summary.json": "894fa87767940225c7478860329ac16303873aae1a4affd81587b68ea5f37d99",
+      "tester.log": "12382bf30a733d9ef9bf3dfa05eefe65f3b46e12b79f2ad268ba2c52eb4343ab",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 0,
+    "strict_complete": true
+  }
+}

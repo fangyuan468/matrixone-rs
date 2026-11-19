@@ -1,0 +1,163 @@
+{
+  "date": "2026-11-19",
+  "scope": "vector/vector_ivfflat_committed_search.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage84-verification/candidate-mors --scope vector/vector_ivfflat_committed_search.sql --transaction-isolation REPEATABLE-READ --label gg-stage84-final-ivf-committed-r2-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 33,
+    "success": 33,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/vector/vector_ivfflat_committed_search.sql",
+    "total": 33,
+    "success": 33,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "abnormal_timeout_rows": [],
+  "evidence": "target/mo-regression/gg-stage84-final-ivf-committed-r2-20261119",
+  "record": "compatibility/results/2026-11-19-transactional-ivfflat-ivfflat-committed-search-macos-arm64.json",
+  "case_sha256": "bb215d4e3142a2fa1dc311e40c7ee08b11b1b172ddd1a26bed2c59bbdbed3582",
+  "result_sha256": "5f8333ca4f34487e8963d1f8aa32af88be7dbefa29ba7b2bdda2cbc0d60a0ec1",
+  "case_result_sha256": "f1e1fc01ff0b4b669f8cd02aa43dd34cda572c15366ed8d0f35ea8ddd732da6a",
+  "tester_exit_code": 0,
+  "seconds": 0.8227542910026386,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "4c0378640889c15119f8fe7343b72d17213f27679dabafeaa721510c17c8b53b",
+    "server.log": "75454a6392bedd80cf91e56e908a56ac01cf9ae2099f43d3e8ea67aa393d86bc",
+    "success.txt": "7ce4b3480868d5338215c42262a1af35508480b00a8595b5ca4e674f6b1ccd2a",
+    "summary.json": "62e81d4e9b774e627d4fc3c20848ca187419c0f026c0867cabbf4e544a70e357",
+    "tester.log": "06eed0c7e2e665f78f6555c01b4fa4a5bc247a805757f6c38369b2562486749b",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage84-baseline-ivf-committed-20261119",
+  "baseline_artifact_sha256": {
+    "error.txt": "3e5cd15285ffa3b599b2b3973e3abf58c596c77d782dc17e8f4a31744f10ee48",
+    "first-mismatches.json": "f7ec72b57c42d81a12b935c1925e67474bea063ba13ff0684871a6ea8d397896",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "8f8c83ec7968102b079df00a9d19c7d7fd327ebdff449084a5010042e66a647d",
+    "server.log": "b2db0e1c9f0460818a67fcb06028a5e4d08fccd4dbc7a22c34393ff49d7cf9d2",
+    "success.txt": "0fbb0280dcfc7be7bbae8a0af47e594edb377abda7de5b1cbbd6533a7c204949",
+    "summary.json": "6d8aae6ebbb86b5b6fd81589ac3849e9ee24db353ae953d90cd46073a5cee651",
+    "tester.log": "356937a6e51ffb75f2d848e94eac54f92f85ec1544de18a13f1d205dafb802c3",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "vector/vector_ivfflat_committed_search.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage84-baseline-ivf-committed-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage84-final-ivf-committed-r2-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 33,
+      "success": 32,
+      "failed": 1,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 33,
+      "success": 33,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "baseline_successes": 32,
+    "final_successes": 33,
+    "added_successes": 1,
+    "lost_successes": 0,
+    "added_statements": [
+      "[cases/vector/vector_ivfflat_committed_search.sql]:CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';"
+    ],
+    "added_statement_rows": [
+      {
+        "row": 14,
+        "statement": "[cases/vector/vector_ivfflat_committed_search.sql]:CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';"
+      }
+    ],
+    "unmapped_added_statements": [],
+    "lost_statements": [],
+    "lost_statement_rows": [],
+    "unmapped_lost_statements": [],
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "0fbb0280dcfc7be7bbae8a0af47e594edb377abda7de5b1cbbd6533a7c204949",
+    "final_success_sha256": "7ce4b3480868d5338215c42262a1af35508480b00a8595b5ca4e674f6b1ccd2a",
+    "baseline_error_sha256": "3e5cd15285ffa3b599b2b3973e3abf58c596c77d782dc17e8f4a31744f10ee48",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      14
+    ],
+    "final_error_rows": [],
+    "removed_error_rows": [
+      14
+    ],
+    "added_error_rows": [],
+    "changed_common_error_rows": [],
+    "changed_common_error_blocks": [],
+    "remaining_error_blocks": [],
+    "common_error_blocks_byte_identical": true,
+    "success_statement_count_matches_summary": true,
+    "error_block_count_matches_summary": true,
+    "baseline_case_result_sha256": "f1e1fc01ff0b4b669f8cd02aa43dd34cda572c15366ed8d0f35ea8ddd732da6a",
+    "final_case_result_sha256": "f1e1fc01ff0b4b669f8cd02aa43dd34cda572c15366ed8d0f35ea8ddd732da6a",
+    "case_result_hash_match": true,
+    "baseline_binary_sha256": "ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053",
+    "final_binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+    "baseline_artifact_sha256": {
+      "error.txt": "3e5cd15285ffa3b599b2b3973e3abf58c596c77d782dc17e8f4a31744f10ee48",
+      "first-mismatches.json": "f7ec72b57c42d81a12b935c1925e67474bea063ba13ff0684871a6ea8d397896",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "8f8c83ec7968102b079df00a9d19c7d7fd327ebdff449084a5010042e66a647d",
+      "server.log": "b2db0e1c9f0460818a67fcb06028a5e4d08fccd4dbc7a22c34393ff49d7cf9d2",
+      "success.txt": "0fbb0280dcfc7be7bbae8a0af47e594edb377abda7de5b1cbbd6533a7c204949",
+      "summary.json": "6d8aae6ebbb86b5b6fd81589ac3849e9ee24db353ae953d90cd46073a5cee651",
+      "tester.log": "356937a6e51ffb75f2d848e94eac54f92f85ec1544de18a13f1d205dafb802c3",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "final_artifact_sha256": {
+      "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+      "report.txt": "4c0378640889c15119f8fe7343b72d17213f27679dabafeaa721510c17c8b53b",
+      "server.log": "75454a6392bedd80cf91e56e908a56ac01cf9ae2099f43d3e8ea67aa393d86bc",
+      "success.txt": "7ce4b3480868d5338215c42262a1af35508480b00a8595b5ca4e674f6b1ccd2a",
+      "summary.json": "62e81d4e9b774e627d4fc3c20848ca187419c0f026c0867cabbf4e544a70e357",
+      "tester.log": "06eed0c7e2e665f78f6555c01b4fa4a5bc247a805757f6c38369b2562486749b",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+    },
+    "baseline_transaction_isolation": "REPEATABLE-READ",
+    "final_transaction_isolation": "REPEATABLE-READ",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 0,
+    "strict_complete": true
+  }
+}

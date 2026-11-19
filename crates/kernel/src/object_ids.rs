@@ -96,6 +96,12 @@ pub(crate) fn initialize_schema(
         if index.id.is_none() {
             index.id = Some(allocate(tx, INDEX_HIGH_WATER)?);
         }
+        if index.is_ivfflat() && index.ivfflat_catalog_ids.is_none() {
+            index.ivfflat_catalog_ids = Some([
+                allocate(tx, INDEX_HIGH_WATER)?,
+                allocate(tx, INDEX_HIGH_WATER)?,
+            ]);
+        }
     }
     Ok(())
 }
@@ -163,6 +169,14 @@ pub(crate) fn migrate(tx: &WriteTransaction) -> Result<()> {
                     return Err(storage("invalid or duplicate persistent index identity"));
                 }
                 index_high_water = index_high_water.max(id);
+            }
+            if let Some(ids) = index.ivfflat_catalog_ids {
+                for id in ids {
+                    if !index.is_ivfflat() || id <= FIRST_USER_ID || !indexes.insert(id) {
+                        return Err(storage("invalid or duplicate IVFFLAT catalog identity"));
+                    }
+                    index_high_water = index_high_water.max(id);
+                }
             }
         }
         catalog_rows.push((key.value().to_owned(), schema));

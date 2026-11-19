@@ -18,6 +18,7 @@ pub mod engine;
 mod expr;
 mod fulltext;
 mod indexes;
+mod ivfflat;
 mod join;
 mod json;
 mod labels;
