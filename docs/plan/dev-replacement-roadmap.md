@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 88 块已交付（`dd1942f61914348a90c0e12139e6fd1b54a88603`）；第 89 块是下一执行块。
+状态：第 89 块已交付（`edd776ec0ab311b4462b84d2364cd093f0cc5932`）；第 90 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -357,13 +357,14 @@
 - **官方验收**：三份受影响文件使用同一冻结程序串行回放，分别新增 36、112、48 条成功；丢失成功、原始新增错误行和无法配对新增错误行均为 0，27+27 个证据产物已复核。
 - **依赖**：第 82–87 块，复用 LIKE/CLONE/MODIFY 后的统一 Schema 生命周期。
 
-### 第 89 块：显式 LIKE ... ESCAPE
+### 第 89 块：显式 LIKE ... ESCAPE（已交付）
 
-- **范围**：绑定并执行单字符 ESCAPE，覆盖参数化 pattern、转义 `%/_`、escape 自身、NULL、Unicode、非法 escape 和子查询中的 LIKE。
-- **当前差距**：`crates/kernel/src/bind.rs:860-862` 将 `escape_char.is_some()` 与 ANY 一起拒绝；现有 `crates/kernel/src/like.rs` 只能复用默认匹配机制。
-- **可复用 MO 机制**：`pkg/sql/parsers/tree/expr.go:306-383` 保存 Escape AST，匹配基础在 `pkg/sql/plan/function/func_builtin_regexp.go:618-657`；固定 MO plan 中 Escape 的实际绑定衔接**未知/待查**，实施时先确认，不猜测上游已完整支持。
-- **官方验收**：`test/distributed/cases/function/func_like.test`；补 `export_task.go:484-485`、`agent_conversation.go:787-797` 的参数化原形状。
-- **依赖**：第 82–88 块；表达式机制本身可独立测试，但交付顺序不提前。
+- **交付**：提交 `edd776ec0ab311b4462b84d2364cd093f0cc5932`；[ADR 0158](../adr/0158-like-explicit-escape.md)；冻结 `bin/mors` SHA256 `dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990`。
+- **实际范围**：LIKE/ILIKE 共用单 Unicode 标量 ESCAPE 校验和编译，覆盖参数化 pattern、转义 `%/_`、escape 自身、NULL、Unicode、非法 escape 和 Matrixflow IN/EXISTS 原形状。每语句缓存以 `(escape, pattern)` 为键；canonical AST Display 重解析避免反斜杠二次解码，原始 SQL 和 legacy view reader 不变。LIKE 集中测试 9/9，九个扩大目标 65 通过、1 个条件忽略、3 个经对照构建确认的既有子查询差异显式排除；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：参数化 ESCAPE、非 ASCII ILIKE、完整 collation 和持久视图 LIKE 未扩张；固定 MO 实测忽略显式 ESCAPE 匹配与非法值校验，本块按 Matrixflow 真实需求实现并登记有意差异。官方保留一个旧标签和五个 JSON 操作数 LIKE 失败，完整限制及子查询排除见[机器审计](../../compatibility/results/2026-11-20-like-explicit-escape-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/parsers/tree/expr.go:306-383` 保存 Escape AST，匹配基础在 `pkg/sql/plan/function/func_builtin_regexp.go:618-657`；固定 MO 独立实例确认当前匹配器仍只识别默认反斜杠。
+- **官方验收**：未改 `test/distributed/cases/function/func_like.test` 在同一冻结候选保持 42/6/0/0，成功 SQL 与完整错误块逐字保持，无新增/丢失成功或新增错误行；该文件没有直接 ESCAPE 案例，Matrixflow 参数化原形状测试提供直接验收。
+- **依赖**：第 82–88 块已按序交付。
 
 ### 第 90 块：JSON_VALID 与 JSON 通配路径
 
@@ -479,7 +480,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **15 块（89–103）**。其中 89–100 是 12 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **14 块（90–103）**。其中 90–100 是 11 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
