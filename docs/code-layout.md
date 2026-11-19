@@ -65,7 +65,9 @@ crates/kernel/src/
   context.rs                    语句求值使用的会话状态
   schema.rs                     表定义、Unicode 名称简单小写与比较、约束、写入类型校验
   default_expr.rs               确定性算术及 TypedString 默认值的 DDL 常量折叠
-  json.rs                       JSON 赋值校验及 MO 可见文本格式
+  json.rs                       JSON 赋值校验、路径候选及 MO 可见文本格式
+  unnest.rs                     七列 UNNEST Schema、JSON 直接子成员行与 outer/预算边界
+  series.rs                     生成行源识别、UNNEST 路由及有界 APPLY 计划
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码

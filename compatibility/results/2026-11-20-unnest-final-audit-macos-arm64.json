@@ -1,0 +1,820 @@
+{
+  "date": "2026-11-20",
+  "stage": 91,
+  "scope": "Seven-column UNNEST JSON row source, bounded outer expansion, stored/derived lateral sources, CROSS APPLY, parent JSON matching and Matrixflow parameterized export matching",
+  "conclusion": "Confirmed bounded UNNEST delivery. The shared JSON path evaluator supplies concrete paths and missing candidates; existing APPLY executes stored and derived left sources. SELECT CTE lowering and multi-source persistent views remain explicit independent boundaries.",
+  "base_head": "f10e07525007c8c69f8fec7396898b62d629ec48",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d",
+  "binary_size": 28504834,
+  "binary_mtime": "2026-11-20 06:53:00 +0800",
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+  "maximum_storage_format": 70,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "spill_changes": false,
+  "fixed_mo_references": [
+    "pkg/sql/plan/unnest.go: seven-column UNNEST schema and argument binding",
+    "pkg/sql/colexec/table_function/unnest.go:104-224: direct-child rows, outer scalar/empty-container behavior and per-input sequence",
+    "pkg/container/bytejson/bytejson.go: path candidates and missing-value semantics",
+    "Matrixflow moi/pkg/dao/tenant/export_task.go:477-484: lateral UNNEST, parent this comparison and parameterized escaped LIKE"
+  ],
+  "implementation": {
+    "schema": "col,seq,key,path,index,value,this use VARCHAR(65535),INT32,VARCHAR(65535),VARCHAR(65535),INT32,JSON,JSON and are nullable.",
+    "path_matches": "The shared JSON evaluator returns concrete paths and values, preserving missing-array candidates separately from JSON null; JSON_EXTRACT behavior remains on the same owner.",
+    "rows": "Arrays and objects emit direct children with per-input sequence, key/index, concrete path, JSON value and parent this. SQL NULL emits zero rows; outer fills only selected scalar or empty-container matches.",
+    "apply": "The existing bounded APPLY binder and executor handle stored and non-lateral derived left sources plus UNNEST/generate_series right sources. Ordinary ON JOIN is unchanged.",
+    "json_comparison": "Composite JSON/JSON operands retain normalized JSON for structural rendering comparison; composite JSON comparison to other types remains unsupported.",
+    "budgets": "JSON input, path candidates and per-input expansion are limited to 4 MiB; existing APPLY pair and 128 MiB budgets and cancellation remain in force."
+  },
+  "focused_verification": {
+    "focused_build": {
+      "cargo_no_run_exit": "0"
+    },
+    "focused": {
+      "exit_code": "0"
+    },
+    "unnest_log": "target/stage91-verification/focused-final.log",
+    "unnest_tests_passed": 5,
+    "expanded_build": {
+      "cargo_no_run_exit": "0"
+    },
+    "expanded_status": {
+      "overall_exit_code": "0",
+      "targets": {
+        "unnest": "0",
+        "derived_tables": "0",
+        "generate_series": "0",
+        "joins": "0",
+        "json_arrow": "0",
+        "sql_prepare": "0",
+        "view_ddl_grants": "0"
+      }
+    },
+    "expanded_log": "target/stage91-verification/expanded-final.log",
+    "test_result_lines": 7,
+    "passed": 41,
+    "failed": 0,
+    "ignored": 1,
+    "explicit_exclusions": 0,
+    "test_binary_execution_boundary": "All newly built integration test executables were copied to /tmp and run serially with RUST_MIN_STACK=8388608; target was not cleaned."
+  },
+  "development_corrections": [
+    {
+      "issue": "The first path-match refactor did not name the document lifetime explicitly and failed focused compilation.",
+      "fix": "Name the document lifetime on path_matches and PathMatch; no borrowed execution state escapes the evaluator.",
+      "evidence": "target/stage91-verification/focused-build-initial.log"
+    },
+    {
+      "issue": "Initial focused execution exposed unsupported SELECT CTE and composite JSON/JSON parent comparison in the target shapes.",
+      "fix": "Keep SELECT CTE as an explicit existing boundary and preserve composite JSON only for JSON/JSON comparison so the existing comparator handles normalized documents.",
+      "evidence": "target/stage91-verification/focused-initial.log"
+    },
+    {
+      "issue": "The first adjacent run showed that multi-source persistent view creation remains unsupported.",
+      "fix": "Retain the existing view storage contract and assert the explicit error; final focused execution passes with the boundary documented.",
+      "evidence": "target/stage91-verification/unnest.log"
+    }
+  ],
+  "build_and_static_verification": {
+    "build": {
+      "exit_code": "0",
+      "seconds": "58"
+    },
+    "version": {
+      "exit_code": "0"
+    },
+    "clippy": {
+      "exit_code": "0",
+      "seconds": "428"
+    },
+    "clippy_allowed_lints": [
+      "unnecessary_map_or",
+      "collapsible_if",
+      "items_after_test_module",
+      "approx_constant"
+    ],
+    "static": {
+      "exit_code": "0"
+    },
+    "inventory": {
+      "exit_code": "0"
+    },
+    "official_source": {
+      "exit_code": "0"
+    },
+    "inventory_code_files": 448,
+    "inventory_physical_lines": 134731,
+    "code_size_report": "docs/code-size-report.md"
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "final": 9,
+    "valid_baseline": 9
+  },
+  "official_validation": {
+    "added_successes": 9,
+    "lost_successes": 0,
+    "added_error_rows": 0,
+    "unmatched_added_error_rows": 0,
+    "error_row_migrations": 0,
+    "changed_common_error_blocks": 26,
+    "strict_complete_scopes": [],
+    "selected_official_files_accepted": false,
+    "matrixflow_original_shapes_covered_by_official_files": false
+  },
+  "official_comparisons": [
+    {
+      "scope": "function/table_func_unnest.test",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage91-baseline-unnest-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage91-final-unnest-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 53,
+        "success": 13,
+        "failed": 40,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 53,
+        "success": 22,
+        "failed": 31,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 13,
+      "final_successes": 22,
+      "added_successes": 9,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}') as f;",
+        "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}', '$.a') as f;",
+        "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}', '$.a', true) as f;",
+        "[cases/function/table_func_unnest.test]:select * from unnest(t1.a) as f;",
+        "[cases/function/table_func_unnest.test]:select f.* from t1,unnest(t1.a, \"$.a\") as f;",
+        "[cases/function/table_func_unnest.test]:select distinct(f.seq) from t1,unnest(t1.a, \"$\") as f;",
+        "[cases/function/table_func_unnest.test]:select `key`,path,value from unnest(substring('{\"a\":1}...',1,7), '$') u;",
+        "[cases/function/table_func_unnest.test]:select * from t2,unnest(substring(t2.a,1,7)) u;",
+        "[cases/function/table_func_unnest.test]:select a,e.* from t1,unnest(t1.b,'$.people[0]') e where seq=0 and e.this=json_extract(t1.b,'$.people[0]');"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 2,
+          "statement": "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}') as f;"
+        },
+        {
+          "row": 3,
+          "statement": "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}', '$.a') as f;"
+        },
+        {
+          "row": 4,
+          "statement": "[cases/function/table_func_unnest.test]:select * from unnest('{\"a\":1}', '$.a', true) as f;"
+        },
+        {
+          "row": 15,
+          "statement": "[cases/function/table_func_unnest.test]:select * from unnest(t1.a) as f;"
+        },
+        {
+          "row": 18,
+          "statement": "[cases/function/table_func_unnest.test]:select f.* from t1,unnest(t1.a, \"$.a\") as f;"
+        },
+        {
+          "row": 26,
+          "statement": "[cases/function/table_func_unnest.test]:select distinct(f.seq) from t1,unnest(t1.a, \"$\") as f;"
+        },
+        {
+          "row": 46,
+          "statement": "[cases/function/table_func_unnest.test]:select `key`,path,value from unnest(substring('{\"a\":1}...',1,7), '$') u;"
+        },
+        {
+          "row": 51,
+          "statement": "[cases/function/table_func_unnest.test]:select * from t2,unnest(substring(t2.a,1,7)) u;"
+        },
+        {
+          "row": 58,
+          "statement": "[cases/function/table_func_unnest.test]:select a,e.* from t1,unnest(t1.b,'$.people[0]') e where seq=0 and e.this=json_extract(t1.b,'$.people[0]');"
+        }
+      ],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "9f17a9681d146509e0cc4b7f517867d8467f5cd0c539dbaf576260d6de2db190",
+      "final_success_sha256": "0f62c805fdcebe52b9e4ebd11070af2e5a19404e16a87faa7ef2b816424ae069",
+      "baseline_error_sha256": "4a1e821947e54820c9fd7f43bc6e564231a192f471b4ccc2121ef6d3078b321c",
+      "final_error_sha256": "99c5d8779c42fb35972a3c18f66ef1a17973dd237370e5642e6f472cd83d6a00",
+      "baseline_error_rows": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        36,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        44,
+        46,
+        50,
+        51,
+        52,
+        53,
+        58
+      ],
+      "final_error_rows": [
+        5,
+        6,
+        7,
+        16,
+        17,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        36,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        44,
+        50,
+        52,
+        53
+      ],
+      "removed_error_rows": [
+        2,
+        3,
+        4,
+        15,
+        18,
+        26,
+        46,
+        51,
+        58
+      ],
+      "resolved_error_rows": [
+        2,
+        3,
+        4,
+        15,
+        18,
+        26,
+        46,
+        51,
+        58
+      ],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [
+        5,
+        6,
+        7,
+        16,
+        17,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        36,
+        37,
+        38,
+        40,
+        42,
+        50
+      ],
+      "changed_common_error_blocks": [
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 5,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: select * from unnest('{\"a\":1}');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: select * from unnest('{\"a\":1}');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 6,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 6\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 6\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 7,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a', true);\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a', true);\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 16,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 16\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 16\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 17,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 19,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 20,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select * from t1,unnest(t1.a);\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select * from t1,unnest(t1.a);\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 21,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\");\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\");\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 22,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 23,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: select col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: select col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 24,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: select f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: select f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 25,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: select f.seq, f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: select f.seq, f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a\n[ACTUAL RESULT]:\n➤ seq[4,32,0]  ¦  col[12,-1,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 27,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 28,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\n1  ¦  $[1]  𝄀\n1  ¦  $[1]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\n1  ¦  $[1]  𝄀\n1  ¦  $[1]\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\n1  ¦  $[1]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 29,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 30,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null and u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.b\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null and u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.b\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.b"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 31,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 32,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select `key`,path,value from t1, unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ key[12,0,0]  ¦  path[12,0,0]  ¦  value[12,0,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select `key`,path,value from t1, unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ key[12,0,0]  ¦  path[12,0,0]  ¦  value[12,0,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}\n[ACTUAL RESULT]:\n➤ key[12,-1,0]  ¦  path[12,-1,0]  ¦  value[-1,2147483647,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 33,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: select seq,col,b from t1, unnest(t1.a, \"$\") u where u.`index` is null;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1  𝄀\n0  ¦  t1.a  ¦  2  𝄀\n1  ¦  t1.a  ¦  2  𝄀\n2  ¦  t1.a  ¦  2\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: select seq,col,b from t1, unnest(t1.a, \"$\") u where u.`index` is null;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1  𝄀\n0  ¦  t1.a  ¦  2  𝄀\n1  ¦  t1.a  ¦  2  𝄀\n2  ¦  t1.a  ¦  2\n[ACTUAL RESULT]:\n➤ seq[4,32,0]  ¦  col[12,-1,0]  ¦  b[4,32,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 34,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: select count(b),b from t1, unnest(t1.a, \"$\") u where u.`index` is null group by b;\n[EXPECT RESULT]:\n➤ count(b)[12,0,0]  ¦  b[12,0,0]  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: select count(b),b from t1, unnest(t1.a, \"$\") u where u.`index` is null group by b;\n[EXPECT RESULT]:\n➤ count(b)[12,0,0]  ¦  b[12,0,0]  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\n➤ count(b)[-5,64,0]  ¦  b[4,32,0]  𝄀\n3  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 36,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\n➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n2  ¦  0  𝄀\n1  ¦  1  𝄀\n1  ¦  2"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 37,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq order by seq desc;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n3  ¦  2  𝄀\n3  ¦  1  𝄀\n6  ¦  0\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq order by seq desc;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n3  ¦  2  𝄀\n3  ¦  1  𝄀\n6  ¦  0\n[ACTUAL RESULT]:\n➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n1  ¦  2  𝄀\n1  ¦  1  𝄀\n2  ¦  0"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 38,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: select count(`index`),`index`,sum(`index`) from t1, unnest(t1.a, \"$\") u where u.`index` is not null group by `index` order by sum(`index`) desc;\n[EXPECT RESULT]:\n➤ count(index)[12,0,0]  ¦  index[12,0,0]  ¦  sum(index)[12,0,0]  𝄀\n3  ¦  6  ¦  18  𝄀\n3  ¦  5  ¦  15  𝄀\n3  ¦  4  ¦  12  𝄀\n3  ¦  3  ¦  9  𝄀\n3  ¦  2  ¦  6  𝄀\n3  ¦  1  ¦  3  𝄀\n3  ¦  0  ¦  0\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: select count(`index`),`index`,sum(`index`) from t1, unnest(t1.a, \"$\") u where u.`index` is not null group by `index` order by sum(`index`) desc;\n[EXPECT RESULT]:\n➤ count(index)[12,0,0]  ¦  index[12,0,0]  ¦  sum(index)[12,0,0]  𝄀\n3  ¦  6  ¦  18  𝄀\n3  ¦  5  ¦  15  𝄀\n3  ¦  4  ¦  12  𝄀\n3  ¦  3  ¦  9  𝄀\n3  ¦  2  ¦  6  𝄀\n3  ¦  1  ¦  3  𝄀\n3  ¦  0  ¦  0\n[ACTUAL RESULT]:\n➤ count(index)[-5,64,0]  ¦  index[4,32,0]  ¦  sum(index)[-5,64,0]  𝄀\n1  ¦  6  ¦  6  𝄀\n1  ¦  5  ¦  5  𝄀\n1  ¦  4  ¦  4  𝄀\n1  ¦  3  ¦  3  𝄀\n1  ¦  2  ¦  2  𝄀\n1  ¦  1  ¦  1  𝄀\n1  ¦  0  ¦  0"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 40,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 42,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u where json_unquote(value)='false' or `index`=5;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u where json_unquote(value)='false' or `index`=5;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 50,
+          "baseline": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: with tmpt as (select substring(a,1,7) as a from t2) select * from tmpt, unnest(tmpt.a, '$') u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\":1}  ¦  tmpt.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1}\n[ACTUAL RESULT]:\ntable function is not implemented",
+          "final": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: with tmpt as (select substring(a,1,7) as a from t2) select * from tmpt, unnest(tmpt.a, '$') u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\":1}  ¦  tmpt.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1}\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        }
+      ],
+      "remaining_error_blocks": [
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 5,
+          "sql": "select * from unnest('{\"a\":1}');",
+          "expected": "➤ SQL parser error: No tables used[12,0,0]",
+          "actual": "Every table function must have an alias",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: select * from unnest('{\"a\":1}');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 6,
+          "sql": "select * from unnest('{\"a\":1}', '$.a');",
+          "expected": "➤ SQL parser error: No tables used[12,0,0]",
+          "actual": "Every table function must have an alias",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 6\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a');\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 7,
+          "sql": "select * from unnest('{\"a\":1}', '$.a', true);",
+          "expected": "➤ SQL parser error: No tables used[12,0,0]",
+          "actual": "Every table function must have an alias",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: select * from unnest('{\"a\":1}', '$.a', true);\n[EXPECT RESULT]:\n➤ SQL parser error: No tables used[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 16,
+          "sql": "select f.* from t1,unnest(t1.a) as f;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "actual": "➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 16\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  1  ¦  b  ¦  $.b  ¦  null  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  2  ¦  e  ¦  $.e  ¦  null  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  ¦  {\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  𝄀\nt1.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\nt1.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 17,
+          "sql": "select f.* from t1,unnest(t1.a, \"$.b\") as f;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]",
+          "actual": "➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.b[0]  ¦  0  ¦  {\"c\": 2, \"d\": 3}  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  1  ¦  null  ¦  $.b[1]  ¦  1  ¦  false  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\nt1.a  ¦  2  ¦  null  ¦  $.b[2]  ¦  2  ¦  4  ¦  [{\"c\": 2, \"d\": 3}, false, 4]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 19,
+          "sql": "select f.* from t1,unnest(t1.a, \"$.a\", true) as f;",
+          "expected": "➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1",
+          "actual": "➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\nt1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 20,
+          "sql": "select * from t1,unnest(t1.a);",
+          "expected": "➤ SQL syntax error: Every table function must have an alias[12,0,0]",
+          "actual": "Every table function must have an alias",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select * from t1,unnest(t1.a);\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 21,
+          "sql": "select f.* from t1,unnest(t1.a, \"$.b\");",
+          "expected": "➤ SQL syntax error: Every table function must have an alias[12,0,0]",
+          "actual": "Every table function must have an alias",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: select f.* from t1,unnest(t1.a, \"$.b\");\n[EXPECT RESULT]:\n➤ SQL syntax error: Every table function must have an alias[12,0,0]\n[ACTUAL RESULT]:\nEvery table function must have an alias"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 22,
+          "sql": "select * from t1,unnest(t1.a, \"$.a\", true) as f;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$.a\", true) as f;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  0  ¦  null  ¦  $.a  ¦  null  ¦  null  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 23,
+          "sql": "select col from t1,unnest(t1.a, \"$.b\") as f;",
+          "expected": "➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a",
+          "actual": "➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: select col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 24,
+          "sql": "select f.col from t1,unnest(t1.a, \"$.b\") as f;",
+          "expected": "➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a",
+          "actual": "➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: select f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ col[12,0,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a\n[ACTUAL RESULT]:\n➤ col[12,-1,0]  𝄀\nt1.a  𝄀\nt1.a  𝄀\nt1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 25,
+          "sql": "select f.seq, f.col from t1,unnest(t1.a, \"$.b\") as f;",
+          "expected": "➤ seq[12,0,0]  ¦  col[12,0,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a",
+          "actual": "➤ seq[4,32,0]  ¦  col[12,-1,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: select f.seq, f.col from t1,unnest(t1.a, \"$.b\") as f;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a\n[ACTUAL RESULT]:\n➤ seq[4,32,0]  ¦  col[12,-1,0]  𝄀\n0  ¦  t1.a  𝄀\n1  ¦  t1.a  𝄀\n2  ¦  t1.a"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 27,
+          "sql": "select `index`,path from t1,unnest(t1.a, \"$\") u;",
+          "expected": "➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]",
+          "actual": "➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\n0  ¦  $[0]  𝄀\n1  ¦  $[1]  𝄀\n2  ¦  $[2]  𝄀\n3  ¦  $[3]  𝄀\n4  ¦  $[4]  𝄀\n5  ¦  $[5]  𝄀\n6  ¦  $[6]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 28,
+          "sql": "select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` = 1;",
+          "expected": "➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\n1  ¦  $[1]  𝄀\n1  ¦  $[1]",
+          "actual": "➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\n1  ¦  $[1]",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\n1  ¦  $[1]  𝄀\n1  ¦  $[1]\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\n1  ¦  $[1]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 29,
+          "sql": "select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';",
+          "expected": "➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e",
+          "actual": "➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.a  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.e"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 30,
+          "sql": "select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null and u.path='$.b';",
+          "expected": "➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.b",
+          "actual": "➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.b",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: select `index`,path from t1,unnest(t1.a, \"$\") u where u.`index` is null and u.path='$.b';\n[EXPECT RESULT]:\n➤ index[12,0,0]  ¦  path[12,0,0]  𝄀\nnull  ¦  $.b  𝄀\nnull  ¦  $.b\n[ACTUAL RESULT]:\n➤ index[4,32,0]  ¦  path[12,-1,0]  𝄀\nnull  ¦  $.b"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 31,
+          "sql": "select * from t1,unnest(t1.a, \"$\") u where u.`index` = 1;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "actual": "➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: select * from t1,unnest(t1.a, \"$\") u where u.`index` = 1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  1  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\n➤ a[-1,2147483647,0]  ¦  b[4,32,0]  ¦  col[12,-1,0]  ¦  seq[4,32,0]  ¦  key[12,-1,0]  ¦  path[12,-1,0]  ¦  index[4,32,0]  ¦  value[-1,2147483647,0]  ¦  this[-1,2147483647,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  2  ¦  t1.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 32,
+          "sql": "select `key`,path,value from t1, unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';",
+          "expected": "➤ key[12,0,0]  ¦  path[12,0,0]  ¦  value[12,0,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}",
+          "actual": "➤ key[12,-1,0]  ¦  path[12,-1,0]  ¦  value[-1,2147483647,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select `key`,path,value from t1, unnest(t1.a, \"$\") u where u.`index` is null or u.path='$.b';\n[EXPECT RESULT]:\n➤ key[12,0,0]  ¦  path[12,0,0]  ¦  value[12,0,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}\n[ACTUAL RESULT]:\n➤ key[12,-1,0]  ¦  path[12,-1,0]  ¦  value[-1,2147483647,0]  𝄀\na  ¦  $.a  ¦  1  𝄀\nb  ¦  $.b  ¦  [{\"c\": 2, \"d\": 3}, false, 4]  𝄀\ne  ¦  $.e  ¦  {\"f\": true, \"g\": [null, true, 1.1]}"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 33,
+          "sql": "select seq,col,b from t1, unnest(t1.a, \"$\") u where u.`index` is null;",
+          "expected": "➤ seq[12,0,0]  ¦  col[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1  𝄀\n0  ¦  t1.a  ¦  2  𝄀\n1  ¦  t1.a  ¦  2  𝄀\n2  ¦  t1.a  ¦  2",
+          "actual": "➤ seq[4,32,0]  ¦  col[12,-1,0]  ¦  b[4,32,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: select seq,col,b from t1, unnest(t1.a, \"$\") u where u.`index` is null;\n[EXPECT RESULT]:\n➤ seq[12,0,0]  ¦  col[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1  𝄀\n0  ¦  t1.a  ¦  2  𝄀\n1  ¦  t1.a  ¦  2  𝄀\n2  ¦  t1.a  ¦  2\n[ACTUAL RESULT]:\n➤ seq[4,32,0]  ¦  col[12,-1,0]  ¦  b[4,32,0]  𝄀\n0  ¦  t1.a  ¦  1  𝄀\n1  ¦  t1.a  ¦  1  𝄀\n2  ¦  t1.a  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 34,
+          "sql": "select count(b),b from t1, unnest(t1.a, \"$\") u where u.`index` is null group by b;",
+          "expected": "➤ count(b)[12,0,0]  ¦  b[12,0,0]  𝄀\n3  ¦  1  𝄀\n3  ¦  2",
+          "actual": "➤ count(b)[-5,64,0]  ¦  b[4,32,0]  𝄀\n3  ¦  1",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: select count(b),b from t1, unnest(t1.a, \"$\") u where u.`index` is null group by b;\n[EXPECT RESULT]:\n➤ count(b)[12,0,0]  ¦  b[12,0,0]  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\n➤ count(b)[-5,64,0]  ¦  b[4,32,0]  𝄀\n3  ¦  1"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 36,
+          "sql": "select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq;",
+          "expected": "➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n3  ¦  2",
+          "actual": "➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n2  ¦  0  𝄀\n1  ¦  1  𝄀\n1  ¦  2",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n3  ¦  2\n[ACTUAL RESULT]:\n➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n2  ¦  0  𝄀\n1  ¦  1  𝄀\n1  ¦  2"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 37,
+          "sql": "select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq order by seq desc;",
+          "expected": "➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n3  ¦  2  𝄀\n3  ¦  1  𝄀\n6  ¦  0",
+          "actual": "➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n1  ¦  2  𝄀\n1  ¦  1  𝄀\n2  ¦  0",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: select count(seq),seq from t1, unnest(t1.a, \"$\") u where u.`index` is null group by seq order by seq desc;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n3  ¦  2  𝄀\n3  ¦  1  𝄀\n6  ¦  0\n[ACTUAL RESULT]:\n➤ count(seq)[-5,64,0]  ¦  seq[4,32,0]  𝄀\n1  ¦  2  𝄀\n1  ¦  1  𝄀\n2  ¦  0"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 38,
+          "sql": "select count(`index`),`index`,sum(`index`) from t1, unnest(t1.a, \"$\") u where u.`index` is not null group by `index` order by sum(`index`) desc;",
+          "expected": "➤ count(index)[12,0,0]  ¦  index[12,0,0]  ¦  sum(index)[12,0,0]  𝄀\n3  ¦  6  ¦  18  𝄀\n3  ¦  5  ¦  15  𝄀\n3  ¦  4  ¦  12  𝄀\n3  ¦  3  ¦  9  𝄀\n3  ¦  2  ¦  6  𝄀\n3  ¦  1  ¦  3  𝄀\n3  ¦  0  ¦  0",
+          "actual": "➤ count(index)[-5,64,0]  ¦  index[4,32,0]  ¦  sum(index)[-5,64,0]  𝄀\n1  ¦  6  ¦  6  𝄀\n1  ¦  5  ¦  5  𝄀\n1  ¦  4  ¦  4  𝄀\n1  ¦  3  ¦  3  𝄀\n1  ¦  2  ¦  2  𝄀\n1  ¦  1  ¦  1  𝄀\n1  ¦  0  ¦  0",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: select count(`index`),`index`,sum(`index`) from t1, unnest(t1.a, \"$\") u where u.`index` is not null group by `index` order by sum(`index`) desc;\n[EXPECT RESULT]:\n➤ count(index)[12,0,0]  ¦  index[12,0,0]  ¦  sum(index)[12,0,0]  𝄀\n3  ¦  6  ¦  18  𝄀\n3  ¦  5  ¦  15  𝄀\n3  ¦  4  ¦  12  𝄀\n3  ¦  3  ¦  9  𝄀\n3  ¦  2  ¦  6  𝄀\n3  ¦  1  ¦  3  𝄀\n3  ¦  0  ¦  0\n[ACTUAL RESULT]:\n➤ count(index)[-5,64,0]  ¦  index[4,32,0]  ¦  sum(index)[-5,64,0]  𝄀\n1  ¦  6  ¦  6  𝄀\n1  ¦  5  ¦  5  𝄀\n1  ¦  4  ¦  4  𝄀\n1  ¦  3  ¦  3  𝄀\n1  ¦  2  ¦  2  𝄀\n1  ¦  1  ¦  1  𝄀\n1  ¦  0  ¦  0"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 39,
+          "sql": "with u_table as (select * from t1,unnest(t1.a,\"$.b\",true) u where seq>1) select a,`index` from u_table where b=1;",
+          "expected": "➤ a[12,0,0]  ¦  index[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  2  𝄀\n{\"add\": 1}  ¦  2",
+          "actual": "statement contains unsupported clauses",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: with u_table as (select * from t1,unnest(t1.a,\"$.b\",true) u where seq>1) select a,`index` from u_table where b=1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  index[12,0,0]  𝄀\n{\"a\": 1, \"b\": [{\"c\": 2, \"d\": 3}, false, 4], \"e\": {\"f\": true, \"g\": [null, true, 1.1]}}  ¦  2  𝄀\n{\"add\": 1}  ¦  2\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 40,
+          "sql": "with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u;",
+          "expected": "➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "actual": "statement contains unsupported clauses",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  0  ¦  null  ¦  $[0]  ¦  0  ¦  1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  1  ¦  null  ¦  $[1]  ¦  1  ¦  true  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  3  ¦  null  ¦  $[3]  ¦  3  ¦  null  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  4  ¦  null  ¦  $[4]  ¦  4  ¦  \"aaa\"  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  6  ¦  null  ¦  $[6]  ¦  6  ¦  {\"t\": false}  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 42,
+          "sql": "with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u where json_unquote(value)='false' or `index`=5;",
+          "expected": "➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]",
+          "actual": "statement contains unsupported clauses",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: with myt as (select a from t1 where t1.b>1) select * from myt,unnest(myt.a) u where json_unquote(value)='false' or `index`=5;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  2  ¦  null  ¦  $[2]  ¦  2  ¦  false  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  𝄀\n[1, true, false, null, \"aaa\", 1.1, {\"t\": false}]  ¦  myt.a  ¦  5  ¦  null  ¦  $[5]  ¦  5  ¦  1.1  ¦  [1, true, false, null, \"aaa\", 1.1, {\"t\": false}]\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 43,
+          "sql": "create view v1 as (select * from t1,unnest(t1.a) u);",
+          "expected": "null",
+          "actual": "only SELECT is implemented",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: create view v1 as (select * from t1,unnest(t1.a) u);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nonly SELECT is implemented"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 44,
+          "sql": "select count(seq),seq from v1 where `index` is null or json_unquote(value)='false' group by seq;",
+          "expected": "➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n6  ¦  2",
+          "actual": "SQL parser error: table \"v1\" does not exist",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: select count(seq),seq from v1 where `index` is null or json_unquote(value)='false' group by seq;\n[EXPECT RESULT]:\n➤ count(seq)[12,0,0]  ¦  seq[12,0,0]  𝄀\n6  ¦  0  𝄀\n3  ¦  1  𝄀\n6  ¦  2\n[ACTUAL RESULT]:\nSQL parser error: table \"v1\" does not exist"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 50,
+          "sql": "with tmpt as (select substring(a,1,7) as a from t2) select * from tmpt, unnest(tmpt.a, '$') u;",
+          "expected": "➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\":1}  ¦  tmpt.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1}",
+          "actual": "statement contains unsupported clauses",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: with tmpt as (select substring(a,1,7) as a from t2) select * from tmpt, unnest(tmpt.a, '$') u;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  col[12,0,0]  ¦  seq[12,0,0]  ¦  key[12,0,0]  ¦  path[12,0,0]  ¦  index[12,0,0]  ¦  value[12,0,0]  ¦  this[12,0,0]  𝄀\n{\"a\":1}  ¦  tmpt.a  ¦  0  ¦  a  ¦  $.a  ¦  null  ¦  1  ¦  {\"a\": 1}\n[ACTUAL RESULT]:\nstatement contains unsupported clauses"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 52,
+          "sql": "create view v3 as (select * from unnest(substring('{\"a\":1}...',1,7), '$') u);",
+          "expected": "null",
+          "actual": "only SELECT is implemented",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: create view v3 as (select * from unnest(substring('{\"a\":1}...',1,7), '$') u);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nonly SELECT is implemented"
+        },
+        {
+          "file": "cases/function/table_func_unnest.test",
+          "row": 53,
+          "sql": "desc v3;",
+          "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\ncol  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nindex  ¦  INT(4)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nkey  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\npath  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nseq  ¦  INT(4)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nthis  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nvalue  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+          "actual": "no such table table_func_unnest.v3",
+          "block": "[SCRIPT   FILE]: cases/function/table_func_unnest.test\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: desc v3;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\ncol  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nindex  ¦  INT(4)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nkey  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\npath  ¦  VARCHAR(65535)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nseq  ¦  INT(4)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nthis  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nvalue  ¦  JSON(0)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\nno such table table_func_unnest.v3"
+        }
+      ],
+      "common_error_blocks_byte_identical": false,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "4025bc970a14f2d60a6483f4bff7f2f885eea59510a813d898329aafdee9e975",
+      "final_case_result_sha256": "4025bc970a14f2d60a6483f4bff7f2f885eea59510a813d898329aafdee9e975",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a",
+      "final_binary_sha256": "18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d",
+      "baseline_artifact_sha256": {
+        "error.txt": "4a1e821947e54820c9fd7f43bc6e564231a192f471b4ccc2121ef6d3078b321c",
+        "first-mismatches.json": "2dc8b5ef69551921474af2a08b42fa933600ad838fccfda138150848eab3fe53",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "6c7eca14874117cd53d2ac893426fa1a2d37c860163f36d9e5b5830cb572e4d8",
+        "server.log": "2c32017cb9ed6a60174e55270385074e9d26a6d75e3553bd3e5d60a95fc35295",
+        "success.txt": "9f17a9681d146509e0cc4b7f517867d8467f5cd0c539dbaf576260d6de2db190",
+        "summary.json": "e291438883798345b9edbe29c22f6d8ced82bed91b41c711552267e8c3316d6d",
+        "tester.log": "8120201654b5cc134872ca38985c0dae7ba4db032dadf71201ab948fd7024e91",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "99c5d8779c42fb35972a3c18f66ef1a17973dd237370e5642e6f472cd83d6a00",
+        "first-mismatches.json": "e00ab2c7898140dba67c6f52f8b216a62143e7f39e6be0fd9b266300c0e46489",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "c92bf79181306d98f2cf3d87041781a3c714850492c1b8a90781f9fc42480df3",
+        "server.log": "f2c39668700504937512e94104f846257ba58900f8cbb02a66e2550fd6326f99",
+        "success.txt": "0f62c805fdcebe52b9e4ebd11070af2e5a19404e16a87faa7ef2b816424ae069",
+        "summary.json": "c925faf8f37cddd1f6c5635d3ef0cb087da3892b99f1d2f69880707eb79bde3b",
+        "tester.log": "9d18164f72b74cf3219f10ecd2f39cbef781d4b4080a98be2be50994bb354c6a",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "strict_complete": false
+    }
+  ],
+  "acceptance": {
+    "seven_column_schema_and_direct_child_rows_subscope_accepted": true,
+    "outer_null_and_path_boundary_subscope_accepted": true,
+    "stored_derived_and_cross_apply_subscope_accepted": true,
+    "matrixflow_parent_match_and_parameterized_like_subscope_accepted": true,
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "selected_official_files_accepted": false,
+    "select_cte_and_multi_source_view_accepted": false,
+    "user_development_replacement_line_complete": false
+  },
+  "limits": [
+    "General SELECT CTE lowering and multi-source persistent UNNEST views remain unsupported and explicitly tested as errors.",
+    "Dynamic UNNEST path expressions, OUTER APPLY, arbitrary lateral derived tables and recursive JSON paths are outside this block.",
+    "The official UNNEST file retains independent failures; full remaining statements and changed error blocks are recorded in the official comparison.",
+    "Aggregate make check, suite 1009, workspace full tests, full Go race/vet and make experiments were not run.",
+    "No official case/result/resource/tester/comparator was modified; target was not cleaned; port 6001, matrixflow-mo and existing MO data were not touched."
+  ],
+  "evidence": {
+    "frozen_binary": "target/stage91-verification/frozen-binary-final.txt",
+    "post_replay_binary": "target/stage91-verification/post-replay-binary-final.txt",
+    "official_exits": "target/stage91-verification/final-official-exit.txt",
+    "comparisons": "target/stage91-verification/comparisons-final.json",
+    "validation": "target/stage91-verification/validation-final.json",
+    "official_report": "compatibility/results/2026-11-20-unnest-official-macos-arm64.json",
+    "static_log": "target/stage91-verification/static-checks-final.log",
+    "inventory_log": "target/stage91-verification/inventory-final.log",
+    "clippy_log": "target/stage91-verification/clippy-final.log",
+    "build_log": "target/stage91-verification/build-final.log",
+    "official_source_log": "target/stage91-verification/official-source-final.log"
+  }
+}

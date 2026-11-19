@@ -1,5 +1,16 @@
 # MO 替代能力矩阵
 
+Confirmed（UNNEST 派生 JSON 行源，`18538ced…`，2026-11-20）：实现 nullable 七列 `col,seq,key,path,index,value,this`，类型为 `VARCHAR(65535),INT32,VARCHAR(65535),VARCHAR(65535),INT32,JSON,JSON`。支持 JSON/文本、字面量 path/outer、对象/数组直接子成员、具体路径、父 `this`、SQL/JSON NULL、标量/空容器 outer 和 4 MiB 有界展开。存储表/派生左源通过现有 APPLY 连接 UNNEST，支持 CROSS APPLY、PREPARE 和 EXPLAIN；复合 JSON/JSON 以规范化文档比较。Matrixflow `export_task.go` 原形状的父文档匹配和参数化 escaped LIKE 通过。详见 [ADR 0160](adr/0160-unnest-json-row-source.md)。最大格式 v70、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d`（mtime `2026-11-20 06:53:00 +0800`，size 28504834）串行回放未改官方 `function/table_func_unnest.test`，`metadata_compared=true`：基线 **13/40/0/0**，最终 **22/31/0/0**，新增成功 **9**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**、共同错误块变化 **26**。异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0；9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-unnest-official-macos-arm64.json)。
+
+UNNEST 集中测试 **5/5**；最终七个 Rust 目标为 **41 通过、0 失败、1 个条件忽略、0 排除**。候选 make build（58 秒）、版本检查、全目标 Clippy（428 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **448 个代码文件、134731 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-unnest-final-audit-macos-arm64.json)。
+
+`unnest_seven_column_and_direct_child_subscope_accepted=true`、`unnest_outer_null_path_subscope_accepted=true`、`stored_derived_cross_apply_subscope_accepted=true`、`matrixflow_export_unnest_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`、`official_covers_matrixflow_original_shapes=false`、`select_cte_and_multi_source_view_accepted=false`、`user_development_replacement_line_complete=false`。
+
+通用 SELECT CTE lowering、多来源持久 UNNEST 视图、动态 path、OUTER APPLY、任意 lateral derived 和递归路径未接受；官方文件其余 **31** 条失败及 **26** 处共同错误块变化完整留档。未跑 1009 或 make experiments；未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。工作树内新 Rust 测试二进制复制到 /tmp 后串行执行。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-unnest-派生-json-行源)。
+
+
 Confirmed（JSON_VALID 与有界 JSON 通配路径，`5f7bfbbf…`，2026-11-20）：JSON_VALID 对内部 JSON 返回 1、文本完整解析返回 0/1、NULL 保持 NULL，绑定结果为 BOOL。JSON_EXTRACT 按段传播匹配集合，支持 `[*]` 和 `.*`；单匹配不包装，多匹配形成 JSON 数组，数组越界空候选与真实 JSON null 分开处理。字面量路径在绑定期校验，PREPARE 不再静默接受非法路径。Matrixflow CASE/IN、嵌套 IF 和 `messages[*].parts` + LIKE ESCAPE 原形状通过。详见 [ADR 0159](adr/0159-json-valid-and-wildcard-paths.md)。最大格式 v70、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `5f7bfbbf1a8073145e32df3cebff6aebad7fc600c2a9eff710b5ea02b59da70a`（mtime `2026-11-20 06:24:17 +0800`，size 28487154）串行回放四份未改官方文件，`metadata_compared=true`。`func_json_valid.test` 从 **8/26/0/0** 变为 **34/0/0/0** 严格完整通过；`func_json_extract.test` 从 **94/108/0/0** 变为 **104/98/0/0**；`dtype/json.test` 保持 **32/32/0/0**；`ddl/json_type.sql` 从 **73/41/2/0** 变为 **76/38/2/0**。合计新增成功 **39**、丢失成功 **0**、原始/无法配对新增错误行 **0**；异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0。36 个最终产物及 36 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-json-valid-wildcard-official-macos-arm64.json)。

@@ -928,7 +928,9 @@ impl Session {
                 let apply = crate::series::is_apply(&query);
                 if apply {
                     for source in crate::sql::sources(&query)? {
-                        if crate::series::source(&source)?.is_some() {
+                        if crate::series::source(&source)?.is_some()
+                            || crate::sql::derived_source(&source)?.is_some()
+                        {
                             continue;
                         }
                         let name = crate::schema::table_name(

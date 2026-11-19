@@ -2362,7 +2362,10 @@ pub(crate) fn validate_from(from: &[TableWithJoins], check_shape: bool) -> Resul
     for table in from {
         let apply = from.len() == 1
             && table.joins.len() == 1
-            && matches!(table.relation, TableFactor::Table { args: None, .. });
+            && matches!(
+                table.relation,
+                TableFactor::Table { args: None, .. } | TableFactor::Derived { lateral: false, .. }
+            );
         validate_table(table, check_shape, &mut count, apply)?;
     }
     if count > MAX_JOIN_SOURCES {

@@ -171,7 +171,7 @@ where
                 | sqlparser::ast::Value::DoubleQuotedString(path),
             ) = literal
             {
-                drop(parse_path(path)?);
+                validate_path(path)?;
             }
             Ok(Kind::Json)
         }
@@ -210,6 +210,113 @@ pub(crate) fn valid(value: Cell) -> Result<Cell> {
     }
 }
 
+pub(crate) struct PathMatch<'a> {
+    pub path: String,
+    // None is the path evaluator's missing-array-element null, distinct from
+    // an actual JSON null that is present in the document.
+    pub value: Option<&'a Value>,
+}
+
+fn push_match<'a>(
+    matches: &mut Vec<PathMatch<'a>>,
+    path: String,
+    value: Option<&'a Value>,
+    bytes: &mut usize,
+    budget: usize,
+) -> Result<()> {
+    *bytes = bytes
+        .saturating_add(std::mem::size_of::<PathMatch<'a>>())
+        .saturating_add(path.len());
+    if *bytes > budget {
+        return Err(Error::resource("JSON path matches exceed 4 MiB"));
+    }
+    matches.push(PathMatch { path, value });
+    Ok(())
+}
+
+pub(crate) fn path_matches<'a>(
+    document: &'a Value,
+    path: &str,
+    budget: usize,
+) -> Result<Vec<PathMatch<'a>>> {
+    let mut bytes = 0usize;
+    let mut current = Vec::new();
+    push_match(&mut current, "$".into(), Some(document), &mut bytes, budget)?;
+    for segment in parse_path(path)? {
+        let mut next = Vec::new();
+        let mut next_bytes = 0usize;
+        for matched in current {
+            let base = matched.path;
+            match (matched.value, &segment) {
+                (Some(Value::Object(values)), Segment::Key(key)) => {
+                    if let Some(value) = values.get(key) {
+                        push_match(
+                            &mut next,
+                            format!("{base}.{key}"),
+                            Some(value),
+                            &mut next_bytes,
+                            budget,
+                        )?;
+                    }
+                }
+                (Some(object @ Value::Object(_)), Segment::Index(0)) => {
+                    push_match(
+                        &mut next,
+                        format!("{base}[0]"),
+                        Some(object),
+                        &mut next_bytes,
+                        budget,
+                    )?;
+                }
+                (Some(Value::Array(values)), Segment::Index(index)) => {
+                    push_match(
+                        &mut next,
+                        format!("{base}[{index}]"),
+                        values.get(*index),
+                        &mut next_bytes,
+                        budget,
+                    )?;
+                }
+                (Some(Value::Array(values)), Segment::AnyIndex) => {
+                    for (index, value) in values.iter().enumerate() {
+                        push_match(
+                            &mut next,
+                            format!("{base}[{index}]"),
+                            Some(value),
+                            &mut next_bytes,
+                            budget,
+                        )?;
+                    }
+                }
+                (Some(Value::Object(values)), Segment::AnyKey) => {
+                    for (key, value) in values {
+                        push_match(
+                            &mut next,
+                            format!("{base}.{key}"),
+                            Some(value),
+                            &mut next_bytes,
+                            budget,
+                        )?;
+                    }
+                }
+                (None, _) => push_match(&mut next, base, None, &mut next_bytes, budget)?,
+                _ => {}
+            }
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+pub(crate) fn render_value(value: &Value) -> Result<String> {
+    let mut output = String::new();
+    render(value, &mut output);
+    if output.len() > MAX_RESULT {
+        return Err(Error::resource("JSON result exceeds 4 MiB"));
+    }
+    Ok(output)
+}
+
 pub(crate) fn extract(document: Cell, path: Cell, unquote: bool) -> Result<Cell> {
     if document == Cell::Null || path == Cell::Null {
         return Ok(Cell::Null);
@@ -223,50 +330,13 @@ pub(crate) fn extract(document: Cell, path: Cell, unquote: bool) -> Result<Cell>
     };
     let document: Value = serde_json::from_str(&text)
         .map_err(|_| Error::new(20301, "HY000", "invalid input: json document"))?;
-    let mut current = vec![Match::Value(&document)];
-    for segment in parse_path(&path)? {
-        let mut next = Vec::new();
-        for value in current {
-            match (value, &segment) {
-                (Match::Value(Value::Object(values)), Segment::Key(key)) => {
-                    if let Some(value) = values.get(key) {
-                        next.push(Match::Value(value));
-                    }
-                }
-                (Match::Value(object @ Value::Object(_)), Segment::Index(0)) => {
-                    next.push(Match::Value(object));
-                }
-                (Match::Value(Value::Array(values)), Segment::Index(index)) => {
-                    next.push(match values.get(*index) {
-                        Some(value) => Match::Value(value),
-                        None => Match::MissingNull,
-                    });
-                }
-                (Match::Value(Value::Array(values)), Segment::AnyIndex) => {
-                    next.extend(values.iter().map(Match::Value));
-                }
-                (Match::Value(Value::Object(values)), Segment::AnyKey) => {
-                    next.extend(values.values().map(Match::Value));
-                }
-                (Match::MissingNull, _) => next.push(Match::MissingNull),
-                _ => {}
-            }
-        }
-        current = next;
-    }
-    if current.is_empty()
-        || current
-            .iter()
-            .all(|value| matches!(value, Match::MissingNull))
-    {
+    let current = path_matches(&document, &path, usize::MAX)?;
+    if current.is_empty() || current.iter().all(|value| value.value.is_none()) {
         return Ok(Cell::Null);
     }
     let mut values = current
         .into_iter()
-        .map(|value| match value {
-            Match::Value(value) => value.clone(),
-            Match::MissingNull => Value::Null,
-        })
+        .map(|value| value.value.cloned().unwrap_or(Value::Null))
         .collect::<Vec<_>>();
     let value = if values.len() == 1 {
         values.pop().expect("one JSON match")
@@ -276,12 +346,7 @@ pub(crate) fn extract(document: Cell, path: Cell, unquote: bool) -> Result<Cell>
     if unquote {
         unquote_value(&value)
     } else {
-        let mut output = String::new();
-        render(&value, &mut output);
-        if output.len() > MAX_RESULT {
-            return Err(Error::resource("JSON result exceeds 4 MiB"));
-        }
-        Ok(Cell::Json(output))
+        render_value(&value).map(Cell::Json)
     }
 }
 
@@ -376,16 +441,16 @@ fn json_value(value: Cell, boolean: bool) -> Result<Value> {
     }
 }
 
-enum Match<'a> {
-    Value(&'a Value),
-    MissingNull,
-}
-
 enum Segment {
     Key(String),
     Index(usize),
     AnyIndex,
     AnyKey,
+}
+
+pub(crate) fn validate_path(path: &str) -> Result<()> {
+    drop(parse_path(path)?);
+    Ok(())
 }
 
 fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
@@ -466,6 +531,10 @@ pub(crate) fn comparison(value: Cell, peer: &Kind) -> Result<Cell> {
             crate::numeric_cast::cast(Cell::Text(value.to_string()), peer)
         }
         Value::Number(value) => Ok(Cell::Text(value.to_string())),
+        // UNNEST parent matching compares two normalized JSON documents. Keep
+        // composite values as JSON so the existing JSON/JSON comparator can
+        // evaluate their structural rendering instead of rejecting the pair.
+        Value::Array(_) | Value::Object(_) if *peer == Kind::Json => Ok(Cell::Json(text)),
         Value::Array(_) | Value::Object(_) => Err(Error::unsupported(
             "composite JSON comparison is not implemented",
         )),

@@ -95,7 +95,20 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
     if let Some(selection) = &select.selection {
         rows.push(format!("              Filter Cond: ({selection})"));
     }
-    rows.push("        ->  Table Function on generate_series".into());
+    let function = if select.from.len() == 2 {
+        &select.from[1].relation
+    } else {
+        &select.from[0].joins[0].relation
+    };
+    let TableFactor::Table { name: function, .. } = function else {
+        return Err(Error::unsupported(
+            "EXPLAIN APPLY requires a table function",
+        ));
+    };
+    rows.push(format!(
+        "        ->  Table Function on {}",
+        function.0[0].value
+    ));
     Ok(Reply {
         columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
         rows: if prepare {

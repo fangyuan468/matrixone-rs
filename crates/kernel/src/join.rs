@@ -1234,25 +1234,44 @@ fn select_impl(
     let tables = crate::sql::sources(query)?;
     let bound_apply = if apply {
         let left = &tables[0];
-        let left_schema =
-            view.schema(&table_name(crate::sql::relation(left)?, context.database)?)?;
-        let TableFactor::Table {
-            name: object,
-            alias,
-            ..
-        } = &left.relation
-        else {
-            unreachable!()
+        let left_source = if let Some((inner, alias)) = crate::sql::derived_source(left)? {
+            if depth >= 8 {
+                return Err(Error::resource("more than 8 nested derived tables"));
+            }
+            let (_, left_schema) = execute_derived
+                .ok_or_else(|| bad("derived source preparation is unavailable"))?(
+                inner,
+                true,
+                depth + 1,
+            )?;
+            let left_schema = crate::sql::aliased_schema(left_schema, alias)?;
+            Source {
+                alias: alias.map_or_else(String::new, |alias| alias.name.value.clone()),
+                fields: left_schema.fields,
+                row_key: false,
+            }
+        } else {
+            let left_schema =
+                view.schema(&table_name(crate::sql::relation(left)?, context.database)?)?;
+            let TableFactor::Table {
+                name: object,
+                alias,
+                ..
+            } = &left.relation
+            else {
+                unreachable!()
+            };
+            let alias = alias
+                .as_ref()
+                .map(|alias| alias.name.value.clone())
+                .unwrap_or_else(|| object.0.last().unwrap().value.clone());
+            Source {
+                alias,
+                fields: left_schema.fields,
+                row_key: false,
+            }
         };
-        let alias = alias
-            .as_ref()
-            .map(|alias| alias.name.value.clone())
-            .unwrap_or_else(|| object.0.last().unwrap().value.clone());
-        let left_sources = [Source {
-            alias,
-            fields: left_schema.fields,
-            row_key: false,
-        }];
+        let left_sources = [left_source];
         let binder = Binder {
             sources: &left_sources,
             aliases: &[],
@@ -1287,7 +1306,8 @@ fn select_impl(
             original_table
         };
         let (alias, source_schema, input) = if apply && index == 1 {
-            let series = crate::series::source(table)?.unwrap();
+            let mut series = crate::series::source(table)?.unwrap();
+            series.preserve_column(original_table);
             let left_schema = schema(&sources);
             let (_, source_schema) = series.plan_at(context, true, Some(&left_schema), &[])?;
             let alias = series.alias.clone();

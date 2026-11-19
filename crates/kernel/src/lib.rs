@@ -52,6 +52,7 @@ mod time;
 mod time_zone;
 mod timestamp;
 mod types;
+mod unnest;
 mod user_variable;
 mod variables;
 mod vector;

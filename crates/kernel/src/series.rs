@@ -1,4 +1,4 @@
-//! Generated table sources: integer/calendar series and seeded random rows.
+//! Generated table sources: series, seeded random rows and JSON UNNEST.
 use crate::context::EvalContext;
 use crate::random_go::Rand;
 use crate::types::*;
@@ -12,12 +12,14 @@ enum SourceKind {
     Series,
     RandomInt,
     RandomFloat,
+    Unnest,
 }
 
 pub(crate) struct Source<'a> {
     pub alias: String,
     args: Vec<&'a Expr>,
     kind: SourceKind,
+    column: String,
 }
 
 fn function_name(factor: &TableFactor) -> Option<&str> {
@@ -37,6 +39,7 @@ fn function_name(factor: &TableFactor) -> Option<&str> {
         "generate_series",
         "generate_random_int64",
         "generate_random_float64",
+        "unnest",
     ]
     .into_iter()
     .find(|candidate| name.eq_ignore_ascii_case(candidate))
@@ -66,6 +69,8 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
         SourceKind::RandomInt
     } else if function.eq_ignore_ascii_case("generate_random_float64") {
         SourceKind::RandomFloat
+    } else if function.eq_ignore_ascii_case("unnest") {
+        SourceKind::Unnest
     } else {
         return Err(Error::unsupported("table function is not implemented"));
     };
@@ -82,6 +87,7 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
     let valid_count = match kind {
         SourceKind::Series => (1..=3).contains(&args.args.len()),
         SourceKind::RandomInt | SourceKind::RandomFloat => args.args.len() <= 4,
+        SourceKind::Unnest => (1..=3).contains(&args.args.len()),
     };
     if !valid_count {
         return Err(Error::unsupported(match kind {
@@ -89,7 +95,13 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
             SourceKind::RandomInt | SourceKind::RandomFloat => {
                 "random table function accepts at most four arguments"
             }
+            SourceKind::Unnest => "UNNEST requires one to three arguments",
         }));
+    }
+    if kind == SourceKind::Unnest && alias.is_none() {
+        return Err(Error::unsupported(
+            "Every table function must have an alias",
+        ));
     }
     let args = args
         .args
@@ -101,12 +113,18 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
             )),
         })
         .collect::<Result<Vec<_>>>()?;
+    let column = if kind == SourceKind::Unnest {
+        crate::unnest::column_name(args[0])
+    } else {
+        String::new()
+    };
     Ok(Some(Source {
         alias: alias
             .as_ref()
             .map_or_else(|| name.0[0].value.clone(), |a| a.name.value.clone()),
         args,
         kind,
+        column,
     }))
 }
 
@@ -130,24 +148,38 @@ pub(crate) fn uses(query: &Query) -> bool {
 }
 
 pub(crate) fn is_apply_factor(factor: &TableFactor) -> bool {
-    function_name(factor).is_some_and(|name| name == "generate_series")
+    function_name(factor).is_some_and(|name| {
+        name.eq_ignore_ascii_case("generate_series") || name.eq_ignore_ascii_case("unnest")
+    })
 }
 
-/// The correlated form intentionally covers the table-function APPLY shape;
-/// OUTER APPLY and arbitrary lateral derived tables remain separate features.
+fn apply_left(factor: &TableFactor) -> bool {
+    matches!(
+        factor,
+        TableFactor::Table { args: None, .. } | TableFactor::Derived { lateral: false, .. }
+    )
+}
+
+/// Correlated table functions use the existing bounded APPLY execution. The
+/// comma form is specific to UNNEST; ordinary JOIN conditions remain intact.
 pub(crate) fn is_apply(query: &Query) -> bool {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
     };
-    let [table] = select.from.as_slice() else {
+    if let [table] = select.from.as_slice()
+        && let [join] = table.joins.as_slice()
+    {
+        return apply_left(&table.relation)
+            && matches!(join.join_operator, JoinOperator::CrossApply)
+            && is_apply_factor(&join.relation);
+    }
+    let [left, right] = select.from.as_slice() else {
         return false;
     };
-    let [join] = table.joins.as_slice() else {
-        return false;
-    };
-    matches!(table.relation, TableFactor::Table { args: None, .. })
-        && matches!(join.join_operator, JoinOperator::CrossApply)
-        && is_apply_factor(&join.relation)
+    left.joins.is_empty()
+        && right.joins.is_empty()
+        && apply_left(&left.relation)
+        && function_name(&right.relation).is_some_and(|name| name.eq_ignore_ascii_case("unnest"))
 }
 
 fn schema(fields: Vec<(&str, Kind)>) -> Schema {
@@ -230,9 +262,25 @@ pub(crate) enum Plan {
     Integer(Range),
     Datetime(DateRange),
     Random(RandomPlan),
+    Unnest(crate::unnest::Plan),
 }
 
 impl Source<'_> {
+    pub(crate) fn preserve_column(&mut self, table: &TableWithJoins) {
+        if self.kind != SourceKind::Unnest {
+            return;
+        }
+        let TableFactor::Table {
+            args: Some(args), ..
+        } = &table.relation
+        else {
+            return;
+        };
+        if let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expression))) = args.args.first() {
+            self.column = crate::unnest::column_name(expression);
+        }
+    }
+
     pub(crate) fn plan(
         &self,
         context: EvalContext<'_>,
@@ -253,6 +301,15 @@ impl Source<'_> {
             SourceKind::RandomInt | SourceKind::RandomFloat => {
                 self.random(context, prepare, outer_schema, outer_row)
             }
+            SourceKind::Unnest => crate::unnest::plan(
+                &self.args,
+                self.column.clone(),
+                context,
+                prepare,
+                outer_schema,
+                outer_row,
+            )
+            .map(|(plan, schema)| (plan.map(Plan::Unnest), schema)),
         }
     }
 
@@ -574,6 +631,7 @@ impl Plan {
             Self::Integer(range) => range.for_each(cancel, emit),
             Self::Datetime(range) => range.for_each(cancel, emit),
             Self::Random(random) => random.for_each(cancel, emit),
+            Self::Unnest(unnest) => unnest.for_each(cancel, emit),
         }
     }
 

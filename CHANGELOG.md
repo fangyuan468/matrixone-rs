@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-20 — UNNEST 派生 JSON 行源与横向展开
+
+- Added/Changed：新增 MO 七列 `UNNEST`（`col,seq,key,path,index,value,this`），支持 JSON/文本、字面量 path/outer、对象/数组直接子成员、每输入行序号、父 `this`、SQL/JSON NULL 和空容器边界。共享 JSON 路径求值器返回具体路径及缺失候选；现有 APPLY 复用到存储表/派生左源、逗号 UNNEST 和 CROSS APPLY，EXPLAIN 使用实际函数名。复合 JSON/JSON 保留规范化文档进行相等比较，Matrixflow `export_task.go` 的父文档匹配及参数化 escaped LIKE 原语句通过。输入、路径候选和每输入行展开限 4 MiB，APPLY 沿用 pair/128 MiB/取消预算。详见 [ADR 0160](docs/adr/0160-unnest-json-row-source.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。
+- Validation：最终同一 SHA256 `18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d`（size 28504834，mtime `2026-11-20 06:53:00 +0800`）串行回放未改官方 `function/table_func_unnest.test`，从 **13/40/0/0** 变为 **22/31/0/0**，新增成功 **9**、丢失成功 **0**、原始/无法配对新增错误行 **0**，共同错误块变化 **26** 处并逐块留档。UNNEST 集中测试 **5/5**；最终七个 Rust 目标 **41 通过/0 失败/1 个条件忽略/0 排除**。18 项脚本单测、make build（58 秒）、全目标 Clippy（428 秒，仅四项既有命令行允许）、fmt/gofmt、inventory 和 diff check 通过。inventory 为 **448 个代码文件、134731 物理行**；9 个最终证据产物及 9 个有效基线产物纳入[机器审计](compatibility/results/2026-11-20-unnest-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-20-unnest-派生-json-行源)。
+- Limitations：`selected_official_files_accepted=false`，runner/tester exit 为 **1**，保留 **31** 条失败，含官方结果中的重复行/类型元数据差异、通用 SELECT CTE 和多来源持久视图边界。动态 path、OUTER APPLY、任意 lateral derived、递归 JSON 路径和其他表函数未扩张。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments；测试二进制复制到 /tmp 串行执行。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表开发替换达标线完成。
+
+
 ### 2026-11-20 — JSON_VALID 与 JSON 通配路径
 
 - Added/Changed：新增 JSON_VALID 的 JSON/文本/NULL 三值行为和 BOOL 元数据；JSON_EXTRACT 在同一候选集合求值器中支持数组 `[*]`、对象 `.*`，保留固定下标、对象 `$[0]`、嵌套路径和 JSON_UNQUOTE。单匹配保持标量，多匹配包装 JSON 数组；区分缺失对象键、数组越界空候选和文档内 JSON null。字面量路径在绑定期校验，普通执行与 PREPARE 一致拒绝递归 `**`、非法通配及后缀；动态路径仍在执行期检查。Matrixflow CASE/IN、嵌套 IF 和 `messages[*].parts` + 参数化 LIKE ESCAPE 原形状通过。详见 [ADR 0159](docs/adr/0159-json-valid-and-wildcard-paths.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。
