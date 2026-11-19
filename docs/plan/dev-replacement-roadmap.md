@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-19
-状态：第 84 块已交付（`5b07cfde29d73ef07c1f3b1c00afcc897d09ee6a`）；第 85 块是下一执行块。
+状态：第 85 块已交付（`efd92955074b1a71f467c89778818fde6a479e7c`）；第 86 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -137,7 +137,7 @@
 - `moi/pkg/service/workspacemember/sampledata_owner_transfer.go:84`：生产请求 SERIALIZABLE。
 - `workers/go-worker/pkg/workitems/data_sql_pipeline.go:296-322`：事务内 DROP target、CREATE CLONE，任一步失败回滚。
 
-当前结论：`crates/kernel/src/sql.rs:3211-3220` 只接受无修饰 `BEGIN/START TRANSACTION`。`crates/kernel/src/engine/session_vars.rs:10-70` 对 `SET TRANSACTION` 做形状检查且不施加新语义，独立 live switch 仅支持 RC/RR；固定 MO `pkg/frontend/self_handle.go:526-529` 对 SET TRANSACTION 也只有 TODO。因此本路线图不为 MOI 的 SERIALIZABLE 请求虚构一套新隔离实现，确定的剩余缺口是 START TRANSACTION 的 READ ONLY/READ WRITE 解析和真实事务访问模式。固定 MO 从 begin plan 到 txn operator 的完整传播及 READ ONLY 写入行为**未知/待查**，实施第 85 块前必须用源码继续追踪并做固定 MO 实测。
+当前结论：第 85 块已交付单次事务 READ ONLY/READ WRITE。Rust 在持久表写升级与锁读前执行真实只读约束，COMMIT/ROLLBACK、嵌套 BEGIN 和隐式事务保持正确复位，RC/RR 快照不变。固定 MO 独立参考实例实测 READ ONLY 后写语句、DDL 和锁读仍执行，该行为差异已登记。`crates/kernel/src/engine/session_vars.rs` 对 `SET TRANSACTION` 继续做形状检查，独立 live switch 仅支持 RC/RR；固定 MO `pkg/frontend/self_handle.go:526-529` 对 SET TRANSACTION 也只有 TODO。因此本路线图不为 MOI 的 SERIALIZABLE 请求虚构一套新隔离实现，也不新增 SET TRANSACTION 默认访问模式。
 
 数据库 SAVEPOINT 的生产 SQL 证据未找到；Flink savepoint 不计入数据库能力。
 
@@ -322,12 +322,13 @@
 - **官方验收**：五份受影响文件使用同一冻结程序串行回放；committed、in-memory 和 information_schema 三份严格完整通过，f32/f64 各新增 5 条成功且保留独立失败，五份均无丢失成功或新增错误行。
 - **依赖**：第 82–83 块；向量类型基础 `2b4fed4496dd71f43a777c2eadb8d2ba710576f7`。
 
-### 第 85 块：START TRANSACTION READ ONLY / READ WRITE
+### 第 85 块：START TRANSACTION READ ONLY / READ WRITE（已交付）
 
-- **范围**：解析并执行 `START TRANSACTION READ ONLY/READ WRITE`，把访问模式绑定到本次事务而不是永久改写 session 默认；覆盖嵌套 BEGIN、COMMIT/ROLLBACK 后复位、RC/RR 组合及真实只读调用。
-- **当前差距**：`crates/kernel/src/sql.rs:3211-3220` 只接受无修饰 BEGIN。READ ONLY 的写语句行为和固定 MO plan 到 txn operator 的完整传播**未知/待查**；先取得固定 MO 实测，再定断言，禁止只接受语法。
-- **可复用 MO 机制**：`pkg/sql/parsers/tree/txn.go:18-60` 的 `ReadWriteMode`，`pkg/sql/plan/build_transation.go:22-43` 的 `TransationBegin_READ_ONLY/READ_WRITE`。`pkg/frontend/self_handle.go:526-529` 的 SET TRANSACTION TODO 说明不要把本块扩张成新 SERIALIZABLE 引擎。
-- **官方验收**：`test/distributed/cases/set/set_transaction.sql`、`test/distributed/cases/pessimistic_transaction/atomicity.sql`、`test/distributed/cases/pessimistic_transaction/transaction_enhance.sql`；START READ ONLY 直接官方案例**未知/待查**，补 MOI `sql_source.go:57-72` 原形状集成测试。
+- **交付**：提交 `efd92955074b1a71f467c89778818fde6a479e7c`；[ADR 0154](../adr/0154-transaction-access-mode.md)；冻结 `bin/mors` SHA256 `435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac`。
+- **实际范围**：解析并执行零或一个 `READ ONLY` / `READ WRITE` 访问模式，绑定到本次事务而不永久改写 session 默认。持久表 DDL/DML 和锁读在取得写者前返回 MySQL 1792、SQLSTATE 25006；普通 SELECT 保持 RC/RR。覆盖嵌套 BEGIN、COMMIT/ROLLBACK、autocommit=0、真实 MySQL 调用及不支持形状。12 个 Rust 目标 182 通过、0 失败、2 个条件忽略。
+- **保留边界**：固定 MO 独立参考实例实测 READ ONLY 后写语句、DDL 和锁读仍执行，Rust 按 Matrixflow 真实需求实现严格只读并登记该差异。未新增 SET TRANSACTION 默认访问模式、新隔离级别或账户/角色事务语义。三份官方文件没有直接访问模式案例；atomicity 和 transaction_enhance 保留独立失败，完整限制见[机器审计](../../compatibility/results/2026-11-19-transaction-access-mode-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/parsers/tree/txn.go:18-60` 的 `ReadWriteMode`，`pkg/sql/plan/build_transation.go:22-43` 的 `TransationBegin_READ_ONLY/READ_WRITE`；`FeTxnOption` 的传播边界和独立实测共同确认固定 MO 此处只接受语法。
+- **官方验收**：三份受影响文件使用同一冻结程序串行回放；`set/set_transaction.sql` 保持 **4/0/0/0** 严格完整通过，`atomicity.sql` 保持 **197/13/12/0**，`transaction_enhance.sql` 保持 **279/34/0/0**。三份新增/丢失成功、新增错误行及共同错误块变化均为 **0**，27+27 个证据产物已复核。
 - **依赖**：第 82–84 块；RC/RR 与锁读基线 `e178933273ed2924dc0ae59ee8ae4e2c4ef0b5f7`、`f5d9227bd35196961c0b369ca49a6437d23da89b`。
 
 ### 第 86 块：事务性 `CREATE TABLE ... CLONE ...`
@@ -476,7 +477,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **19 块（85–103）**。其中 85–100 是 16 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **18 块（86–103）**。其中 86–100 是 15 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
@@ -506,7 +507,7 @@
 ## 6. 明确的未知项与放行限制
 
 - **未知/待查**：Matrixflow 默认 `matrixone:4.2.6` 与固定 MO revision 的完整语义差异。
-- **未知/待查**：固定 MO READ ONLY plan 到事务执行器的完整传播和写入行为；第 85 块先实测后定断言。
+- 第 85 块已确认固定 MO 的 READ ONLY 语法在独立参考实例中不执行只读约束；Rust 的严格只读是已登记的 Matrixflow 需求差异。
 - **未知/待查**：`protected_databases` 在固定 MO revision 中的 owner、保护细节、版本来源和直接官方案例；MOI 需求本身已确认。
 - **未知/待查**：参数化 MATCH、START TRANSACTION READ ONLY、三个目录函数、部署行为的单一官方直接案例；均需 mo-rust/MOI 原形状补测。
 - **未知/待查**：SQL editor 和通用 pipeline 的任意用户输入全集；本达标线不声称完整 MO SQL 替代。
