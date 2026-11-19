@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-19
-状态：第 85 块已交付（`efd92955074b1a71f467c89778818fde6a479e7c`）；第 86 块是下一执行块。
+状态：第 86 块已交付（`b0ed9760996ef9244b8b20d1c5d82e0ad68c8f2f`）；第 87 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -331,12 +331,13 @@
 - **官方验收**：三份受影响文件使用同一冻结程序串行回放；`set/set_transaction.sql` 保持 **4/0/0/0** 严格完整通过，`atomicity.sql` 保持 **197/13/12/0**，`transaction_enhance.sql` 保持 **279/34/0/0**。三份新增/丢失成功、新增错误行及共同错误块变化均为 **0**，27+27 个证据产物已复核。
 - **依赖**：第 82–84 块；RC/RR 与锁读基线 `e178933273ed2924dc0ae59ee8ae4e2c4ef0b5f7`、`f5d9227bd35196961c0b369ca49a6437d23da89b`。
 
-### 第 86 块：事务性 `CREATE TABLE ... CLONE ...`
+### 第 86 块：事务性 `CREATE TABLE ... CLONE ...`（已交付）
 
-- **范围**：克隆 Schema、索引和行数据；同事务 DROP target + CREATE CLONE 的原子性、失败回滚、auto-increment、快照和源/目标后续写入隔离；覆盖 embedding 同维重建与 SQL pipeline 表交换。
-- **当前差距**：mo-rust 没有 CLONE 执行路径；不能用 CTAS 代替完整 Schema/索引语义。
-- **可复用 MO 机制**：`pkg/sql/plan/build_table_clone.go:32-160` 的 snapshot/source plan 构造，`pkg/frontend/clone.go:160` 附近的执行编排。
-- **官方验收**：`test/distributed/cases/pessimistic_transaction/clone/clone.sql`、`test/distributed/cases/pessimistic_transaction/clone/clone_in_alter_table.sql`、`test/distributed/cases/git4data/clone/table_clone.sql`、`test/distributed/cases/git4data/clone/clone_can_rollback.sql`、`test/distributed/cases/git4data/clone/clone_autoincrement_col.sql`。
+- **交付**：提交 `b0ed9760996ef9244b8b20d1c5d82e0ad68c8f2f`；[ADR 0155](../adr/0155-create-table-clone.md)；冻结 `bin/mors` SHA256 `809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c`。
+- **实际范围**：在同一目标事务复制 Plain table 的独立 Schema、目录、ownership、物理行、普通/UNIQUE/FULLTEXT/IVFFLAT 索引，逐列继承自增分配块。覆盖跨库、临时源/目标、PREPARE、快照、COMMIT/ROLLBACK、同事务 DROP+CREATE、失败/子进程强杀恢复、源/目标写入隔离及 20 万行复制。扩大 19 个 Rust 目标 207 通过、2 忽略，最终参数归组后的六个 focused 目标 28 通过。
+- **保留边界**：只接受 Plain table CLONE；database、snapshot/account/跨租户、CLUSTER BY、HNSW、分区、外键和 MO fault-injection SQL 函数未新增。五份官方文件仍保留独立失败，`clone_in_alter_table.sql` 没有 CLONE；rollback 的第 41→54 行同 SQL 错误迁移及七处共同错误块变化完整记录于[机器审计](../../compatibility/results/2026-11-19-create-table-clone-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/plan/build_table_clone.go`、`pkg/frontend/clone.go`、`pkg/sql/compile/operator.go::constructTableClone`、`pkg/sql/colexec/table_clone/table_clone.go` 和 `pkg/incrservice` 的独立 10,000 值分配块。
+- **官方验收**：五份受影响文件使用同一冻结程序串行回放；table_clone 新增 19 条成功，clone_can_rollback 新增 3 条，clone_autoincrement_col 新增 8 条，另两份保持成功数。五份丢失成功和无法配对的新增错误行均为 0，45+45 个证据产物已复核。
 - **依赖**：第 82–85 块，尤其 LIKE、IVFFLAT 和事务访问模式。
 
 ### 第 87 块：ALTER TABLE MODIFY COLUMN 与向量维度变更
@@ -477,7 +478,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **18 块（86–103）**。其中 86–100 是 15 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **17 块（87–103）**。其中 87–100 是 14 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
