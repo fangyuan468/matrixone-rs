@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 LIKE / ILIKE 显式 ESCAPE
+
+Confirmed（有界共同机制，`dad2237e…`）：LIKE/ILIKE 在绑定与执行间共享一个 ESCAPE 校验入口和正则编译器，显式值必须是一个 Unicode 标量；每语句缓存以 `(escape, pattern)` 隔离。canonical AST Display 重解析使用禁止二次 MySQL 反斜杠解码的 dialect/tokenizer，原始 SQL 和 legacy view reader 不变。Matrixflow 两种参数化搜索原形状、IN/EXISTS、通配符、escape 自身、Unicode、NULL 和非法值均有直接断言。详见 [ADR 0158](adr/0158-like-explicit-escape.md)，最大格式 v70、ABI 14、feature bits 31。
+
+固定 MO `f964de9…` 独立 16186 实例实测接受显式 ESCAPE 语法但匹配仍只识别默认反斜杠，且忽略空/多字符 ESCAPE；Rust 按 Matrixflow 真实需求执行显式 ESCAPE，这是有意参考差异。参考实例已关闭，`16186_listeners=0`，原始 SQL、输出、错误、server log 和 shutdown 证据已哈希纳入机器审计。
+
+最终同一 SHA256 `dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990`（mtime `2026-11-20 05:14:38 +0800`，size 28486290）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`function/func_like.test`](../compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json) | 42/6/0/0 | 42/6/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，`case_result_sha256` 一致。最终异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0；9 个最终证据产物及 9 个有效基线产物全部复核。最终失败行 **13、46、47、48、49、50** 包含一个旧结果标签差异和五个 JSON 操作数 LIKE 差异；共同错误块变化行 **无**。官方没有直接显式 ESCAPE 案例，不用其守护结果替代 Matrixflow 原形状验收。完整成功 SQL、错误块和哈希见[逐文件结果](../compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json)。
+
+LIKE 集中测试 **9/9**；最终九个 Rust 目标 **65 通过、0 失败、1 个条件忽略、3 个既有子查询差异显式排除**。三个排除为 `independent_predicates_preserve_nulls_scopes_and_nested_queries`、`independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes`、`independent_subqueries_use_the_transaction_and_recheck_privileges`；它们在撤回本块 canonical 修正的对照构建中仍失败，候选源码已完整恢复，本块不做无关修复。旧 `(1.2/2) LIKE '%'` 拒绝断言经第 88 块冻结程序实测已过期，改为精确 `0.6000000` 结果断言，未改算术实现。
+
+候选 make build（59 秒）、`./bin/mors version`、全目标 Clippy（1629 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **446 个代码文件、133696 物理行**。新 Rust 测试二进制在工作树内曾停在 dyld、0 CPU；同一二进制复制到 /tmp 后可运行，最终测试均复制后串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行。
+
+`like_and_ilike_explicit_escape_subscope_accepted=true`、`one_unicode_scalar_validation_and_null_subscope_accepted=true`、`escape_aware_cache_and_canonical_round_trip_subscope_accepted=true`、`matrixflow_parameterized_in_and_exists_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`selected_official_files_accepted=false`、`official_file_directly_covers_explicit_escape=false`。参数化 ESCAPE、非 ASCII ILIKE、完整 collation、JSON 操作数 LIKE 和持久视图 LIKE 未扩张。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-like-explicit-escape-final-audit-macos-arm64.json)。
+
+
+
 ## 2026-11-20 外键动作、统一写入计划与动态目录
 
 Confirmed（有界共同机制，`850b31e7…`）：固定 MO `build_ddl.go` 绑定外键及 referenced key，`build_dml_util.go` 递归展开父表动作。Rust 的 CREATE/ALTER ADD 共用 `foreign_keys::bind_constraint`，单表 INSERT/UPDATE/DELETE 和多表 UPDATE 共用 `write::apply_referential_writes`。写计划先应用用户 root，再沿依赖边计算 CASCADE/SET NULL 最终行集，全部校验后统一发布行、主键和普通/UNIQUE/IVFFLAT 索引；affected rows 只统计 root。具体边界见 [ADR 0157](adr/0157-foreign-key-actions-and-catalogs.md)，最大格式 v70、ABI 14、feature bits 31。

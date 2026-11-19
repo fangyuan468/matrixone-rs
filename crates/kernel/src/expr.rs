@@ -482,12 +482,14 @@ pub(crate) fn eval(
             expr: value_expr,
             pattern,
             negated,
+            escape_char,
             ..
         }
         | Expr::ILike {
             expr: value_expr,
             pattern,
             negated,
+            escape_char,
             ..
         } => match (
             crate::string_functions::expansion_value(value_expr, &recurse)?,
@@ -506,6 +508,7 @@ pub(crate) fn eval(
                         &crate::bind::validate_expr_in(pattern, schema, context)?,
                         context.time_zone,
                     )?,
+                    crate::like::escape(escape_char.as_deref())?,
                     matches!(expr, Expr::ILike { .. }),
                     context.cancel,
                     context.like_patterns,

@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-20 — LIKE / ILIKE 显式 ESCAPE 与规范化字符串边界
+
+- Added/Changed：LIKE 与 ILIKE 共用显式 ESCAPE 校验和执行编译，省略时使用默认反斜杠，显式值必须恰好为一个 Unicode 标量；支持转义 `%/_`、escape 自身、NULL、ASCII ILIKE 和非法值拒绝。每条语句的四条正则缓存以 `(escape, pattern)` 为键，保留 4096 字节 pattern、16 MiB 工作量、取消及编译预算。canonical AST Display 重解析关闭 MySQL 反斜杠二次解码，客户端原始 SQL 和旧持久视图 reader 不变。Matrixflow 参数化 `ESCAPE '!'` + IN 与 `ESCAPE '\\'` + EXISTS 原形状通过。固定 MO 实测仍忽略显式 ESCAPE，本块按 Matrixflow 需求实现并登记该差异。详见 [ADR 0158](docs/adr/0158-like-explicit-escape.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。
+- Validation：最终同一 SHA256 `dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990`（size 28486290，mtime `2026-11-20 05:14:38 +0800`）串行回放未改官方 `function/func_like.test`，从 **42/6/0/0** 变为 **42/6/0/0**，新增成功 **0**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**，共同错误块变化 **0**。LIKE 集中测试 **9/9**；最终九个 Rust 目标 **65 通过/0 失败/1 个条件忽略/3 个既有子查询差异显式排除**，排除项经撤回 canonical 修正的对照构建复核且不计通过。18 项脚本单测、make build（59 秒）、全目标 Clippy（1629 秒，仅四项既有命令行允许）、fmt/gofmt、inventory 和 diff check 通过。inventory 为 **446 个代码文件、133696 物理行**；9 个最终证据产物及 9 个有效基线产物纳入[机器审计](compatibility/results/2026-11-20-like-explicit-escape-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-20-like--ilike-显式-escape)。
+- Limitations：`selected_official_files_accepted=false`，runner/tester exit 为 **1**，保留 6 条失败（第 13、46、47、48、49、50 行），包括旧结果标签和 JSON 操作数 LIKE 差异；官方文件没有直接显式 ESCAPE 案例，原形状 Rust 测试是直接验收。参数化 ESCAPE、非 ASCII ILIKE、完整 collation 和持久视图 LIKE 未扩张。三个既有子查询排除不属于本块通过范围。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments；工作树内新 Rust 测试二进制的 dyld 停滞通过复制同一二进制到 /tmp 执行规避。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表开发替换达标线完成。
+
+
 ### 2026-11-20 — 外键动作、统一写入计划与动态目录
 
 - Added/Changed：对照固定 MO `build_ddl.go` 和 `build_dml_util.go`，CREATE 与 ALTER ADD 共用外键绑定，支持同库持久表、相同 `Kind` 类型族、VARCHAR 宽度差异及 primary/unique key 非空列子集；ALTER DROP FOREIGN KEY 移除命名约束。单表 INSERT/UPDATE/DELETE 与多表 UPDATE 统一计算 root 和 CASCADE/SET NULL 最终行集，再发布物理 diff 并维护索引；RESTRICT/NO ACTION/SET DEFAULT 拒绝失去父行的写入，SET DEFAULT 遵循固定 MO 当前拒绝分支，SET NULL 继续执行 NOT NULL 校验。affected rows 只计算用户 root，最多处理 64 个级联事件。`mo_foreign_keys`、KEY_COLUMN_USAGE、REFERENTIAL_CONSTRAINTS 从同一事务快照动态投影，覆盖 Matrixflow canonical volume/file 查名到 DROP 流程。详见 [ADR 0157](docs/adr/0157-foreign-key-actions-and-catalogs.md)。复用存储格式 v70，无新增依赖、wire、ABI 或 spill，ABI 14、feature bits 31 不变。

@@ -9,7 +9,23 @@ const MAX_WORK: usize = 16 * 1024 * 1024;
 const MAX_CACHED: usize = 4;
 
 #[derive(Default)]
-pub(crate) struct Patterns(RefCell<Vec<(String, Regex)>>);
+pub(crate) struct Patterns(RefCell<Vec<(char, String, Regex)>>);
+
+pub(crate) fn escape(value: Option<&str>) -> Result<char> {
+    let Some(value) = value else {
+        return Ok('\\');
+    };
+    let mut chars = value.chars();
+    let escape = chars
+        .next()
+        .ok_or_else(|| Error::unsupported("LIKE ESCAPE must be exactly one character"))?;
+    if chars.next().is_some() {
+        return Err(Error::unsupported(
+            "LIKE ESCAPE must be exactly one character",
+        ));
+    }
+    Ok(escape)
+}
 
 pub(crate) fn operand(
     value: Cell,
@@ -30,14 +46,16 @@ pub(crate) fn operand(
     }
 }
 
-fn compile(pattern: &str) -> Result<Regex> {
+fn compile(pattern: &str, escape: char) -> Result<Regex> {
     let mut regex = String::from(r"\A(?:");
     let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         match ch {
+            ch if ch == escape => {
+                regex.push_str(&regex::escape(&chars.next().unwrap_or(escape).to_string()))
+            }
             '%' => regex.push_str(".*"),
             '_' => regex.push('.'),
-            '\\' => regex.push_str(&regex::escape(&chars.next().unwrap_or('\\').to_string())),
             _ => regex.push_str(&regex::escape(&ch.to_string())),
         }
     }
@@ -53,6 +71,7 @@ fn compile(pattern: &str) -> Result<Regex> {
 pub(crate) fn matches(
     value: &str,
     pattern: &str,
+    escape: char,
     insensitive: bool,
     cancel: &AtomicBool,
     patterns: &Patterns,
@@ -76,17 +95,20 @@ pub(crate) fn matches(
     };
     let regex = {
         let mut cached = patterns.0.borrow_mut();
-        if let Some(position) = cached.iter().position(|(key, _)| key == &pattern) {
+        if let Some(position) = cached
+            .iter()
+            .position(|(cached_escape, key, _)| *cached_escape == escape && key == &pattern)
+        {
             let item = cached.remove(position);
-            let regex = item.1.clone();
+            let regex = item.2.clone();
             cached.push(item);
             regex
         } else {
-            let regex = compile(&pattern)?;
+            let regex = compile(&pattern, escape)?;
             if cached.len() == MAX_CACHED {
                 cached.remove(0);
             }
-            cached.push((pattern, regex.clone()));
+            cached.push((escape, pattern, regex.clone()));
             regex
         }
     };

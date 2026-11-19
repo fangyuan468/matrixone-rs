@@ -1,0 +1,142 @@
+{
+  "date": "2026-11-20",
+  "scope": "function/func_like.test",
+  "stage": 89,
+  "conclusion": "Confirmed bounded LIKE/ILIKE explicit ESCAPE with unchanged official input. Every baseline success is preserved; remaining failures and any changed common error blocks are recorded in full.",
+  "base_head": "48f74f14fa65698f7a0a558e2368c3b63b29c0d1",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage89-baseline-like-20261120",
+  "final_evidence": "target/mo-regression/gg-stage89-final-like-20261120",
+  "baseline_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+  "final_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "f175829e2073accbd08fd8ac2fd3ec19d3d554e421b53e909a2a6ae8222e7764",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 48,
+    "success": 42,
+    "failed": 6,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 48,
+    "success": 42,
+    "failed": 6,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 0.3743274590233341,
+  "added_successes": 0,
+  "lost_successes": 0,
+  "added_statement_rows": [],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [],
+  "resolved_error_rows": [],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [],
+  "changed_common_error_blocks": [],
+  "common_error_blocks_byte_identical": true,
+  "success_byte_identical": true,
+  "error_byte_identical": true,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/function/func_like.test",
+      "row": 13,
+      "sql": "select '(_a)' like '(_a)';",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "➤ (_a) like (_a)[-7,1,0]  𝄀\n1",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: select '(_a)' like '(_a)';\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ (_a) like (_a)[-7,1,0]  𝄀\n1"
+    },
+    {
+      "file": "cases/function/func_like.test",
+      "row": 46,
+      "sql": "select json_extract('{\"a\":1}', '$.a') like '1' as result;",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "LIKE requires string operands",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: select json_extract('{\"a\":1}', '$.a') like '1' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+    },
+    {
+      "file": "cases/function/func_like.test",
+      "row": 47,
+      "sql": "select json_extract('{\"a\":1}', '$.a') like 1 as result;",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "LIKE requires string operands",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: select json_extract('{\"a\":1}', '$.a') like 1 as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+    },
+    {
+      "file": "cases/function/func_like.test",
+      "row": 48,
+      "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like '1' as result;",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "LIKE requires string operands",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like '1' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+    },
+    {
+      "file": "cases/function/func_like.test",
+      "row": 49,
+      "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like 1 as result;",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "LIKE requires string operands",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 49\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like 1 as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+    },
+    {
+      "file": "cases/function/func_like.test",
+      "row": 50,
+      "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like '%1%' as result;",
+      "expected": "➤ result[12,0,0]  𝄀\n1",
+      "actual": "LIKE requires string operands",
+      "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like '%1%' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+    "first-mismatches.json": "72880ebcdc52a06a1a1448472bfef207487ccf0716f1b7a969ab3e9158fa5962",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "1d0fd62763f35449d2aa9f824bbe4d88c0345581bf5710c8545b3a306f546286",
+    "server.log": "bd2c1dd0452e9129ac96e55f823611e50003c065f4e2d992980969a17022eeed",
+    "success.txt": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+    "summary.json": "12b61b8995c23d35c272d20aaf30a9031414499d54c59e41c9fbb48125515e7b",
+    "tester.log": "778709aad208d2b7c53ee720343a609c2375cbf6c9f6f5a54662dd7ee99c8254",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+    "first-mismatches.json": "72880ebcdc52a06a1a1448472bfef207487ccf0716f1b7a969ab3e9158fa5962",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "03aca4df0a83d617ff8bc5317bc53b333896d980025707e8104f5d16f04d0e2f",
+    "server.log": "2a77b2b2cb388a24c6c7e0f0e24058af33dfc4e7efc0352c0f935bce2bf8a602",
+    "success.txt": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+    "summary.json": "ba020540402f6b91a286cc4dde9399dbf579f9c1acb289b64c057b161f9c408a",
+    "tester.log": "23ae9ffe547986fda6dec927d42f7042360329cec303cd2f8d3b8e09e7ad7060",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "official_strict_complete": false,
+    "official_file_directly_covers_explicit_escape": false,
+    "selected_official_file_accepted": false
+  }
+}

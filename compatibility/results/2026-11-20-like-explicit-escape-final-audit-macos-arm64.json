@@ -1,0 +1,329 @@
+{
+  "date": "2026-11-20",
+  "stage": 89,
+  "scope": "Shared LIKE/ILIKE explicit one-scalar ESCAPE, isolated per-statement regex cache keys, canonical AST string round trips and Matrixflow parameterized search shapes",
+  "conclusion": "Confirmed bounded explicit ESCAPE delivery. One shared validator and compiler now serve LIKE and ILIKE; cache entries include the effective escape character. Matrixflow parameterized IN/EXISTS search shapes pass. The unchanged official func_like.test was replayed on one frozen candidate with no lost successes or unmatched added error rows.",
+  "base_head": "48f74f14fa65698f7a0a558e2368c3b63b29c0d1",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+  "binary_size": 28486290,
+  "binary_mtime": "2026-11-20 05:14:38 +0800",
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+  "maximum_storage_format": 70,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "spill_changes": false,
+  "fixed_mo_references": [
+    "pkg/sql/parsers/tree/expr.go:306-383: ComparisonExpr Escape AST",
+    "pkg/sql/plan/function/func_builtin_regexp.go:618-657: default-backslash LIKE regex compiler",
+    "Matrixflow moi/pkg/dao/tenant/export_task.go:474-485: exclamation-escaped parameterized patterns",
+    "Matrixflow moi/pkg/dao/tenant/agent_conversation.go:785-797,917-919: backslash-escaped parameterized patterns and EXISTS"
+  ],
+  "fixed_mo_reference_probe": {
+    "port": 16186,
+    "shutdown_listener_count": 0,
+    "evidence_sha256": {
+      "fixed-mo-escape.sql": "dcaf6ce2c9e64c91db0d8ad81d5bd9661bd250dcec89617569567380216d4a3a",
+      "fixed-mo-escape.out": "43965124353f97977f63cb0a362573cd4fc524231719575e886461c6e82bfa8b",
+      "fixed-mo-escape.err": "1954ec1224e453e74352b413754ddbec979ddcec1bbc5b0004b7793278faa71a",
+      "fixed-mo-server.log": "8b05d77ffd305a1a162ebfe8975ae2c72bcb1ebb4aad38446fcf8e83e371fd0e",
+      "fixed-mo-shutdown.txt": "8b2fb479f02a674ef4f5fcf0ba29ff5920282d7ea88741e47ed94ea1f9434fa4"
+    },
+    "confirmed_difference": "The fixed MO accepts explicit ESCAPE syntax but its current matcher still recognizes only default backslash escaping; empty and multi-scalar ESCAPE values were not rejected. Rust intentionally implements the Matrixflow-required explicit escape semantics.",
+    "plain_protocol_placeholder_difference": "Direct plain-text ? parameters are rejected by the fixed MO; Matrixflow driver interpolation and Rust prepare/execute tests provide the required parameterized evidence."
+  },
+  "implementation": {
+    "validation": "like::escape returns the default backslash when omitted and requires exactly one Unicode scalar when explicit; empty and multi-scalar values fail during binding.",
+    "matching": "LIKE and ILIKE compile escape+%, escape+_, escape+escape and trailing escape through one bounded regex path. Existing 4096-byte pattern and 16 MiB work budgets, cancellation and per-statement four-entry cache remain.",
+    "cache": "Cache identity is (effective escape, pattern), preventing cross-escape regex reuse.",
+    "canonical_sql": "Only canonical AST Display reparsing disables MySQL backslash decoding and uses the matching dialect tokenizer. Original client SQL and legacy persisted-view readers are unchanged.",
+    "matrixflow_shapes": "Parameterized ESCAPE ! with IN and ESCAPE backslash with EXISTS, escaped wildcard/backslash search and ordering pass in Rust integration tests."
+  },
+  "focused_verification": {
+    "like_focused_log": "target/stage89-verification/like-final-focused.log",
+    "like_tests_passed": 9,
+    "expanded_status": {
+      "overall_exit_code": "0",
+      "targets": {
+        "like": "0",
+        "conditional": "0",
+        "predicate_subqueries": "0",
+        "scalar_division": "0",
+        "sql_prepare": "0",
+        "string_composition": "0",
+        "view_ddl_grants": "0",
+        "view_grant_options": "0",
+        "view_ownership": "0"
+      }
+    },
+    "expanded_log": "target/stage89-verification/expanded-final.log",
+    "test_result_lines": 9,
+    "passed": 65,
+    "failed": 0,
+    "ignored": 1,
+    "explicit_baseline_exclusions": 3,
+    "excluded_tests": [
+      "independent_predicates_preserve_nulls_scopes_and_nested_queries",
+      "independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes",
+      "independent_subqueries_use_the_transaction_and_recheck_privileges"
+    ],
+    "exclusion_evidence": [
+      "target/stage89-verification/expanded-initial-with-baseline-failures.log",
+      "target/stage89-verification/subquery-isolation.log",
+      "target/stage89-verification/subquery-baseline-parser.log"
+    ],
+    "exclusion_reason": "The same three failures remained in a temporary baseline-parser build with this stage canonical changes withdrawn. The candidate source was restored and no unrelated subquery fix is included. Exclusions are not counted as passed.",
+    "numeric_baseline_probe": "target/stage89-verification/numeric-baseline-probe.out",
+    "numeric_assertion_correction": "The stage-88 frozen candidate already evaluates (1.2/2) LIKE patterns; the stale rejection assertion was replaced with the exact 0.6000000 result assertion without changing arithmetic.",
+    "test_binary_execution_boundary": "New Rust test executables could stall in dyld at zero CPU when invoked inside this worktree. The same executables were copied to /tmp and run serially with RUST_MIN_STACK=8388608; no target cleanup was performed."
+  },
+  "build_and_static_verification": {
+    "build": {
+      "exit_code": "0",
+      "seconds": "59"
+    },
+    "clippy": {
+      "exit_code": "0",
+      "seconds": "1629"
+    },
+    "clippy_allowed_lints": [
+      "unnecessary_map_or",
+      "collapsible_if",
+      "items_after_test_module",
+      "approx_constant"
+    ],
+    "version": {
+      "exit_code": "0"
+    },
+    "static": {
+      "exit_code": "0"
+    },
+    "inventory": {
+      "exit_code": "0"
+    },
+    "official_source": {
+      "exit_code": "0"
+    },
+    "inventory_code_files": 446,
+    "inventory_physical_lines": 133696,
+    "code_size_report": "docs/code-size-report.md",
+    "build_seconds": 59,
+    "clippy_seconds": 1629
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "per_file": 9,
+    "final": 9,
+    "valid_baseline": 9
+  },
+  "official_comparisons": [
+    {
+      "scope": "function/func_like.test",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage89-baseline-like-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage89-final-like-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 48,
+        "success": 42,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 48,
+        "success": 42,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 42,
+      "final_successes": 42,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "added_statement_rows": [],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+      "final_success_sha256": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+      "baseline_error_sha256": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+      "final_error_sha256": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+      "baseline_error_rows": [
+        13,
+        46,
+        47,
+        48,
+        49,
+        50
+      ],
+      "final_error_rows": [
+        13,
+        46,
+        47,
+        48,
+        49,
+        50
+      ],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [
+        {
+          "file": "cases/function/func_like.test",
+          "row": 13,
+          "sql": "select '(_a)' like '(_a)';",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "➤ (_a) like (_a)[-7,1,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: select '(_a)' like '(_a)';\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ (_a) like (_a)[-7,1,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/function/func_like.test",
+          "row": 46,
+          "sql": "select json_extract('{\"a\":1}', '$.a') like '1' as result;",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "LIKE requires string operands",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: select json_extract('{\"a\":1}', '$.a') like '1' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+        },
+        {
+          "file": "cases/function/func_like.test",
+          "row": 47,
+          "sql": "select json_extract('{\"a\":1}', '$.a') like 1 as result;",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "LIKE requires string operands",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: select json_extract('{\"a\":1}', '$.a') like 1 as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+        },
+        {
+          "file": "cases/function/func_like.test",
+          "row": 48,
+          "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like '1' as result;",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "LIKE requires string operands",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like '1' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+        },
+        {
+          "file": "cases/function/func_like.test",
+          "row": 49,
+          "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like 1 as result;",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "LIKE requires string operands",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 49\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like 1 as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+        },
+        {
+          "file": "cases/function/func_like.test",
+          "row": 50,
+          "sql": "select json_extract('{\"a\":\"1\"}', '$.a') like '%1%' as result;",
+          "expected": "➤ result[12,0,0]  𝄀\n1",
+          "actual": "LIKE requires string operands",
+          "block": "[SCRIPT   FILE]: cases/function/func_like.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: select json_extract('{\"a\":\"1\"}', '$.a') like '%1%' as result;\n[EXPECT RESULT]:\n➤ result[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nLIKE requires string operands"
+        }
+      ],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "f175829e2073accbd08fd8ac2fd3ec19d3d554e421b53e909a2a6ae8222e7764",
+      "final_case_result_sha256": "f175829e2073accbd08fd8ac2fd3ec19d3d554e421b53e909a2a6ae8222e7764",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+      "final_binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+      "baseline_artifact_sha256": {
+        "error.txt": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+        "first-mismatches.json": "72880ebcdc52a06a1a1448472bfef207487ccf0716f1b7a969ab3e9158fa5962",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "1d0fd62763f35449d2aa9f824bbe4d88c0345581bf5710c8545b3a306f546286",
+        "server.log": "bd2c1dd0452e9129ac96e55f823611e50003c065f4e2d992980969a17022eeed",
+        "success.txt": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+        "summary.json": "12b61b8995c23d35c272d20aaf30a9031414499d54c59e41c9fbb48125515e7b",
+        "tester.log": "778709aad208d2b7c53ee720343a609c2375cbf6c9f6f5a54662dd7ee99c8254",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "cba84b1668c851d0f20d5ef714a5ead614f8aa9521144676a08c9f97244bdcfb",
+        "first-mismatches.json": "72880ebcdc52a06a1a1448472bfef207487ccf0716f1b7a969ab3e9158fa5962",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "03aca4df0a83d617ff8bc5317bc53b333896d980025707e8104f5d16f04d0e2f",
+        "server.log": "2a77b2b2cb388a24c6c7e0f0e24058af33dfc4e7efc0352c0f935bce2bf8a602",
+        "success.txt": "8f0cd6ba9051d07260efd8a9f2e16f427da164e775191ca4b112e421e15b7470",
+        "summary.json": "ba020540402f6b91a286cc4dde9399dbf579f9c1acb289b64c057b161f9c408a",
+        "tester.log": "23ae9ffe547986fda6dec927d42f7042360329cec303cd2f8d3b8e09e7ad7060",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "strict_complete": false
+    }
+  ],
+  "official_validation": {
+    "status": "passed",
+    "official_files": 1,
+    "final_artifact_hashes": 9,
+    "baseline_artifact_hashes": 9,
+    "lost_successes": 0,
+    "added_error_rows": 0,
+    "unmatched_added_error_rows": 0,
+    "error_row_migrations": 0,
+    "changed_common_error_blocks": 0,
+    "strict_complete_scopes": [],
+    "selected_official_files_accepted": false,
+    "json_files": [
+      "compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json"
+    ],
+    "binary_sha256": "dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990",
+    "baseline_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f"
+  },
+  "official_report_files": [
+    "compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json"
+  ],
+  "official_direct_explicit_escape_case": false,
+  "acceptance": {
+    "like_and_ilike_explicit_escape_subscope_accepted": true,
+    "one_unicode_scalar_validation_and_null_subscope_accepted": true,
+    "escape_aware_cache_and_canonical_round_trip_subscope_accepted": true,
+    "matrixflow_parameterized_in_and_exists_subscope_accepted": true,
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "selected_official_files_accepted": false,
+    "parameterized_escape_added": false,
+    "persisted_view_like_added": false,
+    "non_ascii_ilike_added": false,
+    "complete_collation_support_added": false,
+    "user_development_replacement_line_complete": false
+  },
+  "limitations": [
+    "The official func_like.test has no direct explicit ESCAPE case; Matrixflow original-shape Rust tests provide direct acceptance. Existing official failures remain recorded per statement.",
+    "Parameterized ESCAPE, full collation and non-ASCII ILIKE remain outside the accepted scope. Persisted views containing LIKE retain their existing rejection boundary.",
+    "Three unrelated subquery baseline failures were explicitly excluded with baseline-parser comparison evidence; no exemption is represented as a passing test.",
+    "No aggregate make check, suite 1009, historical long checklist, full workspace test, full Go race/vet or make experiments was run for this non-stable milestone.",
+    "Official cases/results/resources/tester/comparator were unchanged; target was not cleaned; port 6001, matrixflow-mo and existing MO data were not touched."
+  ],
+  "evidence": {
+    "frozen_binary": "target/stage89-verification/frozen-binary-final.txt",
+    "post_replay_binary": "target/stage89-verification/post-replay-binary-final.txt",
+    "official_exits": "target/stage89-verification/final-official-exits.txt",
+    "comparisons": "target/stage89-verification/comparisons-final.json",
+    "validation": "target/stage89-verification/validation-final.json",
+    "static_log": "target/stage89-verification/static-checks-final.log",
+    "inventory_log": "target/stage89-verification/inventory-final.log",
+    "clippy_log": "target/stage89-verification/clippy-final.log",
+    "build_log": "target/stage89-verification/build-final.log",
+    "fixed_mo_output": "target/stage89-verification/fixed-mo-escape.out",
+    "official_source_log": "target/stage89-verification/official-source-final.log"
+  }
+}

@@ -671,7 +671,9 @@ impl Dialect for MoDialect {
         MySqlDialect {}.identifier_quote_style(identifier)
     }
     fn supports_string_literal_backslash_escape(&self) -> bool {
-        MySqlDialect {}.supports_string_literal_backslash_escape()
+        // AST Display emits decoded string contents. Canonical shape checks
+        // must read those backslashes literally instead of decoding them twice.
+        !self.canonical && MySqlDialect {}.supports_string_literal_backslash_escape()
     }
     fn supports_numeric_prefix(&self) -> bool {
         MySqlDialect {}.supports_numeric_prefix()
@@ -1000,7 +1002,13 @@ fn parse_details_with_dialect(
     } else {
         &MoDialect { canonical }
     };
-    let mut tokens = tokenize(sql, legacy)?;
+    let mut tokens = if canonical {
+        Tokenizer::new(dialect, sql)
+            .tokenize_with_location()
+            .map_err(|e| bad(e.to_string()))?
+    } else {
+        tokenize(sql, legacy)?
+    };
     let mut extracted_index_options = Vec::new();
     let mut wide_auto_increment_start = None;
     let mut duplicate_key_ignore = false;

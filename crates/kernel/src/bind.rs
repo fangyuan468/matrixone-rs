@@ -857,9 +857,10 @@ fn validate_expr_with(
             escape_char,
             ..
         } => {
-            if *any || escape_char.is_some() {
+            if *any {
                 return Err(Error::unsupported("LIKE modifier is not implemented"));
             }
+            crate::like::escape(escape_char.as_deref())?;
             for value in [value_expr, pattern] {
                 let kind = validate_expr(value, schema)?;
                 let date_like = matches!(expr, Expr::Like { .. }) && matches!(kind, Kind::Date);

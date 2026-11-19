@@ -23,6 +23,7 @@ fn wildcard_escapes_and_unicode_are_matched_as_sql_strings() {
         (r"SELECT 'a\_b'", Cell::Text(r"a\_b".into())),
         (r"SELECT 'a\\_b'", Cell::Text(r"a\_b".into())),
         (r"SELECT 'a\\\_b'", Cell::Text(r"a\\_b".into())),
+        ("SELECT 'a' LIKE 'a' ESCAPE '#'", Cell::Int(1)),
     ] {
         assert_eq!(
             sql(&mut session, query).rows,
@@ -48,10 +49,141 @@ fn wildcard_escapes_and_unicode_are_matched_as_sql_strings() {
             .is_err()
     );
     assert!(session.execute("SELECT TRUE LIKE '1'", &[], false).is_err());
-    assert!(
+    for invalid in [
+        "SELECT 'a' LIKE 'a' ESCAPE ''",
+        "SELECT 'a' LIKE 'a' ESCAPE '##'",
+        "SELECT '中' LIKE '中' ESCAPE '界界'",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn explicit_escape_handles_wildcards_unicode_null_and_cache_keys() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (query, expected) in [
+        ("SELECT 'a%c' LIKE 'a!%c' ESCAPE '!'", Cell::Int(1)),
+        ("SELECT 'abc' LIKE 'a!%c' ESCAPE '!'", Cell::Int(0)),
+        ("SELECT 'a_c' LIKE 'a!_c' ESCAPE '!'", Cell::Int(1)),
+        ("SELECT 'abc' LIKE 'a!_c' ESCAPE '!'", Cell::Int(0)),
+        ("SELECT 'a!c' LIKE 'a!!c' ESCAPE '!'", Cell::Int(1)),
+        ("SELECT '中%文' LIKE '中界%文' ESCAPE '界'", Cell::Int(1)),
+        ("SELECT '中_文' LIKE '中界_文' ESCAPE '界'", Cell::Int(1)),
+        ("SELECT 'A_C' ILIKE 'a!_c' ESCAPE '!'", Cell::Int(1)),
+        ("SELECT NULL LIKE 'a!%' ESCAPE '!'", Cell::Null),
+        ("SELECT 'a' NOT LIKE NULL ESCAPE '!'", Cell::Null),
+    ] {
+        assert_eq!(
+            sql(&mut session, query).rows,
+            vec![vec![expected]],
+            "{query}"
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 'a%c' LIKE 'a!%c' ESCAPE '!', 'a!c' LIKE 'a!%c' ESCAPE '%'"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn matrixflow_escape_patterns_work_with_parameters_and_subqueries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE export_task_record(id INT PRIMARY KEY,name VARCHAR(100),connector_name VARCHAR(100))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO export_task_record VALUES(1,'prefix A_B suffix','none'),(2,'plain','A%B'),(3,'axb','none')",
+    );
+    let query = "SELECT id FROM export_task_record WHERE LOWER(name) LIKE ? ESCAPE '!' OR LOWER(connector_name) LIKE ? ESCAPE '!' OR id IN (SELECT id FROM export_task_record WHERE LOWER(name) LIKE ? ESCAPE '!') ORDER BY id";
+    assert_eq!(session.execute(query, &[], true).unwrap().parameters, 3);
+    assert_eq!(
         session
-            .execute("SELECT 'a' LIKE 'a' ESCAPE '#'", &[], false)
-            .is_err()
+            .execute(
+                query,
+                &[
+                    Cell::Text("%a!_b%".into()),
+                    Cell::Text("%a!_b%".into()),
+                    Cell::Text("%a!_b%".into()),
+                ],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        session
+            .execute(
+                query,
+                &[
+                    Cell::Text("%a!%b%".into()),
+                    Cell::Text("%a!%b%".into()),
+                    Cell::Text("%a!%b%".into()),
+                ],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE agent_runtime_conversations(id INT PRIMARY KEY,title VARCHAR(100))",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE agent_runtime_messages(conversation_id INT,parts_json VARCHAR(100))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO agent_runtime_conversations VALUES(1,'plain'),(2,'100% ready'),(3,'under_score'),(4,'100x ready')",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO agent_runtime_messages VALUES(1,'none'),(2,'none'),(3,'none'),(4,'under_score')",
+    );
+    let query = r"SELECT id FROM agent_runtime_conversations AS conversations WHERE LOWER(conversations.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM agent_runtime_messages AS messages WHERE messages.conversation_id=conversations.id AND LOWER(messages.parts_json) LIKE ? ESCAPE '\\') ORDER BY id";
+    assert_eq!(session.execute(query, &[], true).unwrap().parameters, 2);
+    for (pattern, expected) in [
+        (r"%\% ready%", vec![vec![Cell::Int(2)]]),
+        (r"%\_%", vec![vec![Cell::Int(3)], vec![Cell::Int(4)]]),
+    ] {
+        assert_eq!(
+            session
+                .execute(
+                    query,
+                    &[Cell::Text(pattern.into()), Cell::Text(pattern.into())],
+                    false,
+                )
+                .unwrap()
+                .rows,
+            expected,
+            "{pattern}"
+        );
+    }
+    sql(
+        &mut session,
+        "INSERT INTO agent_runtime_conversations VALUES(5,'back\\\\slash')",
+    );
+    assert_eq!(
+        session
+            .execute(
+                query,
+                &[Cell::Text(r"%\\%".into()), Cell::Text(r"%\\%".into())],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(5)]]
     );
 }
 
@@ -65,6 +197,7 @@ fn numeric_like_uses_exact_type_aware_strings_for_both_operands() {
         ("SELECT 121 LIKE 121", Cell::Int(1)),
         ("SELECT '121' LIKE 121", Cell::Int(1)),
         ("SELECT 121 ILIKE '%2%'", Cell::Int(1)),
+        ("SELECT (1.2/2) LIKE '0.6000000'", Cell::Int(1)),
         (
             "SELECT 9007199254740993 LIKE '9007199254740993'",
             Cell::Int(1),
@@ -111,7 +244,6 @@ fn numeric_like_uses_exact_type_aware_strings_for_both_operands() {
     for invalid in [
         "SELECT CAST(1 AS BOOL) LIKE '1'",
         "SELECT CAST('[1]' AS JSON) LIKE '%'",
-        "SELECT (1.2/2) LIKE '%'",
     ] {
         assert!(s.execute(invalid, &[], false).is_err(), "{invalid}");
     }

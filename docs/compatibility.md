@@ -1,5 +1,16 @@
 # MO 替代能力矩阵
 
+Confirmed（LIKE / ILIKE 显式 ESCAPE，`dad2237e…`，2026-11-20）：共享校验要求显式 ESCAPE 恰好为一个 Unicode 标量，默认仍为反斜杠；共享编译处理 `%/_`、escape 自身和末尾 escape，保留 NULL、NOT、类型检查、4096 字节 pattern、16 MiB 工作量和取消预算。每条语句的缓存键为 `(escape, pattern)`。canonical AST Display 重解析禁止二次反斜杠解码，原始 SQL 和旧视图 reader 保持原语义。Matrixflow 参数化 `ESCAPE '!'` + IN 和 `ESCAPE '\\'` + EXISTS 原形状通过。固定 MO 实测只执行默认反斜杠并忽略空/多字符 ESCAPE 校验，该差异有意登记。详见 [ADR 0158](adr/0158-like-explicit-escape.md)。最大格式 v70、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `dad2237ef4e936d97ddc4a89ba12b866c14ec03a425ccf30f45eb7bd9afed990`（mtime `2026-11-20 05:14:38 +0800`，size 28486290）串行回放未改官方 `function/func_like.test`，`metadata_compared=true`：基线 **42/6/0/0**，最终 **42/6/0/0**，新增成功 **0**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**、共同错误块变化 **0**。runner/tester exit 为 **1**，异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0；9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-like-explicit-escape-func-like-macos-arm64.json)。剩余失败行是 **13、46、47、48、49、50**，共同错误块变化行是 **无**。
+
+LIKE 集中测试 **9/9**；最终九个 Rust 目标为 **65 通过、0 失败、1 个条件忽略、3 个既有子查询差异显式排除**，排除项不计为通过。候选 make build（59 秒）、版本检查、全目标 Clippy（1629 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **446 个代码文件、133696 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。固定 MO 差异、三个子查询排除、数值旧断言基线、/tmp 测试执行限制及逐行审计见[机器审计](../compatibility/results/2026-11-20-like-explicit-escape-final-audit-macos-arm64.json)。
+
+`like_and_ilike_explicit_escape_subscope_accepted=true`、`one_unicode_scalar_validation_and_null_subscope_accepted=true`、`escape_aware_cache_and_canonical_round_trip_subscope_accepted=true`、`matrixflow_parameterized_in_and_exists_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`selected_official_files_accepted=false`、`official_file_directly_covers_explicit_escape=false`、`user_development_replacement_line_complete=false`。
+
+参数化 ESCAPE、非 ASCII ILIKE、完整 collation 和持久视图 LIKE 未接受。未跑 1009 或 make experiments；未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。工作树内新 Rust 测试二进制可能停在 dyld，本块复制同一二进制到 /tmp 后串行执行。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-like--ilike-显式-escape)。
+
+
 Confirmed（外键动作、统一写入计划与动态目录，`850b31e7…`，2026-11-20）：CREATE/ALTER ADD 共用外键绑定，支持同库持久表、相同 `Kind` 类型族、VARCHAR 宽度差异及 primary/unique key 非空列子集。单表和多表写入先计算 root 与 CASCADE/SET NULL 最终行集，再统一生成物理 diff 并维护索引。RESTRICT/NO ACTION/SET DEFAULT 在失配时拒绝，SET DEFAULT 遵循固定 MO 当前拒绝分支；child 缺父返回 1452，父行受限返回 1451，SET NULL 继续校验 NOT NULL。`mo_foreign_keys`、KEY_COLUMN_USAGE、REFERENTIAL_CONSTRAINTS 从当前事务 Schema 动态投影。详见 [ADR 0157](adr/0157-foreign-key-actions-and-catalogs.md)。最大格式 v70、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f`（mtime `2026-11-20 04:49:54 +0800`，size 28486034）串行回放三份未改官方原文件，均 `metadata_compared=true`：
