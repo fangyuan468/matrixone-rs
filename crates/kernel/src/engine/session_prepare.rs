@@ -1,11 +1,11 @@
 use super::{Cell, EvalContext, MAX_REQUEST, Reply, Result, Session};
-use crate::types::{Error, bad};
+use crate::types::{Error, Kind, bad};
+use crate::user_variable::{UserVariable, UserVariables};
 use crate::variables::user_variable;
 use sqlparser::{
     ast::{BinaryOperator, Expr, ObjectName, OneOrManyWithParens, Statement},
     tokenizer::{Location, Token},
 };
-use std::collections::BTreeMap;
 
 const MAX_STATEMENTS: usize = 32;
 const MAX_VARIABLES: usize = 128;
@@ -119,7 +119,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                         session
                             .user_variables
                             .get(&name)
-                            .cloned()
+                            .map(|variable| variable.value.clone())
                             .unwrap_or(Cell::Null)
                     }),
                     _ => Err(Error::unsupported("EXECUTE USING requires user variables")),
@@ -177,7 +177,9 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                         staged
                             .get(&user_variable(other)?)
                             .cloned()
-                            .unwrap_or(Cell::Null)
+                            .unwrap_or_else(|| {
+                                UserVariable::new(Cell::Null, Kind::Text, &session.time_zone)
+                            })
                     }
                     _ => evaluate(session, value, &staged)?,
                 };
@@ -196,52 +198,55 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
 pub(super) fn evaluate(
     session: &Session,
     expression: &Expr,
-    variables: &BTreeMap<String, Cell>,
-) -> Result<Cell> {
+    variables: &UserVariables,
+) -> Result<UserVariable> {
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
-    crate::expr::eval(
-        expression,
-        None,
-        &[],
-        EvalContext {
-            database: &session.database,
-            current_role: session.principal.as_ref().map_or(
-                if session.tenant == 0 {
-                    "moadmin"
-                } else {
-                    "accountadmin"
-                },
-                |identity| identity.role.as_str(),
-            ),
-            tenant: session.tenant,
-            last_insert_id: session.last_insert_id,
-            autocommit: session.autocommit,
-            transaction_isolation: session.isolation.name(),
-            sql_mode: &session.sql_mode,
-            auto_increment_offset: session.auto_increment_offset,
-            lock_wait_timeout: session.lock_wait_timeout,
-            privilege_cache_enabled: session.privilege_cache_enabled,
-            privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
-            view_security_invoker: session.view_security_invoker,
-            time_zone: &session.time_zone,
-            block_encryption_mode: &session.block_encryption_mode,
-            fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
-            fulltext: None,
-            fulltext_filter: false,
-            user_variables: Some(variables),
-            statement_time: std::time::SystemTime::now(),
-            password_policy: session.with_view(|view| super::password_policy::read(&view))?,
-            division_by_zero_is_error: false,
-            cancel: &session.cancel,
-            like_patterns: &like_patterns,
-            regexp_patterns: &regexp_patterns,
-            subqueries: None,
-            outer: None,
-            scope_columns: None,
-            exists_only: false,
-        },
-    )
+    let context = EvalContext {
+        database: &session.database,
+        current_role: session.principal.as_ref().map_or(
+            if session.tenant == 0 {
+                "moadmin"
+            } else {
+                "accountadmin"
+            },
+            |identity| identity.role.as_str(),
+        ),
+        tenant: session.tenant,
+        last_insert_id: session.last_insert_id,
+        autocommit: session.autocommit,
+        transaction_isolation: session.isolation.name(),
+        sql_mode: &session.sql_mode,
+        auto_increment_offset: session.auto_increment_offset,
+        lock_wait_timeout: session.lock_wait_timeout,
+        privilege_cache_enabled: session.privilege_cache_enabled,
+        privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
+        view_security_invoker: session.view_security_invoker,
+        time_zone: &session.time_zone,
+        block_encryption_mode: &session.block_encryption_mode,
+        fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
+        fulltext: None,
+        fulltext_filter: false,
+        user_variables: Some(variables),
+        statement_time: std::time::SystemTime::now(),
+        password_policy: session.with_view(|view| super::password_policy::read(&view))?,
+        division_by_zero_is_error: false,
+        cancel: &session.cancel,
+        like_patterns: &like_patterns,
+        regexp_patterns: &regexp_patterns,
+        subqueries: None,
+        outer: None,
+        scope_columns: None,
+        exists_only: false,
+    };
+    let bound = crate::bind::validate_expr_in(expression, None, context)?;
+    let kind = if crate::conditional::boolean_expr(expression) {
+        Kind::Bool
+    } else {
+        bound
+    };
+    let value = crate::expr::eval(expression, None, &[], context)?;
+    Ok(UserVariable::new(value, kind, &session.time_zone))
 }
 
 fn offset(sql: &str, location: Location) -> Result<usize> {
@@ -286,12 +291,12 @@ fn missing(name: &str) -> Error {
     )
 }
 
-fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
+fn variable_bytes(values: &UserVariables) -> usize {
     values
         .iter()
-        .map(|(name, value)| {
+        .map(|(name, variable)| {
             name.len()
-                + match value {
+                + match &variable.value {
                     Cell::Null => 0,
                     Cell::Int(_) | Cell::UInt(_) | Cell::Float(_) | Cell::Time(_) => 8,
                     Cell::Text(value)

@@ -10,6 +10,7 @@ enum Zone {
     Named(Tz),
 }
 
+#[derive(Clone)]
 pub(crate) struct TimeZone {
     name: String,
     zone: Zone,

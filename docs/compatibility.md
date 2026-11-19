@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（会话用户变量的共同文本读取，`11c94156…`，2026-11-19）：固定 MO `pkg/sql/plan/base_binder.go` 将用户变量表达式绑定为 TEXT，`pkg/sql/util/eval_expr_util.go::GenVectorByVarValue/getVal` 将当前会话值转换为结果字节。Rust 的独立 `user_variable` 模块保存原始 Cell、赋值 Kind 和 TIMESTAMP 赋值时区，统一转换 BOOL、整数、DECIMAL、文本/二进制、JSON、DATE、DATETIME、TIME 和 TIMESTAMP。普通 SELECT、表达式、DML、子查询和 SQL PREPARE 复用同一读取入口；`EXECUTE ... USING` 继续传原始 Cell。FLOAT/FLOAT32 和向量读取继续拒绝，其他独立赋值缺口不在范围内。详见 [ADR 0150](adr/0150-user-variable-text-reads.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f`（mtime `2026-11-19 09:10:14 +0800`，size 28122594）串行回放四份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`expression/set_variable.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-set-variable-macos-arm64.json) | 12/6/0/0 | 18/0/0/0 | 6 | 0 | 0 | 0 | 0 / true |
+| [`sequence/seq_func2.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-sequence-macos-arm64.json) | 20/55/0/0 | 33/42/0/0 | 13 | 0 | 0 | 0 | 1 / false |
+| [`prepare/prepare.test`](../compatibility/results/2026-11-19-user-variable-text-reads-prepare-macos-arm64.json) | 486/22/0/0 | 487/21/0/0 | 1 | 0 | 0 | 0 | 1 / false |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 超时。每份 9 个最终证据产物，共 36 个，并复核 36 个有效基线产物。SET VARIABLE 恰好解除第 **2、5、14、16、18、24** 行，SEQUENCE 恰好解除第 **9、12、15、18、21、24、27、30、39、42、45、54、57** 行，PREPARE 只解除第 **48** 行；四份丢失成功、新增失败行和共同错误块变化均为 **0**。事务 PREPARE 的 success/error 与基线逐字一致。
+
+最终 20 个 Rust 集中目标为 **126 通过、0 失败、3 个旧 reader 条件忽略、4 个显式排除**，统一使用 `RUST_MIN_STACK=8388608`，用时 **319.61 秒**；其中 `user_variables` **4/4**、`string_crc32` **5/5**。四个排除经第 80、81 块冻结程序的 Go 驱动探针确认是基线已有断言差异，不计为通过；探索组 exit **101** 和逐项对照保留在审计中。候选 make build（55.87 秒）及 `./bin/mors version` 检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **541.93 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **438 个代码文件、126108 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。36 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-user-variable-text-reads-final-audit-macos-arm64.json)。
+
+`user_variable_text_read_subscope_accepted=true`、`bool_integer_decimal_text_binary_json_temporal_read_subscope_accepted=true`、`timestamp_declaration_scale_and_assignment_zone_subscope_accepted=true`、`dynamic_prepare_dml_empty_source_and_session_scope_subscope_accepted=true`、`execute_using_original_cell_behavior_preserved=true`、`float_and_vector_read_guards_preserved=true` 仅接受上述有界子范围。SET VARIABLE 和事务 PREPARE 严格验收为 true，SEQUENCE 和 PREPARE 为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_user_variable_text_reads=true`。`float_and_vector_user_variable_read_support=false`、`full_user_variable_assignment_support=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-会话用户变量的共同文本读取)。
+
 Confirmed（PREPARE 的参数化 LIMIT/OFFSET 共同求值，`21ec7030…`，2026-11-19）：固定 MO `query_builder.go::bindLimit` 使用 `limit_binder.go::LimitBinder`，参数表达式经 CAST 求值并归一为 `uint64`。Rust 准备期只对直接 LIMIT/OFFSET `?` 使用中性行数零并保留参数计数，EXECUTE 继续编译原 SQL、绑定真实值。共享 `query::row_count` 复用 `numeric_cast::cast(..., Kind::Uint64)` 处理合法文本。CTAS 将建表定义参数与 AS SELECT 参数分开，内部 `Command::Create` 保存查询参数个数。普通查询、TOP-N、JOIN、派生表、UNION、CTAS、INSERT SELECT 和有序 UPDATE 复用同一行数入口。显式 NULL、负数、浮点、非法文本及建表定义参数继续报错。详见 [ADR 0149](adr/0149-prepared-limit-offset.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
 
 最终同一 SHA256 `21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9`（mtime `2026-11-19 08:24:41 +0800`，size 28104610）串行回放五份未改官方原文件，均 `metadata_compared=true`：

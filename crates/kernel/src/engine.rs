@@ -135,7 +135,7 @@ pub struct Session {
     pub cancel: Arc<AtomicBool>,
     last_insert_id: u64,
     sql_prepared: BTreeMap<String, (String, usize, String)>,
-    user_variables: BTreeMap<String, Cell>,
+    user_variables: crate::user_variable::UserVariables,
 }
 
 impl Engine {

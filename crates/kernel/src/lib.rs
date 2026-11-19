@@ -50,6 +50,7 @@ mod time;
 mod time_zone;
 mod timestamp;
 mod types;
+mod user_variable;
 mod variables;
 mod vector;
 mod vector_metrics;

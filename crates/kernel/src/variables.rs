@@ -1,6 +1,7 @@
 use crate::types::*;
+use crate::user_variable::{UserVariable, UserVariables};
 use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
-use std::{collections::BTreeMap, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 pub(crate) const DEFAULT_SQL_MODE: &str = "ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES";
 const SUPPORTED_SQL_MODES: [&str; 3] = [
@@ -67,42 +68,33 @@ pub(crate) fn user_name(expr: &Expr) -> Option<Result<String>> {
     }
 }
 
-pub(crate) fn user_read(
-    expr: &Expr,
-    variables: Option<&BTreeMap<String, Cell>>,
-) -> Option<Result<Cell>> {
+pub(crate) fn user_read(expr: &Expr, variables: Option<&UserVariables>) -> Option<Result<Cell>> {
     Some(
         user_name(expr)?.and_then(|name| {
-            user_value(&name, variables).map(|v| v.cloned().unwrap_or(Cell::Null))
+            user_value(&name, variables)?.map_or(Ok(Cell::Null), UserVariable::read)
         }),
     )
 }
 
 fn user_value<'a>(
     name: &str,
-    variables: Option<&'a BTreeMap<String, Cell>>,
-) -> Result<Option<&'a Cell>> {
+    variables: Option<&'a UserVariables>,
+) -> Result<Option<&'a UserVariable>> {
     let variables = variables
         .ok_or_else(|| Error::unsupported("user variable reads require a live session"))?;
-    match variables.get(name) {
-        value @ (None | Some(Cell::Null | Cell::Text(_))) => Ok(value),
-        _ => Err(Error::unsupported(
-            "only TEXT/NULL user variable reads are implemented",
-        )),
-    }
+    Ok(variables.get(name))
 }
 
-pub(crate) fn validate_user_reads(
-    expr: &Expr,
-    variables: Option<&BTreeMap<String, Cell>>,
-) -> Result<()> {
-    struct Validate<'a>(Option<&'a BTreeMap<String, Cell>>);
+pub(crate) fn validate_user_reads(expr: &Expr, variables: Option<&UserVariables>) -> Result<()> {
+    struct Validate<'a>(Option<&'a UserVariables>);
     impl Visitor for Validate<'_> {
         type Break = Error;
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
-            if let Some(Err(error)) = user_name(expr)
-                .map(|name| name.and_then(|name| user_value(&name, self.0).map(|_| ())))
-            {
+            if let Some(Err(error)) = user_name(expr).map(|name| {
+                name.and_then(|name| {
+                    user_value(&name, self.0)?.map_or(Ok(()), |value| value.read().map(|_| ()))
+                })
+            }) {
                 return ControlFlow::Break(error);
             }
             ControlFlow::Continue(())

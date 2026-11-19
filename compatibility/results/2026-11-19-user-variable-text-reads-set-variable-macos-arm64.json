@@ -1,0 +1,153 @@
+{
+  "date": "2026-11-19",
+  "scope": "expression/set_variable.sql",
+  "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary /Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage81-verification/candidate-mors --scope expression/set_variable.sql --transaction-isolation REPEATABLE-READ --label gg-stage81-dag-final-set-variable-20261119",
+  "transaction_isolation": "REPEATABLE-READ",
+  "status": "passed",
+  "strict_complete_passed": true,
+  "with_upstream_ignored_passed": true,
+  "runner_exit": 0,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 18,
+    "success": 18,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "file_summary": {
+    "file": "cases/expression/set_variable.sql",
+    "total": 18,
+    "success": 18,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "unexecuted": [],
+  "unreported": [],
+  "upstream_skipped": [],
+  "timed_out": false,
+  "parser_diagnostics": 0,
+  "infrastructure_errors": 0,
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "evidence": "target/mo-regression/gg-stage81-dag-final-set-variable-20261119",
+  "record": "compatibility/results/2026-11-19-user-variable-text-reads-set-variable-macos-arm64.json",
+  "case_sha256": "6f669c71861f3af24547247fa45b9a373a4fd955409d557ba3628206ee56c614",
+  "result_sha256": "64d1ac2c6740c601c6a7bee52f292db3b2340c122e99e5e400b243cd430d49e3",
+  "case_result_sha256": "fa9d70e69d1bff4260567184b7d49975152610504af4b528cb48d300fdab699c",
+  "tester_exit_code": 0,
+  "seconds": 0.20234833401627839,
+  "socket_timeout_ms": 6000,
+  "binary_sha256": "11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f",
+  "metadata_compared": true,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "fixture_user": "fixture",
+  "artifact_sha256": {
+    "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "a26e4b5f369a796b04302da8d0bd2aecb5238fef984587a0c1deadceebf3a81a",
+    "server.log": "e4797755efc45a10274ade120e657e534af6425cab83c51d8b1693bad8bf55a0",
+    "success.txt": "e954b6de20863db470152aee8153242c91679a17ff739b5020c7a18b6de468c9",
+    "summary.json": "9547ed6d8557177bae6538df55485270921a52462825b6831a74e777fd00fc1f",
+    "tester.log": "9e8b589391e7e57fed461deecac60fd31ea4927c98ec75348dc3c2eeadf58e7d",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "baseline_evidence": "target/mo-regression/gg-stage81-baseline-set-variable-20261119",
+  "baseline_binary_sha256": "21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9",
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 18,
+    "success": 12,
+    "failed": 6,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_artifact_sha256": {
+    "error.txt": "57921e0824f23240b51c13d8cd4902a1377f99d79ce8255e8fa4d4232cece312",
+    "first-mismatches.json": "dcfbe3ca8b282cbe9b5ff383edbb286af41246a2491fbecefa6246802634bef7",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "765441d9186141c8cab939e95cb2282efb9b60b7180656cdf0e0cb427578c0ad",
+    "server.log": "d7f4bcafdbd269eb9495bedd4869e125210ffdc7d80eef1f942a4d7ffdee92f4",
+    "success.txt": "61ca958b79b270e5f2de37b1373884e2665a5e60b4d4a434f3644e7f67c1f3ad",
+    "summary.json": "b44036022d39018197ed3ca9d20b6d3146038e9c84cf99c0eb046895a1252275",
+    "tester.log": "9ae824552e66aae902f27e1a6dbba5602116bf6c42e6f14a31bb6a44ad7ac654",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "comparison": {
+    "scope": "expression/set_variable.sql",
+    "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage81-baseline-set-variable-20261119",
+    "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage81-dag-final-set-variable-20261119",
+    "baseline_summary": {
+      "file": "SUMMARY",
+      "total": 18,
+      "success": 12,
+      "failed": 6,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 18,
+      "success": 18,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "case_result_sha256": "fa9d70e69d1bff4260567184b7d49975152610504af4b528cb48d300fdab699c",
+    "baseline_binary_sha256": "21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9",
+    "final_binary_sha256": "11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f",
+    "baseline_tester_exit": 1,
+    "final_tester_exit": 0,
+    "added_successes": 6,
+    "lost_successes": 0,
+    "added_statement_rows": [
+      2,
+      5,
+      14,
+      16,
+      18,
+      24
+    ],
+    "lost_statement_rows": [],
+    "added_success_sql": [
+      {
+        "file": "cases/expression/set_variable.sql",
+        "sql": "select @val;",
+        "count": 6
+      }
+    ],
+    "lost_success_sql": [],
+    "added_error_rows": [],
+    "removed_error_rows": [
+      2,
+      5,
+      14,
+      16,
+      18,
+      24
+    ],
+    "changed_common_error_rows": [],
+    "common_error_blocks_byte_identical": true,
+    "success_byte_identical": false,
+    "error_byte_identical": false,
+    "baseline_success_sha256": "61ca958b79b270e5f2de37b1373884e2665a5e60b4d4a434f3644e7f67c1f3ad",
+    "final_success_sha256": "e954b6de20863db470152aee8153242c91679a17ff739b5020c7a18b6de468c9",
+    "baseline_error_sha256": "57921e0824f23240b51c13d8cd4902a1377f99d79ce8255e8fa4d4232cece312",
+    "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baseline_error_rows": [
+      2,
+      5,
+      14,
+      16,
+      18,
+      24
+    ],
+    "final_error_rows": [],
+    "strict_complete": true
+  }
+}

@@ -175,7 +175,7 @@ pub(crate) struct EvalContext<'a> {
     pub fulltext_relevancy_algorithm: &'a str,
     pub fulltext: Option<&'a dyn Fulltext>,
     pub fulltext_filter: bool,
-    pub user_variables: Option<&'a std::collections::BTreeMap<String, crate::types::Cell>>,
+    pub user_variables: Option<&'a crate::user_variable::UserVariables>,
     pub statement_time: std::time::SystemTime,
     pub password_policy: crate::password_policy::Policy,
     // Statement type and the live SQL mode determine division-by-zero errors.

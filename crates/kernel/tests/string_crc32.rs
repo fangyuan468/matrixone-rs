@@ -151,18 +151,29 @@ fn user_text_reads_are_session_local_dynamic_and_set_is_atomic() {
     assert_eq!(sql(&mut s, "SELECT @a").rows, vec![vec![text("x")]]);
     sql(&mut s, "SET @a=NULL");
     assert_eq!(sql(&mut s, "EXECUTE c").rows, vec![vec![Cell::Null]]);
-    // Non-text storage and EXECUTE USING predate this bounded read feature.
+    // EXECUTE USING retains the original value while ordinary reads use text.
     sql(&mut s, "SET @n=42");
     sql(&mut s, "PREPARE n FROM 'SELECT ?+1'");
     assert_eq!(
         sql(&mut s, "EXECUTE n USING @n").rows,
         vec![vec![Cell::Int(43)]]
     );
+    assert_eq!(
+        sql(&mut s, "SELECT @n,CRC32(@n)").rows,
+        vec![vec![text("42"), Cell::Int(841265288)]]
+    );
     sql(&mut s, "CREATE TABLE empty_vars(n INT)");
+    assert!(
+        sql(&mut s, "SELECT CRC32(@n) FROM empty_vars")
+            .rows
+            .is_empty()
+    );
+    assert!(
+        sql(&mut s, "SELECT @n FROM empty_vars WHERE FALSE")
+            .rows
+            .is_empty()
+    );
     for q in [
-        "SELECT @n",
-        "SELECT CRC32(@n) FROM empty_vars",
-        "SELECT @n FROM empty_vars WHERE FALSE",
         "CREATE VIEW v AS SELECT @a",
         "CREATE TABLE bad(n TEXT DEFAULT @a)",
         "CREATE TABLE bad(n TEXT,CHECK(n=@a))",

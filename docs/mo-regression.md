@@ -1,5 +1,38 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 会话用户变量的共同文本读取
+
+Confirmed（有界共同机制，`11c94156…`）：固定 MO `pkg/sql/plan/base_binder.go` 将用户变量表达式绑定为 TEXT，`pkg/sql/colexec/evalExpression.go::VarExpressionExecutor` 读取当前会话值，`pkg/sql/util/eval_expr_util.go::GenVectorByVarValue/getVal` 转为结果字节。BOOL 使用 `true/false`，TIME、DATETIME 使用 scale 0，TIMESTAMP 使用声明 scale 和赋值时区。具体实现和边界见 [ADR 0150](adr/0150-user-variable-text-reads.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的独立 `user_variable` 模块在原值旁保存赋值 `Kind` 和 TIMESTAMP 赋值时区，统一执行文本读取转换，避免求值上下文与变量模块形成依赖环。普通 SELECT、表达式、DML、子查询和 SQL PREPARE 复用同一入口，绑定阶段也拒绝不支持的 FLOAT/向量值。`EXECUTE ... USING @var` 继续传递原始 Cell。接受 BOOL、整数、DECIMAL、文本/二进制、JSON、DATE、DATETIME、TIME 和 TIMESTAMP；JSON/UUID CAST 赋值、标量子查询赋值、SEQUENCE 赋值和布尔比较赋值仍是独立缺口。
+
+最终同一 SHA256 `11c9415678704cd247152004aa0f7abcb5769d0fbdc6583102e1bfb98658b73f`（mtime `2026-11-19 09:10:14 +0800`，size 28122594）串行回放四份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`expression/set_variable.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-set-variable-macos-arm64.json) | 12/6/0/0 | 18/0/0/0 | 6 | 0 | 0 | 0 | 0 / true |
+| [`sequence/seq_func2.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-sequence-macos-arm64.json) | 20/55/0/0 | 33/42/0/0 | 13 | 0 | 0 | 0 | 1 / false |
+| [`prepare/prepare.test`](../compatibility/results/2026-11-19-user-variable-text-reads-prepare-macos-arm64.json) | 486/22/0/0 | 487/21/0/0 | 1 | 0 | 0 | 0 | 1 / false |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-user-variable-text-reads-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+四份分别记录，不加总；tester exit 依次为 **0、1、1、0**。四份均为 0 异常、0 文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **36** 个；审计同时复核 **36** 个有效基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+SET VARIABLE 与 SEQUENCE 基线在本块基线 HEAD `3a6f5ad59e37754bff511c514835fe8529c02bc3` 使用第 80 块冻结程序 `21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9` 采集；PREPARE 与事务 PREPARE 复用第 80 块同源码、同程序的最终证据。四份隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。
+
+SET VARIABLE 恰好新增第 **2、5、14、16、18、24** 行成功并严格完整通过；SEQUENCE 恰好新增第 **9、12、15、18、21、24、27、30、39、42、45、54、57** 行成功，保留 **42** 条独立失败；PREPARE 只新增第 **48** 行成功，保留 **21** 条独立失败。事务 PREPARE 的 success/error 与基线逐字一致。四份丢失成功、新增失败行和共同错误块变化均为 **0**。
+
+`user_variables.rs` 新增四个测试，覆盖标量与整数边界、BOOL、DECIMAL、文本/原始二进制、JSON、时间 scale、TIMESTAMP 赋值时区、动态 PREPARE、DML、空结果、staged SET、失败原子性、会话隔离、ROLLBACK、EXECUTE USING 原始值及 FLOAT/向量拒绝。`string_crc32.rs` 将旧数值变量拒绝断言改为共同文本读取断言，并保留 live-session 守护。最终 20 个 Rust 集中目标为 **126 通过、0 失败、3 个旧 reader 条件忽略、4 个显式排除**，用时 **319.61 秒**；其中 `user_variables` **4/4**、`string_crc32` **5/5**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+四个显式排除是 `binary_columns::byte_literals_convert_only_in_numeric_positions`、`string_functions::expansion_converts_decimal_literals_and_typed_counts_without_float_loss`、`string_functions::length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics` 和 `string_search::string_search_common_calendar_and_numeric_dependencies_are_checked`。探索组实际 exit **101** 并报告这四项失败；Go MySQL 驱动在第 80、81 块冻结程序上得到一致行为：二进制算术 1690、`DATE_FORMAT('%V')` 返回 `08`、REPEAT 返回空串、INSERT IGNORE 成功。证据见 `target/stage81-verification/go-wire-baseline-with-db.json`。它们属于基线已有断言差异，最终组不计为通过，本块也不声称修复这些 owner。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **55.87 秒**。inventory 为 **438 个代码文件、126108 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **541.93 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**36** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-user-variable-text-reads-final-audit-macos-arm64.json)。
+
+开发期新增测试先在旧实现得到 3 个目标失败，证明原 TEXT/NULL 读取边界。首次静态检查发现 `context ↔ variables` 模块循环，拆出独立 `user_variable.rs` 后重新构建、冻结并串行回放四份官方文件。初始 PyMySQL 探针连 `SELECT 1` 也返回不支持，因此未用于基线结论；Go 驱动的 `SELECT 1` 在两个冻结程序均成功。静态检查辅助命令初次使用错误的 Python 模块路径及不存在的 inventory `--check` 参数，保留失败日志后修正并完整重跑通过。这些辅助问题不作为产品测试证据。
+
+`user_variable_text_read_subscope_accepted=true`、`bool_integer_decimal_text_binary_json_temporal_read_subscope_accepted=true`、`timestamp_declaration_scale_and_assignment_zone_subscope_accepted=true`、`dynamic_prepare_dml_empty_source_and_session_scope_subscope_accepted=true`、`execute_using_original_cell_behavior_preserved=true`、`float_and_vector_read_guards_preserved=true` 仅接受上述有界子范围。SET VARIABLE 和事务 PREPARE 严格验收为 true，SEQUENCE 和 PREPARE 为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_user_variable_text_reads=true`。
+
+本块不接受 FLOAT/FLOAT32、向量读取或完整用户变量赋值能力。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 PREPARE 的参数化 LIMIT/OFFSET 共同求值
 
 Confirmed（有界共同机制，`21ec7030…`）：固定 MO `pkg/sql/plan/query_builder.go::bindLimit` 使用 `pkg/sql/plan/limit_binder.go::LimitBinder`，参数表达式经 CAST 求值并归一为 `uint64`。具体实现和边界见 [ADR 0149](adr/0149-prepared-limit-offset.md)，最大格式 v68，ABI 14，feature bits 31。

@@ -192,7 +192,9 @@ pub(super) fn execute(
         ) {
             crate::variables::DEFAULT_SQL_MODE.into()
         } else {
-            match super::session_prepare::evaluate(session, expression, &session.user_variables)? {
+            match super::session_prepare::evaluate(session, expression, &session.user_variables)?
+                .value
+            {
                 Cell::Text(value) => crate::variables::normalize_sql_mode(&value)?,
                 _ => {
                     return Err(Error::new(
