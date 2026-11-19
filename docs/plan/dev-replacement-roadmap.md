@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-19
-状态：已按当前代码和实际 `rg` 证据复核；第 82 块是下一执行块。
+状态：第 82 块已交付（`16c4155565ea7f6ce3843ee744c0a1ef512f2f11`）；第 83 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -291,14 +291,15 @@
 
 因此，本文件的“顶替供开发使用”是已定位 fresh 与生产链路的可验收合同，同时保留 SQL editor/pipeline 对未覆盖语句显式报错。若产品要求任意 MO SQL，则需另行定义完整 MO 替代计划，不能把本文件 22 块解释成该目标已经完成。
 
-## 4. 剩余能力块、MO 机制和唯一顺序
+## 4. 能力块、MO 机制和唯一顺序
 
 共同交付规则：每块优先复用固定 MO 的共同机制，在 mo-rust 现有 AST、事务和存储边界上适配，不添加按 MOI 表名或单条语句硬编码的特例。每块先跑最窄集中测试，交付时用同一冻结二进制串行回放下列官方文件并逐行审计；涉及事务、持久化或公开合同的变化先更新 ADR。下列“依赖”包含代码依赖和为控制回归范围规定的交付依赖。
 
-### 第 82 块：事务性 `CREATE TABLE ... LIKE ...` Schema 与索引克隆
+### 第 82 块：事务性 `CREATE TABLE ... LIKE ...` Schema 与索引克隆（已交付）
 
-- **范围**：从同一事务快照解析源 BASE TABLE，复制列、默认值、自动时间属性、主键、普通/UNIQUE/FULLTEXT 索引、表注释和 charset；生成独立目标 Schema，不复制行，目标后续 DDL/DML 不反向修改源表。跨库、IF NOT EXISTS、源不存在/视图/临时表和回滚按固定 MO 验收。
-- **当前差距**：mo-rust 没有 LIKE create 执行路径。本块只克隆当前可表示的索引；IVFFLAT 在第 84 块补齐前必须显式拒绝或保留明确不支持结果，不能静默丢索引。
+- **交付**：提交 `16c4155565ea7f6ce3843ee744c0a1ef512f2f11`；[ADR 0151](../adr/0151-create-table-like.md)；冻结 `bin/mors` SHA256 `516ec1f345ada92ff04a88f476ac13f1cd051aa48f0272184d0b7369dd571166`。
+- **实际范围**：从同一事务快照解析源 BASE TABLE，克隆当前可表示的列、默认值、自动时间属性、主键、普通/UNIQUE/FULLTEXT 索引；生成独立目标 Schema、索引和序列身份，不复制行或源高水位，目标后续 DDL/DML 不反向修改源表。跨库、IF NOT EXISTS、源不存在/视图/临时表、SQL PREPARE 和回滚已按固定 MO 验收。
+- **保留边界**：表 COMMENT、charset/collation 没有新增持久表示；IVFFLAT/HNSW 建索引与搜索、外键、分区、CLONE 和 SHOW CREATE VIEW 不在本块已交付范围。完整限制及保留失败见[机器审计](../../compatibility/results/2026-11-19-create-table-like-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/sql/plan/build_ddl.go:732-787` 在同一 snapshot Resolve 源表，`ConstructCreateTableSQL` 重建 CREATE AST 后重新走 `buildCreateTable`。
 - **官方验收**：`test/distributed/cases/database/create_table_like.sql`、`test/distributed/cases/ddl/create_table_like.sql`；补充事务回滚和索引独立性的 mo-rust 集中测试。
 - **依赖**：第 81 块基线；保留 `a418ac8c266b9332b25d5430a8ac11bef2651c81`、`013a04496507623f4dab3a51a2db6714d7bf3d16` 的索引语义。
