@@ -1461,9 +1461,16 @@ pub(crate) struct MaterializedUpdate {
     pub rows: Vec<Row>,
 }
 
+pub(crate) struct CloneInput {
+    pub source: String,
+    pub schema: Schema,
+    pub auto_increment_starts: HashMap<usize, u64>,
+}
+
 pub(crate) enum WriteInput {
     Rows(Vec<Row>),
     Update(Box<MaterializedUpdate>),
+    Clone(Box<CloneInput>),
 }
 
 fn execute_multi_update(
@@ -1646,7 +1653,7 @@ fn execute_multi_update(
 
 pub(crate) fn execute(
     (command, selected_rows): (Command, Option<WriteInput>),
-    tx: &WriteTransaction,
+    (tx, source_view): (&WriteTransaction, &View<'_>),
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
@@ -1662,8 +1669,13 @@ pub(crate) fn execute(
         };
         return execute_multi_update(*update, tx, context, cancel, sequences);
     }
+    let mut clone_input = None;
     let selected_rows = match selected_rows {
         Some(WriteInput::Rows(rows)) => Some(rows),
+        Some(WriteInput::Clone(input)) => {
+            clone_input = Some(*input);
+            None
+        }
         None => None,
         Some(WriteInput::Update(_)) => {
             return Err(storage("unexpected multi-table UPDATE write input"));
@@ -1800,7 +1812,16 @@ pub(crate) fn execute(
                     Some(start) if start != 0 => start,
                     _ => context.auto_increment_offset,
                 };
-                sequences.create(tx, &mut schema, start)?;
+                if let Some(input) = clone_input.as_ref() {
+                    sequences.create_cloned(
+                        tx,
+                        &mut schema,
+                        start,
+                        &input.auto_increment_starts,
+                    )?;
+                } else {
+                    sequences.create(tx, &mut schema, start)?;
+                }
             }
             crate::object_ids::initialize_schema(
                 tx,
@@ -1924,6 +1945,30 @@ pub(crate) fn execute(
                 crate::ownership::checkpoint("column_comment_catalog_written")?;
             }
             crate::ownership::record(tx, context.tenant, &name, role)?;
+            if let Some(input) = clone_input {
+                // Catalog mutation has started. Finish the complete raw copy so a
+                // recoverable cancellation cannot expose a partially cloned table.
+                let finish = AtomicBool::new(false);
+                crate::storage::clone_rows(source_view, &input.source, tx, &view, &name, &finish)?;
+                crate::indexes::clone(
+                    (source_view, &input.source, &input.schema),
+                    tx,
+                    &view,
+                    &name,
+                    &schema,
+                    &finish,
+                )?;
+                crate::ivfflat::clone(
+                    (source_view, &input.source, &input.schema),
+                    tx,
+                    &view,
+                    &name,
+                    &schema,
+                    &finish,
+                )?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("clone_data_written")?;
+            }
             if let Some(query) = create.query.take() {
                 let insert = Insert {
                     or: None,
@@ -1951,7 +1996,7 @@ pub(crate) fn execute(
                         Command::Insert(insert, 0),
                         selected_rows.map(WriteInput::Rows),
                     ),
-                    tx,
+                    (tx, source_view),
                     context,
                     &finish,
                     sequences,
@@ -2283,7 +2328,7 @@ pub(crate) fn execute(
             for object in tables {
                 execute(
                     (Command::Drop(object, if_exists), None),
-                    tx,
+                    (tx, source_view),
                     cleanup_context,
                     &cleanup_cancel,
                     sequences,

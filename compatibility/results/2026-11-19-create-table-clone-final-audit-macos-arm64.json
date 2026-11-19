@@ -1,0 +1,838 @@
+{
+  "date": "2026-11-19",
+  "stage": 86,
+  "scope": "Transactional Plain table CREATE TABLE target CLONE source",
+  "conclusion": "Confirmed bounded Plain table CLONE. Schema, rows, regular/UNIQUE/FULLTEXT/IVFFLAT indexes and independent per-column auto-increment allocation blocks are copied in one target transaction. Transaction snapshots, COMMIT/ROLLBACK, same-transaction DROP+CREATE, temporary sources/targets, recoverable faults, child-process kills and source/target isolation passed focused verification. Unchanged official files were replayed serially on one frozen candidate with no lost successes or unmatched added error rows; one equal-SQL error-row migration is retained with both complete blocks.",
+  "base_head": "4eab086ba3f8fffb2efa921d7a60853e5e6f9e83",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "binary_size": 28311106,
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "baseline_scope": "All five baselines used the preserved stage-85 frozen binary under REPEATABLE-READ with unchanged official case/result hashes.",
+  "maximum_storage_format": 69,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "spill_changes": false,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/plan/build_table_clone.go and pkg/frontend/clone.go: clone shape separation",
+    "pkg/sql/compile/operator.go::constructTableClone: source auto-increment offset handling",
+    "pkg/sql/colexec/table_clone/table_clone.go: row/index copy and updateDstAutoIncrColumns",
+    "pkg/incrservice: independent 10000-value allocation blocks per auto-increment column"
+  ],
+  "implementation": {
+    "source": "The same authorized transaction View resolves a BASE TABLE source, including read-your-writes and session temporary tables.",
+    "identities": "CREATE LIKE schema cloning clears source relation/database/primary/index/sequence identities; the existing CREATE owner allocates independent target identities and ownership.",
+    "rows": "Raw row keys and values are copied in batches of at most 4096 entries and approximately 1 MiB, preserving physical row identities without applying ordinary DML row/write-set limits.",
+    "indexes": "Regular and UNIQUE entries are copied with rewritten table prefixes; IVFFLAT centroids and entries are copied with target index IDs; FULLTEXT remains derived from copied rows and schema.",
+    "auto_increment_formula": "(next_assignable / 10000) * 10000 + 10001, independently for every source auto-increment column with checked arithmetic",
+    "atomicity": "Catalog, ownership, rows and indexes share the target transaction. Copy uses an uninterruptible completion boundary after catalog mutation; failures and process kills discard partial target state.",
+    "authorization": "Fixed MO probing allowed a fresh role/user without source SELECT or explicit target grants to execute ordinary CLONE; system database protection remains enforced.",
+    "excluded": "Database CLONE, snapshot/account/cross-tenant CLONE, CLUSTER BY, HNSW, partitions, foreign keys and MO fault-injection SQL functions are outside this block."
+  },
+  "fixed_mo_reference_probe": {
+    "status": "passed",
+    "binary_sha256": "dd0e0b52ca36ab6ccd8a2cdba6313136066385c0c80a0d2e933deaee5d87b771",
+    "sql_address": "127.0.0.1:16186",
+    "data_directory": "independent empty /tmp/stage86-mo-ref/run/mo-data",
+    "multi_auto_source_rows": [
+      [
+        100,
+        1
+      ],
+      [
+        200,
+        20000
+      ]
+    ],
+    "multi_auto_clone_rows": [
+      [
+        100,
+        1
+      ],
+      [
+        200,
+        20000
+      ],
+      [
+        300,
+        30001
+      ],
+      [
+        10001,
+        40000
+      ]
+    ],
+    "evidence": "target/stage86-verification/mo-reference-multi-auto.log",
+    "sql": "target/stage86-verification/mo-reference-multi-auto.sql",
+    "shutdown_evidence": "target/stage86-verification/mo-reference-shutdown.txt",
+    "port_16186_listeners_after_stop": 0,
+    "existing_mo_6001_or_containers_touched": false
+  },
+  "candidate_mysql_probe": {
+    "status": "passed",
+    "sql_address": "127.0.0.1:16187",
+    "sql": "target/stage86-verification/candidate-clone-probe.sql",
+    "log": "target/stage86-verification/candidate-clone-probe.log",
+    "checks": {
+      "mysql_exit_zero": true,
+      "stdout_exact": true,
+      "one_expected_unique_error": true
+    },
+    "verified": "Schema/data clone, UNIQUE lookup and expected duplicate error, FULLTEXT, IVFFLAT, transaction DROP+CLONE rollback/commit, temporary source/target, independent multi-column auto-increment starts and source/target write isolation.",
+    "multi_auto_clone_rows": [
+      [
+        100,
+        1
+      ],
+      [
+        200,
+        20000
+      ],
+      [
+        300,
+        30001
+      ],
+      [
+        10001,
+        40000
+      ]
+    ],
+    "shutdown_evidence": "target/stage86-verification/candidate-clone-shutdown.txt",
+    "port_16187_listeners_after_stop": 0
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "per_file": 9,
+    "final": 45,
+    "valid_baseline": 45
+  },
+  "added_success_statement_rows": {
+    "git4data/clone/table_clone.sql": [
+      {
+        "row": 11,
+        "statement": "[cases/git4data/clone/table_clone.sql]:create table t2 clone t1;"
+      },
+      {
+        "row": 19,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t2 order by a asc;"
+      },
+      {
+        "row": 21,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t2(b) values(3),(4);"
+      },
+      {
+        "row": 22,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t2(a,b) values (3, 5),(4, 6);"
+      },
+      {
+        "row": 23,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t2 order by a asc;"
+      },
+      {
+        "row": 25,
+        "statement": "[cases/git4data/clone/table_clone.sql]:create table t3 clone t2;"
+      },
+      {
+        "row": 26,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t3 order by a asc;"
+      },
+      {
+        "row": 28,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t3(b) values(7),(8);"
+      },
+      {
+        "row": 29,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t3(a,b) values(5,9),(6,10);"
+      },
+      {
+        "row": 30,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t3 order by a asc;"
+      },
+      {
+        "row": 32,
+        "statement": "[cases/git4data/clone/table_clone.sql]:delete from t3 where a mod 2 = 0 or a > 100;"
+      },
+      {
+        "row": 33,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t3 order by a asc;"
+      },
+      {
+        "row": 35,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t3(b) values(100),(101);"
+      },
+      {
+        "row": 36,
+        "statement": "[cases/git4data/clone/table_clone.sql]:insert into t3(a,b) values(2,2),(4,4),(6,6);"
+      },
+      {
+        "row": 37,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from t3 order by a asc;"
+      },
+      {
+        "row": 93,
+        "statement": "[cases/git4data/clone/table_clone.sql]:create table db1.t8_copy clone db1.t8;"
+      },
+      {
+        "row": 94,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from db1.t8_copy order by id asc;"
+      },
+      {
+        "row": 103,
+        "statement": "[cases/git4data/clone/table_clone.sql]:create table db1.t9_copy clone db1.t9;"
+      },
+      {
+        "row": 104,
+        "statement": "[cases/git4data/clone/table_clone.sql]:select * from db1.t9_copy order by a asc;"
+      }
+    ],
+    "git4data/clone/clone_can_rollback.sql": [
+      {
+        "row": 39,
+        "statement": "[cases/git4data/clone/clone_can_rollback.sql]:create table test.t1 clone srcdb.t1;"
+      },
+      {
+        "row": 43,
+        "statement": "[cases/git4data/clone/clone_can_rollback.sql]:drop table test.t1;"
+      },
+      {
+        "row": 45,
+        "statement": "[cases/git4data/clone/clone_can_rollback.sql]:create table test.t1 clone srcdb.t1;"
+      }
+    ],
+    "git4data/clone/clone_autoincrement_col.sql": [
+      {
+        "row": 8,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy1 clone db1.t10;"
+      },
+      {
+        "row": 12,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy2 clone db1.t10;"
+      },
+      {
+        "row": 16,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy3 clone db1.t10;"
+      },
+      {
+        "row": 21,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy4 clone db1.t10;"
+      },
+      {
+        "row": 27,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy1 clone t11;"
+      },
+      {
+        "row": 31,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy2 clone t11;"
+      },
+      {
+        "row": 35,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy3 clone t11;"
+      },
+      {
+        "row": 40,
+        "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy4 clone t11;"
+      }
+    ]
+  },
+  "lost_success_statement_rows": {},
+  "added_error_rows": {
+    "git4data/clone/clone_can_rollback.sql": [
+      54
+    ]
+  },
+  "unmatched_added_error_rows": {},
+  "resolved_error_rows": {
+    "git4data/clone/table_clone.sql": [
+      11,
+      19,
+      21,
+      22,
+      23,
+      25,
+      26,
+      28,
+      29,
+      30,
+      32,
+      33,
+      35,
+      36,
+      37,
+      93,
+      94,
+      103,
+      104
+    ],
+    "git4data/clone/clone_can_rollback.sql": [
+      39,
+      43,
+      45
+    ],
+    "git4data/clone/clone_autoincrement_col.sql": [
+      8,
+      12,
+      16,
+      21,
+      27,
+      31,
+      35,
+      40
+    ]
+  },
+  "error_row_migrations": {
+    "git4data/clone/clone_can_rollback.sql": [
+      {
+        "statement": "[cases/git4data/clone/clone_can_rollback.sql]:show tables from test;",
+        "baseline_row": 41,
+        "final_row": 54,
+        "baseline": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: show tables from test;\n[EXPECT RESULT]:\n➤ Tables_in_test[12,0,0]  𝄀\nt1\n[ACTUAL RESULT]:\n➤ Tables_in_test[12,0,0]",
+        "final": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: show tables from test;\n[EXPECT RESULT]:\n➤ Tables_in_test[12,0,0]\n[ACTUAL RESULT]:\n➤ Tables_in_test[12,0,0]  𝄀\nt1",
+        "block_byte_identical": false
+      }
+    ]
+  },
+  "remaining_failure_rows": {
+    "pessimistic_transaction/clone/clone.sql": [
+      3,
+      27,
+      28,
+      29,
+      30,
+      31,
+      45,
+      46,
+      53,
+      57,
+      58,
+      66,
+      67,
+      69,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      84,
+      85,
+      86,
+      87,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      97,
+      98,
+      100,
+      101,
+      102,
+      103,
+      104,
+      106,
+      107,
+      108,
+      110,
+      111,
+      113,
+      114,
+      116,
+      125,
+      127,
+      128,
+      130,
+      132,
+      133,
+      137,
+      138,
+      139,
+      140,
+      141,
+      142,
+      143,
+      144,
+      145,
+      146,
+      147,
+      148,
+      149,
+      150,
+      158,
+      159,
+      160,
+      161,
+      162,
+      163,
+      164,
+      165,
+      166,
+      167,
+      168,
+      169,
+      170,
+      171,
+      172,
+      173,
+      174,
+      175,
+      176,
+      177,
+      178,
+      179,
+      180,
+      181,
+      182,
+      187,
+      188,
+      189,
+      190,
+      191,
+      192,
+      193,
+      194,
+      195,
+      196,
+      197,
+      198,
+      240,
+      254,
+      255,
+      280,
+      289,
+      290,
+      291,
+      292,
+      293,
+      294,
+      295,
+      296,
+      297,
+      298,
+      299,
+      300,
+      301,
+      302,
+      303,
+      306,
+      311,
+      312,
+      313,
+      314,
+      315,
+      316,
+      317,
+      318,
+      319,
+      320,
+      321,
+      322,
+      323,
+      324,
+      332,
+      333,
+      334,
+      335,
+      356,
+      357,
+      365,
+      387,
+      388,
+      415,
+      416,
+      417,
+      418,
+      419,
+      420,
+      421,
+      425,
+      436,
+      438,
+      454,
+      455,
+      456,
+      457,
+      458,
+      459,
+      460,
+      462,
+      463,
+      464,
+      465,
+      466,
+      468,
+      471,
+      472,
+      473,
+      474,
+      475,
+      477,
+      479,
+      482,
+      483,
+      484,
+      485,
+      486,
+      488,
+      489,
+      495,
+      496,
+      497,
+      498,
+      499,
+      501,
+      502,
+      506,
+      507,
+      508,
+      509,
+      510,
+      511,
+      513,
+      517,
+      518,
+      519,
+      520,
+      521,
+      522,
+      524,
+      528,
+      529,
+      530,
+      578,
+      584,
+      591,
+      592,
+      611,
+      615,
+      616,
+      636,
+      640,
+      642,
+      649,
+      650,
+      651,
+      652,
+      653,
+      658,
+      659,
+      660,
+      661,
+      662,
+      663,
+      664,
+      665,
+      666,
+      668,
+      669,
+      670,
+      671,
+      679,
+      680,
+      683,
+      684,
+      685,
+      686,
+      687,
+      688,
+      689,
+      690,
+      691,
+      692,
+      693,
+      694,
+      696,
+      699
+    ],
+    "pessimistic_transaction/clone/clone_in_alter_table.sql": [
+      8,
+      12,
+      14,
+      17,
+      20,
+      21,
+      22,
+      28,
+      29,
+      30,
+      34,
+      36,
+      37,
+      38,
+      41,
+      43,
+      44,
+      45,
+      50,
+      51,
+      52,
+      57,
+      59,
+      60,
+      61,
+      66,
+      67,
+      68,
+      72,
+      73,
+      74,
+      77,
+      80,
+      82,
+      83,
+      84,
+      85,
+      87,
+      88,
+      89,
+      90,
+      92
+    ],
+    "git4data/clone/table_clone.sql": [
+      13,
+      15,
+      16,
+      17,
+      39,
+      40,
+      42,
+      43,
+      45,
+      46,
+      47,
+      48,
+      53,
+      54,
+      59,
+      61,
+      64,
+      65,
+      70,
+      76,
+      77,
+      80,
+      82,
+      83,
+      85,
+      107,
+      108
+    ],
+    "git4data/clone/clone_can_rollback.sql": [
+      1,
+      8,
+      10,
+      14,
+      15,
+      17,
+      19,
+      22,
+      23,
+      25,
+      29,
+      30,
+      31,
+      32,
+      33,
+      50,
+      51,
+      52,
+      53,
+      54
+    ],
+    "git4data/clone/clone_autoincrement_col.sql": [
+      9,
+      13,
+      17,
+      22,
+      28,
+      32,
+      36,
+      41
+    ]
+  },
+  "remaining_failure_counts": {
+    "pessimistic_transaction/clone/clone.sql": 251,
+    "pessimistic_transaction/clone/clone_in_alter_table.sql": 42,
+    "git4data/clone/table_clone.sql": 27,
+    "git4data/clone/clone_can_rollback.sql": 20,
+    "git4data/clone/clone_autoincrement_col.sql": 8
+  },
+  "remaining_ignored_counts": {
+    "pessimistic_transaction/clone/clone.sql": 1
+  },
+  "remaining_abnormal_counts": {},
+  "common_error_block_changes": {
+    "pessimistic_transaction/clone/clone.sql": [
+      290,
+      291,
+      293,
+      299,
+      300
+    ],
+    "git4data/clone/table_clone.sql": [
+      16
+    ],
+    "git4data/clone/clone_can_rollback.sql": [
+      52
+    ]
+  },
+  "strict_complete_scopes": [],
+  "with_upstream_ignored_passed_scopes": [],
+  "acceptance": {
+    "transactional_plain_table_clone_subscope_accepted": true,
+    "schema_rows_regular_unique_fulltext_ivfflat_subscope_accepted": true,
+    "independent_per_column_auto_increment_allocation_subscope_accepted": true,
+    "snapshot_commit_rollback_drop_create_and_temporary_subscope_accepted": true,
+    "fault_and_child_process_kill_atomic_recovery_subscope_accepted": true,
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_files_directly_cover_plain_table_clone": true,
+    "clone_in_alter_file_directly_covers_clone": false,
+    "selected_official_files_accepted": false,
+    "database_snapshot_account_or_cross_tenant_clone_added": false,
+    "full_persistent_recovery_verified": false,
+    "user_development_replacement_line_complete": false
+  },
+  "rust_guards": {
+    "command": "RUST_MIN_STACK=8388608 CARGO_BUILD_JOBS=2 cargo test -p mors-kernel --lib --test create_table_clone --test create_table_like --test transaction_snapshots --test transaction_isolation --test auto_increment_offset --test auto_increment_create_start --test auto_increment_exhaustion --test auto_increment_update --test temporary_tables --test ivfflat --test sql_prepare --test explicit_ddl --test secondary_indexes --test fulltext --test create_index --test drop_index --test show_index --test index_options -- --test-threads=1",
+    "status": "passed",
+    "exit_code": 0,
+    "suites": 19,
+    "passed": 207,
+    "failed": 0,
+    "ignored": 2,
+    "seconds": 1358,
+    "log": "target/stage86-verification/test-expanded-final.log",
+    "status_record": "target/stage86-verification/test-expanded-final-status.txt",
+    "note": "The complete expanded set was rerun after the per-column auto-increment correction and before the mechanical parameter grouping. No test was excluded. The pre-correction expanded pass is preserved separately."
+  },
+  "post_parameter_grouping_rust_guards": {
+    "commands": [
+      "cargo test -p mors-kernel --lib write::tests::clone_rows_and_indexes_recover_atomically_after_fault_or_kill -- --exact",
+      "cargo test -p mors-kernel --test create_table_clone --test create_table_like --test temporary_tables --test explicit_ddl --test sql_prepare -- --test-threads=1"
+    ],
+    "status": "passed",
+    "exit_code": 0,
+    "suites": 6,
+    "passed": 28,
+    "failed": 0,
+    "ignored": 0,
+    "logs": [
+      "target/stage86-verification/test-post-clippy-lib.log",
+      "target/stage86-verification/test-post-clippy-focused.log"
+    ],
+    "status_records": [
+      "target/stage86-verification/test-post-clippy-lib-status.txt",
+      "target/stage86-verification/test-post-clippy-focused-status.txt"
+    ],
+    "note": "These focused tests execute the final parameter-grouped source after expanded all-target Clippy."
+  },
+  "go_guards": {
+    "status": "not_run",
+    "note": "No Go, ABI or wire source changed. Aggregate make check and full Go race/vet are not claimed."
+  },
+  "development_notes": [
+    "Fixed MO probing disproved a single shared auto-increment start for multiple columns. CloneInput now carries an independent start map and the focused clone test matches the fixed-MO rows exactly.",
+    "The first expanded run passed 207 tests with two conditional ignores before that correction. It was preserved as development evidence and the same complete set was rerun afterward.",
+    "The first final Clippy run rejected three eight-argument functions. Their parameters were mechanically grouped without lint suppression; expanded all-target Clippy and six focused Rust suites were rerun on the final source.",
+    "The statement comparator normalizes whitespace only to map tester success lines and official error rows. Complete original error blocks are retained. Baseline self-comparison and final comparison both exit 0.",
+    "Duplicate SHOW TABLES statements require an explicit error-row migration: row 41 becomes successful while row 54 becomes an error because fault injection remains unsupported. The comparator pairs equal-SQL removed/added error rows only after success migration, retains both full blocks, and rejects every unmatched new error or lost success.",
+    "clone_in_alter_table.sql contains ALTER/MODIFY and vector-index coverage but no CLONE statement; it is an adjacent guard rather than direct CLONE coverage.",
+    "The first MySQL probe omitted the source FULLTEXT index and therefore hit the existing no-index error. The fixture was corrected to match the tested CLONE shape; its failure evidence is preserved separately and the frozen binary was unchanged."
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608 for Rust tests and Clippy; the default test-thread stack risk remains open.",
+  "expanded_clippy": {
+    "command": "CARGO_BUILD_JOBS=2 RUST_MIN_STACK=8388608 cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 615,
+    "log": "target/stage86-verification/clippy-final.log",
+    "status_record": "target/stage86-verification/clippy-final-status.txt",
+    "note": "Only the four established command-line allowances were used; no stage-specific lint suppression was added."
+  },
+  "release_build": {
+    "command": "CARGO_BUILD_JOBS=2 make build",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 115,
+    "log": "target/stage86-verification/build-final.log",
+    "status_record": "target/stage86-verification/build-final-status.txt",
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "note": "All authoritative final official replays and the real MySQL probe bind the exact frozen candidate. Candidate and bin/mors hashes still match afterward."
+  },
+  "inventory": {
+    "command": "make inventory",
+    "status": "passed",
+    "exit_code": 0,
+    "code_files": 442,
+    "physical_lines": 130419,
+    "kernel_module_cycles": 0,
+    "log": "target/stage86-verification/inventory-final.log"
+  },
+  "static_checks": {
+    "cargo_fmt": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "gofmt_diff_empty": true,
+    "git_diff_check": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "python_script_unit_tests": {
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 18
+    },
+    "final_validation_log": "target/stage86-verification/validation-final.json",
+    "final_validation_status": "target/stage86-verification/validation-final-status.txt",
+    "final_static_log": "target/stage86-verification/static-checks-final.log",
+    "final_static_status": "target/stage86-verification/static-checks-final-status.txt",
+    "official_artifact_hashes_rechecked": true,
+    "official_case_and_result_hashes_rechecked": true,
+    "tester_patch_byte_identical_to_evidence": true,
+    "line_comparison": "target/stage86-verification/comparisons-final.json",
+    "comparison_self_check": "target/stage86-verification/comparison-self-check.json",
+    "final_runner_exits": "target/stage86-verification/final-official-exits.txt",
+    "baseline_runner_exits": "target/stage86-verification/baseline-official-exits.txt",
+    "frozen_binary": "target/stage86-verification/frozen-binary-final.txt",
+    "post_replay_binary": "target/stage86-verification/post-replay-binary-final.txt"
+  },
+  "official_source_status": "Fixed MO revision and all five case/result pairs match HEAD and have clean scoped status. Official cases/results/resources were not modified in this stage.",
+  "tester_status": "Pinned tester revision matches. Only the pre-existing src/main/java/io/mo/result/RSMetaData.java patch is present, and raw git diff is byte-identical to the baseline evidence tester.patch.",
+  "tester_status_note": "Tester and comparator source were not edited in this stage; this is not a clean tester checkout.",
+  "make_check": {
+    "status": "not_run",
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "note": "This non-stable milestone used focused Rust suites, expanded all-target Clippy, release build, inventory and five official replays as separately recorded checks. Aggregate make check, workspace-wide tests and full Go race/vet are not claimed."
+  },
+  "known_limits": [
+    "Only Plain table CLONE is accepted. Database, snapshot/account/cross-tenant, CLUSTER BY, HNSW, partition and foreign-key clone semantics are not added.",
+    "Official remaining failures retain independent EXCEPT, hidden fake-primary-key projection, fault-injection, LOAD/ALTER, snapshot/account and other unsupported surfaces. clone_in_alter_table.sql is not direct CLONE coverage.",
+    "Raw copy batches bound read memory to 4096 entries and approximately 1 MiB. The complete target remains one redb write transaction; no spill or distributed object-store clone is added.",
+    "Focused recoverable-fault and child-process-kill recovery passed. Real power loss, disk-full and killing a running SQL service during CLONE were not verified.",
+    "Aggregate make check, suite 1009, historical long suites, workspace-wide tests, full Go race/vet and make experiments were not run.",
+    "The tester retains the pre-existing RSMetaData.java patch. Official inputs, tester and comparator were not modified; target was not cleaned and 6001, matrixflow-mo and existing MO data were not touched."
+  ],
+  "official_files": {
+    "pessimistic_transaction/clone/clone.sql": "compatibility/results/2026-11-19-create-table-clone-pessimistic-macos-arm64.json",
+    "pessimistic_transaction/clone/clone_in_alter_table.sql": "compatibility/results/2026-11-19-create-table-clone-clone-in-alter-macos-arm64.json",
+    "git4data/clone/table_clone.sql": "compatibility/results/2026-11-19-create-table-clone-table-clone-macos-arm64.json",
+    "git4data/clone/clone_can_rollback.sql": "compatibility/results/2026-11-19-create-table-clone-clone-can-rollback-macos-arm64.json",
+    "git4data/clone/clone_autoincrement_col.sql": "compatibility/results/2026-11-19-create-table-clone-clone-autoincrement-macos-arm64.json"
+  }
+}

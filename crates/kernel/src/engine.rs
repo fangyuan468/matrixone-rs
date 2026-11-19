@@ -1246,7 +1246,7 @@ impl Session {
                         self.temporary
                             .as_ref()
                             .expect("temporary create initializes session storage")
-                            .write(command, selected_rows, context, &versions)
+                            .write(command, selected_rows, &view, context, &versions)
                     })
                 } else if self.transaction.is_some() {
                     let Some(Transaction::Write(tx)) = &self.transaction else {
@@ -1290,7 +1290,7 @@ impl Session {
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     crate::write::execute(
                         (command, selected_rows),
-                        tx,
+                        (tx, &view),
                         context,
                         &self.cancel,
                         &self.engine.sequences,
@@ -1372,7 +1372,7 @@ impl Session {
                     );
                     let reply = crate::write::execute(
                         (command, selected_rows),
-                        &tx,
+                        (&tx, &view),
                         context,
                         &self.cancel,
                         &self.engine.sequences,

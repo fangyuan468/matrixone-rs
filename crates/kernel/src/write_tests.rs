@@ -1657,3 +1657,160 @@ fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
         }
     }
 }
+
+#[test]
+fn clone_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_CLONE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    if std::env::var_os("MORS_TEST_CLONE_TRANSACTION").is_some() {
+        session.execute("BEGIN", &[], false).unwrap();
+    }
+    let error = session
+        .execute("CREATE TABLE copy CLONE origin", &[], false)
+        .unwrap_err();
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn clone_rows_and_indexes_recover_atomically_after_fault_or_kill() {
+    let executable = std::env::current_exe().unwrap();
+    for transaction in ["auto", "explicit"] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-clone-{}-{transaction}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            session
+                .execute(
+                    "CREATE TABLE origin(\
+                     id INT PRIMARY KEY AUTO_INCREMENT,a INT UNIQUE,embedding VECF32(3))",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            session
+                .execute(
+                    "INSERT INTO origin VALUES\
+                     (1,10,'[0,0,0]'),(2,20,'[10,10,10]')",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            session
+                .execute(
+                    "CREATE INDEX origin_ivf USING ivfflat ON origin(embedding) \
+                     LISTS=2 OP_TYPE 'vector_l2_ops'",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            drop((session, engine));
+
+            let log_path = path.join("child.log");
+            let mut command = Command::new(&executable);
+            command
+                .args(["--exact", "write::tests::clone_fault_child", "--nocapture"])
+                .env("MORS_TEST_CLONE_PATH", &path)
+                .env(
+                    if mode == "fail" {
+                        "MORS_TEST_OWNERSHIP_FAIL"
+                    } else {
+                        "MORS_TEST_OWNERSHIP_CRASH"
+                    },
+                    "clone_data_written",
+                )
+                .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
+            if transaction == "explicit" {
+                command.env("MORS_TEST_CLONE_TRANSACTION", "1");
+            }
+            let mut child = command.spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if mode == "crash"
+                    && fs::read_to_string(&log_path)
+                        .unwrap()
+                        .contains("ownership-checkpoint:clone_data_written")
+                {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break;
+                }
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(
+                        mode == "fail" && status.success(),
+                        "child exited unexpectedly: {transaction} {mode}\n{}",
+                        fs::read_to_string(&log_path).unwrap()
+                    );
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("clone checkpoint timed out: {transaction} {mode}");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            assert_eq!(
+                session
+                    .execute("SELECT id,a FROM origin ORDER BY id", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(20)]
+                ],
+                "{transaction} {mode}"
+            );
+            assert_eq!(
+                session
+                    .execute("SELECT * FROM copy", &[], false)
+                    .unwrap_err()
+                    .code,
+                1146,
+                "{transaction} {mode}"
+            );
+            session
+                .execute("CREATE TABLE copy CLONE origin", &[], false)
+                .unwrap();
+            assert_eq!(
+                session
+                    .execute("SELECT COUNT(*) FROM copy", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::Int(2)]]
+            );
+            assert_eq!(
+                session
+                    .execute("INSERT INTO copy VALUES(3,10,'[1,1,1]')", &[], false,)
+                    .unwrap_err()
+                    .code,
+                1062
+            );
+            assert_eq!(
+                session
+                    .execute(
+                        "SELECT id FROM copy ORDER BY l2_distance(embedding,'[0,0,0]') LIMIT 1",
+                        &[],
+                        false,
+                    )
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::Int(1)]]
+            );
+            drop((session, engine));
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}

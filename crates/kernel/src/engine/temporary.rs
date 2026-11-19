@@ -54,6 +54,13 @@ impl Temporary {
         self.db.begin_read().map_err(storage)
     }
 
+    pub(super) fn clone_starts(
+        &self,
+        schema: &crate::types::Schema,
+    ) -> Result<std::collections::HashMap<usize, u64>> {
+        self.sequences.clone_starts(schema)
+    }
+
     pub(super) fn remove_database(&self, tenant: u64, database: &str) -> Result<()> {
         let tx = self.db.begin_write().map_err(storage)?;
         let start = tenant_key(tenant, &format!("{database}."));
@@ -117,6 +124,7 @@ impl Temporary {
         &self,
         command: Command,
         selected_rows: Option<crate::write::WriteInput>,
+        source_view: &View<'_>,
         context: EvalContext<'_>,
         versions: &BTreeMap<String, u64>,
     ) -> Result<Reply> {
@@ -153,7 +161,7 @@ impl Temporary {
         };
         let reply = crate::write::execute(
             (command, selected_rows),
-            &tx,
+            (&tx, source_view),
             context,
             context.cancel,
             &self.sequences,

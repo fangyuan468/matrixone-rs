@@ -36,8 +36,9 @@ pub(super) fn materialize(
         return Ok((command, Some(WriteInput::Update(Box::new(update)))));
     }
     if let Command::Create(create, _, inferred, _, _) = &mut command
-        && let Some(source) = &create.like
+        && let Some(source) = create.like.as_ref().or(create.clone.as_ref())
     {
+        let cloning = create.clone.is_some();
         let source = crate::schema::table_name(source, context.database)?;
         view.database_exists(source.split('.').next().unwrap())?;
         if view.virtual_system_table(&source)?.is_some() {
@@ -49,8 +50,28 @@ pub(super) fn materialize(
         }
         // Resolve through the authorized statement View so explicit transactions,
         // temporary sources and persistent targets share one schema snapshot.
-        let schema = crate::schema::create_like_schema(view.schema(&source)?, &source)?;
+        let source_schema = view.schema(&source)?;
+        let schema = crate::schema::create_like_schema(source_schema.clone(), &source)?;
         *inferred = Some(schema);
+        if cloning {
+            let auto_increment_starts = if view.temporary(&source)?.is_some() {
+                session
+                    .temporary
+                    .as_ref()
+                    .ok_or_else(|| storage("temporary clone source is missing"))?
+                    .clone_starts(&source_schema)?
+            } else {
+                session.engine.sequences.clone_starts(&source_schema)?
+            };
+            return Ok((
+                command,
+                Some(WriteInput::Clone(Box::new(crate::write::CloneInput {
+                    source,
+                    schema: source_schema,
+                    auto_increment_starts,
+                }))),
+            ));
+        }
         return Ok((command, None));
     }
     let Some(query) = source(&command).cloned() else {

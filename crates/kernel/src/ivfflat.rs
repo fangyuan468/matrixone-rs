@@ -637,6 +637,140 @@ pub(crate) fn prepare_reshape(
     Ok((!changes.is_empty()).then_some(changes))
 }
 
+/// Preserve trained centroids and entry assignments under the target index IDs.
+pub(crate) fn clone(
+    (source_view, source, source_schema): (&View<'_>, &str, &Schema),
+    tx: &WriteTransaction,
+    target_view: &View<'_>,
+    target: &str,
+    target_schema: &Schema,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if let Some(temporary) = source_view.temporary(source)? {
+        return clone(
+            (&temporary, source, source_schema),
+            tx,
+            target_view,
+            target,
+            target_schema,
+            cancel,
+        );
+    }
+    fn centroid(
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        table
+            .get(key)
+            .map_err(storage)?
+            .map(|value| Ok(value.value().to_vec()))
+            .transpose()
+    }
+    fn batch(
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+        start: &str,
+        end: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut entries = Vec::new();
+        let mut bytes = 0usize;
+        for entry in table
+            .range(start..end)
+            .map_err(storage)?
+            .take(crate::storage::CLONE_BATCH_ROWS)
+        {
+            check_cancel(cancel)?;
+            let (key, value) = entry.map_err(storage)?;
+            bytes = bytes.saturating_add(key.value().len() + value.value().len());
+            entries.push((key.value().to_owned(), value.value().to_vec()));
+            if bytes >= crate::storage::CLONE_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
+    for source_index in source_schema
+        .indexes
+        .iter()
+        .filter(|index| index.is_ivfflat())
+    {
+        let target_index = target_schema
+            .indexes
+            .iter()
+            .find(|index| index.name == source_index.name)
+            .filter(|index| {
+                index.is_ivfflat()
+                    && index.columns == source_index.columns
+                    && index.lists == source_index.lists
+                    && index.op_type == source_index.op_type
+            })
+            .ok_or_else(|| storage("clone target IVFFLAT index mismatch"))?;
+        let source_table = source_view.key(source);
+        let target_table = target_view.key(target);
+        let source_centroid = centroid_key(&source_table, source_index)?;
+        let value = match source_view {
+            View::Read(source, _, _) => centroid(
+                &source.open_table(CENTROIDS).map_err(storage)?,
+                &source_centroid,
+            )?,
+            View::Write(source, _, _) => centroid(
+                &source.open_table(CENTROIDS).map_err(storage)?,
+                &source_centroid,
+            )?,
+        };
+        if let Some(value) = value {
+            tx.open_table(CENTROIDS)
+                .map_err(storage)?
+                .insert(
+                    centroid_key(&target_table, target_index)?.as_str(),
+                    value.as_slice(),
+                )
+                .map_err(storage)?;
+        }
+
+        let source_prefix = prefix(&source_table, source_index)?;
+        let target_prefix = prefix(&target_table, target_index)?;
+        let end = format!("{source_prefix}\x7f");
+        let mut start = source_prefix.clone();
+        loop {
+            let batch = match source_view {
+                View::Read(source, _, _) => batch(
+                    &source.open_table(ENTRIES).map_err(storage)?,
+                    &start,
+                    &end,
+                    cancel,
+                )?,
+                View::Write(source, _, _) => batch(
+                    &source.open_table(ENTRIES).map_err(storage)?,
+                    &start,
+                    &end,
+                    cancel,
+                )?,
+            };
+            let Some(last) = batch.last().map(|(key, _)| key.clone()) else {
+                break;
+            };
+            let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+            for (key, value) in batch {
+                check_cancel(cancel)?;
+                let suffix = key
+                    .strip_prefix(&source_prefix)
+                    .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+                    .ok_or_else(|| storage("invalid clone source IVFFLAT key"))?;
+                entries
+                    .insert(
+                        format!("{target_prefix}{suffix}").as_str(),
+                        value.as_slice(),
+                    )
+                    .map_err(storage)?;
+            }
+            start = format!("{last}\0");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
     if version(tx)? < VERSION {
         return Err(storage("IVFFLAT definition predates its storage format"));

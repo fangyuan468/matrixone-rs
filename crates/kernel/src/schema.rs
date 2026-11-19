@@ -324,7 +324,10 @@ pub(crate) fn schema(
     if let Some(name) = &create.collation {
         validate_collation_name(name)?;
     }
-    if (create.columns.is_empty() && create.query.is_none() && create.like.is_none())
+    if (create.columns.is_empty()
+        && create.query.is_none()
+        && create.like.is_none()
+        && create.clone.is_none())
         || create.columns.len() > 64
     {
         return Err(Error::unsupported("table requires 1..64 columns"));
@@ -669,7 +672,7 @@ pub(crate) fn create_like_schema(mut schema: Schema, source: &str) -> Result<Sch
     schema.sequence = None;
     schema.created_time = None;
     for field in &mut schema.fields {
-        // A LIKE target has a fresh column layout and an independent counter.
+        // LIKE and CLONE targets have fresh layouts and independent counters.
         field.sequence_slot = None;
     }
     for index in &mut schema.indexes {

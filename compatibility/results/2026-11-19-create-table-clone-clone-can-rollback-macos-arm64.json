@@ -1,0 +1,296 @@
+{
+  "date": "2026-11-19",
+  "scope": "git4data/clone/clone_can_rollback.sql",
+  "stage": 86,
+  "conclusion": "Confirmed bounded Plain table CREATE TABLE CLONE support with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "4eab086ba3f8fffb2efa921d7a60853e5e6f9e83",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage86-baseline-clone-can-rollback-20261119",
+  "final_evidence": "target/mo-regression/gg-stage86-final-clone-can-rollback-20261119",
+  "baseline_binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "final_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "0f6fdfd82ab9aa628d649a8f77a1b73a3cc13cae9b9f674eab538aca2d0ec0d4",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 42,
+    "success": 19,
+    "failed": 23,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 42,
+    "success": 22,
+    "failed": 20,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 1.2449879579944536,
+  "added_successes": 3,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 39,
+      "statement": "[cases/git4data/clone/clone_can_rollback.sql]:create table test.t1 clone srcdb.t1;"
+    },
+    {
+      "row": 43,
+      "statement": "[cases/git4data/clone/clone_can_rollback.sql]:drop table test.t1;"
+    },
+    {
+      "row": 45,
+      "statement": "[cases/git4data/clone/clone_can_rollback.sql]:create table test.t1 clone srcdb.t1;"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [
+    54
+  ],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    39,
+    41,
+    43,
+    45
+  ],
+  "resolved_error_rows": [
+    39,
+    43,
+    45
+  ],
+  "migrated_error_rows": [
+    {
+      "statement": "[cases/git4data/clone/clone_can_rollback.sql]:show tables from test;",
+      "baseline_row": 41,
+      "final_row": 54,
+      "baseline": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: show tables from test;\n[EXPECT RESULT]:\n➤ Tables_in_test[12,0,0]  𝄀\nt1\n[ACTUAL RESULT]:\n➤ Tables_in_test[12,0,0]",
+      "final": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: show tables from test;\n[EXPECT RESULT]:\n➤ Tables_in_test[12,0,0]\n[ACTUAL RESULT]:\n➤ Tables_in_test[12,0,0]  𝄀\nt1",
+      "block_byte_identical": false
+    }
+  ],
+  "migrated_error_blocks_byte_identical": false,
+  "changed_common_error_rows": [
+    52
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 52,
+      "baseline": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: create table test.t1 clone srcdb.t1;\n[EXPECT RESULT]:\n➤ internal error: injected table clone error[12,0,0]\n[ACTUAL RESULT]:\nstatement contains unsupported clauses",
+      "final": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: create table test.t1 clone srcdb.t1;\n[EXPECT RESULT]:\n➤ internal error: injected table clone error[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 1,
+      "sql": "select enable_fault_injection();",
+      "expected": "➤ enable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: select enable_fault_injection();\n[EXPECT RESULT]:\n➤ enable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 8,
+      "sql": "select add_fault_point('fj/cn/flush_small_objs',':::','echo',40,'srcdb.t1');",
+      "expected": "➤ add_fault_point(fj/cn/flush_small_objs, :::, echo, 40, srcdb.t1)[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 8\n[SQL STATEMENT]: select add_fault_point('fj/cn/flush_small_objs',':::','echo',40,'srcdb.t1');\n[EXPECT RESULT]:\n➤ add_fault_point(fj/cn/flush_small_objs, :::, echo, 40, srcdb.t1)[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 10,
+      "sql": "select disable_fault_injection();",
+      "expected": "➤ disable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: select disable_fault_injection();\n[EXPECT RESULT]:\n➤ disable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 14,
+      "sql": "create database test clone srcdb;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: create database test clone srcdb;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 15,
+      "sql": "show create database test;",
+      "expected": "➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: show create database test;\n[EXPECT RESULT]:\n➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 17,
+      "sql": "show create database test;",
+      "expected": "➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: show create database test;\n[EXPECT RESULT]:\n➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 19,
+      "sql": "drop database test;",
+      "expected": "null",
+      "actual": "Can't drop database 'test'; database doesn't exist",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: drop database test;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nCan't drop database 'test'; database doesn't exist"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 22,
+      "sql": "create database test clone srcdb;",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: create database test clone srcdb;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 23,
+      "sql": "show create database test;",
+      "expected": "➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: show create database test;\n[EXPECT RESULT]:\n➤ Database[12,0,0]  ¦  Create Database[12,0,0]  𝄀\ntest  ¦  CREATE DATABASE `test`\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 25,
+      "sql": "show create database test;",
+      "expected": "➤ Unknown database test[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: show create database test;\n[EXPECT RESULT]:\n➤ Unknown database test[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 29,
+      "sql": "select enable_fault_injection();",
+      "expected": "➤ enable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select enable_fault_injection();\n[EXPECT RESULT]:\n➤ enable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 30,
+      "sql": "select add_fault_point('fj/cn/clone_fails',':::','echo',40,'test.t1');",
+      "expected": "➤ add_fault_point(fj/cn/flush_small_objs, :::, echo, 40, test.t1)[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: select add_fault_point('fj/cn/clone_fails',':::','echo',40,'test.t1');\n[EXPECT RESULT]:\n➤ add_fault_point(fj/cn/flush_small_objs, :::, echo, 40, test.t1)[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 31,
+      "sql": "create database test clone srcdb;",
+      "expected": "➤ internal error: injected table clone error[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: create database test clone srcdb;\n[EXPECT RESULT]:\n➤ internal error: injected table clone error[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" clone srcdb;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 32,
+      "sql": "show create database test;",
+      "expected": "➤ Unknown database test[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: show create database test;\n[EXPECT RESULT]:\n➤ Unknown database test[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 20 near \" database test;\";"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 33,
+      "sql": "select disable_fault_injection();",
+      "expected": "➤ disable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: select disable_fault_injection();\n[EXPECT RESULT]:\n➤ disable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 50,
+      "sql": "select enable_fault_injection();",
+      "expected": "➤ enable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: select enable_fault_injection();\n[EXPECT RESULT]:\n➤ enable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 51,
+      "sql": "select add_fault_point('fj/cn/clone_fails',':::','echo',40,'test.t1');",
+      "expected": "➤ add_fault_point(fj/cn/clone_fails, :::, echo, 40, test.t1)[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: select add_fault_point('fj/cn/clone_fails',':::','echo',40,'test.t1');\n[EXPECT RESULT]:\n➤ add_fault_point(fj/cn/clone_fails, :::, echo, 40, test.t1)[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 52,
+      "sql": "create table test.t1 clone srcdb.t1;",
+      "expected": "➤ internal error: injected table clone error[12,0,0]",
+      "actual": "null",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: create table test.t1 clone srcdb.t1;\n[EXPECT RESULT]:\n➤ internal error: injected table clone error[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 53,
+      "sql": "select disable_fault_injection();",
+      "expected": "➤ disable_fault_injection()[12,0,0]  𝄀\n1",
+      "actual": "function is not implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: select disable_fault_injection();\n[EXPECT RESULT]:\n➤ disable_fault_injection()[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\nfunction is not implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_can_rollback.sql",
+      "row": 54,
+      "sql": "show tables from test;",
+      "expected": "➤ Tables_in_test[12,0,0]",
+      "actual": "➤ Tables_in_test[12,0,0]  𝄀\nt1",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_can_rollback.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: show tables from test;\n[EXPECT RESULT]:\n➤ Tables_in_test[12,0,0]\n[ACTUAL RESULT]:\n➤ Tables_in_test[12,0,0]  𝄀\nt1"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "caf0007fb59c8789bb4868fce399db29c0a7a62f4fb7806c40d53caa980df114",
+    "first-mismatches.json": "fcbf0914e26f019b3041f72693778128280c4ab5e0c1c67420a4d2ad6dbec68e",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "5985184406782b9bb285da45237f7fb3c2ba1484711859e2b3f44fc740a8a719",
+    "server.log": "f948339733c678f53d5df808ff39b365342bd16eeecf15ed80d87685a273cc2f",
+    "success.txt": "5ead41db19cc41dbb16396224fcce6895e0d76ffde48b54585dfb8e076ba8762",
+    "summary.json": "e91130b6a3e6c952516960bb5a3fcf311032faeb298ec251c6c3616e5c11f184",
+    "tester.log": "928a22fc5e1352352b10c8b3d6cf714f8c84bff61949b883eabd59b1d40f665c",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "8cd3390950851f21c66becc5e051d0fc9b945e1a99947682f24d8a700187d898",
+    "first-mismatches.json": "fcbf0914e26f019b3041f72693778128280c4ab5e0c1c67420a4d2ad6dbec68e",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "274f7cd388d5ad1e8e8b131d4aacf126bcc42a3a620d5fd2a8103ea45138aa5c",
+    "server.log": "2f9c2218a342d7453667192409c5e32ebd6c62cf60d8de03b3eb21770370a866",
+    "success.txt": "a71c071e12d416f642d830bac0721683a89acf5bebcd6d216bfbc207e76d6979",
+    "summary.json": "1eb03f714047fe82051b807f9c94a46548404785480b15b005c7b6dbc171b129",
+    "tester.log": "1055b5557ce75224009f163c5cac1a805aeb4f5ebb1b732ddd6b9c85e809edef",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_plain_table_clone": true,
+    "selected_official_file_accepted": false
+  }
+}

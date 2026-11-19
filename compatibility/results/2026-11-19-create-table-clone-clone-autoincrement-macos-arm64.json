@@ -1,0 +1,209 @@
+{
+  "date": "2026-11-19",
+  "scope": "git4data/clone/clone_autoincrement_col.sql",
+  "stage": 86,
+  "conclusion": "Confirmed bounded Plain table CREATE TABLE CLONE support with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "4eab086ba3f8fffb2efa921d7a60853e5e6f9e83",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage86-baseline-clone-autoincrement-20261119",
+  "final_evidence": "target/mo-regression/gg-stage86-final-clone-autoincrement-20261119",
+  "baseline_binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "final_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "3926e56ac8b094b8a8b0e25f48b54ab8d7e717d5db869671292f17d14b6b56e3",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 32,
+    "success": 16,
+    "failed": 16,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 32,
+    "success": 24,
+    "failed": 8,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 0.4992647909966763,
+  "added_successes": 8,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 8,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy1 clone db1.t10;"
+    },
+    {
+      "row": 12,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy2 clone db1.t10;"
+    },
+    {
+      "row": 16,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy3 clone db1.t10;"
+    },
+    {
+      "row": 21,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table db1.t10_copy4 clone db1.t10;"
+    },
+    {
+      "row": 27,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy1 clone t11;"
+    },
+    {
+      "row": 31,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy2 clone t11;"
+    },
+    {
+      "row": 35,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy3 clone t11;"
+    },
+    {
+      "row": 40,
+      "statement": "[cases/git4data/clone/clone_autoincrement_col.sql]:create table t11_copy4 clone t11;"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    8,
+    12,
+    16,
+    21,
+    27,
+    31,
+    35,
+    40
+  ],
+  "resolved_error_rows": [
+    8,
+    12,
+    16,
+    21,
+    27,
+    31,
+    35,
+    40
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [],
+  "changed_common_error_blocks": [],
+  "common_error_blocks_byte_identical": true,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 9,
+      "sql": "select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy1;",
+      "expected": "➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy1;\n[EXPECT RESULT]:\n➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 13,
+      "sql": "select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy2;",
+      "expected": "➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy2;\n[EXPECT RESULT]:\n➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 17,
+      "sql": "select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy3;",
+      "expected": "➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy3;\n[EXPECT RESULT]:\n➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 22,
+      "sql": "select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy4;",
+      "expected": "➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select `__mo_fake_pk_col` as pk, a, b from db1.t10 except select `__mo_fake_pk_col` as pk, a, b from db1.t10_copy4;\n[EXPECT RESULT]:\n➤ pk[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 28,
+      "sql": "select a, b from t11 except select a, b from t11_copy1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: select a, b from t11 except select a, b from t11_copy1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 32,
+      "sql": "select a, b from t11 except select a, b from t11_copy2;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select a, b from t11 except select a, b from t11_copy2;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 36,
+      "sql": "select a, b from t11 except select a, b from t11_copy3;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: select a, b from t11 except select a, b from t11_copy3;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    },
+    {
+      "file": "cases/git4data/clone/clone_autoincrement_col.sql",
+      "row": 41,
+      "sql": "select a, b from t11 except select a, b from t11_copy4;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "only UNION and UNION ALL are implemented",
+      "block": "[SCRIPT   FILE]: cases/git4data/clone/clone_autoincrement_col.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: select a, b from t11 except select a, b from t11_copy4;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nonly UNION and UNION ALL are implemented"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "44494ada1ab8d6a9b9cfee503dad535f4e51324359165ed93af2464b6a6e919a",
+    "first-mismatches.json": "2180fa9bb781760af5216d4d60a0d8e27557000389840237f258f0db1ee847af",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "f18d4c5cd7683af881a12f99358114d372ba7e00a4ada6b7aa3afdd5acbd6360",
+    "server.log": "c2b4f46ccdf6295c59e6009e332c242aeefc88a08da2da407e2dcd8fb6b63caa",
+    "success.txt": "2d45e89f293d9f67db1c6b49a2318eddda913db5e23db26baf0c1e842258c42f",
+    "summary.json": "5a4e8ba70b0d9ae9cf45a2c5c67f7f69e66d03e0e2aae0f6abaa04829d130be9",
+    "tester.log": "e30961fc0f41fe3766115fc307b48d655ebd6afd4a43ac6ea19e3b654660e372",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "483a1e504df9093a3215facf1ebbf94387c573ef6ff4fed92bcf9bf2ff9dbe21",
+    "first-mismatches.json": "b611b18d41d9afe998720fd59290ecab13d12cd465bc3cc0a3366e864449db17",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "b377352c80018ead6e1a8d54127694c91413dfadd4690efaf8fb08521daea9ea",
+    "server.log": "9d9385387c29e93786f4d1f1eea0946934382243e487e4a973bf2d0cdfebb6f1",
+    "success.txt": "573d81579ee92da63c6b85baeab0e255fbd1de506e9b6d0dccdaf56290c8c9aa",
+    "summary.json": "3fdb274c3c994decfa5fa0f2601fb83a0ebd537bf69cd9a007f6948c1245c9e4",
+    "tester.log": "c860006520fee7d4cad7848fc2032fa220ade94739e655783f6f18b9bac7ff4c",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "official_strict_complete": false,
+    "official_file_directly_covers_plain_table_clone": true,
+    "selected_official_file_accepted": false
+  }
+}

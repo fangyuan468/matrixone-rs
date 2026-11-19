@@ -614,6 +614,103 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<(
     Ok(())
 }
 
+/// Copy regular index entries without rebuilding them through bounded DML batches.
+pub(crate) fn clone(
+    (source_view, source, source_schema): (&crate::storage::View<'_>, &str, &Schema),
+    tx: &WriteTransaction,
+    target_view: &crate::storage::View<'_>,
+    target: &str,
+    target_schema: &Schema,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if let Some(temporary) = source_view.temporary(source)? {
+        return clone(
+            (&temporary, source, source_schema),
+            tx,
+            target_view,
+            target,
+            target_schema,
+            cancel,
+        );
+    }
+    fn batch(
+        table: &impl ReadableTable<&'static str, u8>,
+        start: &str,
+        end: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, u8)>> {
+        let mut entries = Vec::new();
+        let mut bytes = 0usize;
+        for entry in table
+            .range(start..end)
+            .map_err(storage)?
+            .take(crate::storage::CLONE_BATCH_ROWS)
+        {
+            check_cancel(cancel)?;
+            let (key, value) = entry.map_err(storage)?;
+            bytes = bytes.saturating_add(key.value().len() + 1);
+            entries.push((key.value().to_owned(), value.value()));
+            if bytes >= crate::storage::CLONE_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
+    for source_index in source_schema
+        .indexes
+        .iter()
+        .filter(|index| index.is_regular())
+    {
+        let target_index = target_schema
+            .indexes
+            .iter()
+            .find(|index| index.name == source_index.name)
+            .filter(|index| {
+                index.is_regular()
+                    && index.unique == source_index.unique
+                    && index.columns == source_index.columns
+            })
+            .ok_or_else(|| storage("clone target secondary index mismatch"))?;
+        let source_prefix = format!("{}/{}/", source_view.key(source), source_index.name);
+        let target_prefix = format!("{}/{}/", target_view.key(target), target_index.name);
+        let end = format!("{source_prefix}\x7f");
+        let mut start = source_prefix.clone();
+        loop {
+            let batch = match source_view {
+                crate::storage::View::Read(source, _, _) => batch(
+                    &source.open_table(ENTRIES).map_err(storage)?,
+                    &start,
+                    &end,
+                    cancel,
+                )?,
+                crate::storage::View::Write(source, _, _) => batch(
+                    &source.open_table(ENTRIES).map_err(storage)?,
+                    &start,
+                    &end,
+                    cancel,
+                )?,
+            };
+            let Some(last) = batch.last().map(|(key, _)| key.clone()) else {
+                break;
+            };
+            let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+            for (key, value) in batch {
+                check_cancel(cancel)?;
+                let suffix = key
+                    .strip_prefix(&source_prefix)
+                    .filter(|suffix| !suffix.is_empty())
+                    .ok_or_else(|| storage("invalid clone source index key"))?;
+                entries
+                    .insert(format!("{target_prefix}{suffix}").as_str(), value)
+                    .map_err(storage)?;
+            }
+            start = format!("{last}\0");
+        }
+    }
+    Ok(())
+}
+
 /// Remove one object range inside the caller's transaction.
 pub(crate) fn cleanup_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
     cleanup_range_impl(tx, start, end, false)

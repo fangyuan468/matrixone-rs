@@ -1,5 +1,38 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 事务性 CREATE TABLE CLONE 的独立表复制
+
+Confirmed（有界共同机制，`809c3e9b…`）：固定 MO `pkg/sql/plan/build_table_clone.go`、`pkg/frontend/clone.go`、`pkg/sql/compile/operator.go::constructTableClone` 和 `pkg/sql/colexec/table_clone/table_clone.go` 区分 Plain table 与其他 CLONE 形状，并复制表、索引及自增 offset。Rust 的分类层保留 sqlparser 0.53 原生 `CreateTable.clone`，`insert_select::materialize` 在同一授权事务 `View` 解析源 BASE TABLE，`write::execute` 在同一目标事务完成独立 Schema、目录、ownership、行和索引。具体边界见 [ADR 0155](adr/0155-create-table-clone.md)，最大格式 v69、ABI 14、feature bits 31。
+
+原始行键和值每批最多复制 4096 项且约 1 MiB，保留物理 row identity；普通/UNIQUE entry 按目标表前缀重写，IVFFLAT 质心和 entries 按目标 index ID 重写，FULLTEXT 没有独立持久 entries，继续由目标行和 Schema 派生。源序号每个自增列独立读取，目标起点为 `(next_assignable / 10000) * 10000 + 10001`。固定 MO 独立参考程序 `dd0e0b52ca36ab6ccd8a2cdba6313136066385c0c80a0d2e933deaee5d87b771` 的多列实测源为 `(100,1),(200,20000)`，克隆并插入后为 `(100,1),(200,20000),(300,30001),(10001,40000)`，Rust 集中测试和真实 MySQL 探针逐值一致。
+
+最终同一 SHA256 `809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c`（mtime `2026-11-19 23:53:16 +0800`，size 28311106）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`pessimistic_transaction/clone/clone.sql`](../compatibility/results/2026-11-19-create-table-clone-pessimistic-macos-arm64.json) | 303/251/1/0 | 303/251/1/0 | 0 | 0 | 0 | 5 | 1 / false |
+| [`pessimistic_transaction/clone/clone_in_alter_table.sql`](../compatibility/results/2026-11-19-create-table-clone-clone-in-alter-macos-arm64.json) | 17/42/0/0 | 17/42/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`git4data/clone/table_clone.sql`](../compatibility/results/2026-11-19-create-table-clone-table-clone-macos-arm64.json) | 26/46/0/0 | 45/27/0/0 | 19 | 0 | 0 | 1 | 1 / false |
+| [`git4data/clone/clone_can_rollback.sql`](../compatibility/results/2026-11-19-create-table-clone-clone-can-rollback-macos-arm64.json) | 19/23/0/0 | 22/20/0/0 | 3 | 0 | 1 | 1 | 1 / false |
+| [`git4data/clone/clone_autoincrement_col.sql`](../compatibility/results/2026-11-19-create-table-clone-clone-autoincrement-macos-arm64.json) | 16/16/0/0 | 24/8/0/0 | 8 | 0 | 0 | 0 | 1 / false |
+
+五份 runner/tester exit 均为 **1**，最终均为 0 异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个有效基线产物。五份基线使用第 85 块冻结程序 `435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac`，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+table_clone 恰好新增第 **11、19、21、22、23、25、26、28、29、30、32、33、35、36、37、93、94、103、104** 行，保留 **27** 条独立失败。第 **16** 行仍因官方预期注入 subscribe table 错误而失败，实际已返回克隆行。clone_autoincrement 恰好新增第 **8、12、16、21、27、31、35、40** 行，保留 **8** 条独立失败。clone.sql 保持 303 条成功及 251 条失败、1 条官方忽略，第 **290、291、293、299、300** 行实际错误由统一不支持变为缺失数据库；clone_in_alter_table 没有 CLONE，success/error 与基线逐字一致，只作 ALTER/索引相邻守护。
+
+rollback 新增第 **39、43、45** 行，最终保留 **20** 条失败。第 **52** 行 CLONE 已执行成功，官方仍预期注入 table clone 错误；第 **41** 行 `show tables from test` 由失败转为成功，第 **54** 行同一 SQL 由成功转为失败。逐语句比较器先按 SQL 多重集映射成功/错误迁移，再把这两个错误行显式配成 **41→54 迁移**，保留完整前后块。五份丢失成功为 **0**、无法配对的新增错误行为 **0**；rollback 的原始新增错误行 **54** 不计为无法配对的新错误。任何不能由成功迁移或同 SQL 错误迁移配对的行仍会被比较器拒绝。五份基线自比较与最终比较均 exit **0**，首次不支持错误行迁移的比较失败日志也已保留。
+
+最终扩大 19 个 Rust 集中目标为 **207 通过、0 失败、2 忽略**，无显式排除，用时 **1358.31 秒**。忽略项为既有 `vector_hex_matches_go` 数值差分和需要 `MORS_OLD_BINARY` 的 v68 reader。CLONE 集中测试 **5/5**，覆盖跨库 Schema/行/索引、独立 ID、default/ngram FULLTEXT、IVFFLAT、多列自增、20 万行、临时表、PREPARE、权限、快照、COMMIT/ROLLBACK、DROP+CREATE 和写入隔离。自动提交/显式事务的可恢复故障与子进程强杀恢复另由库测试覆盖。该扩大组在逐列自增修正后、机械参数归组前完成；最终归组源码再由六个 focused 目标 **28/0/0** 覆盖，其中 CLONE **5/5**、LIKE **4/4**，恢复测试 **1/1**。
+
+真实 MySQL 候选探针验证 Schema/行/普通与 UNIQUE 索引、FULLTEXT、IVFFLAT、事务 DROP+CLONE、临时源/目标、多列自增和源/目标隔离，stdout 逐字符合预期，stderr 只有一次预期 1062；独立 16187 已关闭。首次探针夹具漏建源 FULLTEXT 索引，命中既有无索引错误，修正夹具后用同一冻结候选通过，首次日志保留。固定 MO 参考 16186 同样已关闭，6001 和 matrixflow-mo 未触碰。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **115.25 秒**。inventory 为 **442 个代码文件、130419 物理行**，内核模块无环。扩大全目标 Clippy 首轮以 **101** 拒绝三个八参数函数，机械归组参数后最终 exit **0**，用时 **615.67 秒**，仅四项既有命令行允许，无本块源码级 lint 豁免。首次失败及最终日志均保留。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-create-table-clone-final-audit-macos-arm64.json)。
+
+`transactional_plain_table_clone_subscope_accepted=true`、`schema_rows_regular_unique_fulltext_ivfflat_subscope_accepted=true`、`independent_per_column_auto_increment_allocation_subscope_accepted=true`、`snapshot_commit_rollback_drop_create_and_temporary_subscope_accepted=true`、`fault_and_child_process_kill_atomic_recovery_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`；五份严格完整验收均为 false，`selected_official_files_accepted=false`。除 clone_in_alter_table 外的四份文件直接覆盖 Plain table CLONE。
+
+本块不接受 database CLONE、snapshot/account/跨租户克隆、CLUSTER BY、HNSW、分区、外键或 MO fault-injection SQL 函数。原始复制只限制读批内存，完整目标仍是一个 redb 写事务，没有 spill 或分布式对象存储克隆。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及 SQL 服务进程在 CLONE 中强杀未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表空数据开发替换达标线完成。
+
+
 ## 2026-11-19 单次事务的 READ ONLY / READ WRITE 访问模式
 
 Confirmed（有界共同机制，`435214e6…`）：固定 MO `pkg/sql/parsers/tree/txn.go` 定义 `ReadWriteMode`，`pkg/sql/plan/build_transation.go` 生成 READ_ONLY/READ_WRITE begin plan；但 `FeTxnOption` 只传播 BEGIN/autocommit。独立参考程序 `dd0e0b52ca36ab6ccd8a2cdba6313136066385c0c80a0d2e933deaee5d87b771` 在空数据目录、16085 上实测：READ ONLY 后三个只读变量均为 0，INSERT/UPDATE/DELETE、CREATE TABLE 和 SELECT FOR UPDATE 均执行，事务内 id=2 在 COMMIT 后可见。Rust 按 Matrixflow `sql_source.go` 的真实需求实现严格只读，属于明确登记的行为差异。具体边界见 [ADR 0154](adr/0154-transaction-access-mode.md)，最大格式 v69，ABI 14，feature bits 31。

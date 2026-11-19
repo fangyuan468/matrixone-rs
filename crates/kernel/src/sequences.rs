@@ -134,6 +134,26 @@ impl Sequences {
         schema: &mut Schema,
         start: u64,
     ) -> Result<()> {
+        self.create_with_starts(main, schema, start, None)
+    }
+
+    pub(crate) fn create_cloned(
+        &self,
+        main: &WriteTransaction,
+        schema: &mut Schema,
+        default_start: u64,
+        starts: &HashMap<usize, u64>,
+    ) -> Result<()> {
+        self.create_with_starts(main, schema, default_start, Some(starts))
+    }
+
+    fn create_with_starts(
+        &self,
+        main: &WriteTransaction,
+        schema: &mut Schema,
+        default_start: u64,
+        starts: Option<&HashMap<usize, u64>>,
+    ) -> Result<()> {
         let guard = self.lock(true)?;
         let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
@@ -156,6 +176,10 @@ impl Sequences {
                 .enumerate()
                 .filter(|(_, f)| f.auto_increment)
             {
+                let start = starts
+                    .and_then(|starts| starts.get(&index))
+                    .copied()
+                    .unwrap_or(default_start);
                 counters
                     .insert(
                         format!("{object}/{}", field.sequence_slot.unwrap_or(index)).as_str(),
@@ -204,6 +228,33 @@ impl Sequences {
         let counters = tx.open_table(COUNTERS).map_err(storage)?;
         let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
         required(&counters, &key).map(Some)
+    }
+
+    /// MO clones each auto-increment column's allocation-block high water independently.
+    pub(crate) fn clone_starts(&self, schema: &Schema) -> Result<HashMap<usize, u64>> {
+        let Some(object) = schema.sequence else {
+            return Ok(HashMap::new());
+        };
+        let guard = self.lock(false)?;
+        let tx = guard.as_ref().unwrap().begin_read().map_err(storage)?;
+        let counters = tx.open_table(COUNTERS).map_err(storage)?;
+        schema
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| field.auto_increment)
+            .map(|(index, field)| {
+                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
+                let next = required(&counters, &key)?;
+                let start = (next / 10_000)
+                    .checked_mul(10_000)
+                    .and_then(|base| base.checked_add(10_001))
+                    .ok_or_else(|| {
+                        Error::new(1690, "22003", "AUTO_INCREMENT value out of range")
+                    })?;
+                Ok((index, start))
+            })
+            .collect()
     }
 
     /// Retain only each assigned column's positive high water while scanning UPDATE rows.

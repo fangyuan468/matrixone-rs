@@ -1,0 +1,430 @@
+{
+  "date": "2026-11-19",
+  "scope": "pessimistic_transaction/clone/clone_in_alter_table.sql",
+  "stage": 86,
+  "conclusion": "Confirmed bounded Plain table CREATE TABLE CLONE support with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "4eab086ba3f8fffb2efa921d7a60853e5e6f9e83",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage86-baseline-clone-in-alter-20261119",
+  "final_evidence": "target/mo-regression/gg-stage86-final-clone-in-alter-20261119",
+  "baseline_binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "final_binary_sha256": "809c3e9b6f16738b92f512ec4668fa44ccac4f5874360d283aba55eb2ff1881c",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "70cc84346bef92ba3c04605c0bd2ff6072aa433065f38bf250bb0b16de8cbd4e",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 59,
+    "success": 17,
+    "failed": 42,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 59,
+    "success": 17,
+    "failed": 42,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 0.5499507499916945,
+  "added_successes": 0,
+  "lost_successes": 0,
+  "added_statement_rows": [],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [],
+  "resolved_error_rows": [],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [],
+  "changed_common_error_blocks": [],
+  "common_error_blocks_byte_identical": true,
+  "success_byte_identical": true,
+  "error_byte_identical": true,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 8,
+      "sql": "insert into t1 select *,*,*,*,* from generate_series(1, 100*100*10)g;",
+      "expected": "null",
+      "actual": "secondary index write exceeds local-alpha budget",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 8\n[SQL STATEMENT]: insert into t1 select *,*,*,*,* from generate_series(1, 100*100*10)g;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsecondary index write exceeds local-alpha budget"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 12,
+      "sql": "select count(*) from t1;",
+      "expected": "➤ count(*)[12,0,0]  𝄀\n99997",
+      "actual": "➤ count(*)[-5,64,0]  𝄀\n0",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: select count(*) from t1;\n[EXPECT RESULT]:\n➤ count(*)[12,0,0]  𝄀\n99997\n[ACTUAL RESULT]:\n➤ count(*)[-5,64,0]  𝄀\n0"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 14,
+      "sql": "select count(*) from t1;",
+      "expected": "➤ count(*)[12,0,0]  𝄀\n99997",
+      "actual": "➤ count(*)[-5,64,0]  𝄀\n0",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: select count(*) from t1;\n[EXPECT RESULT]:\n➤ count(*)[12,0,0]  𝄀\n99997\n[ACTUAL RESULT]:\n➤ count(*)[-5,64,0]  𝄀\n0"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 17,
+      "sql": "select * from t1 where a in (2, 2222, 22222);",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]  ¦  f[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 17\n[SQL STATEMENT]: select * from t1 where a in (2, 2222, 22222);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]  ¦  f[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 20,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 21,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 22,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 28,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 29,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 30,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 34,
+      "sql": "alter table t1 modify column a int primary key;",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: alter table t1 modify column a int primary key;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 36,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 37,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 38,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 41,
+      "sql": "alter table t1 drop primary key;",
+      "expected": "null",
+      "actual": "Can't DROP 'PRIMARY'; check that column/key exists",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: alter table t1 drop primary key;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nCan't DROP 'PRIMARY'; check that column/key exists"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 43,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 44,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 45,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 50,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 51,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 52,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 57,
+      "sql": "alter table t1 modify b double;",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 57\n[SQL STATEMENT]: alter table t1 modify b double;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 59,
+      "sql": "select a from t1 where b = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: select a from t1 where b = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 60,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 61,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 61\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 66,
+      "sql": "select a from t1 where b_2 = 9;",
+      "expected": "➤ a[12,0,0]  𝄀\n9",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: select a from t1 where b_2 = 9;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 67,
+      "sql": "select a from t1 where c = 9000 and d = 9000;",
+      "expected": "➤ a[12,0,0]  𝄀\n9000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: select a from t1 where c = 9000 and d = 9000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n9000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 68,
+      "sql": "select a from t1 where e = 27000;",
+      "expected": "➤ a[12,0,0]  𝄀\n27000",
+      "actual": "➤ a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 68\n[SQL STATEMENT]: select a from t1 where e = 27000;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n27000\n[ACTUAL RESULT]:\n➤ a[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 72,
+      "sql": "select * from t1 where b_2 in (1, 10, 19, 38, 100);",
+      "expected": "➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100",
+      "actual": "➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: select * from t1 where b_2 in (1, 10, 19, 38, 100);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 73,
+      "sql": "select * from t1 where c  in (1, 10, 19, 38, 100) and d in (1, 10, 19, 38, 100);",
+      "expected": "➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100",
+      "actual": "➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: select * from t1 where c  in (1, 10, 19, 38, 100) and d in (1, 10, 19, 38, 100);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 74,
+      "sql": "select * from t1 where e in (1, 10, 19, 38, 100);",
+      "expected": "➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100",
+      "actual": "➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: select * from t1 where e in (1, 10, 19, 38, 100);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n10  ¦  10.0  ¦  10  ¦  10  ¦  10  𝄀\n100  ¦  100.0  ¦  100  ¦  100  ¦  100\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 77,
+      "sql": "select * from t1 where c in (8,88,888,8888,88888);",
+      "expected": "➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n9  ¦  8.0  ¦  8  ¦  8  ¦  8  𝄀\n89  ¦  88.0  ¦  88  ¦  88  ¦  88  𝄀\n889  ¦  888.0  ¦  888  ¦  888  ¦  888  𝄀\n8889  ¦  8888.0  ¦  8888  ¦  8888  ¦  8888  𝄀\n88889  ¦  88888.0  ¦  88888  ¦  88888  ¦  88888",
+      "actual": "➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 77\n[SQL STATEMENT]: select * from t1 where c in (8,88,888,8888,88888);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  𝄀\n9  ¦  8.0  ¦  8  ¦  8  ¦  8  𝄀\n89  ¦  88.0  ¦  88  ¦  88  ¦  88  𝄀\n889  ¦  888.0  ¦  888  ¦  888  ¦  888  𝄀\n8889  ¦  8888.0  ¦  8888  ¦  8888  ¦  8888  𝄀\n88889  ¦  88888.0  ¦  88888  ¦  88888  ¦  88888\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 80,
+      "sql": "select * from t1 where c in (8,88,888,8888,88888);",
+      "expected": "➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n10  ¦  8.0  ¦  8  ¦  8  ¦  8  ¦  null  𝄀\n90  ¦  88.0  ¦  88  ¦  88  ¦  88  ¦  null  𝄀\n890  ¦  888.0  ¦  888  ¦  888  ¦  888  ¦  null  𝄀\n8890  ¦  8888.0  ¦  8888  ¦  8888  ¦  8888  ¦  null  𝄀\n88890  ¦  88888.0  ¦  88888  ¦  88888  ¦  88888  ¦  null",
+      "actual": "➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]  ¦  f[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 80\n[SQL STATEMENT]: select * from t1 where c in (8,88,888,8888,88888);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b_2[12,0,0]  ¦  c[12,0,0]  ¦  d[12,0,0]  ¦  e[12,0,0]  ¦  f[12,0,0]  𝄀\n10  ¦  8.0  ¦  8  ¦  8  ¦  8  ¦  null  𝄀\n90  ¦  88.0  ¦  88  ¦  88  ¦  88  ¦  null  𝄀\n890  ¦  888.0  ¦  888  ¦  888  ¦  888  ¦  null  𝄀\n8890  ¦  8888.0  ¦  8888  ¦  8888  ¦  8888  ¦  null  𝄀\n88890  ¦  88888.0  ¦  88888  ¦  88888  ¦  88888  ¦  null\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  b_2[4,32,0]  ¦  c[4,32,0]  ¦  d[4,32,0]  ¦  e[4,32,0]  ¦  f[4,32,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 82,
+      "sql": "set experimental_hnsw_index = 1;",
+      "expected": "null",
+      "actual": "system variable assignment is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 82\n[SQL STATEMENT]: set experimental_hnsw_index = 1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 83,
+      "sql": "create table t2 (a bigint primary key auto_increment, b vecf32(3), c vecf32(3), d text, index ivfIdx using ivfflat(b) lists=5 op_type \"vector_l2_ops\", index hnswIdx using hnsw(c) op_type 'vector_l2_ops', fulltext(d));",
+      "expected": "null",
+      "actual": "index algorithm hnsw is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 83\n[SQL STATEMENT]: create table t2 (a bigint primary key auto_increment, b vecf32(3), c vecf32(3), d text, index ivfIdx using ivfflat(b) lists=5 op_type \"vector_l2_ops\", index hnswIdx using hnsw(c) op_type 'vector_l2_ops', fulltext(d));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nindex algorithm hnsw is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 84,
+      "sql": "insert into t2(b,c,d) select CONCAT('[',FLOOR(RAND() * 9),',', FLOOR(RAND() * 9), ',', FLOOR(RAND() * 9),']'), CONCAT('[',FLOOR(RAND() * 9),',', FLOOR(RAND() * 9), ',', FLOOR(RAND() * 9),']'), * from generate_series(1, 1000)g;",
+      "expected": "null",
+      "actual": "no such table test.t2",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 84\n[SQL STATEMENT]: insert into t2(b,c,d) select CONCAT('[',FLOOR(RAND() * 9),',', FLOOR(RAND() * 9), ',', FLOOR(RAND() * 9),']'), CONCAT('[',FLOOR(RAND() * 9),',', FLOOR(RAND() * 9), ',', FLOOR(RAND() * 9),']'), * from generate_series(1, 1000)g;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t2"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 85,
+      "sql": "insert into t2(b,c,d) values(\"[1,1,1]\",\"[1,1,1]\",\"111\"),(\"[9,9,9]\",\"[9,9,9]\",\"999\");",
+      "expected": "null",
+      "actual": "no such table test.t2",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 85\n[SQL STATEMENT]: insert into t2(b,c,d) values(\"[1,1,1]\",\"[1,1,1]\",\"111\"),(\"[9,9,9]\",\"[9,9,9]\",\"999\");\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t2"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 87,
+      "sql": "alter table t2 add column f int;",
+      "expected": "null",
+      "actual": "no such table test.t2",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 87\n[SQL STATEMENT]: alter table t2 add column f int;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table test.t2"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 88,
+      "sql": "select floor(max(l2_distance(b, \"[1,1,1]\"))) from t2;",
+      "expected": "➤ floor(max(l2_distance(b, [1,1,1])))[12,0,0]  𝄀\n13.0",
+      "actual": "SQL parser error: table \"t2\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 88\n[SQL STATEMENT]: select floor(max(l2_distance(b, \"[1,1,1]\"))) from t2;\n[EXPECT RESULT]:\n➤ floor(max(l2_distance(b, [1,1,1])))[12,0,0]  𝄀\n13.0\n[ACTUAL RESULT]:\nSQL parser error: table \"t2\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 89,
+      "sql": "select floor(max(l2_distance(c, \"[1,1,1]\"))) from t2;",
+      "expected": "➤ floor(max(l2_distance(c, [1,1,1])))[12,0,0]  𝄀\n13.0",
+      "actual": "SQL parser error: table \"t2\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: select floor(max(l2_distance(c, \"[1,1,1]\"))) from t2;\n[EXPECT RESULT]:\n➤ floor(max(l2_distance(c, [1,1,1])))[12,0,0]  𝄀\n13.0\n[ACTUAL RESULT]:\nSQL parser error: table \"t2\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 90,
+      "sql": "select a,d from t2 where match(d) against('234' in boolean mode);",
+      "expected": "➤ a[12,0,0]  ¦  d[12,0,0]  𝄀\n234  ¦  234",
+      "actual": "SQL parser error: table \"t2\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: select a,d from t2 where match(d) against('234' in boolean mode);\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  d[12,0,0]  𝄀\n234  ¦  234\n[ACTUAL RESULT]:\nSQL parser error: table \"t2\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "row": 92,
+      "sql": "set experimental_hnsw_index = 0;",
+      "expected": "null",
+      "actual": "system variable assignment is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/clone/clone_in_alter_table.sql\n[ROW    NUMBER]: 92\n[SQL STATEMENT]: set experimental_hnsw_index = 0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "1b8e27e0798273cc6030283ebbd05921ef658e548bcf5135bf54fa845baadf61",
+    "first-mismatches.json": "0b93344816ec706e44c2ce26011cdd10d34176a6c71c1b16aef079266d3606da",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "13b36eb59944942243b23ad2e0b98d88f7cc95ab926576fd10387ee1bb39f7e9",
+    "server.log": "34f945ff408cf83aa3993efe66d77792758e5da06013d09e0edf132a13a3255c",
+    "success.txt": "e65781a38847deee6fca76f37b5d988842d98dda72ac09bbebc9c4ac34d2a9b4",
+    "summary.json": "e21315faf4c8cf22e2c1e8691360ac69f09eac202edcd384733f4a30609d3a1e",
+    "tester.log": "3a7eb73039605136a6d21c7b9383ff58f7ce4ec9aedaf50860f2b62e2237b43c",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "1b8e27e0798273cc6030283ebbd05921ef658e548bcf5135bf54fa845baadf61",
+    "first-mismatches.json": "0b93344816ec706e44c2ce26011cdd10d34176a6c71c1b16aef079266d3606da",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "e4a156c93390fc9b7eb9b49a9c31d6a1b4ccd187f61630318ffeef89fea1d8a0",
+    "server.log": "2582c8a12f678840e844100cf7c81d537a82943a5a9aac314726d29ac3df55ca",
+    "success.txt": "e65781a38847deee6fca76f37b5d988842d98dda72ac09bbebc9c4ac34d2a9b4",
+    "summary.json": "4273a2eaae5bc1889ed7f06a9aa96dab89039685b950ae6a7929804f9d1af464",
+    "tester.log": "f7f705ef14bbdd1e2d9ab58e3300789ce18e68bc67b3e2578ecbbead5f8f522a",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "official_strict_complete": false,
+    "official_file_directly_covers_plain_table_clone": false,
+    "selected_official_file_accepted": false
+  }
+}

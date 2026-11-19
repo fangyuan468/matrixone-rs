@@ -23,6 +23,9 @@ pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tab
 pub(crate) const SYSTEM_INFORMATION_VIEWS_TABLE: &str = "information_schema.views";
 pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics";
 
+pub(crate) const CLONE_BATCH_ROWS: usize = 4096;
+pub(crate) const CLONE_BATCH_BYTES: usize = 1024 * 1024;
+
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     for entry in databases.iter().map_err(storage)? {
@@ -664,6 +667,82 @@ impl View<'_> {
             Self::Write(tx, _, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
         }
     }
+}
+
+/// Copy persisted rows in bounded batches while retaining their physical identities.
+pub(crate) fn clone_rows(
+    source_view: &View<'_>,
+    source: &str,
+    tx: &WriteTransaction,
+    target_view: &View<'_>,
+    target: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if let Some(temporary) = source_view.temporary(source)? {
+        return clone_rows(&temporary, source, tx, target_view, target, cancel);
+    }
+    fn batch(
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+        start: &str,
+        end: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        for entry in table
+            .range(start..end)
+            .map_err(storage)?
+            .take(CLONE_BATCH_ROWS)
+        {
+            check_cancel(cancel)?;
+            let (key, value) = entry.map_err(storage)?;
+            bytes = bytes.saturating_add(key.value().len() + value.value().len());
+            rows.push((key.value().to_owned(), value.value().to_vec()));
+            if bytes >= CLONE_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
+    let source_prefix = format!("{}/", source_view.key(source));
+    let target_prefix = format!("{}/", target_view.key(target));
+    let end = format!("{}0", source_view.key(source));
+    let mut start = source_prefix.clone();
+    loop {
+        let batch = match source_view {
+            View::Read(source, _, _) => batch(
+                &source.open_table(ROWS).map_err(storage)?,
+                &start,
+                &end,
+                cancel,
+            )?,
+            View::Write(source, _, _) => batch(
+                &source.open_table(ROWS).map_err(storage)?,
+                &start,
+                &end,
+                cancel,
+            )?,
+        };
+        let Some(last) = batch.last().map(|(key, _)| key.clone()) else {
+            break;
+        };
+        let mut rows = tx.open_table(ROWS).map_err(storage)?;
+        for (key, value) in batch {
+            check_cancel(cancel)?;
+            let suffix = key
+                .strip_prefix(&source_prefix)
+                .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
+                .ok_or_else(|| storage("invalid clone source row key"))?;
+            rows.insert(
+                format!("{target_prefix}{suffix}").as_str(),
+                value.as_slice(),
+            )
+            .map_err(storage)?;
+        }
+        start = format!("{last}\0");
+    }
+    Ok(())
 }
 
 pub(crate) fn row_key(table: &str, key: i64) -> String {
