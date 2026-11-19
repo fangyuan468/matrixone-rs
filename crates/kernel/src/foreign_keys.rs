@@ -2,25 +2,33 @@ use crate::schema::{column_ident, field_index, ident, primary_columns, table_nam
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::{CreateTable, ReferentialAction, TableConstraint};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
-fn action(value: Option<&ReferentialAction>) -> Result<&'static str> {
+fn action(value: Option<&ReferentialAction>) -> &'static str {
     match value {
-        None | Some(ReferentialAction::Restrict | ReferentialAction::NoAction) => Ok("RESTRICT"),
-        _ => Err(Error::unsupported(
-            "only RESTRICT/NO ACTION foreign keys are implemented",
-        )),
+        None | Some(ReferentialAction::Restrict) => "RESTRICT",
+        Some(ReferentialAction::NoAction) => "NO ACTION",
+        Some(ReferentialAction::Cascade) => "CASCADE",
+        Some(ReferentialAction::SetNull) => "SET NULL",
+        Some(ReferentialAction::SetDefault) => "SET DEFAULT",
     }
 }
 
 pub(crate) fn referenced_key(schema: &Schema, columns: &[String]) -> Result<Vec<usize>> {
     let columns = primary_columns(&schema.fields, columns)?;
-    let valid = schema.primary == columns
-        || schema
-            .indexes
-            .iter()
-            .any(|index| index.unique && index.columns == columns);
+    // MO accepts any non-empty subset of one primary/unique key, retaining the
+    // order in REFERENCES rather than requiring the complete index prefix.
+    let valid = [&schema.primary]
+        .into_iter()
+        .chain(
+            schema
+                .indexes
+                .iter()
+                .filter(|index| index.unique)
+                .map(|index| &index.columns),
+        )
+        .any(|key| columns.iter().all(|column| key.contains(column)));
     if valid {
         Ok(columns)
     } else {
@@ -32,6 +40,117 @@ pub(crate) fn referenced_key(schema: &Schema, columns: &[String]) -> Result<Vec<
     }
 }
 
+pub(crate) fn bind_constraint(
+    schema: &mut Schema,
+    constraint: &TableConstraint,
+    view: &View<'_>,
+    database: &str,
+    name: &str,
+    temporary: bool,
+) -> Result<()> {
+    let TableConstraint::ForeignKey {
+        name: constraint_name,
+        columns,
+        foreign_table,
+        referred_columns,
+        on_delete,
+        on_update,
+        characteristics,
+    } = constraint
+    else {
+        return Err(storage("invalid foreign-key constraint binding"));
+    };
+    if temporary || characteristics.is_some() {
+        return Err(Error::unsupported(
+            "temporary tables and foreign-key constraint characteristics are not implemented",
+        ));
+    }
+    if columns.is_empty() || columns.len() != referred_columns.len() {
+        return Err(Error::new(
+            1215,
+            "HY000",
+            "Cannot add foreign key constraint",
+        ));
+    }
+    let columns = columns
+        .iter()
+        .map(column_ident)
+        .collect::<Result<Vec<_>>>()?;
+    let referred_columns = referred_columns
+        .iter()
+        .map(column_ident)
+        .collect::<Result<Vec<_>>>()?;
+    let foreign_table = table_name(foreign_table, database)?;
+    if foreign_table.split('.').next() != name.split('.').next() {
+        return Err(Error::unsupported(
+            "cross-database foreign keys are not implemented",
+        ));
+    }
+    if view.temporary(&foreign_table)?.is_some() {
+        return Err(Error::unsupported(
+            "persistent foreign keys cannot reference temporary tables",
+        ));
+    }
+    let parent = if foreign_table == name {
+        schema.clone()
+    } else {
+        view.schema(&foreign_table)?
+    };
+    if parent.view {
+        return Err(Error::new(
+            1215,
+            "HY000",
+            "Cannot add foreign key constraint",
+        ));
+    }
+    let local = primary_columns(&schema.fields, &columns)?;
+    let parent_columns = referenced_key(&parent, &referred_columns)?;
+    for (&local, &parent_index) in local.iter().zip(&parent_columns) {
+        if !same_type(
+            &schema.fields[local].kind,
+            &parent.fields[parent_index].kind,
+        ) {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: foreign key column types do not match",
+            ));
+        }
+    }
+    let id = schema
+        .id
+        .ok_or_else(|| storage("missing foreign-key table identity"))?;
+    let constraint_name = match constraint_name {
+        Some(name) => column_ident(name)?,
+        None => {
+            let mut ordinal = schema.foreign_keys.len() + 1;
+            loop {
+                let candidate = ident(&format!("fk_{id}_{ordinal}"))?;
+                if !schema.foreign_keys.iter().any(|old| old.name == candidate) {
+                    break candidate;
+                }
+                ordinal += 1;
+            }
+        }
+    };
+    if schema
+        .foreign_keys
+        .iter()
+        .any(|old| old.name == constraint_name)
+    {
+        return Err(Error::new(20101, "HY000", "duplicate foreign key name"));
+    }
+    schema.foreign_keys.push(ForeignKey {
+        name: constraint_name,
+        columns: local,
+        foreign_table,
+        referred_columns,
+        on_delete: action(on_delete.as_ref()).into(),
+        on_update: action(on_update.as_ref()).into(),
+    });
+    Ok(())
+}
+
 pub(crate) fn bind_create(
     schema: &mut Schema,
     create: &CreateTable,
@@ -39,99 +158,11 @@ pub(crate) fn bind_create(
     database: &str,
 ) -> Result<()> {
     let name = table_name(&create.name, database)?;
-    let mut foreign_keys = Vec::new();
     for constraint in &create.constraints {
-        let TableConstraint::ForeignKey {
-            name: constraint_name,
-            columns,
-            foreign_table,
-            referred_columns,
-            on_delete,
-            on_update,
-            characteristics,
-        } = constraint
-        else {
-            continue;
-        };
-        if create.temporary || characteristics.is_some() {
-            return Err(Error::unsupported(
-                "temporary tables and foreign-key constraint characteristics are not implemented",
-            ));
+        if matches!(constraint, TableConstraint::ForeignKey { .. }) {
+            bind_constraint(schema, constraint, view, database, &name, create.temporary)?;
         }
-        if columns.is_empty() || columns.len() != referred_columns.len() {
-            return Err(Error::new(
-                1215,
-                "HY000",
-                "Cannot add foreign key constraint",
-            ));
-        }
-        let columns = columns
-            .iter()
-            .map(column_ident)
-            .collect::<Result<Vec<_>>>()?;
-        let referred_columns = referred_columns
-            .iter()
-            .map(column_ident)
-            .collect::<Result<Vec<_>>>()?;
-        let foreign_table = table_name(foreign_table, database)?;
-        if foreign_table.split('.').next() != name.split('.').next() {
-            return Err(Error::unsupported(
-                "cross-database foreign keys are not implemented",
-            ));
-        }
-        if view.temporary(&foreign_table)?.is_some() {
-            return Err(Error::unsupported(
-                "persistent foreign keys cannot reference temporary tables",
-            ));
-        }
-        let parent = if foreign_table == name {
-            schema.clone()
-        } else {
-            view.schema(&foreign_table)?
-        };
-        if parent.view {
-            return Err(Error::new(
-                1215,
-                "HY000",
-                "Cannot add foreign key constraint",
-            ));
-        }
-        let local = primary_columns(&schema.fields, &columns)?;
-        let parent_columns = referenced_key(&parent, &referred_columns)?;
-        for (&local, &parent_index) in local.iter().zip(&parent_columns) {
-            if schema.fields[local].kind != parent.fields[parent_index].kind {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: foreign key column types do not match",
-                ));
-            }
-        }
-        let id = schema
-            .id
-            .ok_or_else(|| storage("missing foreign-key table identity"))?;
-        let name = match constraint_name {
-            Some(name) => column_ident(name)?,
-            None => ident(&format!("fk_{id}_{}", foreign_keys.len() + 1))?,
-        };
-        if schema
-            .foreign_keys
-            .iter()
-            .chain(&foreign_keys)
-            .any(|old| old.name == name)
-        {
-            return Err(Error::new(20101, "HY000", "duplicate foreign key name"));
-        }
-        foreign_keys.push(ForeignKey {
-            name,
-            columns: local,
-            foreign_table,
-            referred_columns,
-            on_delete: action(on_delete.as_ref())?.into(),
-            on_update: action(on_update.as_ref())?.into(),
-        });
     }
-    schema.foreign_keys.extend(foreign_keys);
     Ok(())
 }
 
@@ -298,53 +329,7 @@ pub(crate) fn validate_dependencies(view: &View<'_>, table: &str, schema: &Schem
     Ok(())
 }
 
-// Durable version validation lives in storage so this module can use View
-// without introducing a storage/foreign-key dependency cycle.
-fn effective_rows(
-    view: &View<'_>,
-    table: &str,
-    schema: &Schema,
-    changes: &[(String, Option<Vec<u8>>)],
-    cancel: &AtomicBool,
-) -> Result<Vec<Row>> {
-    let changes = changes
-        .iter()
-        .map(|(key, value)| {
-            Ok((
-                key.clone(),
-                value
-                    .as_ref()
-                    .map(|value| serde_json::from_slice::<Row>(value).map_err(storage))
-                    .transpose()?,
-            ))
-        })
-        .collect::<Result<HashMap<_, _>>>()?;
-    let mut rows = Vec::new();
-    let mut existing = HashSet::new();
-    for (key, row) in view.rows(table, cancel, None)? {
-        existing.insert(key.clone());
-        match changes.get(&key) {
-            Some(None) => {}
-            Some(Some(row)) => rows.push(row.clone()),
-            None => rows.push(row),
-        }
-    }
-    let prefix = format!("{}/", view.key(table));
-    for (key, row) in &changes {
-        if key.starts_with(&prefix)
-            && !existing.contains(key)
-            && let Some(row) = row
-        {
-            rows.push(row.clone());
-        }
-    }
-    if rows.iter().any(|row| row.len() != schema.fields.len()) {
-        return Err(storage("foreign-key row does not match schema"));
-    }
-    Ok(rows)
-}
-
-fn referenced(parent: &Schema, columns: &[String], row: &Row) -> Result<Vec<Cell>> {
+pub(crate) fn referenced(parent: &Schema, columns: &[String], row: &Row) -> Result<Vec<Cell>> {
     columns
         .iter()
         .map(|name| {
@@ -356,7 +341,12 @@ fn referenced(parent: &Schema, columns: &[String], row: &Row) -> Result<Vec<Cell
         .collect()
 }
 
-fn matching_parent(parent: &Schema, rows: &[Row], key: &ForeignKey, child: &Row) -> Result<bool> {
+pub(crate) fn matching_parent(
+    parent: &Schema,
+    rows: &[Row],
+    key: &ForeignKey,
+    child: &Row,
+) -> Result<bool> {
     let values = key
         .columns
         .iter()
@@ -378,47 +368,36 @@ fn matching_parent(parent: &Schema, rows: &[Row], key: &ForeignKey, child: &Row)
     Ok(false)
 }
 
-pub(crate) fn validate_write(
+pub(crate) fn validate_rows(
     view: &View<'_>,
     table: &str,
     schema: &Schema,
-    changes: &[(String, Option<Vec<u8>>)],
+    rows: &[Row],
     cancel: &AtomicBool,
 ) -> Result<()> {
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let children = dependents(view, table)?;
-    if schema.foreign_keys.is_empty() && children.is_empty() {
-        return Ok(());
-    }
-    let rows = effective_rows(view, table, schema, changes, cancel)?;
     let mut parents = HashMap::new();
     for key in &schema.foreign_keys {
-        if key.foreign_table == table {
-            continue;
+        if key.foreign_table != table {
+            let parent = view.schema(&key.foreign_table)?;
+            let parent_rows = view
+                .rows(&key.foreign_table, cancel, None)?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect::<Vec<_>>();
+            parents.insert(key.foreign_table.clone(), (parent, parent_rows));
         }
-        let parent = view.schema(&key.foreign_table)?;
-        let parent_rows = view.rows(&key.foreign_table, cancel, None)?;
-        parents.insert(
-            key.foreign_table.clone(),
-            (
-                parent,
-                parent_rows
-                    .into_iter()
-                    .map(|(_, row)| row)
-                    .collect::<Vec<_>>(),
-            ),
-        );
     }
-    for key in &schema.foreign_keys {
-        let (parent, parent_rows): (&Schema, &[Row]) = if key.foreign_table == table {
-            (schema, &rows)
-        } else {
-            let (parent, rows) = &parents[&key.foreign_table];
-            (parent, rows)
-        };
-        for row in &rows {
+    for row in rows {
+        if row.len() != schema.fields.len() {
+            return Err(storage("foreign-key row does not match schema"));
+        }
+        for key in &schema.foreign_keys {
+            let (parent, parent_rows): (&Schema, &[Row]) = if key.foreign_table == table {
+                (schema, rows)
+            } else {
+                let (parent, rows) = &parents[&key.foreign_table];
+                (parent, rows)
+            };
             if !matching_parent(parent, parent_rows, key, row)? {
                 return Err(Error::new(
                     1452,
@@ -428,28 +407,6 @@ pub(crate) fn validate_write(
                         key.name
                     ),
                 ));
-            }
-        }
-    }
-    for (child_name, child) in children {
-        if child_name == table {
-            continue;
-        }
-        for key in &child.foreign_keys {
-            if key.foreign_table != table {
-                continue;
-            }
-            for row in view.rows(&child_name, cancel, None)? {
-                if !matching_parent(schema, &rows, key, &row.1)? {
-                    return Err(Error::new(
-                        1451,
-                        "23000",
-                        format!(
-                            "Cannot delete or update a parent row: a foreign key constraint fails (`{}`)",
-                            key.name
-                        ),
-                    ));
-                }
             }
         }
     }

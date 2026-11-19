@@ -303,7 +303,7 @@ fn parse_mo_update_statement(parser: &mut Parser) -> std::result::Result<Stateme
     Ok(statement)
 }
 
-fn alter_table_drop_index_ahead(parser: &mut Parser) -> bool {
+fn alter_table_custom_operation_ahead(parser: &mut Parser) -> bool {
     if !matches!(parser.peek_token().token, Token::Word(ref word)
         if word.keyword == Keyword::ALTER && word.quote_style.is_none())
         || !matches!(parser.peek_nth_token(1).token, Token::Word(ref word)
@@ -319,6 +319,10 @@ fn alter_table_drop_index_ahead(parser: &mut Parser) -> bool {
                 if matches!(parser.peek_nth_token(index + 1).token, Token::Word(ref next)
                     if matches!(next.keyword, Keyword::INDEX | Keyword::KEY)
                         && next.quote_style.is_none())
+                    || (matches!(parser.peek_nth_token(index + 1).token, Token::Word(ref next)
+                        if next.keyword == Keyword::FOREIGN && next.quote_style.is_none())
+                        && matches!(parser.peek_nth_token(index + 2).token, Token::Word(ref next)
+                            if next.keyword == Keyword::KEY && next.quote_style.is_none()))
                 {
                     return true;
                 }
@@ -344,6 +348,17 @@ fn parse_mo_alter_table_operation(
             // the MySQL lexer cannot produce this bracket quote style.
             return Ok(AlterTableOperation::DropColumn {
                 column_name: Ident {
+                    quote_style: Some('['),
+                    ..name
+                },
+                if_exists: false,
+                cascade: false,
+            });
+        }
+        if parser.parse_keywords(&[Keyword::FOREIGN, Keyword::KEY]) {
+            let name = parser_index_identifier(parser, "ALTER TABLE DROP FOREIGN KEY")?;
+            return Ok(AlterTableOperation::DropConstraint {
+                name: Ident {
                     quote_style: Some('['),
                     ..name
                 },
@@ -398,6 +413,17 @@ fn alter_drop_index_name(operation: &AlterTableOperation) -> Option<&Ident> {
             if_exists: false,
             cascade: false,
         } if column_name.quote_style == Some('[') => Some(column_name),
+        _ => None,
+    }
+}
+
+fn alter_drop_foreign_key_name(operation: &AlterTableOperation) -> Option<&Ident> {
+    match operation {
+        AlterTableOperation::DropConstraint {
+            name,
+            if_exists: false,
+            cascade: false,
+        } if name.quote_style == Some('[') => Some(name),
         _ => None,
     }
 }
@@ -812,7 +838,7 @@ impl Dialect for MoDialect {
         if with_update_ahead(parser) {
             return Some(parse_mo_with_update(parser));
         }
-        if alter_table_drop_index_ahead(parser) {
+        if alter_table_custom_operation_ahead(parser) {
             return Some(parse_mo_alter_table(parser));
         }
         if matches!(parser.peek_token().token, Token::Word(ref word)
@@ -886,6 +912,8 @@ pub(crate) enum AlterOperation {
     },
     AddPrimary(Vec<String>),
     DropPrimary,
+    AddForeignKey(TableConstraint),
+    DropForeignKey(String),
     DropColumn(String),
     DropIndex(String),
     RenameColumn(String, String),
@@ -3639,12 +3667,16 @@ fn classify_with_index_options(
                 shape_operations
                     .iter()
                     .map(|operation| {
-                        alter_drop_index_name(operation).map_or_else(
-                            || operation.to_string(),
-                            |name| {
-                                format!("DROP INDEX {}", Ident::with_quote('`', name.value.clone()))
-                            },
-                        )
+                        if let Some(name) = alter_drop_index_name(operation) {
+                            format!("DROP INDEX {}", Ident::with_quote('`', name.value.clone()))
+                        } else if let Some(name) = alter_drop_foreign_key_name(operation) {
+                            format!(
+                                "DROP FOREIGN KEY {}",
+                                Ident::with_quote('`', name.value.clone())
+                            )
+                        } else {
+                            operation.to_string()
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -3678,6 +3710,9 @@ fn classify_with_index_options(
                     }) if index_options.is_empty() => AlterOperation::AddPrimary(
                         columns.iter().map(|column| column.value.clone()).collect(),
                     ),
+                    AlterTableOperation::AddConstraint(
+                        constraint @ TableConstraint::ForeignKey { .. },
+                    ) => AlterOperation::AddForeignKey(constraint.clone()),
                     AlterTableOperation::AddConstraint(TableConstraint::Index {
                         name: Some(index_name),
                         index_type,
@@ -3746,6 +3781,11 @@ fn classify_with_index_options(
                     operation if alter_drop_index_name(operation).is_some() => {
                         let name = alter_drop_index_name(operation).expect("drop index marker");
                         AlterOperation::DropIndex(ident(&name.value)?)
+                    }
+                    operation if alter_drop_foreign_key_name(operation).is_some() => {
+                        let name = alter_drop_foreign_key_name(operation)
+                            .expect("drop foreign-key marker");
+                        AlterOperation::DropForeignKey(ident(&name.value)?)
                     }
                     AlterTableOperation::DropColumn {
                         column_name,

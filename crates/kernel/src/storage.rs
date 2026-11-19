@@ -171,8 +171,14 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                         .columns
                         .iter()
                         .any(|&column| column >= schema.fields.len())
-                    || key.on_delete != "RESTRICT"
-                    || key.on_update != "RESTRICT"
+                    || !matches!(
+                        key.on_delete.as_str(),
+                        "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
+                    )
+                    || !matches!(
+                        key.on_update.as_str(),
+                        "RESTRICT" | "NO ACTION" | "CASCADE" | "SET NULL" | "SET DEFAULT"
+                    )
             })
         {
             return Err(storage("invalid persisted foreign-key metadata"));

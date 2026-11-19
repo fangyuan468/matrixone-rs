@@ -16,6 +16,9 @@ const INFORMATION_SCHEMA: &str = "information_schema";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowSource {
     Empty,
+    ForeignKeys,
+    InformationKeyColumnUsage,
+    InformationReferentialConstraints,
     Unsupported,
 }
 
@@ -704,7 +707,7 @@ static RELATIONS: &[SystemRelation] = &[
         ORDINAL_POSITION int unsigned, POSITION_IN_UNIQUE_CONSTRAINT int unsigned,
         REFERENCED_TABLE_SCHEMA varchar(64), REFERENCED_TABLE_NAME varchar(64), REFERENCED_COLUMN_NAME varchar(64))"#,
         false,
-        EMPTY
+        RowSource::InformationKeyColumnUsage
     ),
     relation!(
         INFORMATION_SCHEMA,
@@ -788,7 +791,7 @@ static RELATIONS: &[SystemRelation] = &[
         MATCH_OPTION varchar(64), UPDATE_RULE varchar(64), DELETE_RULE varchar(64), TABLE_NAME varchar(64),
         REFERENCED_TABLE_NAME varchar(64))"#,
         true,
-        EMPTY
+        RowSource::InformationReferentialConstraints
     ),
     relation!(
         INFORMATION_SCHEMA,
@@ -934,7 +937,7 @@ static RELATIONS: &[SystemRelation] = &[
         PRIMARY KEY(constraint_name,constraint_id,db_name,db_id,table_name,table_id,column_name,column_id,
             refer_db_name,refer_db_id,refer_table_name,refer_table_id,refer_column_name,refer_column_id))"#,
         false,
-        EMPTY
+        RowSource::ForeignKeys
     ),
     relation!(
         MO_CATALOG,

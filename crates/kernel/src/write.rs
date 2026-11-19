@@ -985,6 +985,9 @@ fn duplicate_primary(schema: &Schema, row: &[Cell]) -> Result<Error> {
 }
 
 #[cfg(test)]
+#[path = "foreign_key_write_tests.rs"]
+mod foreign_key_tests;
+#[cfg(test)]
 #[path = "write_tests.rs"]
 mod tests;
 
@@ -1576,6 +1579,30 @@ fn alter(
                 rows_changed = true;
                 primary_changed = true;
             }
+            AlterOperation::AddForeignKey(constraint) => {
+                crate::foreign_keys::bind_constraint(
+                    &mut schema,
+                    constraint,
+                    &view,
+                    context.database,
+                    &name,
+                    false,
+                )?;
+                required = required.max(70);
+                changed = true;
+            }
+            AlterOperation::DropForeignKey(constraint) => {
+                let before = schema.foreign_keys.len();
+                schema.foreign_keys.retain(|key| key.name != *constraint);
+                if before == schema.foreign_keys.len() {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!("Can't DROP '{constraint}'; check that column/key exists"),
+                    ));
+                }
+                changed = true;
+            }
         }
         positions.push(position);
         modify_origins.push(modify_origin);
@@ -1585,6 +1612,10 @@ fn alter(
     }
     crate::schema::validate_primary(&schema.fields, &schema.primary)?;
     crate::foreign_keys::validate_dependencies(&view, &name, &schema)?;
+    if !schema.foreign_keys.is_empty() {
+        let final_rows = rows.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>();
+        crate::foreign_keys::validate_rows(&view, &name, &schema, &final_rows, cancel)?;
+    }
 
     if primary_changed {
         let mut keys = HashSet::new();
@@ -1829,6 +1860,466 @@ pub(crate) enum WriteInput {
     Clone(Box<CloneInput>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReferentialOperation {
+    Insert,
+    Update,
+    Delete,
+}
+
+struct ReferentialRoot {
+    name: String,
+    schema: Schema,
+    changes: Vec<(String, Option<Vec<u8>>)>,
+    operation: ReferentialOperation,
+    lineage: HashMap<String, String>,
+}
+
+struct ReferentialTable {
+    schema: Schema,
+    original: BTreeMap<String, Row>,
+    rows: BTreeMap<String, Row>,
+}
+
+struct ReferentialEvent {
+    name: String,
+    operation: ReferentialOperation,
+    before: BTreeMap<String, Row>,
+    after: BTreeMap<String, Row>,
+    lineage: HashMap<String, String>,
+}
+
+struct PreparedReferentialWrite {
+    name: String,
+    schema: Schema,
+    changes: Vec<(String, Option<Vec<u8>>)>,
+}
+
+fn load_referential_rows(
+    view: &View<'_>,
+    table: &str,
+    cancel: &AtomicBool,
+) -> Result<BTreeMap<String, Row>> {
+    Ok(view.rows(table, cancel, None)?.into_iter().collect())
+}
+
+fn current_referential_rows(
+    view: &View<'_>,
+    states: &BTreeMap<String, ReferentialTable>,
+    table: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Row>> {
+    if let Some(state) = states.get(table) {
+        Ok(state.rows.values().cloned().collect())
+    } else {
+        Ok(view
+            .rows(table, cancel, None)?
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect())
+    }
+}
+
+fn prepare_referential_writes(
+    view: &View<'_>,
+    roots: Vec<ReferentialRoot>,
+    cancel: &AtomicBool,
+) -> Result<Vec<PreparedReferentialWrite>> {
+    let mut related = false;
+    for root in &roots {
+        if !root.schema.foreign_keys.is_empty()
+            || !crate::foreign_keys::dependents(view, &root.name)?.is_empty()
+        {
+            related = true;
+            break;
+        }
+    }
+    if !related {
+        return Ok(roots
+            .into_iter()
+            .map(|root| PreparedReferentialWrite {
+                name: root.name,
+                schema: root.schema,
+                changes: root.changes,
+            })
+            .collect());
+    }
+
+    let mut states = BTreeMap::new();
+    let mut events = std::collections::VecDeque::new();
+    for root in roots {
+        if states.contains_key(&root.name) {
+            return Err(storage("duplicate referential write root"));
+        }
+        let original = load_referential_rows(view, &root.name, cancel)?;
+        let mut rows = original.clone();
+        for (key, value) in &root.changes {
+            match value {
+                Some(value) => {
+                    let row: Row = serde_json::from_slice(value).map_err(storage)?;
+                    if row.len() != root.schema.fields.len() {
+                        return Err(storage("foreign-key row does not match schema"));
+                    }
+                    rows.insert(key.clone(), row);
+                }
+                None => {
+                    rows.remove(key);
+                }
+            }
+        }
+        if root.operation != ReferentialOperation::Insert {
+            events.push_back(ReferentialEvent {
+                name: root.name.clone(),
+                operation: root.operation,
+                before: original.clone(),
+                after: rows.clone(),
+                lineage: root.lineage,
+            });
+        }
+        states.insert(
+            root.name.clone(),
+            ReferentialTable {
+                schema: root.schema,
+                original,
+                rows,
+            },
+        );
+    }
+
+    let mut steps = 0usize;
+    while let Some(event) = events.pop_front() {
+        steps += 1;
+        if steps > 64 {
+            return Err(Error::resource(
+                "foreign-key cascade exceeds the bounded dependency depth",
+            ));
+        }
+        check_cancel(cancel)?;
+        let parent_schema = states
+            .get(&event.name)
+            .ok_or_else(|| storage("missing cascade parent state"))?
+            .schema
+            .clone();
+        for (child_name, _) in crate::foreign_keys::dependents(view, &event.name)? {
+            if !states.contains_key(&child_name) {
+                let schema = view.schema(&child_name)?;
+                let rows = load_referential_rows(view, &child_name, cancel)?;
+                states.insert(
+                    child_name.clone(),
+                    ReferentialTable {
+                        schema,
+                        original: rows.clone(),
+                        rows,
+                    },
+                );
+            }
+            let child_schema = states[&child_name].schema.clone();
+            let before = states[&child_name].rows.clone();
+            let mut current_keys = before
+                .keys()
+                .map(|key| (key.clone(), key.clone()))
+                .collect::<HashMap<_, _>>();
+            let mut lineage: HashMap<String, String> = HashMap::new();
+            let mut changed = false;
+            for foreign_key in child_schema
+                .foreign_keys
+                .iter()
+                .filter(|key| key.foreign_table == event.name)
+            {
+                for old_child_key in before.keys() {
+                    check_cancel(cancel)?;
+                    let child_key = current_keys
+                        .get(old_child_key)
+                        .cloned()
+                        .ok_or_else(|| storage("missing cascade child identity"))?;
+                    let Some(child) = states[&child_name].rows.get(&child_key).cloned() else {
+                        continue;
+                    };
+                    let values = foreign_key
+                        .columns
+                        .iter()
+                        .map(|&column| {
+                            child
+                                .get(column)
+                                .cloned()
+                                .ok_or_else(|| storage("foreign-key child row is too short"))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    if values.contains(&Cell::Null) {
+                        continue;
+                    }
+                    let mut old_parent = None;
+                    for (parent_key, row) in &event.before {
+                        if crate::foreign_keys::referenced(
+                            &parent_schema,
+                            &foreign_key.referred_columns,
+                            row,
+                        )? == values
+                        {
+                            old_parent = Some(parent_key);
+                            break;
+                        }
+                    }
+                    let Some(old_parent_key) = old_parent else {
+                        continue;
+                    };
+                    let new_parent = match event.operation {
+                        ReferentialOperation::Update => event
+                            .lineage
+                            .get(old_parent_key)
+                            .and_then(|key| event.after.get(key))
+                            .or_else(|| event.after.get(old_parent_key)),
+                        ReferentialOperation::Delete => event.after.get(old_parent_key),
+                        ReferentialOperation::Insert => {
+                            return Err(storage("invalid insert cascade event"));
+                        }
+                    };
+                    if let Some(parent) = new_parent
+                        && crate::foreign_keys::referenced(
+                            &parent_schema,
+                            &foreign_key.referred_columns,
+                            parent,
+                        )? == values
+                    {
+                        continue;
+                    }
+                    let action = match event.operation {
+                        ReferentialOperation::Update => foreign_key.on_update.as_str(),
+                        ReferentialOperation::Delete => foreign_key.on_delete.as_str(),
+                        ReferentialOperation::Insert => unreachable!(),
+                    };
+                    if matches!(action, "RESTRICT" | "NO ACTION" | "SET DEFAULT") {
+                        return Err(Error::new(
+                            1451,
+                            "23000",
+                            format!(
+                                "Cannot delete or update a parent row: a foreign key constraint fails (`{}`)",
+                                foreign_key.name
+                            ),
+                        ));
+                    }
+                    let mut new_child = child.clone();
+                    match action {
+                        "SET NULL" => {
+                            for &column in &foreign_key.columns {
+                                new_child[column] = crate::schema::coerce(
+                                    Cell::Null,
+                                    &child_schema.fields[column],
+                                )?;
+                            }
+                        }
+                        "CASCADE" if event.operation == ReferentialOperation::Delete => {
+                            states
+                                .get_mut(&child_name)
+                                .ok_or_else(|| storage("missing cascade child state"))?
+                                .rows
+                                .remove(&child_key);
+                            changed = true;
+                            continue;
+                        }
+                        "CASCADE" => {
+                            let parent = new_parent.ok_or_else(|| {
+                                storage("missing updated parent lineage for CASCADE")
+                            })?;
+                            let values = crate::foreign_keys::referenced(
+                                &parent_schema,
+                                &foreign_key.referred_columns,
+                                parent,
+                            )?;
+                            for (&column, value) in foreign_key.columns.iter().zip(values) {
+                                new_child[column] = value;
+                            }
+                        }
+                        _ => return Err(storage("invalid foreign-key referential action")),
+                    }
+                    let table_key = view.key(&child_name);
+                    let new_key = if child_schema.primary.is_empty() {
+                        child_key.clone()
+                    } else {
+                        primary_row_key(&table_key, &child_schema, &new_child)?
+                    };
+                    if new_key != child_key && states[&child_name].rows.contains_key(&new_key) {
+                        return Err(duplicate_primary(&child_schema, &new_child)?);
+                    }
+                    let rekeyed = lineage
+                        .iter()
+                        .filter(|(_, key)| **key == child_key)
+                        .map(|(key, _)| key.clone())
+                        .collect::<Vec<_>>();
+                    for old_key in rekeyed {
+                        lineage.insert(old_key, new_key.clone());
+                    }
+                    lineage.insert(child_key.clone(), new_key.clone());
+                    let child_state = states
+                        .get_mut(&child_name)
+                        .ok_or_else(|| storage("missing cascade child state"))?;
+                    child_state.rows.remove(&child_key);
+                    child_state.rows.insert(new_key.clone(), new_child);
+                    current_keys.insert(old_child_key.clone(), new_key);
+                    changed = true;
+                }
+            }
+            if changed {
+                events.push_back(ReferentialEvent {
+                    name: child_name.clone(),
+                    operation: event.operation,
+                    before,
+                    after: states[&child_name].rows.clone(),
+                    lineage,
+                });
+            }
+        }
+    }
+
+    let affected = states.keys().cloned().collect::<Vec<_>>();
+    for table in affected {
+        let schema = states[&table].schema.clone();
+        let rows = current_referential_rows(view, &states, &table, cancel)?;
+        for key in &schema.foreign_keys {
+            let parent = if key.foreign_table == table {
+                schema.clone()
+            } else if let Some(state) = states.get(&key.foreign_table) {
+                state.schema.clone()
+            } else {
+                view.schema(&key.foreign_table)?
+            };
+            let parent_rows = current_referential_rows(view, &states, &key.foreign_table, cancel)?;
+            for row in &rows {
+                if !crate::foreign_keys::matching_parent(&parent, &parent_rows, key, row)? {
+                    return Err(Error::new(
+                        1452,
+                        "23000",
+                        format!(
+                            "Cannot add or update a child row: a foreign key constraint fails (`{}`)",
+                            key.name
+                        ),
+                    ));
+                }
+            }
+        }
+        for (child_name, child_schema) in crate::foreign_keys::dependents(view, &table)? {
+            let child_rows = current_referential_rows(view, &states, &child_name, cancel)?;
+            for key in child_schema
+                .foreign_keys
+                .iter()
+                .filter(|key| key.foreign_table == table)
+            {
+                for row in &child_rows {
+                    if !crate::foreign_keys::matching_parent(&schema, &rows, key, row)? {
+                        return Err(Error::new(
+                            1451,
+                            "23000",
+                            format!(
+                                "Cannot delete or update a parent row: a foreign key constraint fails (`{}`)",
+                                key.name
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut prepared = Vec::new();
+    let mut changed_bytes = 0usize;
+    for (name, state) in states {
+        let keys = state
+            .original
+            .keys()
+            .chain(state.rows.keys())
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut changes = Vec::new();
+        for key in keys {
+            check_cancel(cancel)?;
+            let old = state.original.get(&key);
+            let new = state.rows.get(&key);
+            if old == new {
+                continue;
+            }
+            let value = new
+                .map(|row| serde_json::to_vec(row).map_err(storage))
+                .transpose()?;
+            changed_bytes = changed_bytes.saturating_add(key.len());
+            changed_bytes = changed_bytes.saturating_add(value.as_ref().map_or(0, Vec::len));
+            if changed_bytes > MAX_SCAN {
+                return Err(Error::resource("write set exceeds 16 MiB"));
+            }
+            changes.push((key, value));
+        }
+        if !changes.is_empty() {
+            prepared.push(PreparedReferentialWrite {
+                name,
+                schema: state.schema,
+                changes,
+            });
+        }
+    }
+    Ok(prepared)
+}
+
+fn apply_referential_writes(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    roots: Vec<ReferentialRoot>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let writes = prepare_referential_writes(view, roots, cancel)?;
+    let mut prepared = Vec::with_capacity(writes.len());
+    for write in writes {
+        let table_key = view.key(&write.name);
+        let indexes =
+            crate::indexes::prepare(tx, &table_key, &write.schema, &write.changes, cancel)?;
+        prepared.push((table_key, write.changes, indexes));
+    }
+    check_cancel(cancel)?;
+    let batched_indexes = prepared.iter().any(|(_, _, indexes)| {
+        indexes
+            .as_ref()
+            .is_some_and(crate::indexes::PreparedWrite::is_batched)
+    });
+    if batched_indexes {
+        for (_, changes, indexes) in &prepared {
+            if indexes
+                .as_ref()
+                .is_some_and(crate::indexes::PreparedWrite::is_batched)
+            {
+                crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
+            }
+        }
+        #[cfg(test)]
+        crate::ownership::checkpoint("index_entries_written")?;
+    }
+    {
+        let mut data = tx.open_table(ROWS).map_err(storage)?;
+        for (_, changes, _) in &prepared {
+            for (key, value) in changes {
+                if let Some(bytes) = value {
+                    data.insert(key.as_str(), bytes.as_slice())
+                        .map_err(storage)?;
+                } else {
+                    data.remove(key.as_str()).map_err(storage)?;
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    crate::ownership::checkpoint("index_rows_written")?;
+    for (_, changes, indexes) in &prepared {
+        if !indexes
+            .as_ref()
+            .is_some_and(crate::indexes::PreparedWrite::is_batched)
+        {
+            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
+        }
+    }
+    if !batched_indexes {
+        #[cfg(test)]
+        crate::ownership::checkpoint("index_entries_written")?;
+    }
+    Ok(())
+}
+
 fn execute_multi_update(
     update: MaterializedUpdate,
     tx: &WriteTransaction,
@@ -1842,7 +2333,7 @@ fn execute_multi_update(
         rows,
     } = update;
     let view = View::Write(tx, context.tenant, None);
-    let mut prepared = Vec::with_capacity(targets.len());
+    let mut roots = Vec::with_capacity(targets.len());
     let mut affected = 0u64;
     let mut changed_bytes = 0usize;
     let mut requires_variable_vectors = false;
@@ -1930,6 +2421,7 @@ fn execute_multi_update(
         }
         sequences.advance_update(&target.schema, &sequence_values)?;
         let mut new_keys = HashSet::new();
+        let mut lineage = HashMap::new();
         let data = tx.open_table(ROWS).map_err(storage)?;
         let mut replacements = BTreeMap::new();
         for key in &old_keys {
@@ -1953,13 +2445,17 @@ fn execute_multi_update(
             {
                 return Err(duplicate_primary(&target.schema, &new)?);
             }
+            lineage.insert(old_key, new_key.clone());
             replacements.insert(new_key, Some(bytes));
         }
         drop(data);
-        let changes = replacements.into_iter().collect::<Vec<_>>();
-        crate::foreign_keys::validate_write(&view, &target.name, &target.schema, &changes, cancel)?;
-        let indexes = crate::indexes::prepare(tx, &table_key, &target.schema, &changes, cancel)?;
-        prepared.push((table_key, target.schema, changes, indexes));
+        roots.push(ReferentialRoot {
+            name: target.name,
+            schema: target.schema,
+            changes: replacements.into_iter().collect(),
+            operation: ReferentialOperation::Update,
+            lineage,
+        });
     }
 
     check_cancel(cancel)?;
@@ -1971,37 +2467,7 @@ fn execute_multi_update(
             .map_or(1, |value| value.value());
         format.insert("version", version.max(5)).map_err(storage)?;
     }
-    for (_, _, changes, indexes) in &prepared {
-        if indexes
-            .as_ref()
-            .is_some_and(crate::indexes::PreparedWrite::is_batched)
-        {
-            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
-        }
-    }
-    {
-        let mut data = tx.open_table(ROWS).map_err(storage)?;
-        for (_, _, changes, _) in &prepared {
-            for (key, value) in changes {
-                if let Some(bytes) = value {
-                    data.insert(key.as_str(), bytes.as_slice())
-                        .map_err(storage)?;
-                } else {
-                    data.remove(key.as_str()).map_err(storage)?;
-                }
-            }
-        }
-    }
-    #[cfg(test)]
-    crate::ownership::checkpoint("index_rows_written")?;
-    for (_, _, changes, indexes) in &prepared {
-        if !indexes
-            .as_ref()
-            .is_some_and(crate::indexes::PreparedWrite::is_batched)
-        {
-            crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
-        }
-    }
+    apply_referential_writes(tx, &view, roots, cancel)?;
     Ok(Reply {
         affected,
         ..Default::default()
@@ -2772,6 +3238,7 @@ pub(crate) fn execute(
                 crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
             }
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+            let mut update_lineage = HashMap::new();
             let mut changed_bytes = 0;
             let mut insert_id = 0;
             let mut matched_update = None;
@@ -3023,7 +3490,7 @@ pub(crate) fn execute(
                     for (old_key, bytes, row) in staged {
                         check_cancel(cancel)?;
                         let key = if schema.primary.is_empty() {
-                            old_key
+                            old_key.clone()
                         } else {
                             primary_row_key(&view.key(&name), &schema, &row)?
                         };
@@ -3035,6 +3502,7 @@ pub(crate) fn execute(
                         {
                             return Err(duplicate_primary(&schema, &row)?);
                         }
+                        update_lineage.insert(old_key, key.clone());
                         replacements.insert(key, Some(bytes));
                     }
                     changes.extend(replacements);
@@ -3060,19 +3528,6 @@ pub(crate) fn execute(
             if changed_bytes > MAX_SCAN {
                 return Err(Error::resource("write set exceeds 16 MiB"));
             }
-            crate::foreign_keys::validate_write(&view, &name, &schema, &changes, cancel)?;
-            let index_changes =
-                crate::indexes::prepare(tx, &view.key(&name), &schema, &changes, cancel)?;
-            check_cancel(cancel)?;
-            let batched_indexes = index_changes
-                .as_ref()
-                .is_some_and(crate::indexes::PreparedWrite::is_batched);
-            if batched_indexes {
-                // Batched maintenance consumes the old rows, so it precedes row replacement.
-                crate::indexes::apply_prepared(tx, index_changes.as_ref(), &changes)?;
-                #[cfg(test)]
-                crate::ownership::checkpoint("index_entries_written")?;
-            }
             let affected = matched_update.unwrap_or(changes.len() as u64);
             if requires_variable_vectors {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
@@ -3083,25 +3538,24 @@ pub(crate) fn execute(
                     .unwrap_or(1);
                 format.insert("version", version.max(5)).map_err(storage)?;
             }
-            let mut data = tx.open_table(ROWS).map_err(storage)?;
-            // Validation finishes before the first mutation: semantic errors preserve statement atomicity.
-            // Once applying starts, finish this bounded statement; late cancellation cannot imply rollback.
-            for (key, value) in &changes {
-                if let Some(bytes) = value {
-                    data.insert(key.as_str(), bytes.as_slice())
-                        .map_err(storage)?;
-                } else {
-                    data.remove(key.as_str()).map_err(storage)?;
-                }
-            }
-            drop(data);
-            #[cfg(test)]
-            crate::ownership::checkpoint("index_rows_written")?;
-            if !batched_indexes {
-                crate::indexes::apply_prepared(tx, index_changes.as_ref(), &changes)?;
-                #[cfg(test)]
-                crate::ownership::checkpoint("index_entries_written")?;
-            }
+            let operation = match &command {
+                Command::Insert(_, _) => ReferentialOperation::Insert,
+                Command::Update(..) => ReferentialOperation::Update,
+                Command::Delete(_, _) => ReferentialOperation::Delete,
+                _ => unreachable!(),
+            };
+            apply_referential_writes(
+                tx,
+                &view,
+                vec![ReferentialRoot {
+                    name,
+                    schema,
+                    changes,
+                    operation,
+                    lineage: update_lineage,
+                }],
+                cancel,
+            )?;
             Ok(Reply {
                 affected,
                 insert_id,

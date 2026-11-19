@@ -1,0 +1,1464 @@
+{
+  "date": "2026-11-20",
+  "scope": "foreign_key/foreign_key.sql",
+  "stage": 88,
+  "conclusion": "Confirmed bounded foreign-key actions and dynamic catalogs with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "eb0097f649969bf797acf2e94173b361d4367db5",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage88-baseline-foreign-key-20261120",
+  "final_evidence": "target/mo-regression/gg-stage88-final-foreign-key-20261120",
+  "baseline_binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "final_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "82123229424682d524a24b94b44fef881e0dd749a9f050c789ddef9bdec21545",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 317,
+    "success": 149,
+    "failed": 168,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 317,
+    "success": 261,
+    "failed": 56,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 1.2514497499796562,
+  "added_successes": 112,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 3,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(col1));"
+    },
+    {
+      "row": 4,
+      "statement": "[cases/foreign_key/foreign_key.sql]:show create table fk_02;"
+    },
+    {
+      "row": 6,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0),(NULL,80);"
+    },
+    {
+      "row": 8,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 14,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 15,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 17,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_02 where col2='100';"
+    },
+    {
+      "row": 18,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 19,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 20,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 25,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 int,col2 char(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(col1));"
+    },
+    {
+      "row": 28,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0);"
+    },
+    {
+      "row": 30,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 31,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 32,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 66,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1,col2) REFERENCES fk_01(col1,col2) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "row": 68,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(2,'apple',1),(2,'apple',4),(1,'opppo',2);"
+    },
+    {
+      "row": 71,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 76,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 77,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 79,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_02;"
+    },
+    {
+      "row": 80,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 81,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 82,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 87,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 91,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(1,'score',1),(2,'student',NULL);"
+    },
+    {
+      "row": 93,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 94,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col3=4 where col3=1;"
+    },
+    {
+      "row": 97,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 100,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 101,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_02 where col1=5;"
+    },
+    {
+      "row": 102,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 104,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 109,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 decimal(38,18),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1,col3,col4) REFERENCES fk_01(col1,col3,col4) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "row": 111,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(23.10,'a',20,'2022-10-01'),(23.10,'a',21,'2022-10-01'),(23.10,'a',20,'2022-10-02');"
+    },
+    {
+      "row": 115,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 119,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 122,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 123,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 151,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 int primary key auto_increment,col2 varchar(25),col3 char(5) default 'm',col4 int,constraint ck foreign key(col4) REFERENCES fk_01(col1) on delete SET DEFAULT on update SET DEFAULT);"
+    },
+    {
+      "row": 153,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02(col2,col3,col4) values('aa','bb',2),('cc','dd',1),('ee','ff',1);"
+    },
+    {
+      "row": 154,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02(col2,col3,col4) values('aa','bb',3);"
+    },
+    {
+      "row": 156,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 158,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_02 where col4=1;"
+    },
+    {
+      "row": 159,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 160,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 162,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col4=5 where col3='ff';"
+    },
+    {
+      "row": 163,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 164,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 167,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01;"
+    },
+    {
+      "row": 168,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 171,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_01 order by col1;"
+    },
+    {
+      "row": 172,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 174,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 175,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_01;"
+    },
+    {
+      "row": 179,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 183,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(1,'score',1),(2,'student',NULL);"
+    },
+    {
+      "row": 185,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 186,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col3=4 where col3=1;"
+    },
+    {
+      "row": 189,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 192,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 193,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_02 where col1=5;"
+    },
+    {
+      "row": 194,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 196,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 202,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_03(id int primary key auto_increment,book_id int,foreign key(book_id) REFERENCES fk_01(id) on delete cascade on update cascade,author_id int,foreign key(author_id) REFERENCES fk_02(id) on delete cascade on update cascade);"
+    },
+    {
+      "row": 205,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_03(book_id,author_id) values (1,2),(2,2),(3,1);"
+    },
+    {
+      "row": 208,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_03 set book_id=3 where book_id=2;"
+    },
+    {
+      "row": 209,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_03;"
+    },
+    {
+      "row": 211,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_03;"
+    },
+    {
+      "row": 215,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_03;"
+    },
+    {
+      "row": 216,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from fk_03;"
+    },
+    {
+      "row": 218,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_03;"
+    },
+    {
+      "row": 220,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_03;"
+    },
+    {
+      "row": 221,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_01;"
+    },
+    {
+      "row": 222,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 248,
+      "statement": "[cases/foreign_key/foreign_key.sql]:ALTER TABLE c1 ADD CONSTRAINT ffa FOREIGN KEY (ca) REFERENCES f1(fa);"
+    },
+    {
+      "row": 254,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a) REFERENCES f1(a));"
+    },
+    {
+      "row": 255,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into c1 values (1,1,1,1,1);"
+    },
+    {
+      "row": 257,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table c1;"
+    },
+    {
+      "row": 258,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a) REFERENCES f1(a) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 259,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into c1 values (1,1,1,1,1);"
+    },
+    {
+      "row": 262,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table c1;"
+    },
+    {
+      "row": 269,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "row": 271,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(23.10,'a',20,'2022-10-01'),(23.10,'a',21,'2022-10-01'),(23.10,'a',20,'2022-10-02');"
+    },
+    {
+      "row": 275,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 276,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col3=19 where col3=20;"
+    },
+    {
+      "row": 277,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 280,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 286,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table c1(a int primary key, c_a int, c_b int, constraint c1_ck foreign key(c_a) REFERENCES f1(a) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 287,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into c1 values (1,2,1),(2,2,2),(3,2,3);"
+    },
+    {
+      "row": 290,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from c1;"
+    },
+    {
+      "row": 291,
+      "statement": "[cases/foreign_key/foreign_key.sql]:delete from c1;"
+    },
+    {
+      "row": 292,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into c1 values (1,2,1),(2,2,2),(3,2,3);"
+    },
+    {
+      "row": 295,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from c1;"
+    },
+    {
+      "row": 301,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "row": 303,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(23.10,'a',20,'2022-10-01'),(23.10,'a',21,'2022-10-01'),(23.10,'a',20,'2022-10-02');"
+    },
+    {
+      "row": 307,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 308,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col3=19 where col3=20;"
+    },
+    {
+      "row": 309,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 312,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 313,
+      "statement": "[cases/foreign_key/foreign_key.sql]:drop table fk_02;"
+    },
+    {
+      "row": 323,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 325,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(8.9,'a',20,'2022-10-01'),(8.9,'a',21,'2022-10-01'),(6.0,'a',20,'2022-10-02');"
+    },
+    {
+      "row": 326,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into fk_02 values(8.9,'c',20,'2022-10-01'),(null,'a',21,'2022-10-01');"
+    },
+    {
+      "row": 329,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 330,
+      "statement": "[cases/foreign_key/foreign_key.sql]:update fk_02 set col1=6.0 where col3=21;"
+    },
+    {
+      "row": 331,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 334,
+      "statement": "[cases/foreign_key/foreign_key.sql]:select * from fk_02;"
+    },
+    {
+      "row": 339,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table t2(id int primary key, a int, CONSTRAINT `t1_a` FOREIGN KEY (`a`) REFERENCES `t1` (`a`) ON DELETE CASCADE ON UPDATE RESTRICT);"
+    },
+    {
+      "row": 340,
+      "statement": "[cases/foreign_key/foreign_key.sql]:insert into t2 values (1,1);"
+    },
+    {
+      "row": 358,
+      "statement": "[cases/foreign_key/foreign_key.sql]:create table child ( id int primary key, parent_id int, constraint fk_parent foreign key (parent_id) references parent(id) on delete set null on update restrict );"
+    },
+    {
+      "row": 359,
+      "statement": "[cases/foreign_key/foreign_key.sql]:alter table child modify parent_id int null;"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    3,
+    4,
+    6,
+    8,
+    14,
+    15,
+    17,
+    18,
+    19,
+    20,
+    25,
+    28,
+    30,
+    31,
+    32,
+    66,
+    68,
+    71,
+    76,
+    77,
+    79,
+    80,
+    81,
+    82,
+    87,
+    91,
+    93,
+    94,
+    97,
+    100,
+    101,
+    102,
+    104,
+    109,
+    111,
+    115,
+    119,
+    122,
+    123,
+    151,
+    153,
+    154,
+    156,
+    158,
+    159,
+    160,
+    162,
+    163,
+    164,
+    167,
+    168,
+    171,
+    172,
+    174,
+    175,
+    179,
+    183,
+    185,
+    186,
+    189,
+    192,
+    193,
+    194,
+    196,
+    202,
+    205,
+    208,
+    209,
+    211,
+    215,
+    216,
+    218,
+    220,
+    221,
+    222,
+    248,
+    254,
+    255,
+    257,
+    258,
+    259,
+    262,
+    269,
+    271,
+    275,
+    276,
+    277,
+    280,
+    286,
+    287,
+    290,
+    291,
+    292,
+    295,
+    301,
+    303,
+    307,
+    308,
+    309,
+    312,
+    313,
+    323,
+    325,
+    326,
+    329,
+    330,
+    331,
+    334,
+    339,
+    340,
+    358,
+    359
+  ],
+  "resolved_error_rows": [
+    3,
+    4,
+    6,
+    8,
+    14,
+    15,
+    17,
+    18,
+    19,
+    20,
+    25,
+    28,
+    30,
+    31,
+    32,
+    66,
+    68,
+    71,
+    76,
+    77,
+    79,
+    80,
+    81,
+    82,
+    87,
+    91,
+    93,
+    94,
+    97,
+    100,
+    101,
+    102,
+    104,
+    109,
+    111,
+    115,
+    119,
+    122,
+    123,
+    151,
+    153,
+    154,
+    156,
+    158,
+    159,
+    160,
+    162,
+    163,
+    164,
+    167,
+    168,
+    171,
+    172,
+    174,
+    175,
+    179,
+    183,
+    185,
+    186,
+    189,
+    192,
+    193,
+    194,
+    196,
+    202,
+    205,
+    208,
+    209,
+    211,
+    215,
+    216,
+    218,
+    220,
+    221,
+    222,
+    248,
+    254,
+    255,
+    257,
+    258,
+    259,
+    262,
+    269,
+    271,
+    275,
+    276,
+    277,
+    280,
+    286,
+    287,
+    290,
+    291,
+    292,
+    295,
+    301,
+    303,
+    307,
+    308,
+    309,
+    312,
+    313,
+    323,
+    325,
+    326,
+    329,
+    330,
+    331,
+    334,
+    339,
+    340,
+    358,
+    359
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [
+    9,
+    10,
+    11,
+    12,
+    27,
+    29,
+    69,
+    72,
+    73,
+    74,
+    75,
+    78,
+    89,
+    90,
+    112,
+    113,
+    116,
+    157,
+    161,
+    166,
+    169,
+    173,
+    181,
+    182,
+    206,
+    207,
+    217,
+    219,
+    256,
+    261,
+    272,
+    273,
+    304,
+    305,
+    327
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 9,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('200',5);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('200',5);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 10,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: update fk_02 set col2='80' where col2='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: update fk_02 set col2='80' where col2='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 11,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: update fk_01 set col1=5 where col2=734;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: update fk_01 set col1=5 where col2=734;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 12,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: delete from fk_01 where col1='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: delete from fk_01 where col1='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 27,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0),('',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0),('',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 29,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 69,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: insert into fk_02 values(20,'score',1),(12,'apple',4),(1,'yellow',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: insert into fk_02 values(20,'score',1),(12,'apple',4),(1,'yellow',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 72,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: update fk_02 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: update fk_02 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 73,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: delete from fk_01 where col1=2 and col2='apple';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: delete from fk_01 where col1=2 and col2='apple';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 74,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: update fk_01 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: update fk_01 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 75,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: update fk_01 set col1=1 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: update fk_01 set col1=1 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 78,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 89,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 90,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 112,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 113,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 116,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: update fk_02 set col3=19 where col3=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: update fk_02 set col3=19 where col3=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 157,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 161,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: update fk_01 set col1=8 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: update fk_01 set col1=8 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 166,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 166\n[SQL STATEMENT]: delete from fk_01 where col1=3;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 166\n[SQL STATEMENT]: delete from fk_01 where col1=3;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 169,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 169\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 169\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 173,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 181,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 182,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 206,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 206\n[SQL STATEMENT]: insert into fk_03(book_id,author_id) values (4,3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_03",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 206\n[SQL STATEMENT]: insert into fk_03(book_id,author_id) values (4,3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_124_1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 207,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 207\n[SQL STATEMENT]: update fk_03 set book_id=6 where book_id=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_03",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 207\n[SQL STATEMENT]: update fk_03 set book_id=6 where book_id=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_124_1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 217,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 217\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 217\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 219,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 219\n[SQL STATEMENT]: drop table fk_02;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_02' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 219\n[SQL STATEMENT]: drop table fk_02;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_02' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 256,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 256\n[SQL STATEMENT]: insert into c1 values (2,5,1,1,1);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.c1",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 256\n[SQL STATEMENT]: insert into c1 values (2,5,1,1,1);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 261,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 261\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  f_a[12,0,0]  ¦  f_b[12,0,0]  ¦  f_c[12,0,0]  ¦  f_d[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 261\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  f_a[12,0,0]  ¦  f_b[12,0,0]  ¦  f_c[12,0,0]  ¦  f_d[12,0,0]\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  f_a[4,32,0]  ¦  f_b[4,32,0]  ¦  f_c[4,32,0]  ¦  f_d[4,32,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  ¦  1"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 272,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 272\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 272\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 273,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 304,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 304\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 304\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 305,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 327,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into fk_02 values(3.5,'e',20,'2022-10-01'),(8.9,'a',21,'2022-10-01');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key.fk_02",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into fk_02 values(3.5,'e',20,'2022-10-01'),(8.9,'a',21,'2022-10-01');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 9,
+      "sql": "insert into fk_02(col2,col3) values ('200',5);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('200',5);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 10,
+      "sql": "update fk_02 set col2='80' where col2='90';",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: update fk_02 set col2='80' where col2='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 11,
+      "sql": "update fk_01 set col1=5 where col2=734;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: update fk_01 set col1=5 where col2=734;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 12,
+      "sql": "delete from fk_01 where col1='90';",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: delete from fk_01 where col1='90';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 27,
+      "sql": "insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0),('',3);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: insert into fk_02(col2,col3) values ('90',5),('90',4),('100',0),('',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 29,
+      "sql": "truncate table fk_01;",
+      "expected": "➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 37,
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,primary key (col1),key col2 (col2) ,constraint ck foreign key(col3) REFERENCES fk_01(col1)on delete RESTRICT on update RESTRICT);",
+      "expected": "➤ internal error: type of reference column 'col1' is not match for column 'col3'[12,0,0]",
+      "actual": "internal error: foreign key column types do not match",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: create table fk_02(col1 int,col2 varchar(25),col3 tinyint,primary key (col1),key col2 (col2) ,constraint ck foreign key(col3) REFERENCES fk_01(col1)on delete RESTRICT on update RESTRICT);\n[EXPECT RESULT]:\n➤ internal error: type of reference column 'col1' is not match for column 'col3'[12,0,0]\n[ACTUAL RESULT]:\ninternal error: foreign key column types do not match"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 50,
+      "sql": "update fk_02 set col1=20 where col3=4;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: update fk_02 set col1=20 where col3=4;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 51,
+      "sql": "insert into fk_02 values(15,'ssss',10);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: insert into fk_02 values(15,'ssss',10);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 56,
+      "sql": "delete from fk_01 where col1=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: delete from fk_01 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 57,
+      "sql": "truncate table fk_01;",
+      "expected": "➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 57\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 58,
+      "sql": "truncate table fk_02;",
+      "expected": "null",
+      "actual": "TRUNCATE a table with foreign keys is not implemented",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 58\n[SQL STATEMENT]: truncate table fk_02;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nTRUNCATE a table with foreign keys is not implemented"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 59,
+      "sql": "select * from fk_02;",
+      "expected": "➤ col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]",
+      "actual": "➤ col1[4,32,0]  ¦  col2[12,-1,0]  ¦  col3[-6,8,0]  𝄀\n2  ¦  score  ¦  1  𝄀\n10  ¦  student  ¦  4  𝄀\n10  ¦  goods  ¦  2  𝄀\nnull  ¦  null  ¦  null",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: select * from fk_02;\n[EXPECT RESULT]:\n➤ col1[12,0,0]  ¦  col2[12,0,0]  ¦  col3[12,0,0]\n[ACTUAL RESULT]:\n➤ col1[4,32,0]  ¦  col2[12,-1,0]  ¦  col3[-6,8,0]  𝄀\n2  ¦  score  ¦  1  𝄀\n10  ¦  student  ¦  4  𝄀\n10  ¦  goods  ¦  2  𝄀\nnull  ¦  null  ¦  null"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 60,
+      "sql": "drop table fk_01;",
+      "expected": "➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 69,
+      "sql": "insert into fk_02 values(20,'score',1),(12,'apple',4),(1,'yellow',2);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: insert into fk_02 values(20,'score',1),(12,'apple',4),(1,'yellow',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 72,
+      "sql": "update fk_02 set col1=3 where col1=2;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: update fk_02 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 73,
+      "sql": "delete from fk_01 where col1=2 and col2='apple';",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: delete from fk_01 where col1=2 and col2='apple';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 74,
+      "sql": "update fk_01 set col1=3 where col1=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: update fk_01 set col1=3 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 75,
+      "sql": "update fk_01 set col1=1 where col1=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: update fk_01 set col1=1 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 78,
+      "sql": "delete from fk_01 where col1=1;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 89,
+      "sql": "insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 90,
+      "sql": "insert into fk_02 values(4,'age',3);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 112,
+      "sql": "insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 113,
+      "sql": "insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 116,
+      "sql": "update fk_02 set col3=19 where col3=20;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: update fk_02 set col3=19 where col3=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 131,
+      "sql": "insert into fk_02(col2,col3,col4) values('aa','bb',4);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 131\n[SQL STATEMENT]: insert into fk_02(col2,col3,col4) values('aa','bb',4);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 132,
+      "sql": "update fk_02 set col4=5 where col3='ff';",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 132\n[SQL STATEMENT]: update fk_02 set col4=5 where col3='ff';\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 133,
+      "sql": "delete from fk_01 where col1=1;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 133\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 140,
+      "sql": "update fk_01 set col1=8 where col1=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 140\n[SQL STATEMENT]: update fk_01 set col1=8 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 143,
+      "sql": "truncate table fk_01;",
+      "expected": "➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 143\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 145,
+      "sql": "drop table fk_01;",
+      "expected": "➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 145\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 157,
+      "sql": "delete from fk_01 where col1=1;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: delete from fk_01 where col1=1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 161,
+      "sql": "update fk_01 set col1=8 where col1=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: update fk_01 set col1=8 where col1=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 166,
+      "sql": "delete from fk_01 where col1=3;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 166\n[SQL STATEMENT]: delete from fk_01 where col1=3;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 169,
+      "sql": "truncate table fk_01;",
+      "expected": "➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 169\n[SQL STATEMENT]: truncate table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 173,
+      "sql": "drop table fk_01;",
+      "expected": "➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 181,
+      "sql": "insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: insert into fk_02 values(1,'score',1),(2,'student',NULL),(3,'goods',2);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 182,
+      "sql": "insert into fk_02 values(4,'age',3);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 182\n[SQL STATEMENT]: insert into fk_02 values(4,'age',3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 206,
+      "sql": "insert into fk_03(book_id,author_id) values (4,3);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_124_1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 206\n[SQL STATEMENT]: insert into fk_03(book_id,author_id) values (4,3);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_124_1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 207,
+      "sql": "update fk_03 set book_id=6 where book_id=2;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_124_1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 207\n[SQL STATEMENT]: update fk_03 set book_id=6 where book_id=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_124_1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 217,
+      "sql": "drop table fk_01;",
+      "expected": "➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 217\n[SQL STATEMENT]: drop table fk_01;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_01' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 219,
+      "sql": "drop table fk_02;",
+      "expected": "➤ internal error: can not drop table 'fk_02' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 219\n[SQL STATEMENT]: drop table fk_02;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'fk_02' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 229,
+      "sql": "insert into fk_02 values (5,'2001-10-19','left','2001-10-09 01:00:09');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 229\n[SQL STATEMENT]: insert into fk_02 values (5,'2001-10-19','left','2001-10-09 01:00:09');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 230,
+      "sql": "delete from fk_01 where col3='2001-10-09 01:00:09';",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 230\n[SQL STATEMENT]: delete from fk_01 where col3='2001-10-09 01:00:09';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 239,
+      "sql": "create table fk_an_02(col1 bigint,col2 char(25),constraint ck foreign key(col1) REFERENCES fk_an_01(col2));",
+      "expected": "➤ internal error: type of reference column 'col2' is not match for column 'col1'[12,0,0]",
+      "actual": "internal error: foreign key column types do not match",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 239\n[SQL STATEMENT]: create table fk_an_02(col1 bigint,col2 char(25),constraint ck foreign key(col1) REFERENCES fk_an_01(col2));\n[EXPECT RESULT]:\n➤ internal error: type of reference column 'col2' is not match for column 'col1'[12,0,0]\n[ACTUAL RESULT]:\ninternal error: foreign key column types do not match"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 244,
+      "sql": "create table fk_an_05(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_an_04(col1) on delete CASCADE on update CASCADE);",
+      "expected": "➤ internal error: failed to add the foreign key constraint[12,0,0]",
+      "actual": "internal error: foreign key referenced columns must be a primary or unique key",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 244\n[SQL STATEMENT]: create table fk_an_05(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_an_04(col1) on delete CASCADE on update CASCADE);\n[EXPECT RESULT]:\n➤ internal error: failed to add the foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\ninternal error: foreign key referenced columns must be a primary or unique key"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 249,
+      "sql": "desc c1;",
+      "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nca  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\ncb  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nca  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncb  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 249\n[SQL STATEMENT]: desc c1;\n[EXPECT RESULT]:\n➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\nca  ¦  INT(32)  ¦  YES  ¦  MUL  ¦  null  ¦    ¦    𝄀\ncb  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦  \n[ACTUAL RESULT]:\n➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\nca  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncb  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 256,
+      "sql": "insert into c1 values (2,5,1,1,1);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 256\n[SQL STATEMENT]: insert into c1 values (2,5,1,1,1);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 261,
+      "sql": "select * from c1;",
+      "expected": "➤ a[12,0,0]  ¦  f_a[12,0,0]  ¦  f_b[12,0,0]  ¦  f_c[12,0,0]  ¦  f_d[12,0,0]",
+      "actual": "➤ a[4,32,0]  ¦  f_a[4,32,0]  ¦  f_b[4,32,0]  ¦  f_c[4,32,0]  ¦  f_d[4,32,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  ¦  1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 261\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  f_a[12,0,0]  ¦  f_b[12,0,0]  ¦  f_c[12,0,0]  ¦  f_d[12,0,0]\n[ACTUAL RESULT]:\n➤ a[4,32,0]  ¦  f_a[4,32,0]  ¦  f_b[4,32,0]  ¦  f_c[4,32,0]  ¦  f_d[4,32,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  ¦  1"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 265,
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a,f_c) REFERENCES f1(a,c));",
+      "expected": "➤ internal error: failed to add the foreign key constraint[12,0,0]",
+      "actual": "internal error: foreign key referenced columns must be a primary or unique key",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 265\n[SQL STATEMENT]: create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a,f_c) REFERENCES f1(a,c));\n[EXPECT RESULT]:\n➤ internal error: failed to add the foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\ninternal error: foreign key referenced columns must be a primary or unique key"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 272,
+      "sql": "insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 272\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 273,
+      "sql": "insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 304,
+      "sql": "insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 304\n[SQL STATEMENT]: insert into fk_02 values(23.10,'a',20,'2022-10-01'),(0.1,'b',22,'2022-10-01'),(23.10,'c',30,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 305,
+      "sql": "insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into fk_02 values(0.001,'b',20,'2022-10-01'),(4.5,'a',21,'2022-10-01'),(56,'a',20,'2022-10-02');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 318,
+      "sql": "create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1,col3) REFERENCES fk_01(col1,col3) on delete CASCADE on update CASCADE);",
+      "expected": "➤ internal error: failed to add the foreign key constraint[12,0,0]",
+      "actual": "internal error: foreign key referenced columns must be a primary or unique key",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 318\n[SQL STATEMENT]: create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1,col3) REFERENCES fk_01(col1,col3) on delete CASCADE on update CASCADE);\n[EXPECT RESULT]:\n➤ internal error: failed to add the foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\ninternal error: foreign key referenced columns must be a primary or unique key"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key.sql",
+      "row": 327,
+      "sql": "insert into fk_02 values(3.5,'e',20,'2022-10-01'),(8.9,'a',21,'2022-10-01');",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`ck`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into fk_02 values(3.5,'e',20,'2022-10-01'),(8.9,'a',21,'2022-10-01');\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`ck`)"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "a8a7d36922ab5a1f78744da7b3f3185656b1d9b939e9cab8c7296c762431e07a",
+    "first-mismatches.json": "7fe95fa101ae2d4a0119343a45a0084c7150c4e464314ccec1886e0577ee91d0",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "33dab1ec403d93833852a07358f6151c2ebb07867cb405430c6c56da563a5f62",
+    "server.log": "a5f1aeb9353e90febfdd793e4aa7c17fa26ee97680813688dbe677d0fdd46b20",
+    "success.txt": "35fed779a298435eb9c00a109e2d650d0a566b3d4759ef22fc4a77970206b385",
+    "summary.json": "455962a91b2c19ea5cb1948eb1d1de1e7269eaf584369f32bfc7c73c136aa194",
+    "tester.log": "e738aa1e7152e4ec6dc5b020670a7108ef592d397be6e7190cdebb0d986a93e9",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "f750890f11cb4a94c51759c3dcd69e7d249536c0e67c7b76c3ea94accb8e6782",
+    "first-mismatches.json": "57690baec01e477a9041c1754adf881b92130b602328bbf05aba42bd8aad8d95",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "c10af2b0be52215ced88d177764dd6b52982fff7657537ba9de11f87852b8f9e",
+    "server.log": "d628d912abc35b9895b37fb42eb982f79162dd6581c42493e0020a38f1bcb5e3",
+    "success.txt": "08186e7f87a3b563bdbb59d4701fd4fa8d2ebfdad03e46f28feef089732c518b",
+    "summary.json": "1f0170b5d59d841cb937c1e8705d76ff61d8b8ec77ad93963d2fb57e530b3b71",
+    "tester.log": "57e45183913c44853e77cf297c222b4ada6b78892747b9a57a2dff2bc3115192",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_foreign_keys": true,
+    "selected_official_file_accepted": false
+  }
+}

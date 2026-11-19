@@ -508,6 +508,28 @@ pub(crate) fn virtual_system_rows(
         )?,
         crate::storage::SystemTable::Static(relation) => match relation.rows {
             crate::system_relations::RowSource::Empty => Vec::new(),
+            crate::system_relations::RowSource::ForeignKeys => relation_catalog::rows(
+                view,
+                relation_catalog::Relation::ForeignKeys,
+                sequences,
+                cancel,
+            )?,
+            crate::system_relations::RowSource::InformationKeyColumnUsage => {
+                relation_catalog::rows(
+                    view,
+                    relation_catalog::Relation::InformationKeyColumnUsage,
+                    sequences,
+                    cancel,
+                )?
+            }
+            crate::system_relations::RowSource::InformationReferentialConstraints => {
+                relation_catalog::rows(
+                    view,
+                    relation_catalog::Relation::InformationReferentialConstraints,
+                    sequences,
+                    cancel,
+                )?
+            }
             crate::system_relations::RowSource::Unsupported => {
                 return Err(Error::unsupported(format!(
                     "system relation row source is not implemented: {}",

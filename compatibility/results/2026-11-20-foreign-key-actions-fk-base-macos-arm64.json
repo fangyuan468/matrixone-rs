@@ -1,0 +1,854 @@
+{
+  "date": "2026-11-20",
+  "scope": "foreign_key/fk_base.sql",
+  "stage": 88,
+  "conclusion": "Confirmed bounded foreign-key actions and dynamic catalogs with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "eb0097f649969bf797acf2e94173b361d4367db5",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage88-baseline-fk-base-20261120",
+  "final_evidence": "target/mo-regression/gg-stage88-final-fk-base-20261120",
+  "baseline_binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "final_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "13e1a08dc69f2ffdfbf839fae84c09cd22872a499997d64e6b7d224e91b04d2e",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 225,
+    "success": 126,
+    "failed": 99,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 225,
+    "success": 162,
+    "failed": 63,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 1.03452758298954,
+  "added_successes": 36,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 129,
+      "statement": "[cases/foreign_key/fk_base.sql]:CREATE TABLE t_emp1 ( id INT(11) PRIMARY KEY, name VARCHAR(25), deptId INT(11), salary FLOAT, CONSTRAINT fk_emp_dept1 FOREIGN KEY(deptId) REFERENCES t_dept1(id) ON DELETE CASCADE ON UPDATE CASCADE );"
+    },
+    {
+      "row": 131,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7369,'SMITH',20,1300.00);"
+    },
+    {
+      "row": 132,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7499,'ALLEN',30,1600.00);"
+    },
+    {
+      "row": 133,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7521,'WARD ',30,1250.00);"
+    },
+    {
+      "row": 134,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7566,'JONES',20,3475.00);"
+    },
+    {
+      "row": 135,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (1234,'MEIXI',30,1250.00);"
+    },
+    {
+      "row": 136,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7698,'BLAKE',30,2850.00);"
+    },
+    {
+      "row": 137,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7782,'CLARK',10,2950.00);"
+    },
+    {
+      "row": 138,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp1 VALUES (7788,'SCOTT',20,3500.00);"
+    },
+    {
+      "row": 142,
+      "statement": "[cases/foreign_key/fk_base.sql]:select * from t_emp1;"
+    },
+    {
+      "row": 146,
+      "statement": "[cases/foreign_key/fk_base.sql]:select * from t_emp1;"
+    },
+    {
+      "row": 149,
+      "statement": "[cases/foreign_key/fk_base.sql]:update t_emp1 set deptId = null where salary < 1500;"
+    },
+    {
+      "row": 151,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table t_emp1;"
+    },
+    {
+      "row": 176,
+      "statement": "[cases/foreign_key/fk_base.sql]:CREATE TABLE t_emp2 ( id INT(11) PRIMARY KEY, name VARCHAR(25), deptId INT(11), salary FLOAT, CONSTRAINT fk_emp_dept1 FOREIGN KEY(deptId) REFERENCES t_dept2(id) ON DELETE SET NULL ON UPDATE SET NULL );"
+    },
+    {
+      "row": 178,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7369,'SMITH',20,1300.00);"
+    },
+    {
+      "row": 179,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7499,'ALLEN',30,1600.00);"
+    },
+    {
+      "row": 180,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7521,'WARD ',30,1250.00);"
+    },
+    {
+      "row": 181,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7566,'JONES',20,3475.00);"
+    },
+    {
+      "row": 182,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (1234,'MEIXI',30,1250.00);"
+    },
+    {
+      "row": 183,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7698,'BLAKE',30,2850.00);"
+    },
+    {
+      "row": 184,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7782,'CLARK',10,2950.00);"
+    },
+    {
+      "row": 185,
+      "statement": "[cases/foreign_key/fk_base.sql]:INSERT INTO t_emp2 VALUES (7788,'SCOTT',20,3500.00);"
+    },
+    {
+      "row": 189,
+      "statement": "[cases/foreign_key/fk_base.sql]:select * from t_emp2;"
+    },
+    {
+      "row": 193,
+      "statement": "[cases/foreign_key/fk_base.sql]:select * from t_emp2;"
+    },
+    {
+      "row": 196,
+      "statement": "[cases/foreign_key/fk_base.sql]:update t_emp2 set deptId = null where salary < 1500;"
+    },
+    {
+      "row": 198,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table t_emp2;"
+    },
+    {
+      "row": 233,
+      "statement": "[cases/foreign_key/fk_base.sql]:create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1,col2) REFERENCES fk_01(a,b) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "row": 234,
+      "statement": "[cases/foreign_key/fk_base.sql]:create table fk_03(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(a) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "row": 235,
+      "statement": "[cases/foreign_key/fk_base.sql]:create table fk_04(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(b) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "row": 236,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table fk_04;"
+    },
+    {
+      "row": 237,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table fk_03;"
+    },
+    {
+      "row": 238,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table fk_02;"
+    },
+    {
+      "row": 242,
+      "statement": "[cases/foreign_key/fk_base.sql]:create table c1(id int primary key, aa int, bb int, CONSTRAINT `fk_aa` FOREIGN KEY(`aa`) REFERENCES `f1`(`a`));"
+    },
+    {
+      "row": 244,
+      "statement": "[cases/foreign_key/fk_base.sql]:insert into c1 values (1,1,1);"
+    },
+    {
+      "row": 249,
+      "statement": "[cases/foreign_key/fk_base.sql]:drop table c1;"
+    },
+    {
+      "row": 299,
+      "statement": "[cases/foreign_key/fk_base.sql]:alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a);"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    129,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    142,
+    146,
+    149,
+    151,
+    176,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    189,
+    193,
+    196,
+    198,
+    233,
+    234,
+    235,
+    236,
+    237,
+    238,
+    242,
+    244,
+    249,
+    299
+  ],
+  "resolved_error_rows": [
+    129,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    142,
+    146,
+    149,
+    151,
+    176,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    189,
+    193,
+    196,
+    198,
+    233,
+    234,
+    235,
+    236,
+    237,
+    238,
+    242,
+    244,
+    249,
+    299
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [
+    148,
+    195,
+    248,
+    298,
+    300
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 148,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: update t_emp1 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.t_emp1",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: update t_emp1 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 195,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: update t_emp2 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.t_emp2",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: update t_emp2 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 248,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 248\n[SQL STATEMENT]: update f1 set a=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 248\n[SQL STATEMENT]: update f1 set a=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_aa`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 298,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 298\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a), add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 298\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a), add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nduplicate foreign key name"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 300,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 300\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 300\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nduplicate foreign key name"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 3,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(c));",
+      "expected": "➤ internal error: column 'c' no exists in table 'f1'[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(c));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 3\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(c));\n[EXPECT RESULT]:\n➤ internal error: column 'c' no exists in table 'f1'[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(c));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 4,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(b));",
+      "expected": "➤ internal error: failed to add the foreign key constraint[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(b));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 4\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(b));\n[EXPECT RESULT]:\n➤ internal error: failed to add the foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(b));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 5,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f2(aa));",
+      "expected": "➤ internal error: type of reference column 'aa' is not match for column 'a'[12,0,0]",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f2(aa));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f2(aa));\n[EXPECT RESULT]:\n➤ internal error: type of reference column 'aa' is not match for column 'a'[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f2(aa));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 6,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 6\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 7,
+      "sql": "select * from f1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "➤ b[4,32,0]  ¦  a[4,32,0]",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: select * from f1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\n➤ b[4,32,0]  ¦  a[4,32,0]"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 8,
+      "sql": "select * from c1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 8\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 9,
+      "sql": "drop table f1;",
+      "expected": "➤ internal error: can not drop table 'f1' referenced by some foreign key constraint[12,0,0]",
+      "actual": "null",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: drop table f1;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'f1' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 10,
+      "sql": "truncate f1;",
+      "expected": "➤ internal error: can not truncate table 'f1' referenced by some foreign key constraint[12,0,0]",
+      "actual": "no such table fk_base.f1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: truncate f1;\n[EXPECT RESULT]:\n➤ internal error: can not truncate table 'f1' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.f1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 11,
+      "sql": "truncate c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: truncate c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 12,
+      "sql": "drop table f1;",
+      "expected": "➤ internal error: can not drop table 'f1' referenced by some foreign key constraint[12,0,0]",
+      "actual": "no such table fk_base.f1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: drop table f1;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'f1' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.f1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 13,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 14,
+      "sql": "drop table f1;",
+      "expected": "null",
+      "actual": "no such table fk_base.f1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: drop table f1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.f1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 18,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 20,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 21,
+      "sql": "delete from f1 where a > 1;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "null",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: delete from f1 where a > 1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 22,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 23,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a) on delete set null);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on delete set null);\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a) on delete set null);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on delete set null);\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 24,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 26,
+      "sql": "select * from c1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  𝄀\nNULL  ¦  2  𝄀\nNULL  ¦  3",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 26\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  𝄀\nNULL  ¦  2  𝄀\nNULL  ¦  3\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 27,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 29,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a) on delete cascade);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on delete cascade);\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a) on delete cascade);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on delete cascade);\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 30,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 32,
+      "sql": "select * from c1;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: select * from c1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 33,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 37,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 39,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 40,
+      "sql": "update f1 set a = 11 where b = 1;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "null",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: update f1 set a = 11 where b = 1;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nnull"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 41,
+      "sql": "update c1 set a = 11 where b = 1;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: update c1 set a = 11 where b = 1;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 42,
+      "sql": "update c1 set a = null where b = 1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: update c1 set a = null where b = 1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 43,
+      "sql": "select * from c1 order by b;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: select * from c1 order by b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 44,
+      "sql": "update c1 set a = 3 where b = 2;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: update c1 set a = 3 where b = 2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 45,
+      "sql": "select * from c1 order by b;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n3  ¦  2  𝄀\n3  ¦  3",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: select * from c1 order by b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n3  ¦  2  𝄀\n3  ¦  3\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 46,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 47,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a) on update set null);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on update set null);\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a) on update set null);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on update set null);\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 48,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 50,
+      "sql": "select * from c1 order by b;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: select * from c1 order by b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\nNULL  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 51,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 54,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a) on update cascade);",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on update cascade);\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a) on update cascade);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a) on update cascade);\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 56,
+      "sql": "insert into c1 values (1,1), (2,2), (3,3);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: insert into c1 values (1,1), (2,2), (3,3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 59,
+      "sql": "select * from c1 order by b;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: select * from c1 order by b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  1  𝄀\n2  ¦  2  𝄀\n3  ¦  3\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 60,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 97,
+      "sql": "update t_dept set id = 50 where name = 'ACCOUNTING';",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_emp_dept`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 97\n[SQL STATEMENT]: update t_dept set id = 50 where name = 'ACCOUNTING';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_emp_dept`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 98,
+      "sql": "delete from t_dept where name = 'ACCOUNTING';",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_emp_dept`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 98\n[SQL STATEMENT]: delete from t_dept where name = 'ACCOUNTING';\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_emp_dept`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 99,
+      "sql": "update t_emp set deptId = 50 where salary <  1500;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_emp_dept`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: update t_emp set deptId = 50 where salary <  1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_emp_dept`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 148,
+      "sql": "update t_emp1 set deptId = 50 where salary < 1500;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: update t_emp1 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 195,
+      "sql": "update t_emp2 set deptId = 50 where salary < 1500;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: update t_emp2 set deptId = 50 where salary < 1500;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_emp_dept1`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 203,
+      "sql": "create table c1 (aaa int, bbb int, foreign key f_a(aaa) references f1(a), foreign key f_b(bbb) references f2(aa));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 50 near \" f_a(aaa) references f1(a), foreign key f_b(bbb) references f2(aa));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 203\n[SQL STATEMENT]: create table c1 (aaa int, bbb int, foreign key f_a(aaa) references f1(a), foreign key f_b(bbb) references f2(aa));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 50 near \" f_a(aaa) references f1(a), foreign key f_b(bbb) references f2(aa));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 206,
+      "sql": "insert into c1 values (1,11), (2,22), (3,33);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 206\n[SQL STATEMENT]: insert into c1 values (1,11), (2,22), (3,33);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 207,
+      "sql": "update c1 set aaa=2, bbb=12 where bbb=11;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 207\n[SQL STATEMENT]: update c1 set aaa=2, bbb=12 where bbb=11;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 208,
+      "sql": "update c1 set aaa=4, bbb=22 where bbb=11;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 208\n[SQL STATEMENT]: update c1 set aaa=4, bbb=22 where bbb=11;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 209,
+      "sql": "update c1 set aaa=2, bbb=33 where bbb=11;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 209\n[SQL STATEMENT]: update c1 set aaa=2, bbb=33 where bbb=11;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 210,
+      "sql": "select * from c1 order by bbb;",
+      "expected": "➤ aaa[12,0,0]  ¦  bbbb[12,0,0]  𝄀\n2  ¦  22  𝄀\n3  ¦  33  𝄀\n2  ¦  33",
+      "actual": "SQL parser error: table \"c1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 210\n[SQL STATEMENT]: select * from c1 order by bbb;\n[EXPECT RESULT]:\n➤ aaa[12,0,0]  ¦  bbbb[12,0,0]  𝄀\n2  ¦  22  𝄀\n3  ¦  33  𝄀\n2  ¦  33\n[ACTUAL RESULT]:\nSQL parser error: table \"c1\" does not exist"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 212,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 212\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 216,
+      "sql": "create table c1 (a int, b int, foreign key f_a(a) references f1(a));",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 216\n[SQL STATEMENT]: create table c1 (a int, b int, foreign key f_a(a) references f1(a));\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 46 near \" f_a(a) references f1(a));\";"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 218,
+      "sql": "insert into c1 values (11,11);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 218\n[SQL STATEMENT]: insert into c1 values (11,11);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 219,
+      "sql": "insert into c1 values (1,1),(11,11);",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 219\n[SQL STATEMENT]: insert into c1 values (1,1),(11,11);\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 220,
+      "sql": "insert into c1 values (1,1);",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 220\n[SQL STATEMENT]: insert into c1 values (1,1);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 221,
+      "sql": "drop table c1;",
+      "expected": "null",
+      "actual": "no such table fk_base.c1",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 221\n[SQL STATEMENT]: drop table c1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table fk_base.c1"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 228,
+      "sql": "insert into c1 values(2,2,1,1);",
+      "expected": "➤ Duplicate entry '2' for key '__mo_index_idx_col'[12,0,0]",
+      "actual": "Duplicate entry '2' for key 'b'",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 228\n[SQL STATEMENT]: insert into c1 values(2,2,1,1);\n[EXPECT RESULT]:\n➤ Duplicate entry '2' for key '__mo_index_idx_col'[12,0,0]\n[ACTUAL RESULT]:\nDuplicate entry '2' for key 'b'"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 248,
+      "sql": "update f1 set a=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_aa`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 248\n[SQL STATEMENT]: update f1 set a=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_aa`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 259,
+      "sql": "update f1 set a=a, b=2;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_aa`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 259\n[SQL STATEMENT]: update f1 set a=a, b=2;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_aa`)"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 298,
+      "sql": "alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a), add constraint fk_t2_t1 foreign key(b) references t1(a);",
+      "expected": "➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]",
+      "actual": "duplicate foreign key name",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 298\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a), add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nduplicate foreign key name"
+    },
+    {
+      "file": "cases/foreign_key/fk_base.sql",
+      "row": 300,
+      "sql": "alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a);",
+      "expected": "➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]",
+      "actual": "duplicate foreign key name",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/fk_base.sql\n[ROW    NUMBER]: 300\n[SQL STATEMENT]: alter table t2 add constraint fk_t2_t1 foreign key(b) references t1(a);\n[EXPECT RESULT]:\n➤ Duplicate foreign key constraint name 'fk_t2_t1'[12,0,0]\n[ACTUAL RESULT]:\nduplicate foreign key name"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "cb506be458a89039a26933a3db51cbafaa0484f84787b01ed277590755a613f3",
+    "first-mismatches.json": "d3e564f08876c916dbf7a60b3093bedcff1f0b405b78fb8b452cdd39673ecd4b",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "e7a831e28316cac00adcd607d21d08ba2b47e5a0a9218e681bd5950ab6847140",
+    "server.log": "2fc6e5b15622c97a214d3a36d47b9fadf7dbf25fa62f82ae9af5763c08682e0f",
+    "success.txt": "619cf275c3ae525e0e38163932af72451c89eee0cd3aa4a3327afc0a1dae8a3c",
+    "summary.json": "3dbcde69556379953ffbee20a93e6672ce9fe18275cabdbeedacf3c5f4daa343",
+    "tester.log": "8a194847787cd42efb824a1d08220ceade072fefb0d16ba0f81452847b7fcb4d",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "69bf6c30a77eba3d4eeb6b09a844e472dc8fab633558187740c763140f4cc483",
+    "first-mismatches.json": "d3e564f08876c916dbf7a60b3093bedcff1f0b405b78fb8b452cdd39673ecd4b",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "f95da53437361c5e7947bc1400811bd5f9aae1fa40f628d76f7bb4adde6afc06",
+    "server.log": "4dd7092e8ca8ee3a1f9bd06077ea541af7136a3b3a14e3b0ebb9e4fc007c9190",
+    "success.txt": "8a5b1e90c59e327a4832272f37fb34d9736de4d4a233c9b684485f87e236683a",
+    "summary.json": "a2ed4232f292fb3b603f7e5af3aad5e6c20a46af78f3c5301dcc96e45abe0afc",
+    "tester.log": "f933c56911841d434d2daf08a8cb747b4dc0ffff8d922237d9d23545849ec5e0",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_foreign_keys": true,
+    "selected_official_file_accepted": false
+  }
+}

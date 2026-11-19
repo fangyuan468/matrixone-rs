@@ -1,0 +1,782 @@
+{
+  "date": "2026-11-20",
+  "scope": "foreign_key/foreign_key_multilayer.sql",
+  "stage": 88,
+  "conclusion": "Confirmed bounded foreign-key actions and dynamic catalogs with unchanged official inputs. Every baseline success is preserved; remaining failures are recorded in full.",
+  "base_head": "eb0097f649969bf797acf2e94173b361d4367db5",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage88-baseline-multilayer-20261120",
+  "final_evidence": "target/mo-regression/gg-stage88-final-multilayer-20261120",
+  "baseline_binary_sha256": "4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c",
+  "final_binary_sha256": "850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "8db85e22e637b1867e3ca2619b01a0317c4ead7850d87d9709d529deeb01a056",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 160,
+    "success": 74,
+    "failed": 86,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 160,
+    "success": 122,
+    "failed": 38,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 0.5739028330426663,
+  "added_successes": 48,
+  "lost_successes": 0,
+  "added_statement_rows": [
+    {
+      "row": 198,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE NATION_fk( N_NATIONKEY INTEGER NOT NULL, N_NAME CHAR(25) NOT NULL, N_REGIONKEY INTEGER NOT NULL, N_COMMENT VARCHAR(152), PRIMARY KEY (N_NATIONKEY),constraint fk_n foreign key(N_REGIONKEY) REFERENCES region_fk(R_REGIONKEY)on delete CASCADE on update CASCADE );"
+    },
+    {
+      "row": 199,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into nation_fk values(13,\"VIETNAM\",2,\"hely enticingly express accounts. even, final\");"
+    },
+    {
+      "row": 210,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE supplier_fk( S_SUPPKEY INTEGER NOT NULL, S_NAME CHAR(25) NOT NULL, S_ADDRESS VARCHAR(40) NOT NULL, S_NATIONKEY INTEGER NOT NULL, S_PHONE CHAR(15) NOT NULL, S_ACCTBAL DECIMAL(15,2) NOT NULL, S_COMMENT VARCHAR(101) NOT NULL, PRIMARY KEY (S_SUPPKEY),constraint fk_s foreign key(S_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY)on delete CASCADE on update CASCADE );"
+    },
+    {
+      "row": 211,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into supplier_fk values(9991,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",13,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");"
+    },
+    {
+      "row": 220,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE PARTSUPP_fk( PS_PARTKEY INTEGER NOT NULL, PS_SUPPKEY INTEGER NOT NULL, PS_AVAILQTY INTEGER NOT NULL, PS_SUPPLYCOST DECIMAL(15,2) NOT NULL, PS_COMMENT VARCHAR(199) NOT NULL, PRIMARY KEY (PS_PARTKEY, PS_SUPPKEY),constraint fk_p1 foreign key(PS_PARTKEY) REFERENCES part_fk(P_PARTKEY)on delete CASCADE on update CASCADE,constraint fk_p2 foreign key(PS_SUPPKEY) REFERENCES supplier_fk(S_SUPPKEY) on delete CASCADE on update CASCADE );"
+    },
+    {
+      "row": 221,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into PARTSUPP_fk values (199,9991,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");"
+    },
+    {
+      "row": 233,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE customer_fk( C_CUSTKEY INTEGER NOT NULL, C_NAME VARCHAR(25) NOT NULL, C_ADDRESS VARCHAR(40) NOT NULL, C_NATIONKEY INTEGER NOT NULL, C_PHONE CHAR(15) NOT NULL, C_ACCTBAL DECIMAL(15,2) NOT NULL, C_MKTSEGMENT CHAR(10) NOT NULL, C_COMMENT VARCHAR(117) NOT NULL, PRIMARY KEY (C_CUSTKEY),constraint fk_c foreign key(C_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY) on delete CASCADE on update CASCADE );"
+    },
+    {
+      "row": 234,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into customer_fk values(12,\"Customer#000149992\",\"iwjVf1MZno1\",13,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");"
+    },
+    {
+      "row": 246,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE orders_fk( O_ORDERKEY BIGINT NOT NULL, O_CUSTKEY INTEGER NOT NULL, O_ORDERSTATUS CHAR(1) NOT NULL, O_TOTALPRICE DECIMAL(15,2) NOT NULL, O_ORDERDATE DATE NOT NULL, O_ORDERPRIORITY CHAR(15) NOT NULL, O_CLERK CHAR(15) NOT NULL, O_SHIPPRIORITY INTEGER NOT NULL, O_COMMENT VARCHAR(79) NOT NULL, PRIMARY KEY (O_ORDERKEY),constraint fk_o foreign key(O_CUSTKEY) REFERENCES customer_fk(C_CUSTKEY) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 247,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into orders_fk values(5999968,12,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");"
+    },
+    {
+      "row": 266,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:CREATE TABLE lineitem_fk( L_ORDERKEY BIGINT NOT NULL, L_PARTKEY INTEGER NOT NULL, L_SUPPKEY INTEGER NOT NULL, L_LINENUMBER INTEGER NOT NULL, L_QUANTITY DECIMAL(15,2) NOT NULL, L_EXTENDEDPRICE DECIMAL(15,2) NOT NULL, L_DISCOUNT DECIMAL(15,2) NOT NULL, L_TAX DECIMAL(15,2) NOT NULL, L_RETURNFLAG VARCHAR(1) NOT NULL, L_LINESTATUS VARCHAR(1) NOT NULL, L_SHIPDATE DATE NOT NULL, L_COMMITDATE DATE NOT NULL, L_RECEIPTDATE DATE NOT NULL, L_SHIPINSTRUCT CHAR(25) NOT NULL, L_SHIPMODE CHAR(10) NOT NULL, L_COMMENT VARCHAR(44) NOT NULL, PRIMARY KEY (L_ORDERKEY, L_LINENUMBER),constraint fk_l1 foreign key(L_ORDERKEY) REFERENCES ORDERS_fk(o_orderkey)on delete CASCADE on update CASCADE,constraint fk_l2 foreign key(L_PARTKEY,L_SUPPKEY) REFERENCES PARTSUPP_fk(PS_PARTKEY,PS_SUPPKEY) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "row": 267,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into lineitem_fk values(5999968,199,9991,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");"
+    },
+    {
+      "row": 270,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:update nation_fk set n_nationkey=10 where n_nationkey=13;"
+    },
+    {
+      "row": 271,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from supplier_fk;"
+    },
+    {
+      "row": 272,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from customer_fk;"
+    },
+    {
+      "row": 274,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from PARTSUPP_fk;"
+    },
+    {
+      "row": 276,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from lineitem_fk;"
+    },
+    {
+      "row": 277,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:update orders_fk set O_ORDERKEY=1 where O_CUSTKEY=12;"
+    },
+    {
+      "row": 278,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from lineitem_fk;"
+    },
+    {
+      "row": 279,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:update supplier_fk set s_suppkey=11 where s_nationkey=10;"
+    },
+    {
+      "row": 280,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from supplier_fk;"
+    },
+    {
+      "row": 281,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select PS_SUPPKEY from PARTSUPP_fk ;"
+    },
+    {
+      "row": 284,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select PS_PARTKEY from PARTSUPP_fk;"
+    },
+    {
+      "row": 286,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select N_REGIONKEY from NATION_fk;"
+    },
+    {
+      "row": 289,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from nation_fk;"
+    },
+    {
+      "row": 290,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from nation_fk where n_nationkey=10;"
+    },
+    {
+      "row": 291,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from SUPPLIER_fk;"
+    },
+    {
+      "row": 292,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from CUSTOMER_fk;"
+    },
+    {
+      "row": 293,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from lineitem_fk;"
+    },
+    {
+      "row": 294,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from lineitem_fk where l_suppkey=9991;"
+    },
+    {
+      "row": 295,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from partsupp_fk;"
+    },
+    {
+      "row": 296,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from orders_fk;"
+    },
+    {
+      "row": 298,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from PARTSUPP_fk;"
+    },
+    {
+      "row": 300,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from LINEITEM_fk;"
+    },
+    {
+      "row": 302,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from orders_fk where O_CUSTKEY=12;"
+    },
+    {
+      "row": 303,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from customer_fk;"
+    },
+    {
+      "row": 304,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from lineitem_fk;"
+    },
+    {
+      "row": 306,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from orders_fk;"
+    },
+    {
+      "row": 307,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from supplier_fk where s_nationkey=10;"
+    },
+    {
+      "row": 308,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from partsupp_fk;"
+    },
+    {
+      "row": 309,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from nation_fk;"
+    },
+    {
+      "row": 310,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from supplier_fk;"
+    },
+    {
+      "row": 312,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:delete from customer_fk;"
+    },
+    {
+      "row": 313,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from nation_fk;"
+    },
+    {
+      "row": 314,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from orders_fk;"
+    },
+    {
+      "row": 317,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from PARTSUPP_fk;"
+    },
+    {
+      "row": 320,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:select * from nation_fk;"
+    },
+    {
+      "row": 324,
+      "statement": "[cases/foreign_key/foreign_key_multilayer.sql]:insert into nation_fk values(1,\"VIETNAM\",2,\"hely enticingly express accounts. even, final\");"
+    }
+  ],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "unmatched_added_error_rows": [],
+  "removed_error_rows": [
+    198,
+    199,
+    210,
+    211,
+    220,
+    221,
+    233,
+    234,
+    246,
+    247,
+    266,
+    267,
+    270,
+    271,
+    272,
+    274,
+    276,
+    277,
+    278,
+    279,
+    280,
+    281,
+    284,
+    286,
+    289,
+    290,
+    291,
+    292,
+    293,
+    294,
+    295,
+    296,
+    298,
+    300,
+    302,
+    303,
+    304,
+    306,
+    307,
+    308,
+    309,
+    310,
+    312,
+    313,
+    314,
+    317,
+    320,
+    324
+  ],
+  "resolved_error_rows": [
+    198,
+    199,
+    210,
+    211,
+    220,
+    221,
+    233,
+    234,
+    246,
+    247,
+    266,
+    267,
+    270,
+    271,
+    272,
+    274,
+    276,
+    277,
+    278,
+    279,
+    280,
+    281,
+    284,
+    286,
+    289,
+    290,
+    291,
+    292,
+    293,
+    294,
+    295,
+    296,
+    298,
+    300,
+    302,
+    303,
+    304,
+    306,
+    307,
+    308,
+    309,
+    310,
+    312,
+    313,
+    314,
+    317,
+    320,
+    324
+  ],
+  "migrated_error_rows": [],
+  "migrated_error_blocks_byte_identical": true,
+  "changed_common_error_rows": [
+    273,
+    275,
+    282,
+    297,
+    301,
+    305,
+    311,
+    315,
+    327,
+    328,
+    329,
+    330,
+    331
+  ],
+  "changed_common_error_blocks": [
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 273,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: update lineitem_fk set l_partkey=2 where l_suppkey=9991;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.lineitem_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: update lineitem_fk set l_partkey=2 where l_suppkey=9991;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 275,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 275\n[SQL STATEMENT]: update PARTSUPP_fk set PS_PARTKEY=40;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.partsupp_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 275\n[SQL STATEMENT]: update PARTSUPP_fk set PS_PARTKEY=40;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 282,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 282\n[SQL STATEMENT]: update customer_fk set c_nationkey=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.customer_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 282\n[SQL STATEMENT]: update customer_fk set c_nationkey=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 297,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 297\n[SQL STATEMENT]: insert into lineitem_fk values(5999968,199,9991,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.lineitem_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 297\n[SQL STATEMENT]: insert into lineitem_fk values(5999968,199,9991,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 301,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 301\n[SQL STATEMENT]: insert into PARTSUPP_fk values (199,9991,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.partsupp_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 301\n[SQL STATEMENT]: insert into PARTSUPP_fk values (199,9991,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 305,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into orders_fk values(5999968,12,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.orders_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into orders_fk values(5999968,12,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 311,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 311\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",13,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.supplier_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 311\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",13,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_s`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 315,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 315\n[SQL STATEMENT]: insert into customer_fk values(12,\"Customer#000149992\",\"iwjVf1MZno1\",13,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.customer_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 315\n[SQL STATEMENT]: insert into customer_fk values(12,\"Customer#000149992\",\"iwjVf1MZno1\",13,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 327,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.supplier_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_s`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 328,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 328\n[SQL STATEMENT]: insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.partsupp_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 328\n[SQL STATEMENT]: insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 329,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 329\n[SQL STATEMENT]: insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.customer_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 329\n[SQL STATEMENT]: insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 330,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 330\n[SQL STATEMENT]: insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.orders_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 330\n[SQL STATEMENT]: insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 331,
+      "baseline": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 331\n[SQL STATEMENT]: insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nno such table foreign_key_multilayer.lineitem_fk",
+      "final": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 331\n[SQL STATEMENT]: insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l1`)"
+    }
+  ],
+  "common_error_blocks_byte_identical": false,
+  "success_byte_identical": false,
+  "error_byte_identical": false,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 101,
+      "sql": "update nation_fk set n_nationkey=10 where n_nationkey=13;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 101\n[SQL STATEMENT]: update nation_fk set n_nationkey=10 where n_nationkey=13;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 102,
+      "sql": "update lineitem_fk set l_partkey=2 where l_suppkey=9991;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_l2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 102\n[SQL STATEMENT]: update lineitem_fk set l_partkey=2 where l_suppkey=9991;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 103,
+      "sql": "update PARTSUPP_fk set PS_PARTKEY=40;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_p1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 103\n[SQL STATEMENT]: update PARTSUPP_fk set PS_PARTKEY=40;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 104,
+      "sql": "update orders_fk set O_ORDERKEY=1 where O_CUSTKEY=12;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 104\n[SQL STATEMENT]: update orders_fk set O_ORDERKEY=1 where O_CUSTKEY=12;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 105,
+      "sql": "update supplier_fk set s_suppkey=11 where s_nationkey=13;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l3`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 105\n[SQL STATEMENT]: update supplier_fk set s_suppkey=11 where s_nationkey=13;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l3`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 106,
+      "sql": "update customer_fk set c_nationkey=6;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 106\n[SQL STATEMENT]: update customer_fk set c_nationkey=6;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 107,
+      "sql": "update part_fk set p_partkey=200 where P_RETAILPRICE=2097.99;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 107\n[SQL STATEMENT]: update part_fk set p_partkey=200 where P_RETAILPRICE=2097.99;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 108,
+      "sql": "update region_fk set r_regionkey=5 where r_name=\"ASIA\";",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_n`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: update region_fk set r_regionkey=5 where r_name=\"ASIA\";\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_n`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 111,
+      "sql": "delete from nation_fk where n_nationkey=13;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 111\n[SQL STATEMENT]: delete from nation_fk where n_nationkey=13;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 124,
+      "sql": "delete from orders_fk  where O_CUSTKEY=12;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 124\n[SQL STATEMENT]: delete from orders_fk  where O_CUSTKEY=12;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 128,
+      "sql": "delete from supplier_fk  where s_nationkey=13;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l3`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 128\n[SQL STATEMENT]: delete from supplier_fk  where s_nationkey=13;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l3`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 132,
+      "sql": "delete from customer_fk;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_o`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 132\n[SQL STATEMENT]: delete from customer_fk;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 135,
+      "sql": "delete from part_fk where P_RETAILPRICE=2097.99;",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_l2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 135\n[SQL STATEMENT]: delete from part_fk where P_RETAILPRICE=2097.99;\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_l2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 137,
+      "sql": "delete from region_fk  where r_name=\"ASIA\";",
+      "expected": "➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails (`fk_n`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: delete from region_fk  where r_name=\"ASIA\";\n[EXPECT RESULT]:\n➤ internal error: Cannot delete or update a parent row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails (`fk_n`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 145,
+      "sql": "insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_s`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 145\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_s`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 146,
+      "sql": "insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_p2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 146\n[SQL STATEMENT]: insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 147,
+      "sql": "insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 147\n[SQL STATEMENT]: insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 148,
+      "sql": "insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_o`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 149,
+      "sql": "insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_l1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 149\n[SQL STATEMENT]: insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 152,
+      "sql": "drop table if exists region_fk;",
+      "expected": "➤ internal error: can not drop table 'region_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: drop table if exists region_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'region_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 153,
+      "sql": "drop table if exists nation_fk;",
+      "expected": "➤ internal error: can not drop table 'nation_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 153\n[SQL STATEMENT]: drop table if exists nation_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'nation_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 154,
+      "sql": "drop table if exists part_fk;",
+      "expected": "➤ internal error: can not drop table 'part_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 154\n[SQL STATEMENT]: drop table if exists part_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'part_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 155,
+      "sql": "drop table if exists supplier_fk;",
+      "expected": "➤ internal error: can not drop table 'supplier_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 155\n[SQL STATEMENT]: drop table if exists supplier_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'supplier_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 157,
+      "sql": "drop table if exists customer_fk;",
+      "expected": "➤ internal error: can not drop table 'customer_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: drop table if exists customer_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'customer_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 158,
+      "sql": "drop table if exists orders_fk;",
+      "expected": "➤ internal error: can not drop table 'orders_fk' referenced by some foreign key constraint[12,0,0]",
+      "actual": "Cannot delete or update a parent row: a foreign key constraint fails",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 158\n[SQL STATEMENT]: drop table if exists orders_fk;\n[EXPECT RESULT]:\n➤ internal error: can not drop table 'orders_fk' referenced by some foreign key constraint[12,0,0]\n[ACTUAL RESULT]:\nCannot delete or update a parent row: a foreign key constraint fails"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 273,
+      "sql": "update lineitem_fk set l_partkey=2 where l_suppkey=9991;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_l2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 273\n[SQL STATEMENT]: update lineitem_fk set l_partkey=2 where l_suppkey=9991;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 275,
+      "sql": "update PARTSUPP_fk set PS_PARTKEY=40;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_p1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 275\n[SQL STATEMENT]: update PARTSUPP_fk set PS_PARTKEY=40;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 282,
+      "sql": "update customer_fk set c_nationkey=20;",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 282\n[SQL STATEMENT]: update customer_fk set c_nationkey=20;\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 297,
+      "sql": "insert into lineitem_fk values(5999968,199,9991,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_l1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 297\n[SQL STATEMENT]: insert into lineitem_fk values(5999968,199,9991,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 301,
+      "sql": "insert into PARTSUPP_fk values (199,9991,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_p1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 301\n[SQL STATEMENT]: insert into PARTSUPP_fk values (199,9991,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p1`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 305,
+      "sql": "insert into orders_fk values(5999968,12,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_o`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 305\n[SQL STATEMENT]: insert into orders_fk values(5999968,12,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 311,
+      "sql": "insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",13,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_s`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 311\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",13,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_s`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 315,
+      "sql": "insert into customer_fk values(12,\"Customer#000149992\",\"iwjVf1MZno1\",13,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 315\n[SQL STATEMENT]: insert into customer_fk values(12,\"Customer#000149992\",\"iwjVf1MZno1\",13,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 327,
+      "sql": "insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_s`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 327\n[SQL STATEMENT]: insert into supplier_fk values(10000,\"Supplier#000009991\",\"RnP1Z uvwftshFtf\",14,\"23-451-948-8464\",6785.10,\". furiously pending accounts b\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_s`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 328,
+      "sql": "insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_p2`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 328\n[SQL STATEMENT]: insert into PARTSUPP_fk values (200,10000,7872,606.64,\" according to the final pinto beans: carefully silent requests sleep final\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_p2`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 329,
+      "sql": "insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_c`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 329\n[SQL STATEMENT]: insert into customer_fk values(14,\"Customer#000149992\",\"iwjVf1MZno1\",15,\"16-684-999-8810\",3417.45,\"AUTOMOBILE\",\"luffily final requests integrate slyly. furiously special warhorses are furiously alongside o\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_c`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 330,
+      "sql": "insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_o`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 330\n[SQL STATEMENT]: insert into orders_fk values(1,14,\"F\",354575.46,\"1992-12-24\",\"3-MEDIUM\",\"Clerk#000000736\",0, \"cajole blithely ag\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_o`)"
+    },
+    {
+      "file": "cases/foreign_key/foreign_key_multilayer.sql",
+      "row": 331,
+      "sql": "insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");",
+      "expected": "➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]",
+      "actual": "Cannot add or update a child row: a foreign key constraint fails (`fk_l1`)",
+      "block": "[SCRIPT   FILE]: cases/foreign_key/foreign_key_multilayer.sql\n[ROW    NUMBER]: 331\n[SQL STATEMENT]: insert into lineitem_fk values(1,200,10000,2,46,63179.16,0.08,0.06,\"R\",\"F\",\"1993-09-16\",\"1993-09-21\",\"1993-10-02\",\"COLLECT COD\",\"RAIL\",\"dolites wake\");\n[EXPECT RESULT]:\n➤ internal error: Cannot add or update a child row: a foreign key constraint fails[12,0,0]\n[ACTUAL RESULT]:\nCannot add or update a child row: a foreign key constraint fails (`fk_l1`)"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "0f413b20daefd58a78edb9aceab39b06f3072649ebf579873aecec581ffde44c",
+    "first-mismatches.json": "4b5e969e1eace4ec860d6676834ced41bf9cca53ac6f9dc030de796835d7259c",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "4b970702aa6411e1e789940ba9d91e4964535846ffbacb49778d5d888c258981",
+    "server.log": "88dc98e1dc185206623eca6e2bd019f8754c9c3c533b1f27f58ce64616145ab6",
+    "success.txt": "fe95b103112838254b16a8c882a3d2cb03099b55ab85338148b1239f84d23a81",
+    "summary.json": "7e3c0f1f73eeb246d8a4f8e210a472151a870ec270740e2b63623291bbd6095a",
+    "tester.log": "c3f78facda5628c7d841eea1e25b2706c469f1311b2568026f5594b7be1e6059",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "440b9f162a6a13a728d13002095919f6e553b41fd0a335234285667b263a6baf",
+    "first-mismatches.json": "4b5e969e1eace4ec860d6676834ced41bf9cca53ac6f9dc030de796835d7259c",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "11d7c55188509a305843985d01a48efde6ca58ae27418327fdf19afa416b4f46",
+    "server.log": "1a26a5906c2b009d0bcd3a7fac14ad5ad6299e1d6dd6a42b6d3ddd54d230f42b",
+    "success.txt": "398a9ff6316143a05ab50444fd8363ebebdd0f93ab03131180dbc76b1dc86fd4",
+    "summary.json": "fcec8c87e0ce189d7eaf7dff4309ee6f219a4b19fc0562e9ea455cbc664f283d",
+    "tester.log": "6d531e446254811ced09a54da9cfc63bce83d884d34b61922021f43e5a445e26",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": false,
+    "official_strict_complete": false,
+    "official_file_directly_covers_foreign_keys": true,
+    "selected_official_file_accepted": false
+  }
+}

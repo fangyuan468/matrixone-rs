@@ -865,6 +865,187 @@ fn column_rows(
     Ok(rows)
 }
 
+fn foreign_key_rows(
+    catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenants: &BTreeSet<u64>,
+    requested: u64,
+    relation: Relation,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let mut rows = Vec::new();
+    let start = tenant_key(requested, "");
+    let end = format!("\x01{requested:016x}0");
+    let range = if requested == 0 {
+        catalog.range::<&str>(..).map_err(storage)?
+    } else {
+        catalog
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+        let (tenant, name) = identity(key.value())?;
+        if !tenants.contains(&tenant) {
+            continue;
+        }
+        let (database, table) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid relation catalog entry"))?;
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        if schema.view {
+            continue;
+        }
+        if relation == Relation::InformationKeyColumnUsage {
+            let keys = std::iter::once(("PRIMARY", &schema.primary)).chain(
+                schema
+                    .indexes
+                    .iter()
+                    .filter(|index| index.unique)
+                    .map(|index| (index.name.as_str(), &index.columns)),
+            );
+            for (constraint_name, columns) in keys {
+                for (position, &column) in columns.iter().enumerate() {
+                    let field = schema
+                        .fields
+                        .get(column)
+                        .ok_or_else(|| storage("invalid key column usage projection"))?;
+                    budget.charge(database.len() + table.len() + field.name.len() + 96)?;
+                    budget.push(
+                        &mut rows,
+                        vec![
+                            Cell::Text("def".into()),
+                            Cell::Text(database.into()),
+                            Cell::Text(constraint_name.into()),
+                            Cell::Text("def".into()),
+                            Cell::Text(database.into()),
+                            Cell::Text(table.into()),
+                            Cell::Text(field.name.clone()),
+                            Cell::Int((position + 1) as i64),
+                            Cell::Null,
+                            Cell::Null,
+                            Cell::Null,
+                            Cell::Null,
+                        ],
+                    )?;
+                }
+            }
+        }
+        if schema.foreign_keys.is_empty() {
+            continue;
+        }
+        let prefix = &key.value()[..key.value().len() - name.len()];
+        for foreign_key in &schema.foreign_keys {
+            let (parent_database, parent_table) = foreign_key
+                .foreign_table
+                .split_once('.')
+                .ok_or_else(|| storage("invalid foreign-key parent identity"))?;
+            let parent_key = format!("{prefix}{}", foreign_key.foreign_table);
+            let parent_value = catalog
+                .get(parent_key.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing foreign-key parent catalog entry"))?;
+            let parent: Schema = serde_json::from_slice(parent_value.value()).map_err(storage)?;
+            let parent_columns =
+                crate::foreign_keys::referenced_key(&parent, &foreign_key.referred_columns)?;
+            if parent_columns.len() != foreign_key.columns.len() {
+                return Err(storage("invalid foreign-key column projection"));
+            }
+            if relation == Relation::InformationReferentialConstraints {
+                let primary = parent_columns
+                    .iter()
+                    .all(|column| parent.primary.contains(column));
+                budget.charge(
+                    database.len()
+                        + table.len()
+                        + parent_database.len()
+                        + parent_table.len()
+                        + foreign_key.name.len()
+                        + 128,
+                )?;
+                budget.push(
+                    &mut rows,
+                    vec![
+                        Cell::Text("def".into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(foreign_key.name.clone()),
+                        Cell::Text("def".into()),
+                        Cell::Text(parent_database.into()),
+                        Cell::Text(if primary { "PRIMARY" } else { "UNIQUE" }.into()),
+                        Cell::Text("NONE".into()),
+                        Cell::Text(foreign_key.on_update.replace(' ', "_")),
+                        Cell::Text(foreign_key.on_delete.replace(' ', "_")),
+                        Cell::Text(table.into()),
+                        Cell::Text(parent_table.into()),
+                    ],
+                )?;
+                continue;
+            }
+            for (position, (&child_column, &parent_column)) in
+                foreign_key.columns.iter().zip(&parent_columns).enumerate()
+            {
+                let child_field = schema
+                    .fields
+                    .get(child_column)
+                    .ok_or_else(|| storage("invalid foreign-key child column"))?;
+                let parent_field = parent
+                    .fields
+                    .get(parent_column)
+                    .ok_or_else(|| storage("invalid foreign-key parent column"))?;
+                budget.charge(
+                    database.len()
+                        + table.len()
+                        + parent_database.len()
+                        + parent_table.len()
+                        + foreign_key.name.len()
+                        + child_field.name.len()
+                        + parent_field.name.len()
+                        + 128,
+                )?;
+                let row = if relation == Relation::ForeignKeys {
+                    vec![
+                        Cell::Text(foreign_key.name.clone()),
+                        Cell::UInt(0),
+                        Cell::Text(database.into()),
+                        Cell::UInt(0),
+                        Cell::Text(table.into()),
+                        Cell::UInt(0),
+                        Cell::Text(child_field.name.clone()),
+                        Cell::UInt(0),
+                        Cell::Text(parent_database.into()),
+                        Cell::UInt(0),
+                        Cell::Text(parent_table.into()),
+                        Cell::UInt(0),
+                        Cell::Text(parent_field.name.clone()),
+                        Cell::UInt(0),
+                        Cell::Text(foreign_key.on_delete.replace(' ', "_")),
+                        Cell::Text(foreign_key.on_update.replace(' ', "_")),
+                    ]
+                } else {
+                    vec![
+                        Cell::Text("def".into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(foreign_key.name.clone()),
+                        Cell::Text("def".into()),
+                        Cell::Text(database.into()),
+                        Cell::Text(table.into()),
+                        Cell::Text(child_field.name.clone()),
+                        Cell::Int((position + 1) as i64),
+                        Cell::Int((position + 1) as i64),
+                        Cell::Text(parent_database.into()),
+                        Cell::Text(parent_table.into()),
+                        Cell::Text(parent_field.name.clone()),
+                    ]
+                };
+                budget.push(&mut rows, row)?;
+            }
+        }
+    }
+    Ok(rows)
+}
+
 fn information_data_type(kind: &Kind) -> &'static str {
     match kind {
         Kind::Bool => "BOOL",
@@ -1290,7 +1471,10 @@ pub(super) enum Relation {
     Tables,
     Columns,
     Indexes,
+    ForeignKeys,
     InformationColumns,
+    InformationKeyColumnUsage,
+    InformationReferentialConstraints,
     InformationSchemata,
     InformationTables,
     InformationViews,
@@ -1316,6 +1500,8 @@ macro_rules! collect {
         if matches!(
             $relation,
             Relation::InformationColumns
+                | Relation::InformationKeyColumnUsage
+                | Relation::InformationReferentialConstraints
                 | Relation::InformationTables
                 | Relation::InformationViews
                 | Relation::Statistics
@@ -1365,6 +1551,16 @@ macro_rules! collect {
                     column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }
                 Relation::Indexes => index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel),
+                Relation::ForeignKeys
+                | Relation::InformationKeyColumnUsage
+                | Relation::InformationReferentialConstraints => foreign_key_rows(
+                    &catalog,
+                    &tenants,
+                    *$tenant,
+                    $relation,
+                    &mut budget,
+                    $cancel,
+                ),
                 Relation::InformationColumns => information_column_rows(
                     &catalog,
                     &databases,

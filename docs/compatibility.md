@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（外键动作、统一写入计划与动态目录，`850b31e7…`，2026-11-20）：CREATE/ALTER ADD 共用外键绑定，支持同库持久表、相同 `Kind` 类型族、VARCHAR 宽度差异及 primary/unique key 非空列子集。单表和多表写入先计算 root 与 CASCADE/SET NULL 最终行集，再统一生成物理 diff 并维护索引。RESTRICT/NO ACTION/SET DEFAULT 在失配时拒绝，SET DEFAULT 遵循固定 MO 当前拒绝分支；child 缺父返回 1452，父行受限返回 1451，SET NULL 继续校验 NOT NULL。`mo_foreign_keys`、KEY_COLUMN_USAGE、REFERENTIAL_CONSTRAINTS 从当前事务 Schema 动态投影。详见 [ADR 0157](adr/0157-foreign-key-actions-and-catalogs.md)。最大格式 v70、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f`（mtime `2026-11-20 04:49:54 +0800`，size 28486034）串行回放三份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`foreign_key/fk_base.sql`](../compatibility/results/2026-11-20-foreign-key-actions-fk-base-macos-arm64.json) | 126/99/0/0 | 162/63/0/0 | 36 | 0 | 0 | 5 | 1 / false |
+| [`foreign_key/foreign_key.sql`](../compatibility/results/2026-11-20-foreign-key-actions-foreign-key-macos-arm64.json) | 149/168/0/0 | 261/56/0/0 | 112 | 0 | 0 | 35 | 1 / false |
+| [`foreign_key/foreign_key_multilayer.sql`](../compatibility/results/2026-11-20-foreign-key-actions-multilayer-macos-arm64.json) | 74/86/0/0 | 122/38/0/0 | 48 | 0 | 0 | 13 | 1 / false |
+
+三份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 文件级超时。每份 9 个最终证据产物，共 **27** 个，并复核 **27** 个有效基线产物。三份无法配对的新增错误行和错误迁移均为 **0**。完整共同错误块和最终失败语句均保存在机器审计，不把错误文本变化算作通过。
+
+最终 17 个 Rust 目标为 **70 通过、0 失败、5 忽略、1 个既有文本除法差异显式排除**，统一使用 `RUST_MIN_STACK=8388608`。外键行为 **6/6**，恢复矩阵 **16/16** 覆盖 UPDATE/DELETE × 自动/显式事务 × 两个写入检查点 × 可恢复故障/子进程强杀。集中测试覆盖五种动作、自引用、多层和多表 UPDATE、动态目录、Matrixflow canonical volume/file、回滚、重开及索引一致性。候选 make build（59 秒）及版本检查通过，回放后候选及 `bin/mors` SHA256 不变。扩大全目标 Clippy exit **0**，用时 **1282 秒**；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **446 个代码文件、133530 物理行**。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。逐行审计见[机器审计](../compatibility/results/2026-11-20-foreign-key-actions-final-audit-macos-arm64.json)。
+
+`foreign_key_schema_alter_and_drop_subscope_accepted=true`、`bounded_referential_actions_and_multi_table_write_subscope_accepted=true`、`dynamic_catalog_and_matrixflow_volume_file_subscope_accepted=true`、`fault_and_child_process_kill_atomic_recovery_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`，三份严格完整验收均为 false，`selected_official_files_accepted=false`、`user_development_replacement_line_complete=false`。
+
+跨库或临时表外键、constraint characteristics、完整 MO 外键语法及无界/分布式级联未接受；最多处理 64 个级联事件，SET DEFAULT 按固定 MO 当前分支拒绝。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。真实断电、满盘及完整物理恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-外键动作统一写入计划与动态目录)。
+
+
 Confirmed（ALTER TABLE MODIFY COLUMN 的统一行转换与受限外键，`4321f37c…`，2026-11-20）：固定 MO 将 MODIFY 作为 COPY reshape，以新列定义替换省略属性并转换既有行。Rust 复用 CREATE 列绑定和最终 Schema reshape，在同一事务发布目录、行、主键、普通/UNIQUE 索引、外键列号、视图和序号；支持 NULL/DEFAULT/COMMENT/AUTO_INCREMENT、FIRST/AFTER、顺序多操作、标量/JSON 转换及 VECF32/VECF64 同维精度转换。保留 IVFFLAT 时拒绝变维，DROP IVFFLAT 后可修改声明维度。BLOB 等二进制来源复用字符串到数值转换；JSON 只接受文本/BLOB/JSON，INT/VARBINARY 返回 20105。受限外键元数据持久化到格式 v70，并保护相关 DML/DDL。详见 [ADR 0156](adr/0156-alter-modify-column.md)。最大格式 v70、ABI 14、feature bits 31。
 
 最终同一 SHA256 `4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c`（mtime `2026-11-20 02:49:41 +0800`，size 28388978）串行回放两份未改官方原文件，均 `metadata_compared=true`：

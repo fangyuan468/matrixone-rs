@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 外键动作、统一写入计划与动态目录
+
+Confirmed（有界共同机制，`850b31e7…`）：固定 MO `build_ddl.go` 绑定外键及 referenced key，`build_dml_util.go` 递归展开父表动作。Rust 的 CREATE/ALTER ADD 共用 `foreign_keys::bind_constraint`，单表 INSERT/UPDATE/DELETE 和多表 UPDATE 共用 `write::apply_referential_writes`。写计划先应用用户 root，再沿依赖边计算 CASCADE/SET NULL 最终行集，全部校验后统一发布行、主键和普通/UNIQUE/IVFFLAT 索引；affected rows 只统计 root。具体边界见 [ADR 0157](adr/0157-foreign-key-actions-and-catalogs.md)，最大格式 v70、ABI 14、feature bits 31。
+
+外键限同库持久表和相同 `Kind` 类型族，VARCHAR 宽度可不同；referenced 列可使用同一 primary/unique key 的非空子集。RESTRICT、NO ACTION 和 SET DEFAULT 在失配时返回 1451，SET DEFAULT 遵循固定 MO 当前拒绝分支；child 缺父返回 1452，SET NULL 继续执行 NOT NULL 校验。`mo_foreign_keys`、KEY_COLUMN_USAGE 和 REFERENTIAL_CONSTRAINTS 从同一事务快照 Schema 动态投影，KEY_COLUMN_USAGE 同时列出 PRIMARY、UNIQUE 和外键列。最多处理 64 个级联事件，沿用扫描、取消和 16 MiB 写集预算。
+
+最终同一 SHA256 `850b31e7bb1fdec4b58ab117bafaf8b2b4f1a226468615f892680e0283fb9f9f`（mtime `2026-11-20 04:49:54 +0800`，size 28486034）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`foreign_key/fk_base.sql`](../compatibility/results/2026-11-20-foreign-key-actions-fk-base-macos-arm64.json) | 126/99/0/0 | 162/63/0/0 | 36 | 0 | 0 | 5 | 1 / false |
+| [`foreign_key/foreign_key.sql`](../compatibility/results/2026-11-20-foreign-key-actions-foreign-key-macos-arm64.json) | 149/168/0/0 | 261/56/0/0 | 112 | 0 | 0 | 35 | 1 / false |
+| [`foreign_key/foreign_key_multilayer.sql`](../compatibility/results/2026-11-20-foreign-key-actions-multilayer-macos-arm64.json) | 74/86/0/0 | 122/38/0/0 | 48 | 0 | 0 | 13 | 1 / false |
+
+三份 runner/tester exit 均为 **1**，最终均为 0 异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **27** 个；审计同时复核 **27** 个有效基线产物。基线使用第 87 块冻结程序 `4321f37c5aa1b0acf42f31339fe8d99d6c24b69a28a018246c63454f0590e95c`，隔离均为 REPEATABLE-READ，socket timeout 6000 ms，输入 `case_result_sha256` 各自一致。最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。三份丢失成功、原始新增错误行、无法配对新增错误行及错误迁移均为 **0**。
+
+`fk_base.sql` 的共同错误块变化行是 **148、195、248、298、300**；`foreign_key.sql` 有 **35** 处；`foreign_key_multilayer.sql` 有 **13** 处。变化来自外键 DDL 已能执行后，后续语句进入真实约束、目录或错误诊断路径。完整前后块和最终 **63、56、38** 个失败块均保存在三份逐文件报告及机器审计中，不把共同错误文本变化计为通过。
+
+最终 17 个 Rust 目标为 **70 通过、0 失败、5 忽略、1 个既有文本除法差异显式排除**，排除项不计为通过。`foreign_keys` **6/6**，覆盖 DDL、类型族和 key 子集、五种动作、1451/1452、语句及事务原子性、多层/自引用、多表 UPDATE、动态目录、SHOW CREATE 及 Matrixflow canonical volume/file 查名到 DROP 和重开。恢复矩阵 **16/16** 覆盖 UPDATE/DELETE × 自动/显式事务 × 两个索引/行检查点 × 可恢复错误/子进程强杀，恢复后检查行、唯一索引及无注入重放。统一使用 `RUST_MIN_STACK=8388608`。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **59 秒**。inventory 为 **446 个代码文件、133530 物理行**，内核模块无环。扩大全目标 Clippy exit **0**，用时 **1282 秒**，仅四项既有命令行允许，无本块源码级 lint 豁免。最终 Clippy 修正后完整扩大测试通过，测试专用 lint 修正后外键集中测试再次 **6/6**。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**27** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-20-foreign-key-actions-final-audit-macos-arm64.json)。
+
+`foreign_key_schema_alter_and_drop_subscope_accepted=true`、`bounded_referential_actions_and_multi_table_write_subscope_accepted=true`、`dynamic_catalog_and_matrixflow_volume_file_subscope_accepted=true`、`fault_and_child_process_kill_atomic_recovery_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`；三份严格完整验收均为 false，`selected_official_files_accepted=false`。
+
+本块不接受跨库或临时表外键、constraint characteristics、完整 MO 外键语法或无界/分布式级联；SET DEFAULT 不计算 child 默认值。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及完整物理恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表空数据开发替换达标线完成。
+
+
 ## 2026-11-20 ALTER TABLE MODIFY COLUMN 的统一行转换与受限外键
 
 Confirmed（有界共同机制，`4321f37c…`）：固定 MO `pkg/sql/plan/build_alter_modify_column.go` 将 MODIFY 归为 COPY reshape，`func_cast.go` 给出转换矩阵；Rust 复用 CREATE 列绑定、共享转换和最终 Schema reshape。同一事务先转换全部旧行，再发布目录、主键、普通/UNIQUE 索引、外键列号、视图和序号。新定义省略的 NULL、DEFAULT、AUTO_INCREMENT、COMMENT、ON UPDATE 等属性按固定 MO 重置，FIRST/AFTER 和多个 MODIFY 按声明顺序执行。具体边界见 [ADR 0156](adr/0156-alter-modify-column.md)，最大格式 v70、ABI 14、feature bits 31。
