@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-19
-状态：第 83 块已交付（`8aebd1c66d4a4f2ba164f28b1fbe2223670219a1`）；第 84 块是下一执行块。
+状态：第 84 块已交付（`5b07cfde29d73ef07c1f3b1c00afcc897d09ee6a`）；第 85 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -313,12 +313,13 @@
 - **官方验收**：`test/distributed/cases/fulltext/fulltext.sql`、`test/distributed/cases/fulltext/fulltext1.sql`、`test/distributed/cases/fulltext/fulltext2.sql`；参数化 MATCH 直接官方案例**未知/待查**，已补 `semantic_model_source_document.go:442-443` 原形状测试。
 - **依赖**：第 82 块交付后执行；FULLTEXT 基础 `013a04496507623f4dab3a51a2db6714d7bf3d16`。
 
-### 第 84 块：IVFFLAT DDL、目录、搜索与 LIKE 保留
+### 第 84 块：IVFFLAT DDL、目录、搜索与 LIKE 保留（已交付）
 
-- **范围**：实现 `CREATE INDEX ... USING ivfflat ... LISTS ... OP_TYPE`、DROP、事务性建索引/回填、committed/in-memory 搜索、维度与距离类型检查；向 information_schema.statistics 和 mo_indexes 投影真实算法；LIKE 源有 IVFFLAT 时保留或显式按固定 MO 报错，并向第 86 块暴露同一索引克隆机制。
-- **当前差距**：VECF32/64 和距离函数已有，SQL IVFFLAT index owner 不存在。不能把 HNSW experiment 当替代。
-- **可复用 MO 机制**：`pkg/vectorindex/ivfflat/`、`pkg/sql/colexec/table_function/ivf_create.go`、`pkg/sql/colexec/table_function/ivf_search.go:59-66`；目录沿用 `pkg/sql/plan/build_ddl.go` 的索引定义路径。
-- **官方验收**：`test/distributed/cases/vector/vector_ivf.sql`、`test/distributed/cases/vector/vector_ivf_f64.sql`、`test/distributed/cases/vector/vector_ivfflat_committed_search.sql`、`test/distributed/cases/vector/vector_ivfflat_inmem_search.sql`，以及 `test/distributed/cases/metadata/information_schema_statistics.sql` 相关部分。
+- **交付**：提交 `5b07cfde29d73ef07c1f3b1c00afcc897d09ee6a`；[ADR 0153](../adr/0153-transactional-ivfflat.md)；冻结 `bin/mors` SHA256 `107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4`。
+- **实际范围**：实现 IVFFLAT 主索引及质心/entry 持久化、DROP、事务内非空回填、committed/in-memory 候选搜索、维度/距离检查、真实目录投影和 CREATE TABLE LIKE 独立克隆。集中测试 17 个目标 187 通过、4 忽略；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：训练最多取前 `max(lists*50,10000)` 个样本，probe 为 `min(5,lists)`；不宣称大表质心与 MO 完整 SAMPLE 逐值一致。L1 仅支持建索引；通用 f32/f64 官方文件仍保留 LOAD DATA 等独立失败，完整限制及逐语句比较见[机器审计](../../compatibility/results/2026-11-19-transactional-ivfflat-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/vectorindex/ivfflat/`、`pkg/sql/colexec/table_function/ivf_create.go`、`pkg/sql/colexec/table_function/ivf_search.go:59-66`；第 86 块复用本块 LIKE/索引克隆机制。
+- **官方验收**：五份受影响文件使用同一冻结程序串行回放；committed、in-memory 和 information_schema 三份严格完整通过，f32/f64 各新增 5 条成功且保留独立失败，五份均无丢失成功或新增错误行。
 - **依赖**：第 82–83 块；向量类型基础 `2b4fed4496dd71f43a777c2eadb8d2ba710576f7`。
 
 ### 第 85 块：START TRANSACTION READ ONLY / READ WRITE
@@ -475,7 +476,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **20 块（84–103）**。其中 84–100 是 17 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **19 块（85–103）**。其中 85–100 是 16 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
