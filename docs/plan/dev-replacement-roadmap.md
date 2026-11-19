@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-19
-状态：第 82 块已交付（`16c4155565ea7f6ce3843ee744c0a1ef512f2f11`）；第 83 块是下一执行块。
+状态：第 83 块已交付（`8aebd1c66d4a4f2ba164f28b1fbe2223670219a1`）；第 84 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -304,12 +304,13 @@
 - **官方验收**：`test/distributed/cases/database/create_table_like.sql`、`test/distributed/cases/ddl/create_table_like.sql`；补充事务回滚和索引独立性的 mo-rust 集中测试。
 - **依赖**：第 81 块基线；保留 `a418ac8c266b9332b25d5430a8ac11bef2651c81`、`013a04496507623f4dab3a51a2db6714d7bf3d16` 的索引语义。
 
-### 第 83 块：参数化 FULLTEXT MATCH
+### 第 83 块：参数化 FULLTEXT MATCH（已交付）
 
-- **范围**：让预处理参数和 SQL PREPARE 参数在 FULLTEXT search string 位置获得与字符串字面量一致的绑定、空串、NULL、自然语言模式和错误语义，覆盖 SELECT 投影与 WHERE 共用求值。
-- **当前差距**：`crates/kernel/src/fulltext.rs:130-137` 只接受字符串字面量。保留 default/ngram tokenization 和现有索引选择。
+- **交付**：提交 `8aebd1c66d4a4f2ba164f28b1fbe2223670219a1`；[ADR 0152](../adr/0152-parameterized-fulltext-match.md)；冻结 `bin/mors` SHA256 `ef99857222ef3a948617287fc9bebd39d016b1c8085faac4adbd821348a14053`。
+- **实际范围**：统一参数访客显式绑定 MATCH 内的 `Value::Placeholder`，普通参数和 SQL PREPARE 在 SELECT score、WHERE 与自然语言模式中和字面量结果一致；准备期保留参数计数和 `?` 标题。空串使用固定 MO 的 1064 pattern-empty 错误，NULL 和非字符串保持字面量等价错误。四个集中目标 17/17 通过，三份官方 FULLTEXT 回放无丢失成功或新增错误行。
+- **保留边界**：default/ngram 分词、索引选择、统计缓存和评分沿用原 owner；query expansion、任意 search expression 和完整 FULLTEXT 能力未扩张。三份官方文件仍保留独立失败，fulltext2 保留三条官方忽略；参数化 MATCH 的直接验收来自 MOI 原形状 Rust 测试。首份文件首轮大插入超时级联及空载复跑选择理由、第 381 行共同错误块变化和完整限制见[机器审计](../../compatibility/results/2026-11-19-parameterized-fulltext-match-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/sql/plan/base_binder.go:1156-1171` 把 pattern/mode/columns 绑定为 `fulltext_match` 参数；`pkg/sql/colexec/table_function/fulltext.go` 是执行 owner。MOI 的 Go 参数插值证据说明可先复用 mo-rust 参数替换边界，不需要另造全文算法。
-- **官方验收**：`test/distributed/cases/fulltext/fulltext.sql`、`test/distributed/cases/fulltext/fulltext1.sql`、`test/distributed/cases/fulltext/fulltext2.sql`；参数化 MATCH 直接官方案例**未知/待查**，必须补 `semantic_model_source_document.go:442-443` 原形状测试。
+- **官方验收**：`test/distributed/cases/fulltext/fulltext.sql`、`test/distributed/cases/fulltext/fulltext1.sql`、`test/distributed/cases/fulltext/fulltext2.sql`；参数化 MATCH 直接官方案例**未知/待查**，已补 `semantic_model_source_document.go:442-443` 原形状测试。
 - **依赖**：第 82 块交付后执行；FULLTEXT 基础 `013a04496507623f4dab3a51a2db6714d7bf3d16`。
 
 ### 第 84 块：IVFFLAT DDL、目录、搜索与 LIKE 保留
@@ -474,7 +475,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **22 块（82–103）**。其中 82–100 是 19 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **20 块（84–103）**。其中 84–100 是 17 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
