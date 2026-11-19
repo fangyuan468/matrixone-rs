@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 91 块已交付（`24b39ac74c077fb95c65bb1aa98e9bd7ef2a4df5`）；第 92 块是下一执行块。
+状态：第 92 块已交付（`935490f03271d37e01655d6dd47725c8e8314e2e`）；第 93 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -384,13 +384,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `function/table_func_unnest.test`，从 13/40/0/0 变为 22/31/0/0，新增成功 9，丢失成功、原始新增错误行和无法配对新增错误行均为 0；9+9 个证据产物已复核。MOI 原形状由 Rust 参数化测试直接验收。
 - **依赖**：第 90 块 JSON 路径语义及第 82–89 块顺序，均保持已交付。
 
-### 第 92 块：ROW_NUMBER 窗口函数
+### 第 92 块：ROW_NUMBER 窗口函数（已交付）
 
-- **范围**：实现 `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)`、确定性排序、空分区、NULL 和派生表过滤 `command_rank = 1`；与现有聚合/排序边界共用执行，不添加 data_share 专用逻辑。
-- **当前差距**：sql parser 关键字表出现 row_number 不等于执行支持，当前没有窗口求值 owner。
-- **可复用 MO 机制**：`pkg/sql/plan/function/list_window.go:47-63`、`pkg/sql/colexec/aggexec/window.go:298-367`。
-- **官方验收**：`test/distributed/cases/window/window.sql`；补 `moi/pkg/dao/system/data_share.go:264-273` 原形状。
-- **依赖**：第 90–91 块及第 82–89 块顺序；目标查询同时依赖 JSON_VALID/JSON_EXTRACT。
+- **交付**：提交 `935490f03271d37e01655d6dd47725c8e8314e2e`；[ADR 0161](../adr/0161-row-number-window.md)；冻结 `bin/mors` SHA256 `f7f182a6f7c5f99afbc9cad012232e7c0fecae6622a4ce136f5db25d1c17f351`。
+- **实际范围**：在 WHERE/HAVING 后实现无参数 ROW_NUMBER 分区编号、共享排序方向/NULL、稳定同分、原位置写回和外层 ORDER BY/LIMIT；支持多窗口、JOIN、聚合输出、PREPARE、取消、4 MiB 状态预算及 MOI `data_share.go` 的 JSON + `command_rank=1` 原形状。集中测试 5/5，八个扩大目标 49 通过、0 失败、1 个条件忽略；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：命名窗口、frame、WHERE 窗口、RANK/DENSE_RANK/其他窗口函数和 JSON 窗口键明确拒绝。官方完整文件保留 509 failed、3 ignored、1 abnormal，基线与最终各有一次相同语义的 drop database 写事务基础设施诊断；5 处共同错误块变化及完整限制见[机器审计](../../compatibility/results/2026-11-20-row-number-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/plan/function/list_window.go:47-63` 的无参数 INT64 绑定、`pkg/sql/colexec/aggexec/window.go:298-367` 的分区排序递增编号。
+- **官方验收**：同一冻结候选串行回放未改 `window/window.sql`，从 542/524/3/1 变为 557/509/3/1，新增成功 15，丢失成功、原始新增错误行和无法配对新增错误行均为 0；9+9 个证据产物已复核。MOI 原形状由 Rust 参数化测试直接验收，未宣称整文件通过。
+- **依赖**：第 90–91 块及第 82–89 块顺序均保持已交付；目标查询继续复用 JSON_VALID/JSON_EXTRACT。
 
 ### 第 93 块：`protected_databases` 全局变量与保护语义
 
@@ -482,7 +483,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **12 块（92–103）**。其中 92–100 是 9 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **11 块（93–103）**。其中 93–100 是 8 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
