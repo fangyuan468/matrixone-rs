@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 90 块已交付（`9bcfb7a16a1878b9fcd8195d703ac4c58d5beb78`）；第 91 块是下一执行块。
+状态：第 91 块已交付（`24b39ac74c077fb95c65bb1aa98e9bd7ef2a4df5`）；第 92 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -375,13 +375,14 @@
 - **官方验收**：同一冻结候选串行回放 `function/func_json_valid.test`、`function/func_json_extract.test`、`dtype/json.test` 和 `ddl/json_type.sql`，合计新增 39 条成功，丢失成功、原始新增错误行和无法配对新增错误行均为 0。JSON_VALID 从 8/26/0/0 变为 34/0/0/0；其余为 104/98/0/0、32/32/0/0、76/38/2/0，36+36 个证据产物已复核。
 - **依赖**：第 82–89 块；JSON 类型与 arrow 基线 `56fd0608d1bf03ca415ea4a389fc78d161a53af4`、`f19b72362355c703bdd6d5e3628bb90a8c50d3d9`。
 
-### 第 91 块：UNNEST 派生 JSON 行源
+### 第 91 块：UNNEST 派生 JSON 行源（已交付）
 
-- **范围**：实现 MOI 使用的 `UNNEST(array, path, false)` 表函数、输入关系横向展开、`this/value` 输出列、空数组/NULL/非法 JSON、子查询和 JOIN 绑定。
-- **当前差距**：当前执行代码没有 UNNEST owner；只支持 JSON_EXTRACT 不能产生派生行。
-- **可复用 MO 机制**：`pkg/sql/plan/unnest.go:83` 附近的 plan 绑定，`pkg/sql/colexec/table_function/unnest.go:104-224` 的行展开。
-- **官方验收**：`test/distributed/cases/function/table_func_unnest.test`；补 `export_task.go:479-485` 的表函数 + 子查询组合。
-- **依赖**：第 90 块的 JSON 路径语义及第 82–89 块顺序。
+- **交付**：提交 `24b39ac74c077fb95c65bb1aa98e9bd7ef2a4df5`；[ADR 0160](../adr/0160-unnest-json-row-source.md)；冻结 `bin/mors` SHA256 `18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d`。
+- **实际范围**：实现 nullable 七列 UNNEST、字面量 path/outer、对象/数组直接子成员、具体路径、父 `this`、SQL/JSON NULL 和 4 MiB 有界展开；存储表/派生左源复用 APPLY，支持 CROSS APPLY、PREPARE 和 EXPLAIN。复合 JSON/JSON 使用规范化文档比较，MOI 导出原形状的父匹配与参数化 escaped LIKE 通过。集中测试 5/5，七个扩大目标 41 通过、0 失败、1 个条件忽略；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：通用 SELECT CTE lowering、多来源持久 UNNEST 视图、动态 path、OUTER APPLY、任意 lateral derived 和递归路径未扩张。官方文件保留 31 条失败及 26 处共同错误块变化，完整限制见[机器审计](../../compatibility/results/2026-11-20-unnest-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/sql/plan/unnest.go` 的七列绑定，`pkg/sql/colexec/table_function/unnest.go:104-224` 的行展开，及 ByteJSON 路径候选语义。
+- **官方验收**：同一冻结候选串行回放未改 `function/table_func_unnest.test`，从 13/40/0/0 变为 22/31/0/0，新增成功 9，丢失成功、原始新增错误行和无法配对新增错误行均为 0；9+9 个证据产物已复核。MOI 原形状由 Rust 参数化测试直接验收。
+- **依赖**：第 90 块 JSON 路径语义及第 82–89 块顺序，均保持已交付。
 
 ### 第 92 块：ROW_NUMBER 窗口函数
 
@@ -481,7 +482,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **13 块（91–103）**。其中 91–100 是 10 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **12 块（92–103）**。其中 92–100 是 9 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
