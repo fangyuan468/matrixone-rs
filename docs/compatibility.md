@@ -1,5 +1,25 @@
 # MO 替代能力矩阵
 
+Confirmed（PREPARE 的参数化 LIMIT/OFFSET 共同求值，`21ec7030…`，2026-11-19）：固定 MO `query_builder.go::bindLimit` 使用 `limit_binder.go::LimitBinder`，参数表达式经 CAST 求值并归一为 `uint64`。Rust 准备期只对直接 LIMIT/OFFSET `?` 使用中性行数零并保留参数计数，EXECUTE 继续编译原 SQL、绑定真实值。共享 `query::row_count` 复用 `numeric_cast::cast(..., Kind::Uint64)` 处理合法文本。CTAS 将建表定义参数与 AS SELECT 参数分开，内部 `Command::Create` 保存查询参数个数。普通查询、TOP-N、JOIN、派生表、UNION、CTAS、INSERT SELECT 和有序 UPDATE 复用同一行数入口。显式 NULL、负数、浮点、非法文本及建表定义参数继续报错。详见 [ADR 0149](adr/0149-prepared-limit-offset.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。
+
+最终同一 SHA256 `21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9`（mtime `2026-11-19 08:24:41 +0800`，size 28104610）串行回放五份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`prepare/prepare.test`](../compatibility/results/2026-11-19-prepared-limit-offset-prepare-macos-arm64.json) | 477/31/0/0 | 486/22/0/0 | 9 | 0 | 0 | 0 | 1 / false |
+| [`optimizer/pushdown.test`](../compatibility/results/2026-11-19-prepared-limit-offset-pushdown-macos-arm64.json) | 31/9/1/0 | 33/7/1/0 | 2 | 0 | 0 | 0 | 1 / false |
+| [`dml/select/limit.sql`](../compatibility/results/2026-11-19-prepared-limit-offset-limit-macos-arm64.json) | 27/0/0/0 | 27/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-prepared-limit-offset-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-prepared-limit-offset-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 超时。每份 9 个最终证据产物，共 45 个，并复核 45 个有效基线产物。PREPARE 恰好解除第 **252、254、255、257、258、259、263、266、268** 行，pushdown 恰好解除第 **38、41** 行；两份丢失成功、新增失败行和共同错误块变化均为 **0**。LIMIT、UPDATE、事务 PREPARE 三份守护 success/error 均与基线逐字一致，pushdown 的 1 条及 UPDATE 的 17 条官方忽略不算通过。
+
+最终 14 个 Rust 集中目标为 **95 通过、0 失败、0 忽略**，统一使用 `RUST_MIN_STACK=8388608`，用时 **1630.74 秒**；其中 `sql_prepare` **6/6**、`limit` **5/5**、`update_order_by` **6/6**、`insert_select` **8/8**、`joins` **11/11**。候选 make build（55.95 秒）及 `./bin/mors version` 检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **1249.12 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **436 个代码文件、125862 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。45 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-prepared-limit-offset-final-audit-macos-arm64.json)。
+
+`prepared_direct_limit_offset_parameter_subscope_accepted=true`、`execute_integer_and_checked_text_parameter_subscope_accepted=true`、`ordinary_topn_join_derived_union_subscope_accepted=true`、`ctas_insert_select_ordered_update_subscope_accepted=true`、`sql_and_binary_prepare_repeated_execute_subscope_accepted=true`、`null_negative_float_invalid_text_and_create_definition_guards_preserved=true` 仅接受上述有界子范围。LIMIT 和事务 PREPARE 严格验收为 true，PREPARE、pushdown 和含官方忽略的 UPDATE 为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_prepared_limit_offset=true`。`arbitrary_row_count_expression_parameter_support=false`、`full_prepared_plan_cache_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-prepare-的参数化-limitoffset-共同求值)。
+
 Confirmed（ORDER BY NULLS FIRST/LAST 的共同排序机制，`22649ade…`，2026-11-19）：固定 MO `query_builder.go::bindOrderBy` 将方向与 `tree.NullsFirst/NullsLast` 分别写入 `OrderBySpec`；`colexec/order/order.go` 和 `colexec/top/top.go` 默认 `nullsLast = DESC`，显式空位覆盖默认值。因此 ASC 默认 NULLS FIRST、DESC 默认 NULLS LAST，空位与非空值方向独立。
 
 Rust 的共享 `SortKey` 保存表达式、方向和空位；`RankedRow::compare_keys` 先比较 NULL/非 NULL 的位置，再仅对非 NULL 值应用 ASC/DESC。全排序、LIMIT/OFFSET TOP-N、派生表、UNION、JOIN、聚合、CTAS 和有序 UPDATE 继续复用 `select_rows_with`，单列主键非空有序扫描保持有效。UPDATE 后置子句 marker 增加空位后缀并在分类层恢复 `OrderByExpr.nulls_first`，canonical SQL 与 SQL PREPARE 往返不丢失。`WITH FILL` 继续拒绝。详见 [ADR 0148](adr/0148-order-by-nulls.md)。无新增依赖、存储字段、ABI、wire、spill 或格式变化，最大格式 v68，ABI 14，feature bits 31。

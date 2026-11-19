@@ -885,6 +885,10 @@ pub(crate) fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &st
     match eval(expression, None, &[], context)? {
         Cell::Int(value) if value >= 0 => Ok(value as u64),
         Cell::UInt(value) => Ok(value),
+        Cell::Text(value) => match crate::numeric_cast::cast(Cell::Text(value), &Kind::Uint64)? {
+            Cell::UInt(value) => Ok(value),
+            _ => unreachable!(),
+        },
         Cell::Null => Err(bad(format!("SQL syntax error: {clause} cannot be NULL"))),
         _ => Err(bad(format!(
             "SQL syntax error: {clause} must be a non-negative integer"

@@ -1764,6 +1764,7 @@ pub(crate) fn execute(
             extracted_index_options,
             inferred_schema,
             wide_auto_increment_start,
+            _,
         ) => {
             let name = table_name(&create.name, database)?;
             protect_system_table(&view, &name)?;

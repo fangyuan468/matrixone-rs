@@ -1,5 +1,39 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 PREPARE 的参数化 LIMIT/OFFSET 共同求值
+
+Confirmed（有界共同机制，`21ec7030…`）：固定 MO `pkg/sql/plan/query_builder.go::bindLimit` 使用 `pkg/sql/plan/limit_binder.go::LimitBinder`，参数表达式经 CAST 求值并归一为 `uint64`。具体实现和边界见 [ADR 0149](adr/0149-prepared-limit-offset.md)，最大格式 v68，ABI 14，feature bits 31。
+
+Rust 的 `Bind::pre_visit_query` 只在准备期把直接 LIMIT/OFFSET `?` 替换为中性行数零并保留参数计数；SQL PREPARE 和二进制 PREPARE 的 EXECUTE 都继续编译原 SQL、绑定真实值。共享 `query::row_count` 新增经 `numeric_cast::cast(..., Kind::Uint64)` 的文本受检转换，普通查询、TOP-N、JOIN、派生表、UNION、CTAS、INSERT SELECT 和有序 UPDATE 复用同一入口。CTAS 在绑定前单独检查移除 AS SELECT 后的建表 AST，列定义和表选项参数继续返回原错误；内部 `Command::Create` 保存来源查询参数个数。显式 NULL、负数、浮点及非法文本保持明确错误。
+
+最终同一 SHA256 `21ec7030eaebd04860ad7d13142c5b8e43b66bcbbae02d5c6b9127279e0eecd9`（mtime `2026-11-19 08:24:41 +0800`，size 28104610）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`prepare/prepare.test`](../compatibility/results/2026-11-19-prepared-limit-offset-prepare-macos-arm64.json) | 477/31/0/0 | 486/22/0/0 | 9 | 0 | 0 | 0 | 1 / false |
+| [`optimizer/pushdown.test`](../compatibility/results/2026-11-19-prepared-limit-offset-pushdown-macos-arm64.json) | 31/9/1/0 | 33/7/1/0 | 2 | 0 | 0 | 0 | 1 / false |
+| [`dml/select/limit.sql`](../compatibility/results/2026-11-19-prepared-limit-offset-limit-macos-arm64.json) | 27/0/0/0 | 27/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`dml/update/update.test`](../compatibility/results/2026-11-19-prepared-limit-offset-update-macos-arm64.json) | 168/0/17/0 | 168/0/17/0 | 0 | 0 | 0 | 0 | 0 / false（含官方忽略通过） |
+| [`prepare/prepare_transaction.sql`](../compatibility/results/2026-11-19-prepared-limit-offset-prepare-transaction-macos-arm64.json) | 101/0/0/0 | 101/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+
+五份分别记录，不加总；tester exit 依次为 **1、1、0、0、0**。五份均为 0 异常、0 文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **45** 个；审计同时复核 **45** 个有效基线产物。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+五份基线均使用第 79 块冻结程序 `22649adea2582b894b35bed83a55b3c905c54b8f5fcb089ad5929413564348e1` 和本块基线 HEAD `f9b6fde20f244fd951923c4ae26316f54fa2056f`，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。PREPARE 与 pushdown 基线在本块采集；LIMIT、UPDATE、事务 PREPARE 复用第 79 块同源码、同程序的最终证据。
+
+PREPARE 从 **477/31/0/0** 变为 **486/22/0/0**，恰好新增第 **252、254、255、257、258、259、263、266、268** 行成功，覆盖整数及数值字符串 LIMIT、LIMIT+OFFSET、EXECUTE 和 DEALLOCATE。pushdown 从 **31/9/1/0** 变为 **33/7/1/0**，恰好新增第 **38、41** 行 JOIN 参数化排序分页及 EXECUTE。两份旧成功丢失、新增失败行和共同错误块变化均为 **0**。PREPARE 保留 **22** 条独立失败；pushdown 保留第 **27、29、31、33、36、50、51** 行 **7** 条失败及 **1** 条官方忽略，完整行号和错误块见机器审计。
+
+LIMIT、UPDATE、事务 PREPARE 三份守护 success/error 与基线逐字一致，新增/丢失成功、新增失败行及共同错误块变化均为 **0**。LIMIT **27/0/0/0** 和事务 PREPARE **101/0/0/0** 严格完整通过；UPDATE 保持 **168/0/17/0**，17 条官方忽略不算通过。CTAS、INSERT SELECT、派生表、UNION、有序 UPDATE 和二进制 PREPARE 组合由 Rust 测试直接证明。
+
+`sql_prepare.rs` 新增两个测试，覆盖整数和数值字符串参数、重复 EXECUTE、SQL/二进制 PREPARE、普通扫描、TOP-N、JOIN、派生表、UNION、CTAS、INSERT SELECT、有序 UPDATE、合法文本常量、显式 NULL、负数、浮点、非法文本及建表定义参数守护。最终 14 个 Rust 集中目标为 **95 通过、0 失败、0 忽略**，用时 **1630.74 秒**；其中 `sql_prepare` **6/6**、`limit` **5/5**、`update_order_by` **6/6**、`insert_select` **8/8**、`joins` **11/11**。统一使用 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **55.95 秒**。inventory 为 **436 个代码文件、125862 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **1249.12 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**45** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-prepared-limit-offset-final-audit-macos-arm64.json)。
+
+开发期首条命令误用不存在的包名 `mors_kernel`，在编译前被 Cargo 拒绝，改为 `mors-kernel` 后执行。首个 `sql_prepare` 版本为 5 通过、1 失败，CTAS 分类器混淆建表定义和 AS SELECT 参数；分离两类参数并保存查询参数计数后，完整集中组重跑通过。比较辅助脚本初版漏算官方异常语句的错误块，并按旧字段名读取 runner 的数组字段；修正后通过五份基线自比较，完整复现第 79 块五组已接受行级差分，再用于本块。辅助问题均保留日志，不作为产品测试证据。
+
+`prepared_direct_limit_offset_parameter_subscope_accepted=true`、`execute_integer_and_checked_text_parameter_subscope_accepted=true`、`ordinary_topn_join_derived_union_subscope_accepted=true`、`ctas_insert_select_ordered_update_subscope_accepted=true`、`sql_and_binary_prepare_repeated_execute_subscope_accepted=true`、`null_negative_float_invalid_text_and_create_definition_guards_preserved=true` 仅接受上述有界子范围。LIMIT 和事务 PREPARE 严格验收为 true，PREPARE、pushdown 和含官方忽略的 UPDATE 为 false，`selected_official_files_accepted=false`；`official_files_directly_cover_prepared_limit_offset=true`。
+
+本块范围不含任意行数表达式参数、完整预编译计划缓存、完整协议元数据和其他 DDL 参数。现有 4 MiB 内部读预算和 16 MiB 写集边界不变，无 spill。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表用户第一阶段或分布式阶段完成。
+
 ## 2026-11-19 ORDER BY NULLS FIRST/LAST 的共同排序机制
 
 Confirmed（有界共同机制，`22649ade…`）：固定 MO `pkg/sql/plan/query_builder.go::bindOrderBy` 将排序方向与 `tree.NullsFirst/NullsLast` 分别写入 `OrderBySpec`；`pkg/sql/colexec/order/order.go` 和 `pkg/sql/colexec/top/top.go` 默认 `nullsLast = DESC`，显式空位覆盖默认值。ASC 默认 NULLS FIRST、DESC 默认 NULLS LAST，空位与非空值方向独立。具体实现和边界见 [ADR 0148](adr/0148-order-by-nulls.md)，最大格式 v68，ABI 14，feature bits 31。

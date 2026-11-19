@@ -130,6 +130,202 @@ fn direct_prepare_keeps_multiline_and_quoted_source() {
 }
 
 #[test]
+fn prepared_limit_offset_bind_at_execute_with_checked_text_conversion() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, score INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,40),(2,30),(3,20),(4,10)",
+    );
+    sql(
+        &mut session,
+        "PREPARE page FROM 'SELECT id FROM t ORDER BY score DESC LIMIT ? OFFSET ?'",
+    );
+    sql(&mut session, "SET @count='2', @offset=1");
+    assert_eq!(
+        sql(&mut session, "EXECUTE page USING @count,@offset").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+    sql(&mut session, "SET @count=1, @offset=3");
+    assert_eq!(
+        sql(&mut session, "EXECUTE page USING @count,@offset").rows,
+        vec![vec![Cell::Int(4)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM t ORDER BY id LIMIT '2' OFFSET '1'"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+
+    let prepared = session
+        .execute("SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?", &[], true)
+        .unwrap();
+    assert_eq!(prepared.parameters, 2);
+    assert!(prepared.rows.is_empty());
+    assert_eq!(
+        session
+            .execute(
+                "SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?",
+                &[Cell::UInt(2), Cell::Text("1".into())],
+                false,
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+
+    for (statement, clause) in [
+        ("PREPARE bad FROM 'SELECT id FROM t LIMIT NULL'", "LIMIT"),
+        (
+            "PREPARE bad FROM 'SELECT id FROM t LIMIT 1 OFFSET NULL'",
+            "OFFSET",
+        ),
+    ] {
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(
+            error.message,
+            format!("SQL syntax error: {clause} cannot be NULL")
+        );
+    }
+    let error = session
+        .execute(
+            "PREPARE bad FROM 'CREATE TABLE bad(id INT DEFAULT ?)'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "parameters in CREATE TABLE are not implemented"
+    );
+    for (count, offset, clause) in [
+        ("NULL", "0", "LIMIT"),
+        ("1", "NULL", "OFFSET"),
+        ("-1", "0", "LIMIT"),
+        ("1", "-1", "OFFSET"),
+        ("1.5", "0", "LIMIT"),
+    ] {
+        sql(
+            &mut session,
+            &format!("SET @count={count}, @offset={offset}"),
+        );
+        let error = session
+            .execute("EXECUTE page USING @count,@offset", &[], false)
+            .unwrap_err();
+        assert!(
+            error.message == format!("SQL syntax error: {clause} cannot be NULL")
+                || error.message
+                    == format!("SQL syntax error: {clause} must be a non-negative integer")
+        );
+    }
+    sql(&mut session, "SET @count='not-a-count', @offset=0");
+    assert!(
+        session
+            .execute("EXECUTE page USING @count,@offset", &[], false)
+            .is_err()
+    );
+    sql(&mut session, "SET @count=1, @offset=0");
+    assert_eq!(
+        sql(&mut session, "EXECUTE page USING @count,@offset").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn prepared_limit_offset_reuse_query_and_write_paths() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, score INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,50),(2,40),(3,30),(4,20),(5,10)",
+    );
+    sql(&mut session, "CREATE TABLE u(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO u VALUES(1),(2),(3),(4),(5)");
+
+    sql(
+        &mut session,
+        "PREPARE join_page FROM 'SELECT t.id FROM t JOIN u ON u.id=t.id ORDER BY t.id LIMIT ? OFFSET ?'",
+    );
+    sql(&mut session, "SET @count=2, @offset=1");
+    assert_eq!(
+        sql(&mut session, "EXECUTE join_page USING @count,@offset").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+
+    sql(
+        &mut session,
+        "PREPARE derived_page FROM 'SELECT id FROM (SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?) d ORDER BY id DESC LIMIT ?'",
+    );
+    sql(&mut session, "SET @inner=4, @offset=1, @outer=2");
+    assert_eq!(
+        sql(
+            &mut session,
+            "EXECUTE derived_page USING @inner,@offset,@outer"
+        )
+        .rows,
+        vec![vec![Cell::Int(5)], vec![Cell::Int(4)]]
+    );
+
+    sql(
+        &mut session,
+        "PREPARE union_page FROM 'SELECT id FROM t UNION ALL SELECT id+10 FROM t ORDER BY id LIMIT ? OFFSET ?'",
+    );
+    sql(&mut session, "SET @count=3, @offset=2");
+    assert_eq!(
+        sql(&mut session, "EXECUTE union_page USING @count,@offset").rows,
+        vec![vec![Cell::Int(3)], vec![Cell::Int(4)], vec![Cell::Int(5)]]
+    );
+
+    sql(
+        &mut session,
+        "PREPARE ctas_page FROM 'CREATE TABLE made AS SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?'",
+    );
+    sql(&mut session, "SET @count=2, @offset=1");
+    sql(&mut session, "EXECUTE ctas_page USING @count,@offset");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM made ORDER BY id").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+
+    sql(&mut session, "CREATE TABLE copied(id INT PRIMARY KEY)");
+    sql(
+        &mut session,
+        "PREPARE insert_page FROM 'INSERT INTO copied SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?'",
+    );
+    sql(&mut session, "SET @count=2, @offset=2");
+    sql(&mut session, "EXECUTE insert_page USING @count,@offset");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM copied ORDER BY id").rows,
+        vec![vec![Cell::Int(3)], vec![Cell::Int(4)]]
+    );
+
+    sql(
+        &mut session,
+        "PREPARE update_page FROM 'UPDATE t SET score=? ORDER BY id DESC LIMIT ?'",
+    );
+    sql(&mut session, "SET @score=99, @count='1'");
+    assert_eq!(
+        sql(&mut session, "EXECUTE update_page USING @score,@count").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT score FROM t WHERE id=5").rows,
+        vec![vec![Cell::Int(99)]]
+    );
+}
+
+#[test]
 fn account_prepare_binds_values_without_executing_or_reparsing_them() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

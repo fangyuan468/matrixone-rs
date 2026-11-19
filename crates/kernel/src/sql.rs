@@ -896,7 +896,13 @@ pub(crate) enum Command {
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
     // Wide AUTO_INCREMENT starts cannot fit sqlparser's u32 option field.
-    Create(CreateTable, Vec<IndexOptions>, Option<Schema>, Option<u64>),
+    Create(
+        CreateTable,
+        Vec<IndexOptions>,
+        Option<Schema>,
+        Option<u64>,
+        usize,
+    ),
     CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
     Alter(ObjectName, Vec<AlterOperation>),
@@ -915,7 +921,8 @@ pub(crate) enum Command {
 impl Command {
     pub(crate) fn parameters(&self) -> usize {
         match self {
-            Self::Insert(_, n)
+            Self::Create(_, _, _, _, n)
+            | Self::Insert(_, n)
             | Self::Update(_, _, _, n)
             | Self::Delete(_, n)
             | Self::Select(_, n)
@@ -2493,6 +2500,27 @@ struct Bind<'a> {
 }
 impl VisitorMut for Bind<'_> {
     type Break = Error;
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Error> {
+        if self.prepare {
+            // Row counts do not affect prepared metadata. Defer only direct
+            // placeholders; EXECUTE compiles the original SQL with real values.
+            let mut defer = |expression: &mut Expr| {
+                if matches!(expression, Expr::Value(Value::Placeholder(name)) if name == "?") {
+                    *expression = Expr::Value(Value::Number("0".into(), false));
+                    self.count += 1;
+                }
+            };
+            if let Some(limit) = query.limit.as_mut() {
+                defer(limit);
+            }
+            if let Some(offset) = query.offset.as_mut() {
+                defer(&mut offset.value);
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
         // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
         // owner retains that value, reject it rather than return a live role.
@@ -2683,6 +2711,29 @@ fn compile_with_legacy_strings(
         };
         if !parser.parse_keyword(Keyword::SHOW) || !parser.parse_keyword(keyword) {
             return Err(Error::unsupported("SHOW modifier is not implemented"));
+        }
+    }
+    // CTAS parameters belong to its SELECT. Keep the existing rejection for
+    // column definitions and table options without rejecting that source query.
+    if let Statement::CreateTable(create) = &statement {
+        let mut definitions = create.clone();
+        definitions.query = None;
+        struct DefinitionParameters;
+        impl Visitor for DefinitionParameters {
+            type Break = ();
+
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+                if matches!(expr, Expr::Value(Value::Placeholder(_))) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+        }
+        if definitions.visit(&mut DefinitionParameters).is_break() {
+            return Err(Error::unsupported(
+                "parameters in CREATE TABLE are not implemented",
+            ));
         }
     }
     // Binding replaces parameters with values. A bare grouping/sort parameter
@@ -3279,7 +3330,7 @@ fn classify_with_index_options(
             ))
         }
         Statement::CreateTable(create) => {
-            if count != 0 {
+            if count != 0 && create.query.is_none() {
                 return Err(Error::unsupported(
                     "parameters in CREATE TABLE are not implemented",
                 ));
@@ -3360,6 +3411,7 @@ fn classify_with_index_options(
                 extracted_index_options.to_vec(),
                 None,
                 wide_auto_increment_start,
+                count,
             ))
         }
         Statement::CreateIndex(create) if count == 0 => {
