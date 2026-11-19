@@ -37,6 +37,7 @@ mod scalar_math;
 mod schema;
 mod sequences;
 mod series;
+mod sort;
 mod sql;
 mod storage;
 mod string_cast;
@@ -59,6 +60,7 @@ mod vector;
 mod vector_metrics;
 mod vector_ops;
 mod views;
+mod window;
 mod write;
 
 #[cfg(test)]

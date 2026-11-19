@@ -1,0 +1,308 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+fn int(value: i64) -> Cell {
+    Cell::Int(value)
+}
+
+fn text(value: &str) -> Cell {
+    Cell::Text(value.into())
+}
+
+#[test]
+fn row_number_partitions_orders_and_preserves_null_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE window_rows(g INT, label TEXT, score INT, tie INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO window_rows VALUES
+         (NULL,'n2',5,2),(1,'b',10,2),(1,'c',NULL,3),(2,'z',7,1),
+         (NULL,'n1',5,1),(1,'a',10,1)",
+    );
+    let reply = sql(
+        &mut session,
+        "SELECT g,label,ROW_NUMBER() OVER
+           (PARTITION BY g ORDER BY score DESC,tie) AS rn
+         FROM window_rows ORDER BY g NULLS LAST,score DESC,tie",
+    );
+    assert_eq!(reply.columns[2].kind, "int");
+    assert!(!reply.columns[2].name.is_empty());
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![int(1), text("a"), int(1)],
+            vec![int(1), text("b"), int(2)],
+            vec![int(1), text("c"), int(3)],
+            vec![int(2), text("z"), int(1)],
+            vec![Cell::Null, text("n1"), int(1)],
+            vec![Cell::Null, text("n2"), int(2)],
+        ]
+    );
+    let wildcard = sql(
+        &mut session,
+        "SELECT *,ROW_NUMBER() OVER (ORDER BY tie,label) rn
+         FROM window_rows WHERE g=1 ORDER BY tie",
+    );
+    assert_eq!(wildcard.columns.len(), 5);
+    assert_eq!(
+        wildcard
+            .rows
+            .iter()
+            .map(|row| row[4].clone())
+            .collect::<Vec<_>>(),
+        vec![int(1), int(2), int(3)]
+    );
+    assert!(
+        sql(
+            &mut session,
+            "SELECT ROW_NUMBER() OVER (PARTITION BY g) FROM window_rows WHERE g=99"
+        )
+        .rows
+        .is_empty()
+    );
+    let first = sql(
+        &mut session,
+        "SELECT label,ROW_NUMBER() OVER (PARTITION BY g ORDER BY score) rn
+         FROM window_rows ORDER BY label",
+    );
+    let second = sql(
+        &mut session,
+        "SELECT label,ROW_NUMBER() OVER (PARTITION BY g ORDER BY score) rn
+         FROM window_rows ORDER BY label",
+    );
+    assert_eq!(first.rows, second.rows);
+}
+
+#[test]
+fn row_number_runs_after_where_and_supports_multiple_windows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE values_t(id INT, score INT)");
+    sql(
+        &mut session,
+        "INSERT INTO values_t VALUES(1,10),(2,30),(3,20),(4,30),(5,40)",
+    );
+    let query = "SELECT id,rn FROM (
+                   SELECT id,ROW_NUMBER() OVER (ORDER BY id DESC) rn
+                   FROM values_t WHERE id>?
+                 ) ranked WHERE rn<=? ORDER BY rn";
+    let prepared = session.execute(query, &[int(2), int(2)], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.parameters, 2);
+    assert_eq!(
+        session
+            .execute(query, &[int(2), int(2)], false)
+            .unwrap()
+            .rows,
+        vec![vec![int(5), int(1)], vec![int(4), int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,
+                    ROW_NUMBER() OVER (ORDER BY score DESC,id) high,
+                    ROW_NUMBER() OVER (ORDER BY id)+10 shifted
+             FROM values_t ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![int(1), int(5), int(11)],
+            vec![int(2), int(2), int(12)],
+            vec![int(3), int(4), int(13)],
+            vec![int(4), int(3), int(14)],
+            vec![int(5), int(1), int(15)],
+        ]
+    );
+    sql(&mut session, "CREATE TABLE join_left(id INT, g INT)");
+    sql(&mut session, "CREATE TABLE join_right(g INT)");
+    sql(
+        &mut session,
+        "INSERT INTO join_left VALUES(1,1),(2,1),(3,2)",
+    );
+    sql(&mut session, "INSERT INTO join_right VALUES(1),(2)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,ROW_NUMBER() OVER (PARTITION BY r.g ORDER BY l.id) rn
+             FROM join_left l JOIN join_right r ON l.g=r.g ORDER BY l.id"
+        )
+        .rows,
+        vec![
+            vec![int(1), int(1)],
+            vec![int(2), int(2)],
+            vec![int(3), int(1)],
+        ]
+    );
+    sql(&mut session, "CREATE TABLE grouped(g TEXT, v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO grouped VALUES('a',2),('a',3),('b',4),('b',6)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT g,ROW_NUMBER() OVER (ORDER BY SUM(v) DESC) rn
+             FROM grouped GROUP BY g ORDER BY g"
+        )
+        .rows,
+        vec![vec![text("a"), int(2)], vec![text("b"), int(1)]]
+    );
+}
+
+#[test]
+fn row_number_matches_matrixflow_data_share_latest_command_shape() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE saga_states(
+           saga_id TEXT,context JSON,started_at DATETIME,saga_name TEXT)",
+    );
+    for (saga, context, started, saga_name) in [
+        (
+            "old-7",
+            r#"{"command_json":"{\"subscription_id\":7,\"workspace_id\":\"w1\"}","data_share_command_started_at_ns":100}"#,
+            "2024-01-01 00:00:00",
+            "publish",
+        ),
+        (
+            "new-7",
+            r#"{"command_json":"{\"subscription_id\":7,\"workspace_id\":\"w1\"}","data_share_command_started_at_ns":100}"#,
+            "2024-01-02 00:00:00",
+            "publish",
+        ),
+        (
+            "old-8",
+            r#"{"command_json":"{\"subscription_id\":8,\"workspace_id\":\"w1\"}","data_share_command_started_at_ns":100}"#,
+            "2024-01-02 00:00:00",
+            "publish",
+        ),
+        (
+            "new-8",
+            r#"{"command_json":"{\"subscription_id\":8,\"workspace_id\":\"w1\"}","data_share_command_started_at_ns":200}"#,
+            "2024-01-02 00:00:00",
+            "publish",
+        ),
+        (
+            "other-workspace",
+            r#"{"command_json":"{\"subscription_id\":7,\"workspace_id\":\"w2\"}","data_share_command_started_at_ns":999}"#,
+            "2024-01-03 00:00:00",
+            "publish",
+        ),
+        (
+            "other-saga",
+            r#"{"command_json":"{\"subscription_id\":7,\"workspace_id\":\"w1\"}","data_share_command_started_at_ns":999}"#,
+            "2024-01-03 00:00:00",
+            "other",
+        ),
+        (
+            "damaged",
+            r#"{"command_json":"not-json","data_share_command_started_at_ns":999}"#,
+            "2024-01-03 00:00:00",
+            "publish",
+        ),
+    ] {
+        session
+            .execute(
+                "INSERT INTO saga_states VALUES(?,?,?,?)",
+                &[text(saga), text(context), text(started), text(saga_name)],
+                false,
+            )
+            .unwrap();
+    }
+    let extract = "JSON_UNQUOTE(JSON_EXTRACT(context, '$.command_json'))";
+    let snapshot = format!("IF(JSON_VALID({extract}), {extract}, NULL)");
+    let identity = format!("JSON_UNQUOTE(JSON_EXTRACT({snapshot}, '$.subscription_id'))");
+    let workspace = format!("JSON_UNQUOTE(JSON_EXTRACT({snapshot}, '$.workspace_id'))");
+    let query = format!(
+        "SELECT saga_id,resource_id FROM (
+           SELECT saga_id,{identity} AS resource_id,
+             ROW_NUMBER() OVER (
+               PARTITION BY {identity}
+               ORDER BY started_at DESC,
+                 JSON_UNQUOTE(JSON_EXTRACT(context, '$.data_share_command_started_at_ns')) DESC,
+                 saga_id DESC
+             ) AS command_rank
+           FROM saga_states
+           WHERE saga_name IN (?) AND {workspace}=? AND {identity} IN (?,?)
+         ) AS resource_commands
+         WHERE command_rank=? ORDER BY resource_id"
+    );
+    let parameters = vec![text("publish"), text("w1"), text("7"), text("8"), int(1)];
+    let prepared = session.execute(&query, &parameters, true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.parameters, 5);
+    assert_eq!(
+        session.execute(&query, &parameters, false).unwrap().rows,
+        vec![
+            vec![text("new-7"), text("7")],
+            vec![text("new-8"), text("8")],
+        ]
+    );
+}
+
+#[test]
+fn row_number_rejects_unbound_forms_and_preserves_cancellation() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(id INT, payload JSON)");
+    sql(&mut session, "INSERT INTO t VALUES(1,'{\"a\":1}')");
+    for query in [
+        "SELECT ROW_NUMBER(1) OVER () FROM t",
+        "SELECT ROW_NUMBER() OVER named FROM t WINDOW named AS ()",
+        "SELECT ROW_NUMBER() OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM t",
+        "SELECT id FROM t WHERE ROW_NUMBER() OVER ()=1",
+        "SELECT ROW_NUMBER() OVER (PARTITION BY payload) FROM t",
+    ] {
+        assert!(session.execute(query, &[], false).is_err(), "{query}");
+    }
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        session
+            .execute("SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t", &[], false)
+            .unwrap_err()
+            .code,
+        1317
+    );
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t"
+        )
+        .rows,
+        vec![vec![int(1)]]
+    );
+}
+
+#[test]
+fn row_number_materialization_is_bounded() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE big(id INT, payload TEXT)");
+    for id in 0..100 {
+        sql(
+            &mut session,
+            &format!("INSERT INTO big VALUES({id},REPEAT('x',50000))"),
+        );
+    }
+    let error = session
+        .execute(
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM big",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(error.message, "window state exceeds 4 MiB");
+}

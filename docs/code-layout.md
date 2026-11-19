@@ -83,7 +83,9 @@ crates/kernel/src/
   comment_storage_tests.rs      列注释目录、最低读取格式的故障注入和强杀恢复
   unicode_name_storage_tests.rs Unicode 目录名称及 v63 读取门禁的故障注入和强杀恢复
   binary_storage_tests.rs       二进制目录、行与索引的故障注入和强杀恢复
-  query.rs                      过滤、投影、排序、LIMIT 与内部输出类型
+  query.rs                      过滤、窗口接入、投影、排序、LIMIT 与内部输出类型
+  sort.rs                       普通结果与窗口共用的方向、NULLS FIRST/LAST 和标量比较
+  window.rs                     有界 ROW_NUMBER 绑定、过滤后物化、分区排序与稳定编号
   aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、分组与 DISTINCT 状态预算
   write.rs                      DDL/DML 校验、准备/执行共享目标与赋值绑定、写集合与原子应用
   storage.rs                    redb 租户键与视图、目录读取、行定位/扫描

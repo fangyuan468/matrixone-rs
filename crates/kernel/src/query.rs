@@ -1,8 +1,9 @@
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
-use crate::expr::{compare, eval, row_count, truth};
+use crate::expr::{eval, row_count, truth};
 use crate::labels;
 use crate::schema::table_name;
+use crate::sort::{SortDirection, SortKey, compare_sort_values};
 use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
@@ -441,6 +442,80 @@ pub(crate) fn json_result_metadata(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_rows_with<F>(
+    query: &Query,
+    schema: Option<Schema>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    ordered_source: bool,
+    charge_result: bool,
+    sink: Option<&mut RowSink<'_>>,
+    input: F,
+) -> Result<(Reply, Schema)>
+where
+    F: FnOnce(Option<bool>, bool, &mut RowVisitor<'_>, &RowPrecheck<'_>) -> Result<()>,
+{
+    if !crate::window::needed(query) {
+        return select_rows_without_window(
+            query,
+            schema,
+            context,
+            cancel,
+            prepare,
+            ordered_source,
+            charge_result,
+            sink,
+            input,
+        );
+    }
+    let (rewritten, windowed, plan) = crate::window::plan(query, schema.as_ref(), context)?;
+    select_rows_without_window(
+        &rewritten,
+        Some(windowed),
+        context,
+        cancel,
+        prepare,
+        false,
+        charge_result,
+        sink,
+        |_, _, emit, precheck| {
+            let mut rows = Vec::new();
+            let mut bytes = 0usize;
+            input(
+                None,
+                true,
+                &mut |(source, row)| {
+                    check_cancel(cancel)?;
+                    if let Some(selection) = plan.selection() {
+                        let predicate = EvalContext {
+                            fulltext_filter: true,
+                            ..context
+                        };
+                        if truth(eval(selection, Some(plan.source()), &row, predicate)?)?
+                            != Some(true)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    crate::window::charge(&mut bytes, &row)?;
+                    rows.push((source, row));
+                    Ok(true)
+                },
+                &|_| Ok(()),
+            )?;
+            precheck(&rows)?;
+            for row in plan.execute(rows, &mut bytes, context, cancel)? {
+                if !emit(row)? {
+                    break;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_rows_without_window<F>(
     query: &Query,
     schema: Option<Schema>,
     context: EvalContext<'_>,
@@ -910,30 +985,6 @@ where
     ))
 }
 
-#[derive(Clone, Copy)]
-struct SortDirection {
-    ascending: bool,
-    nulls_first: bool,
-}
-
-struct SortKey {
-    expression: Expr,
-    direction: SortDirection,
-}
-
-impl SortKey {
-    fn new(expression: Expr, ascending: Option<bool>, nulls_first: Option<bool>) -> Self {
-        let ascending = ascending.unwrap_or(true);
-        Self {
-            expression,
-            direction: SortDirection {
-                ascending,
-                nulls_first: nulls_first.unwrap_or(ascending),
-            },
-        }
-    }
-}
-
 struct RankedRow {
     row: Row,
     keys: Row,
@@ -975,29 +1026,6 @@ impl RankedRow {
             }
         }
         Ordering::Equal
-    }
-}
-
-fn compare_sort_values(a: &Cell, b: &Cell, direction: SortDirection) -> Result<Ordering> {
-    match (a, b) {
-        (Cell::Null, Cell::Null) => Ok(Ordering::Equal),
-        (Cell::Null, _) => Ok(if direction.nulls_first {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        }),
-        (_, Cell::Null) => Ok(if direction.nulls_first {
-            Ordering::Greater
-        } else {
-            Ordering::Less
-        }),
-        _ => compare(a, b).map(|ordering| {
-            if direction.ascending {
-                ordering
-            } else {
-                ordering.reverse()
-            }
-        }),
     }
 }
 

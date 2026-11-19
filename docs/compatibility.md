@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（有界 ROW_NUMBER 窗口编号，`f7f182a6…`，2026-11-20）：支持无参数 `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)`，返回非空 INT，在 WHERE/HAVING 后按类型化分区键编号。普通 ORDER BY 与窗口共用排序方向、NULL 和稳定同分规则；窗口 ORDER BY 不隐式决定最终结果顺序。支持多窗口、JOIN、聚合输出、PREPARE、取消、4 MiB 状态预算和 Matrixflow `data_share.go` 的派生表 `command_rank=1` 原形状。详见 [ADR 0161](adr/0161-row-number-window.md)。最大格式 v70、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `f7f182a6f7c5f99afbc9cad012232e7c0fecae6622a4ce136f5db25d1c17f351`（mtime `2026-11-20 07:24:49 +0800`，size 28842706）串行回放未改官方 `window/window.sql`，`metadata_compared=true`：基线 **542/524/3/1**，最终 **557/509/3/1**，新增成功 **15**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**、共同错误块变化 **5**。异常外的未执行、未报告、上游跳过、结果解析及全局基础设施诊断、文件级超时均为 0；基线与最终各有一次相同语义的 drop database 写事务文件级基础设施诊断。9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-row-number-official-macos-arm64.json)。
+
+ROW_NUMBER 集中测试 **5/5**；最终八个 Rust 目标为 **49 通过、0 失败、1 个条件忽略、0 排除**。候选 make build（62 秒）、版本检查、全目标 Clippy（433 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **451 个代码文件、135514 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-row-number-final-audit-macos-arm64.json)。
+
+`row_number_partition_order_subscope_accepted=true`、`row_number_post_filter_aggregate_join_subscope_accepted=true`、`matrixflow_latest_command_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`、`official_covers_matrixflow_original_shapes=false`、`full_window_file_accepted=false`、`user_development_replacement_line_complete=false`。
+
+命名窗口、frame、RANK/DENSE_RANK/其他窗口函数、WHERE 窗口谓词和 JSON 窗口键未接受；官方文件其余 **509 failed、3 ignored、1 abnormal** 及 **5** 处共同错误块变化完整留档。未跑 1009 或 make experiments；未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。工作树内新 Rust 测试二进制复制到 /tmp 后串行执行。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-row_number-窗口编号)。
+
 Confirmed（UNNEST 派生 JSON 行源，`18538ced…`，2026-11-20）：实现 nullable 七列 `col,seq,key,path,index,value,this`，类型为 `VARCHAR(65535),INT32,VARCHAR(65535),VARCHAR(65535),INT32,JSON,JSON`。支持 JSON/文本、字面量 path/outer、对象/数组直接子成员、具体路径、父 `this`、SQL/JSON NULL、标量/空容器 outer 和 4 MiB 有界展开。存储表/派生左源通过现有 APPLY 连接 UNNEST，支持 CROSS APPLY、PREPARE 和 EXPLAIN；复合 JSON/JSON 以规范化文档比较。Matrixflow `export_task.go` 原形状的父文档匹配和参数化 escaped LIKE 通过。详见 [ADR 0160](adr/0160-unnest-json-row-source.md)。最大格式 v70、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `18538cede0b81fbfdd7ce83d82a6c7a92f6a00890ab8fddc6128187d47d8b53d`（mtime `2026-11-20 06:53:00 +0800`，size 28504834）串行回放未改官方 `function/table_func_unnest.test`，`metadata_compared=true`：基线 **13/40/0/0**，最终 **22/31/0/0**，新增成功 **9**、丢失成功 **0**、原始新增错误行 **0**、无法配对新增错误行 **0**、共同错误块变化 **26**。异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0；9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-unnest-official-macos-arm64.json)。
