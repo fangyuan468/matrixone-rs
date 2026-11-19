@@ -124,6 +124,7 @@ pub struct Session {
     privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
     transaction: Option<Transaction>,
+    transaction_read_only: bool,
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<String>,
     permit: Option<Permit>,
@@ -237,6 +238,7 @@ impl Engine {
             privilege_cache_hits: std::cell::Cell::new(0),
             database: "default".into(),
             transaction: None,
+            transaction_read_only: false,
             temporary: None,
             dropped_databases: Vec::new(),
             permit: None,
@@ -699,14 +701,14 @@ impl Session {
             && !self.autocommit
             && !matches!(
                 command,
-                crate::sql::Command::Begin
+                crate::sql::Command::Begin(_)
                     | crate::sql::Command::Commit
                     | crate::sql::Command::Rollback
                     | crate::sql::Command::SetAutocommit(_)
             )
             && self.transaction.is_none()
         {
-            self.begin_transaction()?;
+            self.begin_transaction(false)?;
         }
         let password_policy = if sql.to_ascii_lowercase().contains("validate_password")
             || sql.to_ascii_lowercase().contains("connection_control_")
@@ -764,7 +766,7 @@ impl Session {
             };
         let finish_select_lock = select_lock && self.transaction.is_none();
         if finish_select_lock {
-            self.begin_transaction()?;
+            self.begin_transaction(false)?;
         }
         if select_lock && let Err(error) = self.ensure_select_lock() {
             if finish_select_lock {
@@ -819,14 +821,17 @@ impl Session {
             None
         };
         let mut result = match command {
-            crate::sql::Command::Begin => {
+            crate::sql::Command::Begin(access_mode) => {
                 if prepare {
                     return Err(Error::unsupported(
                         "transaction commands cannot be prepared",
                     ));
                 }
                 self.finish_transaction(true)?;
-                self.begin_transaction()?;
+                self.begin_transaction(matches!(
+                    access_mode,
+                    sqlparser::ast::TransactionAccessMode::ReadOnly
+                ))?;
                 Ok(Reply::default())
             }
             crate::sql::Command::SetAutocommit(enabled) => {
@@ -1551,7 +1556,7 @@ impl Session {
         Ok(())
     }
 
-    fn begin_transaction(&mut self) -> Result<()> {
+    fn begin_transaction(&mut self, read_only: bool) -> Result<()> {
         // Reading the epoch before creating the snapshot is conservative: a
         // concurrent finish can cause a retry, but can never be missed by the
         // later write upgrade.
@@ -1562,10 +1567,24 @@ impl Session {
             temporary.begin()?;
         }
         self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
+        self.transaction_read_only = read_only;
         Ok(())
     }
 
+    fn ensure_transaction_writable(&self) -> Result<()> {
+        if self.transaction_read_only {
+            Err(Error::new(
+                1792,
+                "25006",
+                "Cannot execute statement in a READ ONLY transaction.",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     fn ensure_select_lock(&mut self) -> Result<()> {
+        self.ensure_transaction_writable()?;
         if self.permit.is_some() || matches!(self.transaction, Some(Transaction::Write(_))) {
             return Ok(());
         }
@@ -1596,6 +1615,7 @@ impl Session {
     }
 
     fn ensure_write_transaction(&mut self) -> Result<()> {
+        self.ensure_transaction_writable()?;
         let write_epoch = match &self.transaction {
             Some(Transaction::Write(_)) => return Ok(()),
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
@@ -1684,6 +1704,7 @@ impl Session {
                 Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
         self.dropped_databases.clear();
+        self.transaction_read_only = false;
         self.permit.take();
         if let Some(temporary) = &mut self.temporary {
             temporary.finish(commit && result.is_ok())?;

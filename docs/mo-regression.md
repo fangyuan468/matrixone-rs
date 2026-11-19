@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-19 单次事务的 READ ONLY / READ WRITE 访问模式
+
+Confirmed（有界共同机制，`435214e6…`）：固定 MO `pkg/sql/parsers/tree/txn.go` 定义 `ReadWriteMode`，`pkg/sql/plan/build_transation.go` 生成 READ_ONLY/READ_WRITE begin plan；但 `FeTxnOption` 只传播 BEGIN/autocommit。独立参考程序 `dd0e0b52ca36ab6ccd8a2cdba6313136066385c0c80a0d2e933deaee5d87b771` 在空数据目录、16085 上实测：READ ONLY 后三个只读变量均为 0，INSERT/UPDATE/DELETE、CREATE TABLE 和 SELECT FOR UPDATE 均执行，事务内 id=2 在 COMMIT 后可见。Rust 按 Matrixflow `sql_source.go` 的真实需求实现严格只读，属于明确登记的行为差异。具体边界见 [ADR 0154](adr/0154-transaction-access-mode.md)，最大格式 v69，ABI 14，feature bits 31。
+
+`Session.transaction_read_only` 在快照建立成功后设置。所有现有持久表 DDL/DML 经 `ensure_write_transaction`，锁读经 `ensure_select_lock`，两者先返回 MySQL 1792、SQLSTATE 25006、`Cannot execute statement in a READ ONLY transaction.`，因此拒绝不会取得写者或结束快照。普通 SELECT 继续使用原 RC/RR；COMMIT、ROLLBACK、SET autocommit 结束和嵌套 BEGIN 清理旧模式，READ WRITE、普通 BEGIN 及隐式事务保持可写。多个访问模式、访问模式与 isolation mode 混合、SQLite modifier 和事务 PREPARE 继续拒绝。SET TRANSACTION 默认变量、账户/角色事务语义、存储、wire 与 ABI 不变。
+
+最终同一 SHA256 `435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac`（mtime `2026-11-19 21:03:15 +0800`，size 28275890）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-19-transaction-access-mode-set-transaction-macos-arm64.json) | 4/0/0/0 | 4/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`pessimistic_transaction/atomicity.sql`](../compatibility/results/2026-11-19-transaction-access-mode-atomicity-macos-arm64.json) | 197/13/12/0 | 197/13/12/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`pessimistic_transaction/transaction_enhance.sql`](../compatibility/results/2026-11-19-transaction-access-mode-transaction-enhance-macos-arm64.json) | 279/34/0/0 | 279/34/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+
+set_transaction runner/tester exit 为 **0** 且严格完整通过；另两份 runner/tester exit 均为 **1**。三份最终均为 0 异常、文件级超时、未报告、上游跳过、未执行、结果解析诊断或基础设施错误。每份证据目录各 9 个产物，共 **27** 个；审计同时复核 **27** 个有效基线产物。三份基线均在本块基线 HEAD `d3de23090c4001026c93e3930b6504a048fe18f8` 使用第 84 块冻结程序 `107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4` 采集，隔离均为 REPEATABLE-READ，输入 `case_result_sha256` 各自一致。所有最终回放绑定同一冻结副本，回放后候选及 `bin/mors` 哈希不变。
+
+三份 success/error 均与基线逐字一致，新增/丢失成功、新增/解除错误行及共同错误块变化全为 **0**。atomicity 保留失败行 **121、130、165、166、168、175、176、178、184、185、195、209、223** 及 **12** 条官方忽略；transaction_enhance 保留 **34** 条独立失败，完整行号、SQL、预期和实际块见逐文件记录。它们属于 external TABLE/INFILE、ALTER CHANGE/MODIFY、索引可见性、外键、SEQUENCE、账户 DDL 及下游结果等独立缺口，本块没有用放宽只读错误掩盖这些差异。
+
+最终 12 个 Rust 集中目标为 **182 通过、0 失败、2 个条件忽略**，无显式排除。`transaction_isolation` 为 **11/11**，新增四个测试覆盖 MOI 原语句、持久 INSERT/UPDATE/DELETE/TRUNCATE/DDL、锁读、错误后的普通读取、嵌套 BEGIN、READ WRITE、COMMIT/ROLLBACK、autocommit=0、RC 逐语句新快照、RR 稳定快照及非法 modes/PREPARE。真实 MySQL 候选探针另外验证 wire 1792/25006、错误后的读取、嵌套 READ WRITE 回滚、事务结束及 autocommit=0 复位；最终行准确为 `1/11,3/30,4/40,5/50`，16086 已关闭。固定 MO 参考 16085 也已关闭。
+
+候选 make build、`./bin/mors version`、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过；release build 用时 **180.42 秒**。inventory 为 **441 个代码文件、129275 物理行**，内核模块无环。扩大全目标 Clippy 以 exit **0** 完成，用时 **926.33 秒**，仅四项既有命令行允许，无本块源码级 lint 豁免。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**27** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-transaction-access-mode-final-audit-macos-arm64.json)。
+
+逐语句比较器以 whitespace collapse 仅映射 tester 成功行和官方错误行，完整错误块保持原文；三份基线自比较与最终比较均 exit **0**。开发期集中测试先修正行向量类型及 UPDATE 后 `[1,4]` 的测试预期，最终 11/11；固定 MO 参考构建的 thirdparties/cgo、`@rpath` 动态库位置和就绪过程均保留完整日志。真实 MySQL 探针第一次未选默认数据库、第二次最终行查询未限定表名，两次辅助失败均留档；修正夹具后通过且候选哈希不变。辅助环境修正不计为产品语义证据。
+
+`single_transaction_read_only_read_write_subscope_accepted=true`、`persistent_write_and_locking_read_rejection_subscope_accepted=true`、`commit_rollback_nested_begin_and_autocommit_reset_subscope_accepted=true`、`read_committed_repeatable_read_preservation_subscope_accepted=true` 仅接受上述有界子范围。`official_set_transaction_strict_complete=true`、`official_no_lost_success_or_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`；另两份严格验收为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_start_transaction_access_mode=false`、`fixed_mo_read_only_behavior_byte_equivalent=false`。
+
+本块不接受 SET TRANSACTION 默认访问模式、新隔离级别或账户/角色管理语句的新事务语义。未跑聚合 make check、1009、历史长清单、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电、满盘及跨进程恢复未验证。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、现有 MO 容器或数据。固定 MO 保留既有未跟踪 `.worktrees/`，tester 仅保留既有 `RSMetaData.java` 补丁。本开发块不代表空数据开发替换达标线完成。
+
 ## 2026-11-19 事务性 IVFFLAT DDL、目录、搜索与 LIKE 保留
 
 Confirmed（有界共同机制，`107ea5bf…`）：固定 MO `pkg/vectorindex/ivfflat/`、`pkg/sql/colexec/table_function/ivf_create.go`、`ivf_search.go` 和 `pkg/vectorindex/metric/` 提供质心、entry、probe 与距离语义。Rust 以独立 redb centroids/entries 表和同事务 changes 实现，不使用普通唯一索引替代。具体边界见 [ADR 0153](adr/0153-transactional-ivfflat.md)，最大格式 v69，ABI 14，feature bits 31。

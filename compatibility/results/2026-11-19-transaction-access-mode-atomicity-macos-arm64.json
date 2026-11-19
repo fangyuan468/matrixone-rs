@@ -1,0 +1,194 @@
+{
+  "date": "2026-11-19",
+  "scope": "pessimistic_transaction/atomicity.sql",
+  "stage": 85,
+  "conclusion": "Confirmed no official regression for the bounded transaction access-mode change. This file does not directly cover START TRANSACTION READ ONLY/READ WRITE.",
+  "base_head": "d3de23090c4001026c93e3930b6504a048fe18f8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_evidence": "target/mo-regression/gg-stage85-baseline-atomicity-20261119",
+  "final_evidence": "target/mo-regression/gg-stage85-final-atomicity-20261119",
+  "baseline_binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+  "final_binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "transaction_isolation": "REPEATABLE-READ",
+  "socket_timeout_ms": 6000,
+  "case_result_sha256": "7d77df99f4c11f7154769cfe663c86e6ec5665d385047c35b7e0a0154c265131",
+  "metadata_compared": true,
+  "baseline_summary": {
+    "file": "SUMMARY",
+    "total": 222,
+    "success": 197,
+    "failed": 13,
+    "ignored": 12,
+    "abnormal": 0
+  },
+  "final_summary": {
+    "file": "SUMMARY",
+    "total": 222,
+    "success": 197,
+    "failed": 13,
+    "ignored": 12,
+    "abnormal": 0
+  },
+  "baseline_status": "failed",
+  "final_status": "failed",
+  "baseline_tester_exit": 1,
+  "final_tester_exit": 1,
+  "final_seconds": 3.1781866250094026,
+  "added_successes": 0,
+  "lost_successes": 0,
+  "added_statement_rows": [],
+  "lost_statement_rows": [],
+  "added_error_rows": [],
+  "removed_error_rows": [],
+  "changed_common_error_rows": [],
+  "changed_common_error_blocks": [],
+  "common_error_blocks_byte_identical": true,
+  "success_byte_identical": true,
+  "error_byte_identical": true,
+  "success_statement_count_matches_summary": true,
+  "error_block_count_matches_summary": true,
+  "remaining_error_blocks": [
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 121,
+      "sql": "use s_db_1;",
+      "expected": "➤ Unknown database s_db_1[12,0,0]",
+      "actual": "unknown database s_db_1",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 121\n[SQL STATEMENT]: use s_db_1;\n[EXPECT RESULT]:\n➤ Unknown database s_db_1[12,0,0]\n[ACTUAL RESULT]:\nunknown database s_db_1"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 130,
+      "sql": "create database s_db_1;",
+      "expected": "➤ database s_db_1 already exists[12,0,0]",
+      "actual": "another write transaction is active; retry the transaction",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 130\n[SQL STATEMENT]: create database s_db_1;\n[EXPECT RESULT]:\n➤ database s_db_1 already exists[12,0,0]\n[ACTUAL RESULT]:\nanother write transaction is active; retry the transaction"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 165,
+      "sql": "create external table test_ex_table_1(num_col1 tinyint,num_col2 smallint,num_col3 int,num_col4 bigint,num_col5 tinyint unsigned,num_col6 smallint unsigned,num_col7 int unsigned,num_col8 bigint unsigned ,num_col9 float(5,3),num_col10 double,num_col11 decimal(38,19)) infile{\"filepath\"='$resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 272 near \" infile{\"filepath\"='<workspace>/resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 165\n[SQL STATEMENT]: create external table test_ex_table_1(num_col1 tinyint,num_col2 smallint,num_col3 int,num_col4 bigint,num_col5 tinyint unsigned,num_col6 smallint unsigned,num_col7 int unsigned,num_col8 bigint unsigned ,num_col9 float(5,3),num_col10 double,num_col11 decimal(38,19)) infile{\"filepath\"='$resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 272 near \" infile{\"filepath\"='<workspace>/resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 166,
+      "sql": "select num_col1 ,num_col2 from test_ex_table_1;",
+      "expected": "➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null",
+      "actual": "SQL parser error: table \"test_ex_table_1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 166\n[SQL STATEMENT]: select num_col1 ,num_col2 from test_ex_table_1;\n[EXPECT RESULT]:\n➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null\n[ACTUAL RESULT]:\nSQL parser error: table \"test_ex_table_1\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 168,
+      "sql": "insert into test_16 select * from test_ex_table_1;",
+      "expected": "null",
+      "actual": "SQL parser error: table \"test_ex_table_1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 168\n[SQL STATEMENT]: insert into test_16 select * from test_ex_table_1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: table \"test_ex_table_1\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 175,
+      "sql": "create external table test_ex_table_1(num_col1 tinyint,num_col2 smallint,num_col3 int,num_col4 bigint,num_col5 tinyint unsigned,num_col6 smallint unsigned,num_col7 int unsigned,num_col8 bigint unsigned ,num_col9 float(5,3),num_col10 double,num_col11 decimal(38,19)) infile{\"filepath\"='$resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';",
+      "expected": "null",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 272 near \" infile{\"filepath\"='<workspace>/resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 175\n[SQL STATEMENT]: create external table test_ex_table_1(num_col1 tinyint,num_col2 smallint,num_col3 int,num_col4 bigint,num_col5 tinyint unsigned,num_col6 smallint unsigned,num_col7 int unsigned,num_col8 bigint unsigned ,num_col9 float(5,3),num_col10 double,num_col11 decimal(38,19)) infile{\"filepath\"='$resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 272 near \" infile{\"filepath\"='<workspace>/resources/external_table_file/ex_table_number.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 176,
+      "sql": "select num_col1 ,num_col2 from test_ex_table_1;",
+      "expected": "➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null",
+      "actual": "SQL parser error: table \"test_ex_table_1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 176\n[SQL STATEMENT]: select num_col1 ,num_col2 from test_ex_table_1;\n[EXPECT RESULT]:\n➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null\n[ACTUAL RESULT]:\nSQL parser error: table \"test_ex_table_1\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 178,
+      "sql": "insert into test_16 select * from test_ex_table_1;",
+      "expected": "null",
+      "actual": "SQL parser error: table \"test_ex_table_1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 178\n[SQL STATEMENT]: insert into test_16 select * from test_ex_table_1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: table \"test_ex_table_1\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 184,
+      "sql": "select num_col1 ,num_col2 from test_ex_table_1;",
+      "expected": "➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null",
+      "actual": "SQL parser error: table \"test_ex_table_1\" does not exist",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 184\n[SQL STATEMENT]: select num_col1 ,num_col2 from test_ex_table_1;\n[EXPECT RESULT]:\n➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null\n[ACTUAL RESULT]:\nSQL parser error: table \"test_ex_table_1\" does not exist"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 185,
+      "sql": "select num_col1 ,num_col2 from test_16;",
+      "expected": "➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null",
+      "actual": "➤ num_col1[-6,8,0]  ¦  num_col2[5,16,0]",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 185\n[SQL STATEMENT]: select num_col1 ,num_col2 from test_16;\n[EXPECT RESULT]:\n➤ num_col1[12,0,0]  ¦  num_col2[12,0,0]  𝄀\n60  ¦  -1000  𝄀\n-128  ¦  -32768  𝄀\n127  ¦  32767  𝄀\nnull  ¦  null\n[ACTUAL RESULT]:\n➤ num_col1[-6,8,0]  ¦  num_col2[5,16,0]"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 195,
+      "sql": "alter table alter01 change col1 col1New float;",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: alter table alter01 change col1 col1New float;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 209,
+      "sql": "alter table alter01 modify col1 float not null;",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 209\n[SQL STATEMENT]: alter table alter01 modify col1 float not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    },
+    {
+      "file": "cases/pessimistic_transaction/atomicity.sql",
+      "row": 223,
+      "sql": "alter table alter01 change col1 col1New float not null;",
+      "expected": "null",
+      "actual": "ALTER TABLE operation is not implemented",
+      "block": "[SCRIPT   FILE]: cases/pessimistic_transaction/atomicity.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: alter table alter01 change col1 col1New float not null;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nALTER TABLE operation is not implemented"
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": [],
+  "timed_out": false,
+  "baseline_artifact_sha256": {
+    "error.txt": "290431e7476f00371d41161e8928fbd9adb34cbe646fc9fdbdafa5fd2d9d122b",
+    "first-mismatches.json": "e887d6b19123e17089d2054b5e9c07ea77a946e1a49fe03f104d7d065fef62e5",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "445dcf10e6a7b98ed1c5734d92f5383c6e84c30feedebc6e3e5110056f9ecbab",
+    "server.log": "83b830c2f6f89245af66da862f0fee349fe631c4aa535c6f209d81db0d0e2ddc",
+    "success.txt": "91028f6adeb319728834dea59d76d07db6ce49321b800079acfd824bdc2bfc6e",
+    "summary.json": "bf1c3bbff903444de15730bd2ef30541b88ccfdb7f20ff2394b56fd96a547ecf",
+    "tester.log": "d07bf0a8c9b6948452b89120c5e45707cacecbcedf663a662c11583d4a0aba52",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "final_artifact_sha256": {
+    "error.txt": "290431e7476f00371d41161e8928fbd9adb34cbe646fc9fdbdafa5fd2d9d122b",
+    "first-mismatches.json": "e887d6b19123e17089d2054b5e9c07ea77a946e1a49fe03f104d7d065fef62e5",
+    "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+    "report.txt": "2a19cff3c6155020abba8571555c5718f711ce227ae9c699dc963c747587cd31",
+    "server.log": "d2d70bc1bb90b6bcfbeee107b53d69264ffc52f044ebeb25c40b86e269c29a18",
+    "success.txt": "91028f6adeb319728834dea59d76d07db6ce49321b800079acfd824bdc2bfc6e",
+    "summary.json": "147c8eddbdbca6884c0b853dffe9f54fe9d53d70b199cfebbb4a1d99bd67e4ec",
+    "tester.log": "106503b1aa63abaea0b9fdfe0f5238336593754110c57a8e23de7c6d063c9233",
+    "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+  },
+  "acceptance": {
+    "official_no_lost_success_or_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "official_strict_complete": false,
+    "official_file_directly_covers_transaction_access_mode": false,
+    "selected_official_file_accepted": false
+  }
+}

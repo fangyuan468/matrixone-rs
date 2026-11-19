@@ -365,7 +365,7 @@ pub(crate) fn authorize(
     let table = |name: &sqlparser::ast::ObjectName| table_name(name, database);
     let db_of = |name: &str| name.split('.').next().unwrap().to_owned();
     let object = match command {
-        Command::Begin
+        Command::Begin(_)
         | Command::Commit
         | Command::Rollback
         | Command::SetAutocommit(_)

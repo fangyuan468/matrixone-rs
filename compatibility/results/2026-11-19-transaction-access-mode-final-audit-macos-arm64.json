@@ -1,0 +1,278 @@
+{
+  "date": "2026-11-19",
+  "stage": 85,
+  "scope": "START TRANSACTION READ ONLY / READ WRITE bound to one transaction",
+  "conclusion": "Confirmed bounded per-transaction access modes. READ ONLY rejects persistent table writes and locking reads with MySQL 1792/SQLSTATE 25006 before writer acquisition, preserves ordinary RC/RR reads, and resets on COMMIT/ROLLBACK/nested BEGIN. READ WRITE and implicit transactions remain writable. Fixed MO reference probing confirmed that its accepted READ ONLY syntax did not enforce read-only behavior; the stricter Matrixflow-required behavior is an explicit compatibility difference. All three unchanged official files preserve every success and complete common error block on one frozen candidate.",
+  "base_head": "d3de23090c4001026c93e3930b6504a048fe18f8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac",
+  "binary_size": 28275890,
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4",
+  "baseline_scope": "All three baselines used the preserved stage-84 frozen binary under REPEATABLE-READ with unchanged official case/result hashes.",
+  "maximum_storage_format": 69,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "storage_format_changes": false,
+  "spill_changes": false,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/sql/parsers/tree/txn.go: ReadWriteMode AST",
+    "pkg/sql/plan/build_transation.go: TransationBegin_READ_ONLY/READ_WRITE plan values",
+    "pkg/frontend/mysql_cmd_executor.go and txn.go: FeTxnOption carries byBegin/autocommit without an access-mode consumer",
+    "Matrixflow moi/pkg/components/database/sqlsource/sql_source.go: production START TRANSACTION READ ONLY call"
+  ],
+  "implementation_difference": "Rust binds zero or one access mode to Session.transaction_read_only. The existing persistent-table write upgrade and locking-read permit paths reject READ ONLY with 1792/25006 before writer acquisition. COMMIT, ROLLBACK, SET autocommit finalization and nested BEGIN clear the old mode. Ordinary reads retain existing RC/RR snapshots. SET TRANSACTION defaults, account/role transaction semantics, storage, wire and ABI are unchanged.",
+  "fixed_mo_reference_probe": {
+    "status": "confirmed_behavioral_difference",
+    "binary_sha256": "dd0e0b52ca36ab6ccd8a2cdba6313136066385c0c80a0d2e933deaee5d87b771",
+    "sql_address": "127.0.0.1:16085",
+    "data_directory": "independent empty /tmp/stage85-mo-ref/run/mo-data",
+    "read_only_variables": [
+      0,
+      0,
+      0
+    ],
+    "read_only_insert_update_delete_locking_read_and_ddl_executed": true,
+    "committed_read_only_insert_observed_by_duplicate_key_after_commit": true,
+    "read_write_nested_begin_and_rollback_reset_writes_succeeded": true,
+    "client_exit": 0,
+    "client_note": "mysql --force preserved complete output; its exit 0 does not assert every statement succeeded.",
+    "evidence": "target/stage85-verification/mo-reference/",
+    "shutdown_evidence": "target/stage85-verification/mo-reference/shutdown.txt",
+    "port_16085_listeners_after_stop": 0,
+    "existing_mo_6001_or_containers_touched": false
+  },
+  "candidate_mysql_probe": {
+    "status": "passed",
+    "sql": "target/stage85-verification/candidate-read-only-probe.sql",
+    "log": "target/stage85-verification/candidate-read-only-probe.log",
+    "wire_1792_25006_errors": 2,
+    "final_rows": [
+      [
+        1,
+        11
+      ],
+      [
+        3,
+        30
+      ],
+      [
+        4,
+        40
+      ],
+      [
+        5,
+        50
+      ]
+    ],
+    "sql_address": "127.0.0.1:16086",
+    "shutdown_evidence": "target/stage85-verification/candidate-read-only-shutdown.txt",
+    "port_16086_listeners_after_stop": 0
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "per_file": 9,
+    "final": 27,
+    "valid_baseline": 27
+  },
+  "added_success_statement_rows": {},
+  "lost_success_statement_rows": {},
+  "added_error_rows": {},
+  "resolved_error_rows": {},
+  "remaining_failure_rows": {
+    "pessimistic_transaction/atomicity.sql": [
+      121,
+      130,
+      165,
+      166,
+      168,
+      175,
+      176,
+      178,
+      184,
+      185,
+      195,
+      209,
+      223
+    ],
+    "pessimistic_transaction/transaction_enhance.sql": [
+      87,
+      96,
+      111,
+      127,
+      132,
+      133,
+      135,
+      137,
+      145,
+      147,
+      163,
+      165,
+      241,
+      251,
+      257,
+      260,
+      263,
+      269,
+      283,
+      325,
+      330,
+      334,
+      342,
+      347,
+      351,
+      359,
+      364,
+      365,
+      367,
+      374,
+      379,
+      382,
+      395,
+      398
+    ]
+  },
+  "remaining_failure_counts": {
+    "pessimistic_transaction/atomicity.sql": 13,
+    "pessimistic_transaction/transaction_enhance.sql": 34
+  },
+  "remaining_ignored_counts": {
+    "pessimistic_transaction/atomicity.sql": 12
+  },
+  "remaining_abnormal_counts": {},
+  "common_error_block_changes": {},
+  "remaining_failure_classification": "atomicity retains external TABLE/INFILE, ALTER CHANGE/MODIFY and independent database/writer-conflict failures plus twelve upstream ignores. transaction_enhance retains index visibility, foreign-key, sequence, account-DDL, ALTER and downstream result differences. These are independent pre-existing gaps and their complete blocks are unchanged.",
+  "strict_complete_scopes": [
+    "set/set_transaction.sql"
+  ],
+  "with_upstream_ignored_passed_scopes": [],
+  "acceptance": {
+    "single_transaction_read_only_read_write_subscope_accepted": true,
+    "persistent_write_and_locking_read_rejection_subscope_accepted": true,
+    "commit_rollback_nested_begin_and_autocommit_reset_subscope_accepted": true,
+    "read_committed_repeatable_read_preservation_subscope_accepted": true,
+    "official_no_lost_success_or_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "official_set_transaction_strict_complete": true,
+    "selected_official_files_accepted": false,
+    "official_files_directly_cover_start_transaction_access_mode": false,
+    "fixed_mo_read_only_behavior_byte_equivalent": false,
+    "set_transaction_default_access_mode_or_new_isolation_added": false,
+    "account_role_transaction_semantics_added": false,
+    "full_persistent_recovery_verified": false,
+    "user_development_replacement_line_complete": false
+  },
+  "rust_guards": {
+    "command": "RUST_MIN_STACK=8388608 cargo test -p mors-kernel --lib --test transaction_isolation --test autocommit --test select_for_update --test transaction_snapshots --test sql_prepare --test explicit_ddl --test local_sql --test temporary_tables --test create_table_like --test alter_multi_operation --test ownership -- --test-threads=1",
+    "status": "passed",
+    "exit_code": 0,
+    "suites": 12,
+    "passed": 182,
+    "failed": 0,
+    "ignored": 2,
+    "seconds": 1169,
+    "log": "target/stage85-verification/test-expanded-final.log",
+    "status_record": "target/stage85-verification/test-expanded-final-status.txt",
+    "note": "Includes the four new transaction-access-mode tests and neighboring transaction, locking-read, PREPARE, DDL, LIKE and ownership guards. No test was excluded."
+  },
+  "go_guards": {
+    "status": "not_run",
+    "note": "No Go, ABI or wire source changed. Aggregate make check and full Go race/vet are not claimed."
+  },
+  "development_notes": [
+    "The focused transaction_isolation target passed 11/11 before expanded verification. Two test expectation mistakes were corrected from observed SQL semantics: rows must be nested vectors, and UPDATE id=3 to id=4 yields [1,4].",
+    "The fixed MO build required its thirdparties/cgo libraries. The independent runtime needed bin/lib relative to the executable for @rpath/libmo.dylib; the corrected instance became ready on 16085 and was stopped after probing.",
+    "The first candidate MySQL probe lacked a default database and the second final-row query lacked a qualified table name. Both fixture failures are preserved; the corrected probe passed without changing the candidate binary.",
+    "The statement comparator normalizes whitespace only when mapping tester success lines to official error rows; complete original error blocks remain unchanged. Baseline self-comparison and final comparison both exit 0."
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608 for Rust tests and Clippy; the default test-thread stack risk remains open.",
+  "expanded_clippy": {
+    "command": "/usr/bin/time -p env CARGO_BUILD_JOBS=2 RUST_MIN_STACK=8388608 rtk proxy cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::unnecessary_map_or -A clippy::collapsible_if -A clippy::items_after_test_module -A clippy::approx_constant",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 926,
+    "log": "target/stage85-verification/clippy-final.log",
+    "status_record": "target/stage85-verification/clippy-final-status.txt",
+    "note": "Only the four established allowances were used; no stage-specific lint suppression was added."
+  },
+  "release_build": {
+    "command": "/usr/bin/time -p env CARGO_BUILD_JOBS=2 rtk proxy make build",
+    "status": "passed",
+    "exit_code": 0,
+    "seconds": 180,
+    "log": "target/stage85-verification/build-final.log",
+    "status_record": "target/stage85-verification/build-final-status.txt",
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "note": "All authoritative final official replays bind the exact frozen candidate. Candidate and bin/mors hashes still match; no rebuild occurred after replay."
+  },
+  "inventory": {
+    "command": "rtk proxy make inventory",
+    "status": "passed",
+    "exit_code": 0,
+    "code_files": 441,
+    "physical_lines": 129275,
+    "kernel_module_cycles": 0,
+    "log": "target/stage85-verification/inventory-final.log"
+  },
+  "static_checks": {
+    "cargo_fmt": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "gofmt_diff_empty": true,
+    "git_diff_check": {
+      "status": "passed",
+      "exit_code": 0
+    },
+    "python_script_unit_tests": {
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 18
+    },
+    "final_validation_log": "target/stage85-verification/validation-final.json",
+    "final_validation_status": "target/stage85-verification/validation-final-status.txt",
+    "final_static_log": "target/stage85-verification/static-checks-final.log",
+    "final_static_status": "target/stage85-verification/static-checks-final-status.txt",
+    "official_artifact_hashes_rechecked": true,
+    "official_case_and_result_hashes_rechecked": true,
+    "tester_patch_byte_identical_to_evidence": true,
+    "line_comparison": "target/stage85-verification/comparisons-final.json",
+    "comparison_self_check": "target/stage85-verification/comparison-self-check-final.json",
+    "final_runner_exits": "target/stage85-verification/final-official-exits.txt",
+    "baseline_runner_exits": "target/stage85-verification/baseline-official-exits.txt",
+    "frozen_binary": "target/stage85-verification/frozen-binary-final.txt",
+    "post_replay_binary": "target/stage85-verification/post-replay-binary-final.txt"
+  },
+  "official_source_status": "Fixed MO revision and all three case/result pairs match HEAD and have clean scoped status. Official cases/results/resources were not modified in this stage; the checkout retains its pre-existing untracked .worktrees/ directory.",
+  "tester_status": "Pinned tester revision matches. Only the pre-existing src/main/java/io/mo/result/RSMetaData.java patch is present, and normalized raw git diff is byte-identical to every valid baseline and final tester.patch.",
+  "tester_status_note": "Tester and comparator source were not edited in this stage; this is not a clean tester checkout.",
+  "make_check": {
+    "status": "not_run",
+    "command": "RUST_MIN_STACK=8388608 rtk proxy make check",
+    "note": "This non-stable milestone used focused Rust suites, expanded all-target Clippy, release build and three official replays as separately recorded checks. Aggregate make check, workspace-wide tests and full Go race/vet are not claimed."
+  },
+  "known_limits": [
+    "No selected official file directly contains START TRANSACTION READ ONLY/READ WRITE; direct acceptance comes from the Matrixflow-shaped Rust tests and the independent fixed-MO reference probe.",
+    "Fixed MO accepted READ ONLY syntax but allowed writes, DDL and locking reads in the probe. Rust intentionally enforces 1792/25006 for Matrixflow; behavioral equivalence to this fixed-MO gap is not claimed.",
+    "SET TRANSACTION default access modes, new isolation levels and account/role transaction semantics were not added. Existing temporary-table and administrative behavior remains unchanged.",
+    "atomicity retains thirteen failures and twelve upstream ignores; transaction_enhance retains thirty-four failures. selected_official_files_accepted remains false even though set_transaction is a strict complete pass.",
+    "Aggregate make check, suite 1009, historical long suites, workspace-wide tests, full Go race/vet and make experiments were not run. Real power loss, disk-full and cross-process recovery were not verified.",
+    "The tester retains the pre-existing RSMetaData.java patch. Official inputs, tester and comparator were not modified in this stage; target was not cleaned and existing MO containers/data were not touched."
+  ],
+  "official_files": {
+    "set/set_transaction.sql": "compatibility/results/2026-11-19-transaction-access-mode-set-transaction-macos-arm64.json",
+    "pessimistic_transaction/atomicity.sql": "compatibility/results/2026-11-19-transaction-access-mode-atomicity-macos-arm64.json",
+    "pessimistic_transaction/transaction_enhance.sql": "compatibility/results/2026-11-19-transaction-access-mode-transaction-enhance-macos-arm64.json"
+  }
+}

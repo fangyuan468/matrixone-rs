@@ -884,7 +884,7 @@ pub(crate) enum AlterOperation {
 }
 
 pub(crate) enum Command {
-    Begin,
+    Begin(TransactionAccessMode),
     Commit,
     Rollback,
     SetAutocommit(bool),
@@ -3289,14 +3289,17 @@ fn classify_with_index_options(
                 autocommit_value(&value[0])?
             }))
         }
-        Statement::StartTransaction { .. }
-            if matches!(
-                statement.to_string().as_str(),
-                "BEGIN" | "START TRANSACTION"
-            ) =>
-        {
-            Ok(Command::Begin)
-        }
+        Statement::StartTransaction {
+            modes,
+            modifier: None,
+            ..
+        } => match modes.as_slice() {
+            [] => Ok(Command::Begin(TransactionAccessMode::ReadWrite)),
+            [TransactionMode::AccessMode(mode)] => Ok(Command::Begin(*mode)),
+            _ => Err(Error::unsupported(
+                "only one transaction access mode is implemented",
+            )),
+        },
         Statement::Commit { chain: false } => Ok(Command::Commit),
         Statement::Rollback {
             chain: false,

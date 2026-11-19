@@ -312,3 +312,153 @@ fn service_default_isolation_controls_internal_account_write_waits() {
         "another write transaction is active; retry the transaction"
     );
 }
+
+fn assert_read_only(error: Error) {
+    assert_eq!((error.code, error.state), (1792, "25006"));
+    assert_eq!(
+        error.message,
+        "Cannot execute statement in a READ ONLY transaction."
+    );
+}
+
+#[test]
+fn read_only_rejects_persistent_writes_and_locking_reads_without_ending_the_transaction() {
+    let f = Fixture::new();
+    let mut session = f.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, value INT)",
+    );
+    sql(&mut session, "INSERT INTO t VALUES(1,10)");
+    sql(&mut session, "CREATE INDEX t_value ON t(value)");
+    assert!(sql(&mut session, "START TRANSACTION READ ONLY").in_transaction);
+
+    for statement in [
+        "INSERT INTO t VALUES(2,20)",
+        "UPDATE t SET value=11 WHERE id=1",
+        "DELETE FROM t WHERE id=1",
+        "TRUNCATE TABLE t",
+        "CREATE TABLE forbidden(id INT PRIMARY KEY)",
+        "ALTER TABLE t ADD COLUMN extra INT",
+        "CREATE INDEX forbidden_index ON t(id)",
+        "DROP INDEX t_value ON t",
+        "DROP TABLE t",
+    ] {
+        assert_read_only(session.execute(statement, &[], false).unwrap_err());
+    }
+    assert_read_only(
+        session
+            .execute("SELECT id FROM t FOR UPDATE", &[], false)
+            .unwrap_err(),
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,value FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    assert!(!sql(&mut session, "COMMIT").in_transaction);
+    sql(&mut session, "INSERT INTO t VALUES(2,20)");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn transaction_access_mode_is_scoped_to_one_transaction_and_nested_begin() {
+    let f = Fixture::new();
+    let mut session = f.session();
+    let mut observer = f.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut session, "START TRANSACTION READ WRITE");
+    sql(&mut session, "INSERT INTO t VALUES(1)");
+    sql(&mut session, "START TRANSACTION READ ONLY");
+    assert_eq!(
+        sql(&mut observer, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_read_only(
+        session
+            .execute("INSERT INTO t VALUES(2)", &[], false)
+            .unwrap_err(),
+    );
+
+    sql(&mut session, "BEGIN READ WRITE");
+    sql(&mut session, "INSERT INTO t VALUES(2)");
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut observer, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut session, "INSERT INTO t VALUES(3)");
+    sql(&mut session, "START TRANSACTION READ ONLY");
+    sql(&mut session, "ROLLBACK");
+    sql(&mut session, "UPDATE t SET id=4 WHERE id=3");
+    assert_eq!(
+        sql(&mut observer, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(4)]]
+    );
+}
+
+#[test]
+fn read_only_preserves_read_committed_and_repeatable_read_snapshots() {
+    let f = Fixture::new();
+    let mut writer = f.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut writer, "INSERT INTO t VALUES(1)");
+    for (variable, expected_after_writer) in [
+        (
+            "READ-COMMITTED",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+        ),
+        ("REPEATABLE-READ", vec![vec![Cell::Int(1)]]),
+    ] {
+        let mut session = f.session();
+        sql(
+            &mut session,
+            &format!("SET SESSION transaction_isolation='{variable}'"),
+        );
+        sql(&mut session, "START TRANSACTION READ ONLY");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        sql(&mut writer, "INSERT INTO t VALUES(2)");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+            expected_after_writer
+        );
+        assert_read_only(session.execute("DELETE FROM t", &[], false).unwrap_err());
+        sql(&mut session, "COMMIT");
+        sql(&mut session, "DELETE FROM t WHERE id=2");
+    }
+}
+
+#[test]
+fn transaction_access_mode_rejects_unsupported_shapes_and_prepare() {
+    let f = Fixture::new();
+    let mut session = f.session();
+    for statement in [
+        "START TRANSACTION READ ONLY, READ WRITE",
+        "START TRANSACTION READ ONLY, READ ONLY",
+        "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+    ] {
+        assert!(session.execute(statement, &[], false).is_err());
+        assert!(!sql(&mut session, "SELECT 1").in_transaction);
+    }
+    assert!(
+        session
+            .execute("START TRANSACTION READ ONLY", &[], true)
+            .is_err()
+    );
+    sql(&mut session, "SET autocommit=0");
+    sql(&mut session, "START TRANSACTION READ ONLY");
+    sql(&mut session, "COMMIT");
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO t VALUES(1)");
+    sql(&mut session, "COMMIT");
+    sql(&mut session, "SET autocommit=1");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}

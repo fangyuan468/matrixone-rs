@@ -1,5 +1,23 @@
 # MO 替代能力矩阵
 
+Confirmed（单次事务 READ ONLY / READ WRITE，`435214e6…`，2026-11-19）：固定 MO 定义并规划事务访问模式，但独立参考实例实测 READ ONLY 后写语句、DDL 和锁读仍执行。Rust 按 Matrixflow 的真实调用把模式绑定到单次事务，在持久表写升级及锁读许可前以 **1792/25006** 拒绝 READ ONLY；普通 SELECT 保持 RC/RR，READ WRITE、隐式事务和事务结束恢复写能力。嵌套 BEGIN 保留先提交旧事务的行为。多个或混合 modes、SQLite modifier 和事务 PREPARE 明确拒绝。详见 [ADR 0154](adr/0154-transaction-access-mode.md)。最大格式 v69、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac`（mtime `2026-11-19 21:03:15 +0800`，size 28275890）串行回放三份未改官方原文件，均 `metadata_compared=true`：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`set/set_transaction.sql`](../compatibility/results/2026-11-19-transaction-access-mode-set-transaction-macos-arm64.json) | 4/0/0/0 | 4/0/0/0 | 0 | 0 | 0 | 0 | 0 / true |
+| [`pessimistic_transaction/atomicity.sql`](../compatibility/results/2026-11-19-transaction-access-mode-atomicity-macos-arm64.json) | 197/13/12/0 | 197/13/12/0 | 0 | 0 | 0 | 0 | 1 / false |
+| [`pessimistic_transaction/transaction_enhance.sql`](../compatibility/results/2026-11-19-transaction-access-mode-transaction-enhance-macos-arm64.json) | 279/34/0/0 | 279/34/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+
+三份分别记录，不加总；均为 0 异常、0 未执行、0 未报告、0 上游跳过、0 结果解析及基础设施诊断、0 文件级超时。每份 9 个最终证据产物，共 **27** 个，并复核 **27** 个有效基线产物。三份 success/error 与基线逐字一致，没有新增或解除语句；set_transaction 严格完整通过，atomicity 保留 **13** 条独立失败和 **12** 条官方忽略，transaction_enhance 保留 **34** 条独立失败。
+
+最终 12 个 Rust 集中目标为 **182 通过、0 失败、2 个条件忽略**，统一使用 `RUST_MIN_STACK=8388608`。覆盖持久 DML/DDL 与锁读拒绝、错误后的读取、嵌套 BEGIN、READ WRITE、COMMIT/ROLLBACK、autocommit=0、RC/RR 及不支持形状。冻结候选上的真实 MySQL 探针得到两次 1792/25006，最终提交行为 `1/11,3/30,4/40,5/50`，独立 16086 服务已关闭。候选 make build（180.42 秒）及版本检查通过，回放后候选及 `bin/mors` SHA256 不变。
+
+扩大全目标 Clippy 以 exit **0** 完成，用时 **926.33 秒**，仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有命令行允许，无本块源码级 lint 豁免；Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **441 个代码文件、129275 物理行**，内核模块无环。聚合 `make check`、workspace 全量测试和全量 Go race/vet 未运行。**27** 个最终证据产物及逐行审计见[机器审计](../compatibility/results/2026-11-19-transaction-access-mode-final-audit-macos-arm64.json)。
+
+`single_transaction_read_only_read_write_subscope_accepted=true`、`persistent_write_and_locking_read_rejection_subscope_accepted=true`、`commit_rollback_nested_begin_and_autocommit_reset_subscope_accepted=true`、`read_committed_repeatable_read_preservation_subscope_accepted=true` 仅接受上述有界子范围。`official_set_transaction_strict_complete=true`、`official_no_lost_success_or_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`，但另两份严格验收为 false，`selected_official_files_accepted=false`、`official_files_directly_cover_start_transaction_access_mode=false`。`fixed_mo_read_only_behavior_byte_equivalent=false`、`set_transaction_default_access_mode_or_new_isolation_added=false`、`account_role_transaction_semantics_added=false`、`full_persistent_recovery_verified=false`、`user_development_replacement_line_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰 6001、现有 MO 容器或数据。真实断电、满盘及跨进程恢复未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-单次事务的-read-only--read-write-访问模式)。
+
 Confirmed（事务性 IVFFLAT DDL、目录、搜索与 LIKE 保留，`107ea5bf…`，2026-11-19）：固定 MO 的 IVFFLAT 质心/entry/probe 机制适配到 mo-rust 同事务 redb owner，格式升至 v69，ABI 14、feature bits 31。支持五种 op type 的 DDL 校验、非空快照回填、事务内增量、DROP/TRUNCATE/reshape 和真实三行 `mo_indexes` 目录；information_schema 与 SHOW INDEX 仅投影用户主索引。LIKE 清除源及内部 ID 并生成独立空索引。L2/L2 squared、IP、cosine 的距离 ASC + LIMIT 使用 probe `min(5,lists)` 的有界候选，L1 回退精确扫描；候选恢复 row-key 顺序后交外层过滤和 Top-N。详见 [ADR 0153](adr/0153-transactional-ivfflat.md)。
 
 最终同一 SHA256 `107ea5bf58b63fd3100fa04c9d950a5af4d49accae71c265fdf77e4943ecefa4`（mtime `2026-11-19 19:07:32 +0800`，size 28275890）串行回放五份未改官方原文件，均 `metadata_compared=true`：

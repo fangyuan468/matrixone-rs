@@ -32,7 +32,7 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1125 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 93 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 1816 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 1837 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 754 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
@@ -82,7 +82,7 @@
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1480 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 505 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 821 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 4101 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 4104 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 729 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -234,7 +234,7 @@
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 325 |
 | [crates/kernel/tests/time_columns.rs](../crates/kernel/tests/time_columns.rs) | 223 |
 | [crates/kernel/tests/timestamp_columns.rs](../crates/kernel/tests/timestamp_columns.rs) | 217 |
-| [crates/kernel/tests/transaction_isolation.rs](../crates/kernel/tests/transaction_isolation.rs) | 314 |
+| [crates/kernel/tests/transaction_isolation.rs](../crates/kernel/tests/transaction_isolation.rs) | 464 |
 | [crates/kernel/tests/transaction_snapshots.rs](../crates/kernel/tests/transaction_snapshots.rs) | 152 |
 | [crates/kernel/tests/truncate.rs](../crates/kernel/tests/truncate.rs) | 103 |
 | [crates/kernel/tests/unicode_identifiers.rs](../crates/kernel/tests/unicode_identifiers.rs) | 394 |
@@ -448,6 +448,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 441 个代码文件，129101 行。
+合计 441 个代码文件，129275 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
