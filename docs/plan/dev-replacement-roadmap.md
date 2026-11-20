@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 98 块已交付（`11858a6a6e766512b3c8f5fd838aef9b344ec098`）；第 99 块是下一执行块。
+状态：第 99 块已交付（`0323f1629175c32735b753eb5baf12e48004b5aa`）；第 100 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -447,13 +447,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `test/distributed/cases/zz_accesscontrol/role_rule.sql`，从 **94/42/0/0** 变为 **136/0/0/0** 严格完整通过，tester/runner exit 均为 0；新增成功 42，丢失成功、原始及无法配对新增错误行、错误迁移和共同错误块变化均为 0，9+9 个证据产物已复核。Matrixflow 原 DDL、探针和实际行/列结果由 Rust 集中测试验收。
 - **依赖**：第 95–97 块的身份、规则目录与授权语义，均保持已交付。
 
-### 第 99 块：S3 Parquet `LOAD DATA URL`
+### 第 99 块：S3 Parquet `LOAD DATA URL`（已交付）
 
-- **范围**：解析并执行 MOI 的 S3OPTION、Parquet、endpoint/provider/bucket/filepath/AK/SK、PARALLEL TRUE；完成类型转换、事务原子性、错误脱敏、取消和大小预算。使用临时 MinIO/兼容服务与合成凭证，不记录真实 secrets。
-- **当前差距**：mo-rust 没有该 LOAD 执行链路；独立 STAGE 不在本块扩张。
+- **交付**：提交 `0323f1629175c32735b753eb5baf12e48004b5aa`；[ADR 0168](../adr/0168-parquet-load-data.md)；冻结 `bin/mors` SHA256 `6aa36bc508d29c00cd1f075cf49ae016d4aee332d5959ff9ec02220f72d6465e`。
+- **实际范围**：专用有界 parser 接受 MOI 多行双引号 S3OPTION、反引号两段表名和 `PARALLEL 'TRUE';`，本地 Parquet option map 与 S3 共用记录转换和原子 INSERT 写事务。授权、ownership、protected_databases 和系统/临时表检查先于 I/O，PREPARE 无文件或网络请求。S3 使用静态凭证、path-style、HEAD/ETag 条件 range GET、禁用重试、5 秒连接与 30 秒请求总超时，10ms 轮询取消；输入、转换行和写集保持 16 MiB，100,000 行、schema 深度/节点和既有 64 列预算不变。覆盖类型/NULL/nested JSON、事务回滚、重复键原子性和脱敏。16 个 Rust 目标 81 通过、0 失败、6 个条件忽略、2 个显式排除，最终原形状 focused 2/2；全目标 Clippy、构建、inventory 和静态复核通过。格式 v74、ABI 14、feature bits 31 不变。
+- **保留边界**：单文件 Parquet 之外的 LOAD 来源、独立 STAGE、多文件和其他修饰符未扩张；Parquet page 解压不提供完整压缩炸弹隔离，S3 使用 loopback 兼容服务。两条 time_columns 旧格式断言单列排除且不计通过。官方文件保留 46、180 条失败及后者 2 条官方忽略，共同错误块变化 128 处，完整限制见[机器审计](../../compatibility/results/2026-11-20-parquet-load-data-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/sql/plan/build_load.go:218-262,500-562`、`pkg/fileservice/` 的 S3/file service 抽象。
-- **官方验收**：`test/distributed/cases/load_data/load_data_parquet.sql`、`test/distributed/cases/load_data/load_data.sql` 相关回归；补 `parquet.go:101-113` 逐字段原语句及失败回滚。
-- **依赖**：第 82–98 块；外部依赖引入前核对许可证、内存预算、取消和权限隔离。
+- **官方验收**：同一冻结候选串行回放两份未改官方文件；Parquet 从 **87/101/0/0** 变为 **142/46/0/0**，新增成功 **55**，通用 LOAD 保持 **183/180/2/0**。丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，两份 tester/runner exit 均为 **1**，18+18 个证据产物已复核；`parquet.go:101-113` 原形状由 Rust 测试直接验收。
+- **依赖**：第 82–98 块均保持已交付；新增五个锁定直接依赖，266 个解析包完成许可证、预算、取消和权限隔离复核。
 
 ### 第 100 块：Publication / Subscription 与动态目录
 
@@ -489,7 +490,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **5 块（99–103）**。其中 99–100 是 2 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **4 块（100–103）**。其中 100 是 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
