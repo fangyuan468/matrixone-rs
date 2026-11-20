@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 99 块已交付（`0323f1629175c32735b753eb5baf12e48004b5aa`）；第 100 块是下一执行块。
+状态：第 100 块已交付（`76b85831674708646e950da82f570f6803b7d616`）；第 101 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -456,13 +456,14 @@
 - **官方验收**：同一冻结候选串行回放两份未改官方文件；Parquet 从 **87/101/0/0** 变为 **142/46/0/0**，新增成功 **55**，通用 LOAD 保持 **183/180/2/0**。丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，两份 tester/runner exit 均为 **1**，18+18 个证据产物已复核；`parquet.go:101-113` 原形状由 Rust 测试直接验收。
 - **依赖**：第 82–98 块均保持已交付；新增五个锁定直接依赖，266 个解析包完成许可证、预算、取消和权限隔离复核。
 
-### 第 100 块：Publication / Subscription 与动态目录
+### 第 100 块：Publication / Subscription 与动态目录（已交付）
 
-- **范围**：实现 CREATE/ALTER/DROP PUBLICATION、CREATE DATABASE FROM PUBLICATION、SHOW PUBLICATIONS 8 列、SHOW SUBSCRIPTIONS ALL 9 列、目标账号订阅库和表可见性/只读边界；让 mo_pubs/mo_subs 与 metadata discovery 返回一致事实。
-- **当前差距**：当前只有目录名单，没有发布订阅 DDL、动态 rows 和跨账号可见性。空 `mo_subs` 不能满足 `catalog_metadata_discovery.go`。
+- **交付**：提交 `76b85831674708646e950da82f570f6803b7d616`；[ADR 0169](../adr/0169-publication-subscription.md)；冻结 `bin/mors` SHA256 `ec2e7ba080387df33fcd122cd32d38cc435d92b021bdb2fc2784a407021f4157`。
+- **实际范围**：格式 v75 在同一事务保存发布定义和实际订阅，支持 CREATE/ALTER/DROP PUBLICATION、CREATE DATABASE FROM PUBLICATION、固定 8/9 列 SHOW、动态 13/12 列 mo_pubs/mo_subs 和状态 0/1/2。订阅库保留本地数据库身份，schema、表清单、行、普通/IVFFLAT 索引、视图定义和 CLONE 实时读取发布者快照；订阅写入在 mutation/I/O 前拒绝，动态 mo_tables/mo_columns 与 information_schema 合并有效关系。25 个 Rust 目标 124 通过、0 失败、11 个条件忽略、1 个显式排除，故障/强杀恢复另 1/1；全目标 Clippy、构建、inventory 和静态复核通过。ABI 14、feature bits 31、64 列和 16 MiB 扫描/写集预算不变。
+- **保留边界**：完整 MO 发布订阅语法、分布式对象复制和全部官方结果差异未接受；真实 Matrixflow 进程留到第 101 块。五份官方文件保留 1、98、12、1、64 条失败，97 处共同错误块变化完整留档，未宣称整文件通过；既有 account_directory 格式断言继续单列排除且不计通过。完整限制见[机器审计](../../compatibility/results/2026-11-20-publication-subscription-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/frontend/publication_subscription.go:227,429,639,2728` 附近的 DDL、回读和订阅执行；固定 MO catalog 的 pub/sub schema。
-- **官方验收**：`test/distributed/cases/publication_subscription/pub_sub.sql`、`test/distributed/cases/publication_subscription/pub_sub2.sql`、`test/distributed/cases/publication_subscription/pub_sub3.sql`、`test/distributed/cases/publication_subscription/pub_sub4.sql`、`test/distributed/cases/publication_subscription/publish_subscribe.sql`；补 `data_share.go:573-584,698-725,755-794`。
-- **依赖**：第 93 块数据库保护、第 95–98 块身份/权限，以及第 82–92 块 Schema/事务基础。
+- **官方验收**：同一冻结候选串行回放五份未改官方文件，pub_sub、pub_sub2、pub_sub3、pub_sub4、publish_subscribe 分别从 **17/20/0/0、153/201/0/0、36/35/0/0、5/4/0/0、62/193/0/0** 变为 **36/1/0/0、256/98/0/0、59/12/0/0、8/1/0/0、191/64/0/0**；合计新增成功 **277**，丢失成功、原始/无法配对新增错误行和错误迁移均为 **0**，45+45 个证据产物已复核。五份 tester/runner exit 均为 **1**，`selected_official_files_accepted=false`；Matrixflow `data_share.go:573-584,698-725,755-794` 原 SHOW、DDL 和目录查询形状由 Rust 集中测试验收。
+- **依赖**：第 82–99 块均保持已交付。
 
 ### 第 101 块：fresh schema、真实 MOI 启动与租户链路验收
 
@@ -490,7 +491,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **4 块（100–103）**。其中 100 是 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **3 块（101–103）**。第 100 块 SQL/事务/目录能力已交付，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
