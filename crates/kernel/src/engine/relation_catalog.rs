@@ -486,6 +486,7 @@ fn catalog_table_row(
     view: bool,
     tenant: u64,
     created_time: Option<&str>,
+    create_sql: Option<String>,
 ) -> Result<Row> {
     Ok(vec![
         id.clone(),
@@ -495,7 +496,7 @@ fn catalog_table_row(
         Cell::Text(String::new()),
         Cell::Text(if view { "v" } else { "r" }.into()),
         Cell::Null,
-        Cell::Null,
+        create_sql.map_or(Cell::Null, Cell::Text),
         created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into())),
         Cell::Null,
         Cell::Null,
@@ -529,6 +530,7 @@ fn push_system_table(
             system_database_id(database),
             view,
             tenant,
+            None,
             None,
         )?,
     )
@@ -572,6 +574,11 @@ fn table_rows(
             return Err(storage("relation database identity mismatch"));
         }
         let id = persistent_id(schema.id, "relation")?;
+        let create_sql =
+            (!schema.view).then(|| crate::catalog_query::create_table_sql(table, &schema, false));
+        if let Some(ddl) = &create_sql {
+            budget.charge(ddl.len())?;
+        }
         budget.push(
             &mut rows,
             catalog_table_row(
@@ -582,6 +589,7 @@ fn table_rows(
                 schema.view,
                 tenant,
                 schema.created_time.as_deref(),
+                create_sql,
             )?,
         )?;
     }
@@ -845,7 +853,8 @@ fn column_rows(
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
         let table_id = persistent_id(schema.id, "relation")?;
         let database_id = persistent_id(schema.database_id, "database")?;
-        for (position, field) in schema.fields.iter().enumerate() {
+        let hidden = hidden_primary_field(&schema);
+        for (position, field) in schema.fields.iter().chain(hidden.iter()).enumerate() {
             budget.charge(database.len() + table.len() + field.name.len() + 64)?;
             budget.push(
                 &mut rows,
@@ -858,6 +867,7 @@ fn column_rows(
                     Cell::Text(field.name.clone()),
                     Cell::Int((position + 1) as i64),
                     Cell::Int(i64::from(!field.nullable)),
+                    Cell::Int(i64::from(position >= schema.fields.len())),
                 ],
             )?;
         }

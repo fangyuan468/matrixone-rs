@@ -1,0 +1,314 @@
+{
+  "date": "2026-11-20",
+  "stage": 95,
+  "scope": "MOI stable identity catalogs, hidden columns, CREATE SQL readback and same-transaction relation statistics",
+  "conclusion": "Confirmed bounded MOI identity, hidden-column and relation-statistics delivery on one frozen candidate. The two unchanged official metadata files are compared statement by statement with the stage-94 frozen binary; focused Rust tests cover the original Matrixflow catalog queries because the selected official files do not directly exercise the new functions and fields.",
+  "base_head": "88cf4cf60001df8c116cc7d396229450f4b695a8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "0d74c3207eadc15175af0f335f2838e9dbd18cb5f8e41870dae707fe2fba4672",
+  "binary_size": 29121762,
+  "binary_mtime": "2026-11-20 09:44:04 +0800",
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8",
+  "maximum_main_storage_format": 71,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "main_storage_format_changes": false,
+  "spill_changes": false,
+  "implementation": {
+    "identity": "Built-in MO identities use fixed IDs; persisted ordinary user and role IDs use the shared lossless +2 catalog mapping.",
+    "hidden_columns": "att_is_hidden is derived from the current Schema and the existing fake/composite hidden primary-field owner.",
+    "create_sql": "SHOW CREATE and mo_tables.rel_createsql share catalog_query::create_table_sql and read the current transactional Schema.",
+    "statistics": "mo_table_rows/mo_table_size fully scan the same View as the main query; rows count physical rows and bytes count redb row-value bytes.",
+    "tenant_boundary": "Relation lookup uses the current tenant and transaction; empty tables return zero and NULL arguments propagate NULL."
+  },
+  "focused_verification": {
+    "focused_log": "target/stage95-verification/focused-recheck.log",
+    "focused_relation_catalog_passed": 14,
+    "focused_relation_catalog_ignored": 1,
+    "expanded_targets": 8,
+    "expanded_passed": 37,
+    "expanded_failed": 0,
+    "expanded_ignored": 3,
+    "explicit_exclusions": 1,
+    "expanded_logs": {
+      "relation_catalog": "target/stage95-verification/expanded-relation_catalog.log",
+      "catalog_queries": "target/stage95-verification/expanded-catalog_queries.log",
+      "system_relations": "target/stage95-verification/expanded-system_relations.log",
+      "account_directory": "target/stage95-verification/expanded-account_directory-filtered.log",
+      "session_roles": "target/stage95-verification/expanded-session_roles.log",
+      "role_login": "target/stage95-verification/expanded-role_login.log",
+      "password_reuse": "target/stage95-verification/expanded-password_reuse.log",
+      "sql_prepare": "target/stage95-verification/expanded-sql_prepare.log"
+    },
+    "known_excluded_test": "account_directory::invalid_names_are_rejected_without_format_upgrade",
+    "known_exclusion_evidence": "target/stage95-verification/expanded-account_directory.log and expanded-account_directory-filtered.log",
+    "known_exclusion_disposition": "The unchanged assertion failed left=67/right=1 as already observed in stage 93; it is excluded from the passing count and was not fixed or attributed to this block.",
+    "test_binary_execution_boundary": "Test executables were copied to /tmp and run serially with RUST_MIN_STACK=8388608; target was not cleaned."
+  },
+  "development_corrections": [
+    {
+      "issue": "The first account catalog projection did not compile because decode_account exposed a private Account type.",
+      "fix": "Restrict Account and its tenant field to the engine module and rerun the focused build.",
+      "evidence": "target/stage95-verification/focused-build.log and focused-build-recheck.log"
+    },
+    {
+      "issue": "The initial identity query in the sys account saw same-named hidden columns from every tenant.",
+      "fix": "Add account_id=current_account_id() to the original MOI query shape and rerun the focused suite.",
+      "evidence": "target/stage95-verification/focused-recheck.log"
+    },
+    {
+      "issue": "The expanded runner initially passed an oversized glob to ls.",
+      "fix": "Select the newest executable with Path.glob and rerun the affected targets without changing product code.",
+      "evidence": "target/stage95-verification/expanded-status.log and expanded-final-status.log"
+    },
+    {
+      "issue": "The first official wrapper used zsh’s read-only status variable before starting any replay.",
+      "fix": "Rename the variable to status_file, preserve the failed wrapper log and run the serial baseline/final replay.",
+      "evidence": "target/stage95-verification/official-wrapper-initial-failure.log and official-baseline-status.txt"
+    },
+    {
+      "issue": "The first report assertion rejected the paired information_schema cleanup diagnostic.",
+      "fix": "Preserve the blocked status and compare baseline/final file diagnostics after timestamp normalization; tester exits remain zero and success/error artifacts remain byte-identical.",
+      "evidence": "target/stage95-verification/reports-initial-failure.log and comparisons-final.json"
+    }
+  ],
+  "build_and_static_verification": {
+    "build": {
+      "exit_code": "0",
+      "seconds": "64"
+    },
+    "version": {
+      "exit_code": "0"
+    },
+    "clippy": {
+      "exit_code": "0",
+      "seconds": "411"
+    },
+    "static": {
+      "exit_code": "0"
+    },
+    "inventory": {
+      "exit_code": "0"
+    },
+    "official_source": {
+      "exit_code": "0"
+    },
+    "clippy_allowed_lints": [
+      "unnecessary_map_or",
+      "collapsible_if",
+      "items_after_test_module",
+      "approx_constant"
+    ],
+    "inventory_code_files": 455,
+    "inventory_physical_lines": 138901,
+    "code_size_report": "docs/code-size-report.md"
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "final": 18,
+    "valid_baseline": 18
+  },
+  "official_validation": {
+    "added_successes": 0,
+    "lost_successes": 0,
+    "added_error_rows": 0,
+    "unmatched_added_error_rows": 0,
+    "error_row_migrations": 0,
+    "changed_common_error_blocks": 0,
+    "strict_complete_scopes": [
+      "metadata/information_schema_statistics.sql"
+    ],
+    "selected_official_files_accepted": false,
+    "file_infrastructure_diagnostics": 1,
+    "success_and_error_byte_identical": true,
+    "runner_nonzero_scopes": [
+      "metadata/information_schema.sql"
+    ],
+    "tester_nonzero_scopes": [],
+    "official_files_directly_cover_new_functions_and_fields": false
+  },
+  "official_comparisons": [
+    {
+      "scope": "metadata/information_schema.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage95-baseline-information-schema-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage95-final-information-schema-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 2,
+      "final_successes": 2,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "added_statement_rows": [],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+      "final_success_sha256": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "542bb38d143bedbe5ed4fd66398237382e594ebdb24ac1c6eec5e117d5865ebf",
+      "final_case_result_sha256": "542bb38d143bedbe5ed4fd66398237382e594ebdb24ac1c6eec5e117d5865ebf",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8",
+      "final_binary_sha256": "0d74c3207eadc15175af0f335f2838e9dbd18cb5f8e41870dae707fe2fba4672",
+      "baseline_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "f598c852756f5f6e96680474467065ea6d043954ce2d11ce2ee116e68c1a00a1",
+        "server.log": "8196ac3df799cb605c83eb79b8a15f572e06c8e237a33905c6c7eb88ba1fef28",
+        "success.txt": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+        "summary.json": "60606fd9ab6e8c04d94fe3ff88f3198da3a7b90a8a05035838ca5b495c0a412b",
+        "tester.log": "5499f68fae8e4bfa8aa3185f449ae6cb2aed3aa66968dd2a45c5e2c216bfcfb7",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "f598c852756f5f6e96680474467065ea6d043954ce2d11ce2ee116e68c1a00a1",
+        "server.log": "1bd7c1291f55ab36d3db9dbe9693be8af4d8165998b1cf4cad437bf34cfe8dc4",
+        "success.txt": "236de134ecf1713e99dbd4b6cb5d334713dfa6246e0ef15d775678c45489625c",
+        "summary.json": "e3b7a55a645bd9d5399c326cf6adbc1d68e8f82ad31132f12e07f43f48672e6f",
+        "tester.log": "51169f3492c52951ca2aa5eff58ffad5caa89cb993cca845aaa49bfbe7f553f9",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 0,
+      "final_tester_exit": 0,
+      "strict_complete": false
+    },
+    {
+      "scope": "metadata/information_schema_statistics.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage95-baseline-information-statistics-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage95-final-information-statistics-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 32,
+        "success": 32,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 32,
+        "success": 32,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 32,
+      "final_successes": 32,
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "added_statement_rows": [],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "baseline_success_sha256": "88c07e3266123541254f8bc7e4856404caf6cbc30667f3b290793115f637e152",
+      "final_success_sha256": "88c07e3266123541254f8bc7e4856404caf6cbc30667f3b290793115f637e152",
+      "baseline_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [],
+      "final_error_rows": [],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "683064c840ae96e88643f1d29dad92b7d7dae7bb4166ae806589aa46f4461584",
+      "final_case_result_sha256": "683064c840ae96e88643f1d29dad92b7d7dae7bb4166ae806589aa46f4461584",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8",
+      "final_binary_sha256": "0d74c3207eadc15175af0f335f2838e9dbd18cb5f8e41870dae707fe2fba4672",
+      "baseline_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "9feebaff9a6c5837306e7907a817d0ad0badf1e0d1302f77202605427ee36438",
+        "server.log": "b3f908e49f470ec0af9953971144c7db8705a5b7d57e1d30d3917dead7e57621",
+        "success.txt": "88c07e3266123541254f8bc7e4856404caf6cbc30667f3b290793115f637e152",
+        "summary.json": "a01b8d5d045c1d1546f50a266a557984ca9927233922c4886558b1e867674e5c",
+        "tester.log": "eb2ccaef1771db37f75bce84555301a10707027c308f193695b2aa59b4f80ebd",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "5f92c2d348047cb93051fe8aebab4845f40d64ee5a258bbdfbc87fcff9b6b286",
+        "server.log": "37118df7dffa10b4840c56c8e7cfcc7085e4ccd04a0242672d364cd84b31143d",
+        "success.txt": "88c07e3266123541254f8bc7e4856404caf6cbc30667f3b290793115f637e152",
+        "summary.json": "f878341295f2ece034de23624688b323772662c0960bd2976d2a922b1cf2d66b",
+        "tester.log": "6d9e7bdf7ddf0f38b0285dc0dcef19b145496292ccd4ff0e42010ec7451f12cf",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 0,
+      "final_tester_exit": 0,
+      "strict_complete": true
+    }
+  ],
+  "unrun_verification": [
+    "aggregate make check",
+    "suite 1009",
+    "workspace full tests",
+    "full Go race/vet",
+    "make experiments",
+    "real Matrixflow process startup (stage 101)",
+    "real power-loss and full-disk recovery"
+  ],
+  "preservation": "Official cases/results/resources/tester/comparator and Matrixflow were unchanged; port 6001, matrixflow-mo and existing MO data were untouched.",
+  "user_development_replacement_line_complete": false
+}

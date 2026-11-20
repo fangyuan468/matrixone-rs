@@ -380,6 +380,125 @@ fn comment_sql(comment: &str) -> String {
     }
 }
 
+pub(crate) fn create_table_sql(table: &str, schema: &Schema, temporary: bool) -> String {
+    let mut definitions = schema
+        .fields
+        .iter()
+        .map(|field| {
+            let mut definition = format!("  `{}` {}", field.name, type_name(field, true));
+            if field.auto_increment {
+                definition.push_str(" NOT NULL AUTO_INCREMENT");
+            } else {
+                if !field.nullable {
+                    definition.push_str(" NOT NULL");
+                }
+                if let Some(default) = &field.default {
+                    definition.push_str(" DEFAULT ");
+                    if default.sql == "current_timestamp" {
+                        definition.push_str(&default.display);
+                    } else {
+                        definition.push_str(&default.sql);
+                    }
+                } else if field.nullable {
+                    if matches!(field.kind, Kind::Timestamp(_)) {
+                        definition.push_str(" NULL");
+                    }
+                    definition.push_str(" DEFAULT NULL");
+                }
+                if let Some(on_update) = &field.on_update {
+                    definition.push_str(" ON UPDATE ");
+                    definition.push_str(&on_update.sql);
+                }
+            }
+            definition.push_str(&comment_sql(&field.comment));
+            definition
+        })
+        .collect::<Vec<_>>();
+    if !schema.primary.is_empty() {
+        let columns = schema
+            .primary
+            .iter()
+            .map(|&index| format!("`{}`", schema.fields[index].name))
+            .collect::<Vec<_>>()
+            .join(",");
+        definitions.push(format!("  PRIMARY KEY ({columns})"));
+    }
+    for index in &schema.indexes {
+        let columns = index
+            .columns
+            .iter()
+            .map(|&i| format!("`{}`", schema.fields[i].name))
+            .collect::<Vec<_>>()
+            .join(",");
+        if index.is_fulltext() {
+            let name = if index.generated {
+                " ".to_string()
+            } else {
+                format!(" `{}`", index.name)
+            };
+            let parser = if index.parser.is_empty() {
+                String::new()
+            } else {
+                format!(" WITH PARSER {}", index.parser)
+            };
+            definitions.push(format!(
+                " FULLTEXT{name}({columns}){parser}{}",
+                comment_sql(&index.comment)
+            ));
+            continue;
+        }
+        if index.is_ivfflat() {
+            definitions.push(format!(
+                "  KEY `{}` USING ivfflat ({columns}) lists = {}  op_type '{}'{}",
+                index.name,
+                index.lists,
+                index.op_type,
+                comment_sql(&index.comment)
+            ));
+            continue;
+        }
+        let using = if index.algorithm.is_empty() {
+            String::new()
+        } else {
+            format!(" USING {}", index.algorithm)
+        };
+        definitions.push(format!(
+            "  {}KEY `{}`{using} ({columns}){}",
+            if index.unique { "UNIQUE " } else { "" },
+            index.name,
+            comment_sql(&index.comment)
+        ));
+    }
+    for foreign_key in &schema.foreign_keys {
+        let columns = foreign_key
+            .columns
+            .iter()
+            .map(|&index| format!("`{}`", schema.fields[index].name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let referenced = foreign_key
+            .referred_columns
+            .iter()
+            .map(|column| format!("`{column}`"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let parent = foreign_key
+            .foreign_table
+            .rsplit('.')
+            .next()
+            .unwrap_or(&foreign_key.foreign_table);
+        definitions.push(format!(
+            "  CONSTRAINT `{}` FOREIGN KEY ({columns}) REFERENCES `{parent}` ({referenced}) ON DELETE {} ON UPDATE {}",
+            foreign_key.name, foreign_key.on_delete, foreign_key.on_update
+        ));
+    }
+    format!(
+        "CREATE {}TABLE `{table}` (\n{}\n)",
+        if temporary { "TEMPORARY " } else { "" },
+        definitions.join(",\n")
+    )
+}
+
 pub(crate) fn show_create(
     view: &View<'_>,
     name: &ObjectName,
@@ -400,126 +519,8 @@ pub(crate) fn show_create(
     let rows = if prepare {
         vec![]
     } else {
-        let mut definitions = schema
-            .fields
-            .iter()
-            .map(|field| {
-                let mut definition = format!("  `{}` {}", field.name, type_name(field, true));
-                if field.auto_increment {
-                    definition.push_str(" NOT NULL AUTO_INCREMENT");
-                } else {
-                    if !field.nullable {
-                        definition.push_str(" NOT NULL");
-                    }
-                    if let Some(default) = &field.default {
-                        definition.push_str(" DEFAULT ");
-                        if default.sql == "current_timestamp" {
-                            definition.push_str(&default.display);
-                        } else {
-                            definition.push_str(&default.sql);
-                        }
-                    } else if field.nullable {
-                        if matches!(field.kind, Kind::Timestamp(_)) {
-                            definition.push_str(" NULL");
-                        }
-                        definition.push_str(" DEFAULT NULL");
-                    }
-                    if let Some(on_update) = &field.on_update {
-                        definition.push_str(" ON UPDATE ");
-                        definition.push_str(&on_update.sql);
-                    }
-                }
-                definition.push_str(&comment_sql(&field.comment));
-                definition
-            })
-            .collect::<Vec<_>>();
-        if !schema.primary.is_empty() {
-            let columns = schema
-                .primary
-                .iter()
-                .map(|&index| format!("`{}`", schema.fields[index].name))
-                .collect::<Vec<_>>()
-                .join(",");
-            definitions.push(format!("  PRIMARY KEY ({columns})"));
-        }
-        for index in &schema.indexes {
-            let columns = index
-                .columns
-                .iter()
-                .map(|&i| format!("`{}`", schema.fields[i].name))
-                .collect::<Vec<_>>()
-                .join(",");
-            if index.is_fulltext() {
-                let name = if index.generated {
-                    " ".to_string()
-                } else {
-                    format!(" `{}`", index.name)
-                };
-                let parser = if index.parser.is_empty() {
-                    String::new()
-                } else {
-                    format!(" WITH PARSER {}", index.parser)
-                };
-                definitions.push(format!(
-                    " FULLTEXT{name}({columns}){parser}{}",
-                    comment_sql(&index.comment)
-                ));
-                continue;
-            }
-            if index.is_ivfflat() {
-                definitions.push(format!(
-                    "  KEY `{}` USING ivfflat ({columns}) lists = {}  op_type '{}'{}",
-                    index.name,
-                    index.lists,
-                    index.op_type,
-                    comment_sql(&index.comment)
-                ));
-                continue;
-            }
-            let using = if index.algorithm.is_empty() {
-                String::new()
-            } else {
-                format!(" USING {}", index.algorithm)
-            };
-            definitions.push(format!(
-                "  {}KEY `{}`{using} ({columns}){}",
-                if index.unique { "UNIQUE " } else { "" },
-                index.name,
-                comment_sql(&index.comment)
-            ));
-        }
-        for foreign_key in &schema.foreign_keys {
-            let columns = foreign_key
-                .columns
-                .iter()
-                .map(|&index| format!("`{}`", schema.fields[index].name))
-                .collect::<Vec<_>>()
-                .join(",");
-            let referenced = foreign_key
-                .referred_columns
-                .iter()
-                .map(|column| format!("`{column}`"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let parent = foreign_key
-                .foreign_table
-                .rsplit('.')
-                .next()
-                .unwrap_or(&foreign_key.foreign_table);
-            definitions.push(format!(
-                "  CONSTRAINT `{}` FOREIGN KEY ({columns}) REFERENCES `{parent}` ({referenced}) ON DELETE {} ON UPDATE {}",
-                foreign_key.name, foreign_key.on_delete, foreign_key.on_update
-            ));
-        }
-        let ddl = format!(
-            "CREATE {}TABLE `{table}` (\n{}\n)",
-            if view.temporary(&table_name(name, database)?)?.is_some() {
-                "TEMPORARY "
-            } else {
-                ""
-            },
-            definitions.join(",\n")
-        );
+        let temporary = view.temporary(&table_name(name, database)?)?.is_some();
+        let ddl = create_table_sql(&table, &schema, temporary);
         vec![vec![Cell::Text(table), Cell::Text(ddl)]]
     };
     Ok(Reply {

@@ -1528,10 +1528,21 @@ fn validate_expr_with(
                     Ok(Kind::Int)
                 }
                 "version" | "database" if values.is_empty() => Ok(Kind::Text),
+                "current_account_id" if values.is_empty() => Ok(Kind::Uint32),
+                "current_account_id" => Err(bad("invalid function arguments")),
                 "current_role" | "current_role_name" if values.is_empty() => {
                     Ok(Kind::Varchar(65535))
                 }
                 "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
+                name @ ("mo_table_rows" | "mo_table_size") if values.len() == 2 => {
+                    for (value, kind) in values.iter().zip(&kinds) {
+                        if !kind.is_text() && !matches!(value, Expr::Value(Value::Null)) {
+                            return Err(bad(format!("{name} arguments must be strings")));
+                        }
+                    }
+                    Ok(Kind::Int)
+                }
+                "mo_table_rows" | "mo_table_size" => Err(bad("invalid function arguments")),
                 "last_insert_id" if values.is_empty() => Ok(Kind::Uint64),
                 "last_query_id" | "last_uuid" if values.len() <= 1 => {
                     if let Some(value) = values.first() {

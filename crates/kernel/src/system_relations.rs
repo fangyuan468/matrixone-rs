@@ -130,21 +130,20 @@ impl SystemTable {
         match self {
             Self::Static(relation) => relation_schema(relation),
             Self::User => Ok(basic_schema(vec![
+                field("user_id", Kind::Int, true),
                 field("user_name", Kind::Varchar(300), true),
                 field("status", Kind::Varchar(8), true),
                 field("login_attempts", Kind::Int, true),
                 field("user_host", Kind::Varchar(100), true),
             ])),
-            Self::Role => Ok(basic_schema(vec![field(
-                "role_name",
-                Kind::Varchar(300),
-                true,
-            )])),
-            Self::Account => Ok(basic_schema(vec![field(
-                "account_name",
-                Kind::Varchar(300),
-                true,
-            )])),
+            Self::Role => Ok(basic_schema(vec![
+                field("role_id", Kind::Int, true),
+                field("role_name", Kind::Varchar(300), true),
+            ])),
+            Self::Account => Ok(basic_schema(vec![
+                field("account_id", Kind::Int, true),
+                field("account_name", Kind::Varchar(300), true),
+            ])),
             Self::Database => {
                 let mut schema = basic_schema(vec![
                     field("dat_id", Kind::Uint64, true),
@@ -212,6 +211,7 @@ impl SystemTable {
                     field("attname", Kind::Varchar(256), true),
                     field("attnum", Kind::Int32, true),
                     field("attnotnull", Kind::Int8, true),
+                    field("att_is_hidden", Kind::Int8, true),
                 ]);
                 schema.primary = vec![0, 2, 4, 5];
                 schema.primary_id = Some(1004);

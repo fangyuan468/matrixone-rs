@@ -104,7 +104,7 @@ pub(crate) fn outer_qualifier_exists(
     false
 }
 
-pub(crate) trait Subqueries {
+pub(crate) trait Subqueries: RelationStatistics {
     fn schema(
         &self,
         query: &Query,
@@ -151,6 +151,10 @@ pub(crate) trait QueryResults {
     fn last_query_id(&self, offset: i64) -> Result<Cell>;
     fn metadata_schema(&self) -> Schema;
     fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, Vec<Row>)>;
+}
+
+pub(crate) trait RelationStatistics {
+    fn relation_stats(&self, database: &str, table: &str) -> Result<crate::storage::ScanStats>;
 }
 
 pub(crate) trait Fulltext {

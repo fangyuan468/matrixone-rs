@@ -1,5 +1,24 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 MOI 身份、隐藏列与关系统计
+
+Confirmed（有界目录与同事务统计机制，`0d74c320…`）：固定 MO 的账号/用户/角色保留 ID 和目录函数语义适配到现有身份存储与关系目录。普通用户和角色通过 `roles::catalog_id` 将持久 ID 加 2 后投影，避免与 0/1/2 内建身份冲突；第 96 块必须复用该映射。`att_is_hidden` 复用 `hidden_primary_field`，SHOW CREATE 与 `rel_createsql` 复用同一 DDL renderer。关系统计通过主 SELECT 已有的 `subquery::Execution` 和事务 `View` 完整扫描，不使用 JOIN 的 1024 行采样。详见 [ADR 0164](adr/0164-moi-identity-and-relation-statistics.md)，主库最大格式 v71、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `0d74c3207eadc15175af0f335f2838e9dbd18cb5f8e41870dae707fe2fba4672`（mtime `2026-11-20 09:44:04 +0800`，size 29121762）以第 94 块冻结程序 `78eb708d…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`metadata/information_schema.sql`](../compatibility/results/2026-11-20-moi-identity-relation-statistics-official-macos-arm64.json) | 2/0/0/0 | 2/0/0/0 | 0 | 0 | 0 | 0 | 0 / 1 / false |
+| [`metadata/information_schema_statistics.sql`](../compatibility/results/2026-11-20-moi-identity-relation-statistics-official-macos-arm64.json) | 32/0/0/0 | 32/0/0/0 | 0 | 0 | 0 | 0 | 0 / 0 / true |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，`case_result_sha256` 一致。两份 success.txt 和 error.txt 逐字一致，新增/丢失成功、原始及无法配对新增错误行、错误迁移和共同错误块变化均为 **0**；18 个最终证据产物及 18 个基线产物全部复核。information_schema 的 tester 两条语句全部成功，但基线和最终均在文件清理时出现 `drop database IF EXISTS information_schema` 权限诊断，时间戳归一化后语义一致，runner 因该文件级基础设施诊断 exit **1**、summary 状态 blocked；没有将它包装成严格完整通过。statistics 没有文件级诊断并严格完整通过。
+
+最终八个相邻 Rust 目标 **37 通过、0 失败、3 个条件忽略、1 个显式排除**。relation_catalog 为 14/0/1，三个新测试直接覆盖内建/普通 ID、跨重启稳定、多租户同名关系、MOI discovery JOIN、fake/cpkey 隐藏列、DDL 与 SHOW CREATE 一致、ALTER 回读、空表、NULL、缺表、未提交 INSERT/ROLLBACK 和直接表扫描；其余目标覆盖 SHOW CREATE、系统关系、账号目录、角色登录、密码和 PREPARE。`account_directory::invalid_names_are_rejected_without_format_upgrade` 的未修改断言仍以 left **67**/right **1** 失败，与第 93 块已保留失败一致；最终命令显式排除该条，exit **0**、4 通过、1 忽略、1 filtered out，不把排除项计为通过或归因于本块。
+
+最终 make build（64 秒）、`./bin/mors version`、全目标 Clippy（411 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **455 个代码文件、138901 物理行**。首次账号目录私有类型编译错误、sys 查询缺少账号过滤、扩大 runner 的参数列表基础设施错误、官方 wrapper 的 zsh 只读变量及比较脚本的解释器调用失败均保留日志，修正后复跑受影响路径。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`moi_identity_catalog_subscope_accepted=true`、`hidden_column_and_create_sql_readback_subscope_accepted=true`、`same_transaction_relation_statistics_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`selected_official_files_accepted=false`、`official_files_directly_cover_new_functions_and_fields=false`。`mo_table_size` 仅表示 redb 行值字节，完整授权目录和 pub/sub 留到第 96、100 块，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-moi-identity-relation-statistics-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 保存查询结果与 result_scan/meta_scan
 
 Confirmed（有界 sidecar 与授权依赖机制，`78eb708d…`）：固定 MO 的保存变量、语句 UUID、历史读取和结果扫描语义适配到独立 `engine/query_result.rs`。`query_results.redb` 使用 v1 表结构保存原始 Cell/Schema、SQL、身份、来源表、嵌套 UUID 依赖、行列计数和过期时间；主库格式保持 v71。语句结束无论成败更新连接历史，成功物化且允许保存的列结果独立于用户事务提交。读取按当前角色重新鉴权，DROP ACCOUNT 和重开清理账号数据。Matrixflow SQL editor/worker 的 marker、分页/JOIN 和 metadata 原形状由 Rust 集成测试覆盖。详见 [ADR 0163](adr/0163-saved-query-results.md)，ABI 14、feature bits 31 不变。

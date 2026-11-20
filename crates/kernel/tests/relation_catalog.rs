@@ -78,7 +78,7 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
         1
     );
     assert_eq!(
-        sql(&mut sys, "SELECT attname FROM mo_catalog.mo_columns WHERE att_database='d' AND att_relname='system_t'")
+        sql(&mut sys, "SELECT attname FROM mo_catalog.mo_columns WHERE att_database='d' AND att_relname='system_t' AND att_is_hidden=0")
             .rows,
         vec![vec![Cell::Text("id".into())]]
     );
@@ -1374,4 +1374,275 @@ fn v66_reader_refuses_relation_creation_metadata() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported storage format"));
+}
+
+#[test]
+fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.initialize_bootstrap("root", [7; 20]).unwrap();
+    let mut sys = engine.session();
+    sql(&mut sys, "CREATE ROLE r");
+    sql(
+        &mut sys,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    sql(
+        &mut sys,
+        "CREATE ACCOUNT acct ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    sql(&mut sys, "CREATE DATABASE d");
+    let tenant = engine
+        .internal_account_admin("acct", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut account = engine.session_for_tenant(tenant).unwrap();
+    sql(&mut account, "CREATE ROLE r");
+    sql(
+        &mut account,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    sql(&mut account, "CREATE DATABASE d");
+
+    let current = sql(&mut account, "SELECT current_account_id()");
+    assert_eq!(current.columns[0].kind.as_str(), "uint32");
+    assert_eq!(current.rows, vec![vec![Cell::Int(tenant as i64)]]);
+    assert_eq!(
+        sql(&mut sys, "SELECT current_account_id()").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    let roles = "SELECT role_id,role_name FROM mo_catalog.mo_role ORDER BY role_id";
+    let users = "SELECT user_id,user_name FROM mo_catalog.mo_user ORDER BY user_id";
+    let sys_roles = sql(&mut sys, roles).rows;
+    let account_roles = sql(&mut account, roles).rows;
+    assert_eq!(
+        sys_roles,
+        vec![
+            vec![Cell::Int(0), Cell::Text("moadmin".into())],
+            vec![Cell::Int(1), Cell::Text("public".into())],
+            vec![Cell::Int(3), Cell::Text("r".into())],
+        ]
+    );
+    assert_eq!(
+        account_roles,
+        vec![
+            vec![Cell::Int(1), Cell::Text("public".into())],
+            vec![Cell::Int(2), Cell::Text("accountadmin".into())],
+            vec![Cell::Int(5), Cell::Text("r".into())],
+        ]
+    );
+    let sys_users = sql(&mut sys, users).rows;
+    let account_users = sql(&mut account, users).rows;
+    assert_eq!(
+        sys_users,
+        vec![
+            vec![Cell::Int(0), Cell::Text("root".into())],
+            vec![Cell::Int(4), Cell::Text("u".into())],
+        ]
+    );
+    assert_eq!(
+        account_users,
+        vec![
+            vec![Cell::Int(2), Cell::Text("admin".into())],
+            vec![Cell::Int(6), Cell::Text("u".into())],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT account_id,account_name FROM mo_catalog.mo_account ORDER BY account_id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(0), Cell::Text("sys".into())],
+            vec![Cell::Int(1), Cell::Text("acct".into())],
+        ]
+    );
+    let discovery = sql(
+        &mut sys,
+        "SELECT d.account_id,a.account_name,d.datname,d.dat_id FROM mo_catalog.mo_database AS d JOIN mo_catalog.mo_account AS a ON a.account_id=d.account_id WHERE d.datname='d' ORDER BY d.account_id",
+    );
+    assert_eq!(discovery.rows.len(), 2);
+    assert_eq!(
+        discovery.rows[0][..3],
+        [
+            Cell::Int(0),
+            Cell::Text("sys".into()),
+            Cell::Text("d".into())
+        ]
+    );
+    assert_eq!(
+        discovery.rows[1][..3],
+        [
+            Cell::Int(1),
+            Cell::Text("acct".into()),
+            Cell::Text("d".into())
+        ]
+    );
+
+    drop((sys, account));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    let mut account = engine.session_for_tenant(tenant).unwrap();
+    assert_eq!(sql(&mut sys, roles).rows, sys_roles);
+    assert_eq!(sql(&mut account, roles).rows, account_roles);
+    assert_eq!(sql(&mut sys, users).rows, sys_users);
+    assert_eq!(sql(&mut account, users).rows, account_users);
+}
+
+#[test]
+fn hidden_columns_and_create_sql_support_moi_catalog_reads() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(1).unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    for session in [&mut sys, &mut tenant] {
+        sql(session, "CREATE DATABASE d");
+        sql(session, "CREATE TABLE d.empty(id INT)");
+        sql(session, "CREATE TABLE d.cp(a INT, b INT, PRIMARY KEY(a,b))");
+    }
+    sql(
+        &mut sys,
+        "CREATE TABLE d.t(id INT PRIMARY KEY, note VARCHAR(12) DEFAULT 'x')",
+    );
+    sql(&mut tenant, "CREATE TABLE d.t(tenant_id BIGINT)");
+
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT attname,attnum,att_is_hidden FROM mo_catalog.mo_columns WHERE account_id=current_account_id() AND att_database='d' AND att_relname='empty' ORDER BY attnum"
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("id".into()), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Text("__mo_fake_pk_col".into()), Cell::Int(2), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT attname,att_is_hidden FROM mo_catalog.mo_columns WHERE account_id=current_account_id() AND att_database='d' AND att_relname='cp' ORDER BY attnum"
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("a".into()), Cell::Int(0)],
+            vec![Cell::Text("b".into()), Cell::Int(0)],
+            vec![Cell::Text("__mo_cpkey_col".into()), Cell::Int(1)],
+        ]
+    );
+    let visible = sql(
+        &mut sys,
+        "SELECT c.TABLE_NAME,c.COLUMN_NAME FROM information_schema.COLUMNS AS c LEFT JOIN mo_catalog.mo_columns AS mc ON mc.account_id=current_account_id() AND mc.att_database=c.TABLE_SCHEMA AND LOWER(mc.att_relname)=LOWER(c.TABLE_NAME) AND mc.attname=c.COLUMN_NAME WHERE c.TABLE_SCHEMA='d' AND COALESCE(mc.att_is_hidden,0)=0 ORDER BY c.TABLE_NAME,c.ORDINAL_POSITION",
+    );
+    assert_eq!(
+        visible.rows,
+        vec![
+            vec![Cell::Text("cp".into()), Cell::Text("a".into())],
+            vec![Cell::Text("cp".into()), Cell::Text("b".into())],
+            vec![Cell::Text("empty".into()), Cell::Text("id".into())],
+            vec![Cell::Text("t".into()), Cell::Text("id".into())],
+            vec![Cell::Text("t".into()), Cell::Text("note".into())],
+        ]
+    );
+
+    let read_create = "SELECT rel_createsql FROM mo_catalog.mo_tables WHERE account_id=current_account_id() AND reldatabase='d' AND LOWER(relname)=LOWER('T')";
+    let created = sql(&mut sys, read_create);
+    assert_eq!(created.rows.len(), 1);
+    let Cell::Text(ddl) = &created.rows[0][0] else {
+        panic!("missing persistent CREATE SQL")
+    };
+    assert!(ddl.contains("CREATE TABLE `t`"));
+    assert!(ddl.contains("DEFAULT 'x'"));
+    assert_eq!(
+        sql(&mut sys, "SHOW CREATE TABLE d.t").rows[0][1],
+        created.rows[0][0]
+    );
+    let tenant_ddl = sql(&mut tenant, read_create);
+    assert_ne!(tenant_ddl.rows, created.rows);
+    sql(&mut sys, "ALTER TABLE d.t ADD COLUMN amount INT DEFAULT 3");
+    let altered = sql(&mut sys, read_create);
+    assert_ne!(altered.rows, created.rows);
+    assert_eq!(
+        sql(&mut sys, "SHOW CREATE TABLE d.t").rows[0][1],
+        altered.rows[0][0]
+    );
+}
+
+#[test]
+fn relation_statistics_use_the_current_tenant_transaction_and_empty_tables() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(1).unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    for session in [&mut sys, &mut tenant] {
+        sql(session, "CREATE DATABASE d");
+        sql(session, "CREATE TABLE d.t(id INT)");
+        sql(session, "CREATE TABLE d.empty(id INT)");
+    }
+    sql(&mut sys, "INSERT INTO d.t VALUES (1),(2)");
+    sql(&mut tenant, "INSERT INTO d.t VALUES (9)");
+
+    let stats = "SELECT mo_table_rows('d','t'),mo_table_size('d','t'),mo_table_rows('d','empty'),mo_table_size('d','empty')";
+    let sys_stats = sql(&mut sys, stats).rows;
+    let tenant_stats = sql(&mut tenant, stats).rows;
+    assert_eq!(sys_stats[0][0], Cell::Int(2));
+    assert!(matches!(sys_stats[0][1], Cell::Int(bytes) if bytes > 0));
+    assert_eq!(sys_stats[0][2..], [Cell::Int(0), Cell::Int(0)]);
+    assert_eq!(tenant_stats[0][0], Cell::Int(1));
+    assert!(matches!(tenant_stats[0][1], Cell::Int(bytes) if bytes > 0));
+    assert_eq!(tenant_stats[0][2..], [Cell::Int(0), Cell::Int(0)]);
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT mo_table_rows(NULL,'t'),mo_table_size('d',NULL)"
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Null]]
+    );
+    assert!(
+        sys.execute("SELECT mo_table_rows('d','missing')", &[], false)
+            .is_err()
+    );
+
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "INSERT INTO d.t VALUES (3)");
+    assert_eq!(
+        sql(&mut sys, "SELECT mo_table_rows('d','t')").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(&mut tenant, "SELECT mo_table_rows('d','t')").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut sys, "ROLLBACK");
+    assert_eq!(
+        sql(&mut sys, "SELECT mo_table_rows('d','t') FROM d.t").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(2)]]
+    );
+
+    let statuses = sql(
+        &mut sys,
+        "SELECT t.TABLE_SCHEMA,t.TABLE_NAME,mo_table_rows(t.TABLE_SCHEMA,t.TABLE_NAME),mo_table_size(t.TABLE_SCHEMA,t.TABLE_NAME),t.TABLE_COMMENT,mt.rel_createsql FROM information_schema.TABLES AS t LEFT JOIN mo_catalog.mo_tables AS mt ON mt.account_id=current_account_id() AND mt.reldatabase=t.TABLE_SCHEMA AND LOWER(mt.relname)=LOWER(t.TABLE_NAME) WHERE t.TABLE_SCHEMA='d' AND t.TABLE_TYPE='BASE TABLE' ORDER BY t.TABLE_SCHEMA,t.TABLE_NAME",
+    );
+    assert_eq!(statuses.rows.len(), 2);
+    assert_eq!(
+        statuses.rows[0][1..4],
+        [Cell::Text("empty".into()), Cell::Int(0), Cell::Int(0)]
+    );
+    assert_eq!(
+        statuses.rows[1][1..3],
+        [Cell::Text("t".into()), Cell::Int(2)]
+    );
+    assert!(matches!(statuses.rows[1][3], Cell::Int(bytes) if bytes > 0));
+    assert!(
+        statuses
+            .rows
+            .iter()
+            .all(|row| matches!(&row[5], Cell::Text(ddl) if ddl.starts_with("CREATE TABLE")))
+    );
 }

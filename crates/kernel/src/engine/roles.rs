@@ -24,8 +24,8 @@ const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Role {
-    id: u64,
+pub(super) struct Role {
+    pub(super) id: u64,
     create_database: bool,
 }
 
@@ -403,6 +403,16 @@ fn decode<T: serde::de::DeserializeOwned>(value: &[u8]) -> Result<T> {
         return Err(storage("role catalog record exceeds size limit"));
     }
     serde_json::from_slice(value).map_err(storage)
+}
+
+// MO reserves 0/1/2 for the built-in role and administrator identities. The
+// persisted allocator starts at 1, so its external catalog ID is shifted by 2.
+pub(super) fn catalog_id(id: u64) -> Result<i64> {
+    let id = id
+        .checked_add(2)
+        .ok_or_else(|| Error::unsupported("principal ID cannot be represented in the catalog"))?;
+    i64::try_from(id)
+        .map_err(|_| Error::unsupported("principal ID cannot be represented in the catalog"))
 }
 
 fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {

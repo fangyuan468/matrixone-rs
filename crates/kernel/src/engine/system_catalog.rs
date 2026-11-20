@@ -72,10 +72,34 @@ pub(super) fn roles(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                     cancel,
                 )?;
             }
-            Ok(names
+            let catalog = if version >= 10 {
+                Some($tx.open_table(roles::ROLES).map_err(storage)?)
+            } else {
+                None
+            };
+            names
                 .into_iter()
-                .map(|(name, _)| (String::new(), vec![Cell::Text(name)]))
-                .collect())
+                .map(|(name, _)| {
+                    let id = if name == "public" {
+                        1
+                    } else if tenant == 0 && name == "moadmin" {
+                        0
+                    } else if tenant != 0 && name == "accountadmin" {
+                        2
+                    } else {
+                        let value = catalog
+                            .as_ref()
+                            .ok_or_else(|| storage("missing persistent role catalog"))?
+                            .get(tenant_key(tenant, &name).as_str())
+                            .map_err(storage)?
+                            .ok_or_else(|| storage("missing persistent role identity"))?;
+                        let role: roles::Role =
+                            serde_json::from_slice(value.value()).map_err(storage)?;
+                        roles::catalog_id(role.id)?
+                    };
+                    Ok((String::new(), vec![Cell::Int(id), Cell::Text(name)]))
+                })
+                .collect()
         }};
     }
     match view {
@@ -105,10 +129,31 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
                     cancel,
                 )?;
             }
-            Ok(names
+            let catalog = if version >= 8 {
+                Some($tx.open_table(accounts::ACCOUNTS).map_err(storage)?)
+            } else {
+                None
+            };
+            names
                 .into_iter()
-                .map(|(name, _)| (String::new(), vec![Cell::Text(name)]))
-                .collect())
+                .map(|(name, _)| {
+                    let id = if name == "sys" {
+                        0
+                    } else {
+                        let value = catalog
+                            .as_ref()
+                            .ok_or_else(|| storage("missing persistent account catalog"))?
+                            .get(name.as_str())
+                            .map_err(storage)?
+                            .ok_or_else(|| storage("missing persistent account identity"))?;
+                        let account = accounts::decode_account(value.value())?;
+                        i64::from(i32::try_from(account.tenant).map_err(|_| {
+                            Error::unsupported("account ID cannot be represented in the catalog")
+                        })?)
+                    };
+                    Ok((String::new(), vec![Cell::Int(id), Cell::Text(name)]))
+                })
+                .collect()
         }};
     }
     match view {
@@ -207,18 +252,28 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 } else {
                     login_control::State::default()
                 };
-                let host = if let Some(users) = &users {
+                let persistent = if let Some(users) = &users {
                     users
                         .get(tenant_key(tenant, &name).as_str())
                         .map_err(storage)?
                         .map(|value| serde_json::from_slice::<roles::User>(value.value()))
                         .transpose()
                         .map_err(storage)?
-                        .and_then(|user| user.host)
-                        .unwrap_or_else(|| "localhost".to_owned())
                 } else {
-                    "localhost".to_owned()
+                    None
                 };
+                let id = if bootstrap {
+                    0
+                } else if let Some(user) = &persistent {
+                    roles::catalog_id(user.id)?
+                } else if tenant != 0 {
+                    2
+                } else {
+                    return Err(storage("missing persistent user identity"));
+                };
+                let host = persistent
+                    .and_then(|user| user.host)
+                    .unwrap_or_else(|| "localhost".to_owned());
                 bytes = bytes.saturating_add(host.len());
                 if bytes > MAX_SCAN {
                     return Err(Error::resource("system catalog scan exceeds limit"));
@@ -226,6 +281,7 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 rows.push((
                     String::new(),
                     vec![
+                        Cell::Int(id),
                         Cell::Text(name),
                         Cell::Text(
                             if locked {

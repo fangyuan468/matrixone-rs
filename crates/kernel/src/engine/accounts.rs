@@ -24,8 +24,8 @@ pub(super) fn initialize_empty_directory(tx: &WriteTransaction) -> Result<()> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Account {
-    tenant: u64,
+pub(super) struct Account {
+    pub(super) tenant: u64,
     admin: String,
 }
 
@@ -326,7 +326,7 @@ fn valid_admin(name: &str) -> bool {
             .any(|ch| ch.is_control() || ch == ':' || ch == '#')
 }
 
-fn decode_account(bytes: &[u8]) -> Result<Account> {
+pub(super) fn decode_account(bytes: &[u8]) -> Result<Account> {
     if bytes.len() > MAX_ACCOUNT_RECORD {
         return Err(storage("internal account record exceeds size limit"));
     }

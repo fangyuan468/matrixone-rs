@@ -1433,10 +1433,44 @@ pub(crate) fn eval(
                 }
                 "last_query_id" | "last_uuid" => Err(bad("invalid function arguments")),
                 "database" => Ok(Cell::Text(context.database.into())),
+                "current_account_id" if values.is_empty() => {
+                    let tenant = u32::try_from(context.tenant)
+                        .map_err(|_| bad("current account ID exceeds uint32"))?;
+                    Ok(Cell::Int(i64::from(tenant)))
+                }
+                "current_account_id" => Err(bad("invalid function arguments")),
                 "current_role" | "current_role_name" if values.is_empty() => {
                     Ok(Cell::Text(context.current_role.into()))
                 }
                 "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
+                name @ ("mo_table_rows" | "mo_table_size") if values.len() == 2 => {
+                    let database = recurse(values[0])?;
+                    let table = recurse(values[1])?;
+                    if database == Cell::Null || table == Cell::Null {
+                        return Ok(Cell::Null);
+                    }
+                    let (Cell::Text(database), Cell::Text(table)) = (database, table) else {
+                        return Err(bad(format!("{name} arguments must be strings")));
+                    };
+                    let stats = context
+                        .subqueries
+                        .ok_or_else(|| {
+                            Error::unsupported(format!("{name} requires a live relation view"))
+                        })?
+                        .relation_stats(&database, &table)?;
+                    if !stats.complete {
+                        return Err(Error::resource("relation statistics scan is incomplete"));
+                    }
+                    let value = if name == "mo_table_rows" {
+                        stats.rows
+                    } else {
+                        stats.bytes
+                    };
+                    Ok(Cell::Int(i64::try_from(value).map_err(|_| {
+                        Error::resource("relation statistics exceed int64")
+                    })?))
+                }
+                "mo_table_rows" | "mo_table_size" => Err(bad("invalid function arguments")),
                 "subvector" => {
                     let vector = recurse(values[0])?;
                     let start = recurse(values[1])?;

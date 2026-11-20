@@ -1,7 +1,7 @@
 //! Bounded correlated and independent subqueries in the caller's transaction view.
 use super::*;
 use crate::aggregate::Key;
-use crate::context::{OuterScope, Subqueries};
+use crate::context::{OuterScope, RelationStatistics, Subqueries};
 use crate::types::{Cell, Row, Schema, bad};
 use sqlparser::ast::{BinaryOperator, Query};
 use std::{cell::Cell as Counter, collections::HashMap, rc::Rc};
@@ -461,6 +461,15 @@ impl<'a, 'v> Execution<'a, 'v> {
             buckets,
             null_rows,
         }))))
+    }
+}
+
+impl RelationStatistics for Execution<'_, '_> {
+    fn relation_stats(&self, database: &str, table: &str) -> Result<crate::storage::ScanStats> {
+        let name = format!("{database}.{table}");
+        self.view.schema(&name)?;
+        self.view
+            .scan_stats(&name, &self.session.cancel, usize::MAX)
     }
 }
 
