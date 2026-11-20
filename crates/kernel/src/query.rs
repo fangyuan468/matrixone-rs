@@ -571,7 +571,8 @@ where
                     kind
                 };
                 let vector_predicate = vector_predicate(e, schema.as_ref(), context)?;
-                let variable = crate::variables::boolean_label(e);
+                let variable = crate::variables::boolean_label(e)
+                    .or_else(|| crate::variables::protected_databases_label(e));
                 let policy_variable = crate::variables::password_policy_label(e);
                 // MO's appendSelectList strips only the outer parentheses
                 // when generating an unnamed projection's heading.

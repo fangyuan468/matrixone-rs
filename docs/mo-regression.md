@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 protected_databases 全局变量与写保护
+
+Confirmed（有界变量与保护机制，`5250ee47…`）：固定 MO revision 没有 protected_databases 定义，独立 MatrixOne 4.2.6 空实例实测确认默认空值、账号隔离、GLOBAL 即时保护、SESSION 连接快照、原始列表保留、trim/大小写不敏感匹配、非空不可直接清空和普通角色只读。Rust 将变量 SQL、租户持久值、内存 GLOBAL 和保护鉴权集中在 `engine/protected_databases.rs`，接入现有普通角色授权路径；首次非空 SET 升至 v71，DROP ACCOUNT 同步清理。Matrixflow `account.go` 和 `upgrade.go` 的读改写、查重、回读及 `menu_workspace_users_test.go` 的管理探针/普通角色边界均有直接集成断言。详见 [ADR 0162](adr/0162-protected-databases.md)，ABI 14、feature bits 31 不变。
+
+独立参考使用非 6001 端口和独立容器，探针覆盖重启前后账号值、普通角色 ALL 下的读写、普通库写入、SET GLOBAL 权限、清空拒绝和管理 DROP；四组探针 exit 均为 0，参考容器已停止并删除。初次服务未就绪的 16093 连接失败日志保留，未将其写成探针通过。未触碰 `matrixflow-mo` 或既有 MO 数据。
+
+最终同一 SHA256 `5250ee475170b66a3e7088845309be04d66ebf955bdc085967c35f38995cbce3`（mtime `2026-11-20 08:07:30 +0800`，size 28912962）串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`system_variable/system_variables_new.sql`](../compatibility/results/2026-11-20-protected-databases-official-macos-arm64.json) | 29/111/0/0 | 29/111/0/0 | 0 | 0 | 0 | 0 | 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，`case_result_sha256` 一致。最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0；9 个最终证据产物及 9 个有效基线产物全部复核。success.txt 和 error.txt 与第 92 块冻结程序基线逐字一致，无错误行迁移或无法配对新增错误。官方文件没有 protected_databases 直接案例，保留的 **111** 条失败不构成整文件验收；MOI 原形状由 Rust 集成测试直接覆盖。
+
+protected_databases 集中测试 **4/4**；最终十个相邻 Rust 目标 **33 通过、0 失败、7 个条件忽略、1 个显式排除**，合计 **37 个集成测试通过**，库内 commit 前后故障及子进程强杀恢复 **1/1**。覆盖账号/角色/权限缓存、用户变量、SQL mode、PREPARE、视图和 ownership 授权。开发中修复了 v71 前置格式初始化、DROP 授权夹具和重开前 Session 释放，并补充零行写入及 PREPARE/参数/comment/显式事务边界。
+
+扩大回归首次执行未修改的 `account_directory::invalid_names_are_rejected_without_format_upgrade` 时，CREATE TABLE 后格式版本断言 left **67**、right **1**；首次 exit **1** 和完整日志保留。最终仅显式排除这一条，测试与公共夹具均和基线提交逐字一致，但未用独立基线测试二进制证明历史失败，因此不作更强因果结论且不计为通过。
+
+最终 make build（62 秒）、`./bin/mors version`、全目标 Clippy（386 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **453 个代码文件、136417 物理行**。测试均复制同一新二进制到 /tmp 后串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`matrixflow_read_modify_write_subscope_accepted=true`、`tenant_isolation_restart_and_drop_cleanup_subscope_accepted=true`、`ordinary_role_read_only_and_admin_probe_subscope_accepted=true`、`format_v71_fault_and_child_process_recovery_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`selected_official_files_accepted=false`、`official_file_directly_covers_protected_databases=false`。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-protected-databases-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 ROW_NUMBER 窗口编号
 
 Confirmed（有界共同机制，`f7f182a6…`）：固定 MO 的无参数 ROW_NUMBER、INT64 结果和分区内递增语义适配到独立 `window.rs`；过滤后输入按类型化分区键与共享排序键编号，完全同分以原输入序号决胜，编号写回原位置。普通排序 owner 下沉到 `sort.rs`，普通全排序、TOP-N 和窗口共用 NULL/方向语义。多窗口、聚合输出、JOIN、PREPARE、取消及 Matrixflow `data_share.go` 的 JSON 提取 + 派生表 `command_rank=1` 原形状均有直接断言。详见 [ADR 0161](adr/0161-row-number-window.md)，最大格式 v70、ABI 14、feature bits 31。

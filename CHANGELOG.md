@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-20 — protected_databases 租户持久值与普通角色写保护
+
+- Added/Changed：实现 Matrixflow 使用的 `SHOW [GLOBAL|SESSION] VARIABLES LIKE 'protected_databases'`、`SET GLOBAL` 字符串列表和 `SELECT @@...` 回读。GLOBAL 值按账号持久化并立即约束既有连接的普通角色，SESSION 保持连接建立时快照；原始列表保留空格和大小写，数据库匹配 trim 且大小写不敏感。普通角色可读保护库，CREATE/ALTER/INDEX/VIEW/DROP/TRUNCATE、INSERT/UPDATE/DELETE 和 DROP DATABASE 在执行前拒绝，包括零行写入；普通库和管理探针继续工作。非空值不能直接清空，DROP ACCOUNT 清理持久和内存状态。首次非空 SET 通过既有格式初始化 owner 升至 v71，空实例和空赋值保持旧格式；提交前后故障及子进程强杀恢复通过。详见 [ADR 0162](docs/adr/0162-protected-databases.md)。无新增依赖、wire、ABI 或 spill，ABI 14、feature bits 31 不变。
+- Validation：独立 MatrixOne 4.2.6 空实例探针确认参考语义并已删除参考容器。最终同一 SHA256 `5250ee475170b66a3e7088845309be04d66ebf955bdc085967c35f38995cbce3`（size 28912962，mtime `2026-11-20 08:07:30 +0800`）串行回放未改官方 `system_variable/system_variables_new.sql`，保持 **29/111/0/0**，新增/丢失成功、原始/无法配对新增错误行及共同错误块变化均为 **0**，success/error 与第 92 块基线逐字一致。protected_databases 集中测试 **4/4**，十个相邻目标 **33 通过/0 失败/7 个条件忽略/1 个显式排除**，合计 **37 个集成测试通过**，库内故障与强杀恢复另 **1/1**。18 项脚本单测、make build（62 秒）、全目标 Clippy（386 秒，仅四项既有命令行允许）、fmt/gofmt、inventory 和 diff check 通过。inventory 为 **453 个代码文件、136417 物理行**；9 个最终证据产物及 9 个有效基线产物纳入[机器审计](compatibility/results/2026-11-20-protected-databases-final-audit-macos-arm64.json)。[逐文件结果](docs/mo-regression.md#2026-11-20-protected_databases-全局变量与写保护)。
+- Limitations：`selected_official_files_accepted=false`，runner/tester exit 为 **1**，官方文件保留 **111** 条独立失败且没有 protected_databases 直接案例；MOI 原形状由 Rust 集成测试验收。扩大回归首次出现未修改的 `account_directory::invalid_names_are_rejected_without_format_upgrade` 断言 left 67/right 1，随后仅显式排除该条；测试和公共夹具与基线提交逐字一致，未做独立基线二进制因果实验且不计为通过。固定 MO revision 无此变量，语义来自独立 4.2.6 实测和 Matrixflow 调用。未跑聚合 make check、1009、workspace 全量测试、全量 Go race/vet 或 make experiments；真实断电和满盘恢复未验证。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表开发替换达标线完成。
+
 ### 2026-11-20 — 有界 ROW_NUMBER 窗口编号
 
 - Added/Changed：实现 `ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...)`，在 WHERE/HAVING 后按类型化分区键从 1 编号；普通排序与窗口共享方向、NULL 和稳定同分规则，编号写回原输入位置，最终结果仍由外层 ORDER BY/LIMIT 决定。支持多窗口、JOIN、聚合输出、PREPARE、取消和 Matrixflow `data_share.go` 的 JSON 提取 + 派生表 `command_rank=1` 原形状。窗口状态限 4 MiB；命名窗口、frame、WHERE 窗口、其他窗口函数和 JSON 窗口键明确拒绝。详见 [ADR 0161](docs/adr/0161-row-number-window.md)。无新增依赖、存储格式、wire、ABI 或 spill，最大格式 v70、ABI 14、feature bits 31 不变。

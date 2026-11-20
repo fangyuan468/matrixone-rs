@@ -202,6 +202,7 @@ pub(super) fn evaluate(
 ) -> Result<UserVariable> {
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
+    let protected_databases_global = session.engine.protected_databases_global(session.tenant);
     let context = EvalContext {
         database: &session.database,
         current_role: session.principal.as_ref().map_or(
@@ -221,6 +222,8 @@ pub(super) fn evaluate(
         lock_wait_timeout: session.lock_wait_timeout,
         privilege_cache_enabled: session.privilege_cache_enabled,
         privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
+        protected_databases: &session.protected_databases,
+        protected_databases_global: &protected_databases_global,
         view_security_invoker: session.view_security_invoker,
         time_zone: &session.time_zone,
         block_encryption_mode: &session.block_encryption_mode,

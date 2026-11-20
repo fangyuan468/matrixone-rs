@@ -157,6 +157,17 @@ pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
     Some(format!("@@{}{name}", if global { "global." } else { "" }))
 }
 
+pub(crate) fn protected_databases_label(expr: &Expr) -> Option<String> {
+    let (name, global, _) = variable(expr)?;
+    if !name.eq_ignore_ascii_case("protected_databases") {
+        return None;
+    }
+    Some(format!(
+        "@@{}protected_databases",
+        if global { "global." } else { "" }
+    ))
+}
+
 pub(crate) fn password_policy_label(expr: &Expr) -> Option<String> {
     let (name, _, session) = variable(expr)?;
     if session || crate::password_policy::index(&name).is_none() {
@@ -208,6 +219,14 @@ pub(crate) fn read(
         } else {
             context.is_none_or(|context| context.privilege_cache_enabled)
         })),
+        "protected_databases" => Cell::Text(
+            if global {
+                context.map_or("", |context| context.protected_databases_global)
+            } else {
+                context.map_or("", |context| context.protected_databases)
+            }
+            .into(),
+        ),
         "view_security_type" if !global => Cell::Text(
             if context.is_some_and(|context| context.view_security_invoker) {
                 "INVOKER"

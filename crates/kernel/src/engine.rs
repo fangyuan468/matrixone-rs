@@ -29,6 +29,7 @@ pub(crate) mod multi_update;
 mod password_history;
 mod password_policy;
 mod privilege_cache;
+mod protected_databases;
 mod relation_catalog;
 mod role_sql;
 mod roles;
@@ -76,6 +77,7 @@ pub struct Engine {
     write_epoch: AtomicU64,
     cache_epoch: AtomicU64,
     privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
+    protected_databases_globals: RwLock<BTreeMap<u64, String>>,
     // Transient generations prevent session aliases surviving DROP/recreate.
     temporary_database_versions: RwLock<BTreeMap<String, u64>>,
     stopped: AtomicBool,
@@ -119,6 +121,7 @@ pub struct Session {
     block_encryption_mode: String,
     fulltext_relevancy_algorithm: String,
     privilege_cache_enabled: bool,
+    protected_databases: String,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
     #[cfg(test)]
     privilege_cache_hits: std::cell::Cell<u64>,
@@ -165,7 +168,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=70) {
+            if !matches!(version, 1..=71) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -193,7 +196,9 @@ impl Engine {
         password_policy::validate_catalog(&tx, version)?;
         login_control::validate(&tx, version)?;
         password_history::validate(&tx, version)?;
+        protected_databases::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
+        let protected_databases_globals = protected_databases::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         crate::storage::validate_schema_version(&tx, version)?;
         crate::sequences::validate_slots(&tx, version)?;
@@ -215,6 +220,7 @@ impl Engine {
             write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
             privilege_cache_globals: RwLock::new(privilege_cache_globals),
+            protected_databases_globals: RwLock::new(protected_databases_globals),
             temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped: AtomicBool::new(false),
         }))
@@ -233,6 +239,7 @@ impl Engine {
             block_encryption_mode: crate::aes_functions::DEFAULT_MODE.into(),
             fulltext_relevancy_algorithm: "TF-IDF".into(),
             privilege_cache_enabled: self.privilege_cache_global(tenant),
+            protected_databases: self.protected_databases_global(tenant),
             privilege_cache: RefCell::new(None),
             #[cfg(test)]
             privilege_cache_hits: std::cell::Cell::new(0),
@@ -703,6 +710,9 @@ impl Session {
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
+        if let Some(reply) = protected_databases::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -798,6 +808,7 @@ impl Session {
         }
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
+        let protected_databases_global = self.engine.protected_databases_global(self.tenant);
         let context = EvalContext {
             database: &self.database,
             current_role: self.principal.as_ref().map_or(
@@ -817,6 +828,8 @@ impl Session {
             lock_wait_timeout: self.lock_wait_timeout,
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
+            protected_databases: &self.protected_databases,
+            protected_databases_global: &protected_databases_global,
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             block_encryption_mode: &self.block_encryption_mode,

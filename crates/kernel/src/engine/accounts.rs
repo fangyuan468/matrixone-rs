@@ -214,6 +214,7 @@ impl Engine {
         super::user_locks::remove_tenant(&tx, account.tenant, cancel)?;
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         super::privilege_cache::remove_tenant(&tx, account.tenant)?;
+        super::protected_databases::remove_tenant(&tx, account.tenant)?;
         super::password_policy::remove_tenant(&tx, account.tenant)?;
         super::login_control::remove_tenant(&tx, account.tenant, cancel)?;
         super::password_history::remove_tenant(&tx, account.tenant, cancel)?;
@@ -245,6 +246,7 @@ impl Engine {
             storage(format!("account deletion commit outcome unknown: {error}"))
         })?;
         self.forget_privilege_cache_global(account.tenant);
+        self.forget_protected_databases_global(account.tenant);
         #[cfg(test)]
         checkpoint("drop_after_commit")?;
         Ok(())

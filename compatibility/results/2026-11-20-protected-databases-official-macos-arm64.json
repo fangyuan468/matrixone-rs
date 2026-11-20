@@ -1,0 +1,992 @@
+{
+  "date": "2026-11-20",
+  "stage": 93,
+  "scope": [
+    "system_variable/system_variables_new.sql"
+  ],
+  "conclusion": "Confirmed bounded protected_databases delivery on one frozen candidate. The unchanged official system-variable input remains byte-identical statement by statement against the stage-92 frozen binary. Direct protected_databases behavior and Matrixflow original SQL shapes are covered by focused Rust integration tests because the official file has no direct case.",
+  "base_head": "caee255a1d28070832b1f049147abef27f70e18e",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_binary_sha256": "f7f182a6f7c5f99afbc9cad012232e7c0fecae6622a4ce136f5db25d1c17f351",
+  "final_binary_sha256": "5250ee475170b66a3e7088845309be04d66ebf955bdc085967c35f38995cbce3",
+  "official_replay_serial": true,
+  "metadata_compared": true,
+  "files": [
+    {
+      "scope": "system_variable/system_variables_new.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage93-baseline-system-variables-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage93-final-system-variables-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 140,
+        "success": 29,
+        "failed": 111,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 140,
+        "success": 29,
+        "failed": 111,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_status": "failed",
+      "final_status": "failed",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "transaction_isolation": "REPEATABLE-READ",
+      "socket_timeout_ms": 6000,
+      "final_seconds": 0.4080870000179857,
+      "case_result_sha256": "e19cfae60bcb91305218467c77c4f743a6a80e465ecb3e2fa7671fdf3a511889",
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statement_rows": [],
+      "lost_statement_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "migrated_error_rows": [],
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "remaining_error_blocks": [
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 10,
+          "sql": "set global sql_mode = \"NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE\";",
+          "expected": "null",
+          "actual": "GLOBAL sql_mode assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: set global sql_mode = \"NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE\";\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nGLOBAL sql_mode assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 11,
+          "sql": "show global variables like 'sql_mode';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: show global variables like 'sql_mode';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 12,
+          "sql": "SELECT @@GLOBAL.sql_mode;",
+          "expected": "➤ @@sql_mode[12,0,0]  𝄀\nNO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE",
+          "actual": "➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: SELECT @@GLOBAL.sql_mode;\n[EXPECT RESULT]:\n➤ @@sql_mode[12,0,0]  𝄀\nNO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE\n[ACTUAL RESULT]:\n➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 13,
+          "sql": "SET global TIME_ZONE='+08:00';",
+          "expected": "null",
+          "actual": "SET GLOBAL time_zone is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: SET global TIME_ZONE='+08:00';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSET GLOBAL time_zone is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 14,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 15,
+          "sql": "SET @@global.autocommit=off;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: SET @@global.autocommit=off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 16,
+          "sql": "SELECT @@global.autocommit;",
+          "expected": "➤ @@autocommit[12,0,0]  𝄀\n0",
+          "actual": "➤ @@global.autocommit[12,0,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 16\n[SQL STATEMENT]: SELECT @@global.autocommit;\n[EXPECT RESULT]:\n➤ @@autocommit[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@global.autocommit[12,0,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 18,
+          "sql": "show global variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: show global variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 19,
+          "sql": "set global save_query_result=on;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 28 near \" save_query_result=on;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: set global save_query_result=on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 28 near \" save_query_result=on;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 20,
+          "sql": "SHOW GLOBAL VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: SHOW GLOBAL VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 21,
+          "sql": "set global max_connections=65536;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" max_connections=65536;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: set global max_connections=65536;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 26 near \" max_connections=65536;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 22,
+          "sql": "select @@max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: select @@max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 23,
+          "sql": "set global lower_case_table_names=0;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" lower_case_table_names=0;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: set global lower_case_table_names=0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" lower_case_table_names=0;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 24,
+          "sql": "select @@global.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n0",
+          "actual": "➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: select @@global.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 25,
+          "sql": "set global interactive_timeout = 20;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \" interactive_timeout = 20;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: set global interactive_timeout = 20;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \" interactive_timeout = 20;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 26,
+          "sql": "show global variables like 'interactive_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ninteractive_timeout  ¦  20",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 26\n[SQL STATEMENT]: show global variables like 'interactive_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ninteractive_timeout  ¦  20\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 27,
+          "sql": "set global net_write_timeout = 10;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 28 near \" net_write_timeout = 10;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: set global net_write_timeout = 10;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 28 near \" net_write_timeout = 10;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 28,
+          "sql": "show global variables like 'net_write_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  10",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: show global variables like 'net_write_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  10\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 29,
+          "sql": "set global wait_timeout = 60;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 23 near \" wait_timeout = 60;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: set global wait_timeout = 60;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 23 near \" wait_timeout = 60;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 30,
+          "sql": "show global variables like 'wait_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  60",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: show global variables like 'wait_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  60\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 31,
+          "sql": "set global sql_select_limit = 20;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 27 near \" sql_select_limit = 20;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: set global sql_select_limit = 20;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 27 near \" sql_select_limit = 20;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 32,
+          "sql": "show global variables like 'sql_select_limit';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  20",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: show global variables like 'sql_select_limit';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  20\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 33,
+          "sql": "set global max_allowed_packet = 23564;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" max_allowed_packet = 23564;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: set global max_allowed_packet = 23564;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 29 near \" max_allowed_packet = 23564;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 34,
+          "sql": "show global variables like 'max_allowed_packet';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  23564",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: show global variables like 'max_allowed_packet';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  23564\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 35,
+          "sql": "set global tx_isolation = 1;",
+          "expected": "null",
+          "actual": "GLOBAL transaction isolation assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: set global tx_isolation = 1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nGLOBAL transaction isolation assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 36,
+          "sql": "show global variables like 'tx_isolation';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  READ-COMMITTED",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: show global variables like 'tx_isolation';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  READ-COMMITTED\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 39,
+          "sql": "show global variables like 'sql_mode';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: show global variables like 'sql_mode';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 40,
+          "sql": "SELECT @@GLOBAL.sql_mode;",
+          "expected": "➤ @@sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+          "actual": "➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: SELECT @@GLOBAL.sql_mode;\n[EXPECT RESULT]:\n➤ @@sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES\n[ACTUAL RESULT]:\n➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 41,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 42,
+          "sql": "SELECT @@global.autocommit;",
+          "expected": "➤ @@autocommit[12,0,0]  𝄀\n1",
+          "actual": "➤ @@global.autocommit[12,0,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: SELECT @@global.autocommit;\n[EXPECT RESULT]:\n➤ @@autocommit[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ @@global.autocommit[12,0,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 43,
+          "sql": "show global variables like 'autocommit';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nautocommit  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: show global variables like 'autocommit';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nautocommit  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 44,
+          "sql": "show global variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: show global variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 45,
+          "sql": "SHOW GLOBAL VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: SHOW GLOBAL VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 46,
+          "sql": "select @@GLOBAL.max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: select @@GLOBAL.max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 47,
+          "sql": "select @@global.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n1",
+          "actual": "➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: select @@global.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 48,
+          "sql": "show global variables like 'interactive_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ninteractive_timeout  ¦  86400",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: show global variables like 'interactive_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ninteractive_timeout  ¦  86400\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 49,
+          "sql": "show global variables like 'net_write_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  60",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 49\n[SQL STATEMENT]: show global variables like 'net_write_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  60\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 50,
+          "sql": "show global variables like 'wait_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  86400",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: show global variables like 'wait_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  86400\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 51,
+          "sql": "show global variables like 'sql_select_limit';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  18446744073709551615",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: show global variables like 'sql_select_limit';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  18446744073709551615\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 52,
+          "sql": "show global variables like 'max_allowed_packet';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  67108864",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: show global variables like 'max_allowed_packet';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  67108864\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 53,
+          "sql": "show global variables like 'tx_isolation';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  REPEATABLE-READ",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: show global variables like 'tx_isolation';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  REPEATABLE-READ\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 56,
+          "sql": "show global variables like 'sql_mode';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: show global variables like 'sql_mode';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_mode  ¦  ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 57,
+          "sql": "SELECT @@GLOBAL.sql_mode;",
+          "expected": "➤ @@sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES",
+          "actual": "➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 57\n[SQL STATEMENT]: SELECT @@GLOBAL.sql_mode;\n[EXPECT RESULT]:\n➤ @@sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES\n[ACTUAL RESULT]:\n➤ @@GLOBAL.sql_mode[12,0,0]  𝄀\nERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 58,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 58\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 59,
+          "sql": "SELECT @@global.autocommit;",
+          "expected": "➤ @@autocommit[12,0,0]  𝄀\n1",
+          "actual": "➤ @@global.autocommit[12,0,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: SELECT @@global.autocommit;\n[EXPECT RESULT]:\n➤ @@autocommit[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ @@global.autocommit[12,0,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 60,
+          "sql": "show global variables like 'autocommit';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nautocommit  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: show global variables like 'autocommit';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nautocommit  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 61,
+          "sql": "show global variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 61\n[SQL STATEMENT]: show global variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 62,
+          "sql": "select @@global.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n1",
+          "actual": "➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 62\n[SQL STATEMENT]: select @@global.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 63,
+          "sql": "show global variables like 'net_write_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  60",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 63\n[SQL STATEMENT]: show global variables like 'net_write_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nnet_write_timeout  ¦  60\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 64,
+          "sql": "show global variables like 'wait_timeout';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  86400",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 64\n[SQL STATEMENT]: show global variables like 'wait_timeout';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nwait_timeout  ¦  86400\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 65,
+          "sql": "show global variables like 'sql_select_limit';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  18446744073709551615",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 65\n[SQL STATEMENT]: show global variables like 'sql_select_limit';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsql_select_limit  ¦  18446744073709551615\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 66,
+          "sql": "show global variables like 'max_allowed_packet';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  67108864",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: show global variables like 'max_allowed_packet';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nmax_allowed_packet  ¦  67108864\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 67,
+          "sql": "show global variables like 'tx_isolation';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  REPEATABLE-READ",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: show global variables like 'tx_isolation';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\ntx_isolation  ¦  REPEATABLE-READ\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 74,
+          "sql": "show variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: show variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 75,
+          "sql": "set save_query_result=on;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: set save_query_result=on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 76,
+          "sql": "SHOW VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 76\n[SQL STATEMENT]: SHOW VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 77,
+          "sql": "set max_connections=1000;",
+          "expected": "➤ internal error: the system variable is global[12,0,0]",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 77\n[SQL STATEMENT]: set max_connections=1000;\n[EXPECT RESULT]:\n➤ internal error: the system variable is global[12,0,0]\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 78,
+          "sql": "select @@max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: select @@max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 79,
+          "sql": "set lower_case_table_names=0;",
+          "expected": "➤ internal error: the system variable is global[12,0,0]",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 79\n[SQL STATEMENT]: set lower_case_table_names=0;\n[EXPECT RESULT]:\n➤ internal error: the system variable is global[12,0,0]\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 81,
+          "sql": "set interactive_timeout = 100;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 81\n[SQL STATEMENT]: set interactive_timeout = 100;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 82,
+          "sql": "SELECT @@interactive_timeout;",
+          "expected": "➤ @@interactive_timeout[12,0,0]  𝄀\n100",
+          "actual": "➤ @@interactive_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 82\n[SQL STATEMENT]: SELECT @@interactive_timeout;\n[EXPECT RESULT]:\n➤ @@interactive_timeout[12,0,0]  𝄀\n100\n[ACTUAL RESULT]:\n➤ @@interactive_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 83,
+          "sql": "set net_write_timeout = 15;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 83\n[SQL STATEMENT]: set net_write_timeout = 15;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 84,
+          "sql": "SELECT @@net_write_timeout;",
+          "expected": "➤ @@net_write_timeout[12,0,0]  𝄀\n15",
+          "actual": "➤ @@net_write_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 84\n[SQL STATEMENT]: SELECT @@net_write_timeout;\n[EXPECT RESULT]:\n➤ @@net_write_timeout[12,0,0]  𝄀\n15\n[ACTUAL RESULT]:\n➤ @@net_write_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 85,
+          "sql": "set wait_timeout = 19;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 85\n[SQL STATEMENT]: set wait_timeout = 19;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 86,
+          "sql": "SELECT @@wait_timeout;",
+          "expected": "➤ @@wait_timeout[12,0,0]  𝄀\n19",
+          "actual": "➤ @@wait_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 86\n[SQL STATEMENT]: SELECT @@wait_timeout;\n[EXPECT RESULT]:\n➤ @@wait_timeout[12,0,0]  𝄀\n19\n[ACTUAL RESULT]:\n➤ @@wait_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 87,
+          "sql": "set sql_select_limit = 200;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 87\n[SQL STATEMENT]: set sql_select_limit = 200;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 88,
+          "sql": "SELECT @@sql_select_limit;",
+          "expected": "➤ @@sql_select_limit[12,0,0]  𝄀\n200",
+          "actual": "Unknown system variable 'sql_select_limit'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 88\n[SQL STATEMENT]: SELECT @@sql_select_limit;\n[EXPECT RESULT]:\n➤ @@sql_select_limit[12,0,0]  𝄀\n200\n[ACTUAL RESULT]:\nUnknown system variable 'sql_select_limit'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 89,
+          "sql": "set max_allowed_packet = 83745;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: set max_allowed_packet = 83745;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 90,
+          "sql": "SELECT @@max_allowed_packet;",
+          "expected": "➤ @@max_allowed_packet[12,0,0]  𝄀\n83745",
+          "actual": "➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: SELECT @@max_allowed_packet;\n[EXPECT RESULT]:\n➤ @@max_allowed_packet[12,0,0]  𝄀\n83745\n[ACTUAL RESULT]:\n➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 91,
+          "sql": "set tx_isolation = 1;",
+          "expected": "null",
+          "actual": "transaction isolation cannot change during a transaction",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 91\n[SQL STATEMENT]: set tx_isolation = 1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntransaction isolation cannot change during a transaction"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 92,
+          "sql": "SELECT @@tx_isolation;",
+          "expected": "➤ @@tx_isolation[12,0,0]  𝄀\nREAD-COMMITTED",
+          "actual": "➤ @@tx_isolation[12,0,0]  𝄀\nREPEATABLE-READ",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 92\n[SQL STATEMENT]: SELECT @@tx_isolation;\n[EXPECT RESULT]:\n➤ @@tx_isolation[12,0,0]  𝄀\nREAD-COMMITTED\n[ACTUAL RESULT]:\n➤ @@tx_isolation[12,0,0]  𝄀\nREPEATABLE-READ"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 93,
+          "sql": "SET @@SESSION.SQL_LOG_BIN= 0;",
+          "expected": "null",
+          "actual": "system variable assignment is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 93\n[SQL STATEMENT]: SET @@SESSION.SQL_LOG_BIN= 0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsystem variable assignment is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 94,
+          "sql": "select @@SESSION.SQL_LOG_BIN;",
+          "expected": "➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0",
+          "actual": "Unknown system variable 'SQL_LOG_BIN'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 94\n[SQL STATEMENT]: select @@SESSION.SQL_LOG_BIN;\n[EXPECT RESULT]:\n➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\nUnknown system variable 'SQL_LOG_BIN'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 104,
+          "sql": "select @@max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 104\n[SQL STATEMENT]: select @@max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 105,
+          "sql": "show variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 105\n[SQL STATEMENT]: show variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 106,
+          "sql": "SHOW VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 106\n[SQL STATEMENT]: SHOW VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 108,
+          "sql": "SELECT @@interactive_timeout;",
+          "expected": "➤ @@interactive_timeout[12,0,0]  𝄀\n86400",
+          "actual": "➤ @@interactive_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: SELECT @@interactive_timeout;\n[EXPECT RESULT]:\n➤ @@interactive_timeout[12,0,0]  𝄀\n86400\n[ACTUAL RESULT]:\n➤ @@interactive_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 109,
+          "sql": "SELECT @@net_write_timeout;",
+          "expected": "➤ @@net_write_timeout[12,0,0]  𝄀\n60",
+          "actual": "➤ @@net_write_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 109\n[SQL STATEMENT]: SELECT @@net_write_timeout;\n[EXPECT RESULT]:\n➤ @@net_write_timeout[12,0,0]  𝄀\n60\n[ACTUAL RESULT]:\n➤ @@net_write_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 110,
+          "sql": "SELECT @@wait_timeout;",
+          "expected": "➤ @@wait_timeout[12,0,0]  𝄀\n86400",
+          "actual": "➤ @@wait_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 110\n[SQL STATEMENT]: SELECT @@wait_timeout;\n[EXPECT RESULT]:\n➤ @@wait_timeout[12,0,0]  𝄀\n86400\n[ACTUAL RESULT]:\n➤ @@wait_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 111,
+          "sql": "SELECT @@sql_select_limit;",
+          "expected": "➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615",
+          "actual": "Unknown system variable 'sql_select_limit'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 111\n[SQL STATEMENT]: SELECT @@sql_select_limit;\n[EXPECT RESULT]:\n➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615\n[ACTUAL RESULT]:\nUnknown system variable 'sql_select_limit'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 112,
+          "sql": "SELECT @@max_allowed_packet;",
+          "expected": "➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864",
+          "actual": "➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: SELECT @@max_allowed_packet;\n[EXPECT RESULT]:\n➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864\n[ACTUAL RESULT]:\n➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 114,
+          "sql": "select @@SESSION.SQL_LOG_BIN;",
+          "expected": "➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0",
+          "actual": "Unknown system variable 'SQL_LOG_BIN'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 114\n[SQL STATEMENT]: select @@SESSION.SQL_LOG_BIN;\n[EXPECT RESULT]:\n➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\nUnknown system variable 'SQL_LOG_BIN'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 116,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 121,
+          "sql": "select @@max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 121\n[SQL STATEMENT]: select @@max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 122,
+          "sql": "show variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 122\n[SQL STATEMENT]: show variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 123,
+          "sql": "SHOW VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 123\n[SQL STATEMENT]: SHOW VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 125,
+          "sql": "SELECT @@interactive_timeout;",
+          "expected": "➤ @@interactive_timeout[12,0,0]  𝄀\n86400",
+          "actual": "➤ @@interactive_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 125\n[SQL STATEMENT]: SELECT @@interactive_timeout;\n[EXPECT RESULT]:\n➤ @@interactive_timeout[12,0,0]  𝄀\n86400\n[ACTUAL RESULT]:\n➤ @@interactive_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 126,
+          "sql": "SELECT @@net_write_timeout;",
+          "expected": "➤ @@net_write_timeout[12,0,0]  𝄀\n60",
+          "actual": "➤ @@net_write_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 126\n[SQL STATEMENT]: SELECT @@net_write_timeout;\n[EXPECT RESULT]:\n➤ @@net_write_timeout[12,0,0]  𝄀\n60\n[ACTUAL RESULT]:\n➤ @@net_write_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 127,
+          "sql": "SELECT @@wait_timeout;",
+          "expected": "➤ @@wait_timeout[12,0,0]  𝄀\n86400",
+          "actual": "➤ @@wait_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 127\n[SQL STATEMENT]: SELECT @@wait_timeout;\n[EXPECT RESULT]:\n➤ @@wait_timeout[12,0,0]  𝄀\n86400\n[ACTUAL RESULT]:\n➤ @@wait_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 128,
+          "sql": "SELECT @@sql_select_limit;",
+          "expected": "➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615",
+          "actual": "Unknown system variable 'sql_select_limit'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 128\n[SQL STATEMENT]: SELECT @@sql_select_limit;\n[EXPECT RESULT]:\n➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615\n[ACTUAL RESULT]:\nUnknown system variable 'sql_select_limit'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 129,
+          "sql": "SELECT @@max_allowed_packet;",
+          "expected": "➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864",
+          "actual": "➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 129\n[SQL STATEMENT]: SELECT @@max_allowed_packet;\n[EXPECT RESULT]:\n➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864\n[ACTUAL RESULT]:\n➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 131,
+          "sql": "select @@SESSION.SQL_LOG_BIN;",
+          "expected": "➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0",
+          "actual": "Unknown system variable 'SQL_LOG_BIN'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 131\n[SQL STATEMENT]: select @@SESSION.SQL_LOG_BIN;\n[EXPECT RESULT]:\n➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\nUnknown system variable 'SQL_LOG_BIN'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 133,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 133\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 137,
+          "sql": "select @@max_connections;",
+          "expected": "➤ @@max_connections[12,0,0]  𝄀\n151",
+          "actual": "Unknown system variable 'max_connections'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: select @@max_connections;\n[EXPECT RESULT]:\n➤ @@max_connections[12,0,0]  𝄀\n151\n[ACTUAL RESULT]:\nUnknown system variable 'max_connections'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 138,
+          "sql": "show variables like 'enable_privilege_cache';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 138\n[SQL STATEMENT]: show variables like 'enable_privilege_cache';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nenable_privilege_cache  ¦  on\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 139,
+          "sql": "SHOW VARIABLES LIKE 'save_query_result';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 139\n[SQL STATEMENT]: SHOW VARIABLES LIKE 'save_query_result';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nsave_query_result  ¦  off\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 141,
+          "sql": "SELECT @@net_write_timeout;",
+          "expected": "➤ @@net_write_timeout[12,0,0]  𝄀\n60",
+          "actual": "➤ @@net_write_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 141\n[SQL STATEMENT]: SELECT @@net_write_timeout;\n[EXPECT RESULT]:\n➤ @@net_write_timeout[12,0,0]  𝄀\n60\n[ACTUAL RESULT]:\n➤ @@net_write_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 142,
+          "sql": "SELECT @@wait_timeout;",
+          "expected": "➤ @@wait_timeout[12,0,0]  𝄀\n86400",
+          "actual": "➤ @@wait_timeout[-5,64,0]  𝄀\n30",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 142\n[SQL STATEMENT]: SELECT @@wait_timeout;\n[EXPECT RESULT]:\n➤ @@wait_timeout[12,0,0]  𝄀\n86400\n[ACTUAL RESULT]:\n➤ @@wait_timeout[-5,64,0]  𝄀\n30"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 143,
+          "sql": "SELECT @@sql_select_limit;",
+          "expected": "➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615",
+          "actual": "Unknown system variable 'sql_select_limit'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 143\n[SQL STATEMENT]: SELECT @@sql_select_limit;\n[EXPECT RESULT]:\n➤ @@sql_select_limit[12,0,0]  𝄀\n18446744073709551615\n[ACTUAL RESULT]:\nUnknown system variable 'sql_select_limit'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 144,
+          "sql": "SELECT @@max_allowed_packet;",
+          "expected": "➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864",
+          "actual": "➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 144\n[SQL STATEMENT]: SELECT @@max_allowed_packet;\n[EXPECT RESULT]:\n➤ @@max_allowed_packet[12,0,0]  𝄀\n67108864\n[ACTUAL RESULT]:\n➤ @@max_allowed_packet[-5,64,0]  𝄀\n65536"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 146,
+          "sql": "select @@SESSION.SQL_LOG_BIN;",
+          "expected": "➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0",
+          "actual": "Unknown system variable 'SQL_LOG_BIN'",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 146\n[SQL STATEMENT]: select @@SESSION.SQL_LOG_BIN;\n[EXPECT RESULT]:\n➤ @@SQL_LOG_BIN[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\nUnknown system variable 'SQL_LOG_BIN'"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 148,
+          "sql": "select @@TIME_ZONE;",
+          "expected": "➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM",
+          "actual": "➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: select @@TIME_ZONE;\n[EXPECT RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nSYSTEM\n[ACTUAL RESULT]:\n➤ @@TIME_ZONE[12,0,0]  𝄀\nUTC"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 152,
+          "sql": "show global variables like '%lower_case_table%';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  1",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: show global variables like '%lower_case_table%';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  1\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 153,
+          "sql": "set global lower_case_table_names=0;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" lower_case_table_names=0;\";",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 153\n[SQL STATEMENT]: set global lower_case_table_names=0;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" lower_case_table_names=0;\";"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 154,
+          "sql": "show global variables like '%lower_case_table%';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  0",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 154\n[SQL STATEMENT]: show global variables like '%lower_case_table%';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  0\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 155,
+          "sql": "SELECT @@global.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n0",
+          "actual": "➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 155\n[SQL STATEMENT]: SELECT @@global.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 156,
+          "sql": "SELECT @@session.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n1",
+          "actual": "➤ @@session.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 156\n[SQL STATEMENT]: SELECT @@session.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n1\n[ACTUAL RESULT]:\n➤ @@session.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 160,
+          "sql": "SELECT @@session.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n0",
+          "actual": "➤ @@session.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 160\n[SQL STATEMENT]: SELECT @@session.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@session.lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 161,
+          "sql": "select @@lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n0",
+          "actual": "➤ @@lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: select @@lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@lower_case_table_names[-5,64,0]  𝄀\n1"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 162,
+          "sql": "show global variables like '%lower_case_table%';",
+          "expected": "➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  0",
+          "actual": "SQL statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 162\n[SQL STATEMENT]: show global variables like '%lower_case_table%';\n[EXPECT RESULT]:\n➤ Variable_name[12,0,0]  ¦  Value[12,0,0]  𝄀\nlower_case_table_names  ¦  0\n[ACTUAL RESULT]:\nSQL statement is not implemented"
+        },
+        {
+          "file": "cases/system_variable/system_variables_new.sql",
+          "row": 163,
+          "sql": "SELECT @@global.lower_case_table_names;",
+          "expected": "➤ @@lower_case_table_names[12,0,0]  𝄀\n0",
+          "actual": "➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1",
+          "block": "[SCRIPT   FILE]: cases/system_variable/system_variables_new.sql\n[ROW    NUMBER]: 163\n[SQL STATEMENT]: SELECT @@global.lower_case_table_names;\n[EXPECT RESULT]:\n➤ @@lower_case_table_names[12,0,0]  𝄀\n0\n[ACTUAL RESULT]:\n➤ @@global.lower_case_table_names[-5,64,0]  𝄀\n1"
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "timed_out": false,
+      "baseline_artifact_sha256": {
+        "error.txt": "4c7590a178fef76365267703f2b1c5e9b4dd5ea372baf21899c93ef47a3a74ef",
+        "first-mismatches.json": "de9f677ca5ee1850dd4e722f2c88976fac734775e22bbe8a9fa90c91f9ebd90b",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "edb7dac45984fdb043fd963a17fe5c03261254a683aa3bf2e5c39097d27102fa",
+        "server.log": "fa539ee779f295db54acd7113ff1bebd79c013783a2e629a4ef29ff21d03b69e",
+        "success.txt": "edb008f90b7f9b93bc1fb4a8ad45d61a95105402d78f7e3b3d5b8753f9d75a8c",
+        "summary.json": "a6cb979b3ad99b479b8df40b994dda9bd27a4df3c1d24c46a4d097816a50deaf",
+        "tester.log": "5b862afe592d08c6ba8c955cc2f2eb64ef89699ed4aaf073f97bc136e3e72526",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "4c7590a178fef76365267703f2b1c5e9b4dd5ea372baf21899c93ef47a3a74ef",
+        "first-mismatches.json": "de9f677ca5ee1850dd4e722f2c88976fac734775e22bbe8a9fa90c91f9ebd90b",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "3062ee0d4704e43e1c56c75dd7189aaa0398700c4998f73bff75363079e3e04d",
+        "server.log": "11c2a56f274f217816f90dc5073c2021e846f5c537518f67c8d13485bad1cc65",
+        "success.txt": "edb008f90b7f9b93bc1fb4a8ad45d61a95105402d78f7e3b3d5b8753f9d75a8c",
+        "summary.json": "d0d406d0497a545a95c3e6fddafc1fc0fc757f8ac468d96b263250f5e8099ed1",
+        "tester.log": "3a3ad5d1346bf475c6c920dd09409583d615be32d7e9c2a6d24f93122ae4e874",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "strict_complete": false
+    }
+  ],
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "accepted_scopes": [],
+    "selected_official_files_accepted": false,
+    "official_covers_protected_databases": false,
+    "official_covers_matrixflow_original_shapes": false,
+    "protected_databases_subscope_accepted_by_focused_tests": true
+  }
+}

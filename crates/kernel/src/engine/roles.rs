@@ -2740,6 +2740,7 @@ pub(super) fn authorize(
         // still checks the real principal/tenant and every durable source.
         return Ok(());
     }
+    super::protected_databases::authorize(view, command, database)?;
     if let Some(name) = target.as_deref()
         && matches!(command, crate::sql::Command::Select(..))
         && let Some(table) = view.virtual_system_table(name)?

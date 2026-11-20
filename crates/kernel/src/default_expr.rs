@@ -39,6 +39,8 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             lock_wait_timeout: 0,
             privilege_cache_enabled: false,
             privilege_cache_global: false,
+            protected_databases: "",
+            protected_databases_global: "",
             view_security_invoker: false,
             time_zone: &time_zone,
             block_encryption_mode: crate::aes_functions::DEFAULT_MODE,
