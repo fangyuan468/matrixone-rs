@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 92 块已交付（`935490f03271d37e01655d6dd47725c8e8314e2e`）；第 93 块是下一执行块。
+状态：第 93 块已交付（`b59f7a957c39ed405d79a342446f38ef9c2abb7c`）；第 94 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -393,13 +393,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `window/window.sql`，从 542/524/3/1 变为 557/509/3/1，新增成功 15，丢失成功、原始新增错误行和无法配对新增错误行均为 0；9+9 个证据产物已复核。MOI 原形状由 Rust 参数化测试直接验收，未宣称整文件通过。
 - **依赖**：第 90–91 块及第 82–89 块顺序均保持已交付；目标查询继续复用 JSON_VALID/JSON_EXTRACT。
 
-### 第 93 块：`protected_databases` 全局变量与保护语义
+### 第 93 块：`protected_databases` 全局变量与保护语义（已交付）
 
-- **范围**：支持 `SHOW [GLOBAL] VARIABLES LIKE 'protected_databases'`、`SET GLOBAL ... = '<comma-list>'`、跨连接回读和账号/数据库隔离；按实测语义保护列表内数据库，覆盖 MOI 读改写、重复添加和升级守护。
-- **当前差距**：mo-rust 无此变量。固定 MO revision 全 `pkg` 和官方案例没有检索到定义，因此 MO 源码 owner、与 Matrixflow 4.2.6 的版本来源、DROP/ALTER 保护细节和直接官方案例均为**未知/待查**。本块先取得目标 MO 实测，不能只存字符串而不执行保护。
-- **可复用 MO 机制**：变量框架可参考 `pkg/frontend/variables.go`，但 `protected_databases` 的精确定义**未知/待查**，不得虚构文件或函数。
-- **官方验收**：通用变量回归 `test/distributed/cases/system_variable/system_variables_new.sql`；直接官方案例**未知/待查**。必须补 `account.go:565-601` 和 `upgrade.go:7277-7313` 的真实 SQL 集成验收。
-- **依赖**：第 82–92 块；账号基线 `2d6d22f9903b2311dd4de6a8f4d73cb034c040fc`。
+- **交付**：提交 `b59f7a957c39ed405d79a342446f38ef9c2abb7c`；[ADR 0162](../adr/0162-protected-databases.md)；冻结 `bin/mors` SHA256 `5250ee475170b66a3e7088845309be04d66ebf955bdc085967c35f38995cbce3`。
+- **实际范围**：按独立 MatrixOne 4.2.6 实测实现账号级 GLOBAL 持久值、SESSION 连接快照、SHOW/SELECT 回读、原始列表保存及 trim/大小写不敏感匹配；普通角色对保护库只读，DDL/DML/DROP DATABASE 和零行写入在执行前拒绝，普通库与管理探针继续工作。覆盖 MOI 两条读改写、查重和升级回读；DROP ACCOUNT 清理，首次非空 SET 升至 v71，空赋值不升版。集中测试 4/4，十个相邻目标 33 通过、0 失败、7 个条件忽略、1 个显式排除，合计 37 个集成测试通过，故障/强杀恢复另 1/1；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：固定 MO revision 无变量定义和直接官方案例，参考语义来自独立 4.2.6 实例。官方文件保留 111 条独立失败；一个未修改的 account_directory 格式断言首次失败后显式排除，未做独立基线二进制因果实验且不计通过。完整限制见[机器审计](../../compatibility/results/2026-11-20-protected-databases-final-audit-macos-arm64.json)。
+- **参考机制**：Matrixflow 默认 `matrixone:4.2.6` 独立空实例的 GLOBAL/SESSION、账号隔离、重启和角色探针；Matrixflow `account.go:568-612`、`upgrade.go:7274-7325` 的读改写与回读，以及 `menu_workspace_users_test.go:277-330` 的写保护合同。参考容器已删除。
+- **官方验收**：同一冻结候选串行回放未改 `system_variable/system_variables_new.sql`，保持 29/111/0/0，success/error 与第 92 块基线逐字一致；新增/丢失成功、原始/无法配对新增错误行和共同错误块变化均为 0，9+9 个证据产物已复核。官方无直接案例，MOI 原形状由 Rust 集成测试验收，未宣称整文件通过。
+- **依赖**：第 82–92 块均保持已交付；账号基线 `2d6d22f9903b2311dd4de6a8f4d73cb034c040fc`。
 
 ### 第 94 块：保存查询结果、`last_query_id()`、`result_scan()`、`meta_scan()`
 
@@ -483,7 +484,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **11 块（93–103）**。其中 93–100 是 8 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **10 块（94–103）**。其中 94–100 是 7 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
@@ -514,7 +515,7 @@
 
 - **未知/待查**：Matrixflow 默认 `matrixone:4.2.6` 与固定 MO revision 的完整语义差异。
 - 第 85 块已确认固定 MO 的 READ ONLY 语法在独立参考实例中不执行只读约束；Rust 的严格只读是已登记的 Matrixflow 需求差异。
-- **未知/待查**：`protected_databases` 在固定 MO revision 中的 owner、保护细节、版本来源和直接官方案例；MOI 需求本身已确认。
+- **未知/待查**：`protected_databases` 在固定 MO revision 中的版本来源和直接官方案例；第 93 块已用独立 4.2.6 实例确认参考语义并交付 Matrixflow 所需保护，不再把固定 MO 中不存在的 owner 写成事实。
 - **未知/待查**：参数化 MATCH、START TRANSACTION READ ONLY、三个目录函数、部署行为的单一官方直接案例；均需 mo-rust/MOI 原形状补测。
 - **未知/待查**：SQL editor 和通用 pipeline 的任意用户输入全集；本达标线不声称完整 MO SQL 替代。
 - **未知/待查**：性能目标与测量结果；第 103 块完成前不做性能结论。
