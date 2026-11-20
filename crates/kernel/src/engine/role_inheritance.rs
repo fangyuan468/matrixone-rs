@@ -240,6 +240,145 @@ fn inherited(
     }
 }
 
+fn direct_inherited(
+    view: &View<'_>,
+    tenant: u64,
+    role: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<(u64, String)>> {
+    fn get(
+        format: &impl ReadableTable<&'static str, u64>,
+        edges: &impl ReadableTable<&'static str, &'static str>,
+        grant_times: Option<&impl ReadableTable<&'static str, u64>>,
+        tenant: u64,
+        role: u64,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(u64, String)>> {
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map(|value| value.value())
+            .unwrap_or(1)
+            < 14
+        {
+            return Ok(Vec::new());
+        }
+        let prefix = tenant_key(tenant, &format!("{role:016x}/"));
+        let end = tenant_key(tenant, &format!("{role:016x}0"));
+        let mut result = Vec::new();
+        for entry in edges
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+        {
+            check_cancel(cancel)?;
+            let (key, value) = entry.map_err(storage)?;
+            let (stored_tenant, grantee, granted) = parse_membership_key(key.value())?;
+            if stored_tenant != tenant || grantee != role || !valid_name(value.value()) {
+                return Err(storage("invalid role inheritance metadata"));
+            }
+            let granted_time = match grant_times {
+                Some(table) => table
+                    .get(key.value())
+                    .map_err(storage)?
+                    .map_or(0, |value| value.value()),
+                None => 0,
+            };
+            result.push((granted_time, granted, value.value().to_owned()));
+        }
+        result.sort_unstable_by_key(|(granted_time, granted, _)| (*granted_time, *granted));
+        Ok(result
+            .into_iter()
+            .map(|(_, granted, name)| (granted, name))
+            .collect())
+    }
+    match view {
+        View::Read(tx, _, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |value| value.value());
+            let grant_times = if version >= 74 {
+                Some(
+                    tx.open_table(super::super::role_rules::GRANT_TIMES)
+                        .map_err(storage)?,
+                )
+            } else {
+                None
+            };
+            get(
+                &tx.open_table(FORMAT).map_err(storage)?,
+                &tx.open_table(EDGES).map_err(storage)?,
+                grant_times.as_ref(),
+                tenant,
+                role,
+                cancel,
+            )
+        }
+        View::Write(tx, _, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |value| value.value());
+            let grant_times = if version >= 74 {
+                Some(
+                    tx.open_table(super::super::role_rules::GRANT_TIMES)
+                        .map_err(storage)?,
+                )
+            } else {
+                None
+            };
+            get(
+                &tx.open_table(FORMAT).map_err(storage)?,
+                &tx.open_table(EDGES).map_err(storage)?,
+                grant_times.as_ref(),
+                tenant,
+                role,
+                cancel,
+            )
+        }
+    }
+}
+
+/// Primary, direct secondary and inherited roles in MO's breadth-first order.
+pub(super) fn rewrite_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    secondary: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<UserSessionIdentity>> {
+    let mut result = vec![identity.clone()];
+    let mut seen = BTreeSet::from([identity.role_id]);
+    if secondary {
+        for role in super::rewrite_direct_roles(view, identity, cancel)? {
+            if seen.insert(role.role_id) {
+                result.push(role);
+            }
+        }
+    }
+    let mut index = 0;
+    while index < result.len() {
+        check_cancel(cancel)?;
+        let current = result[index].clone();
+        for (role_id, name) in direct_inherited(view, identity.tenant, current.role_id, cancel)? {
+            if seen.insert(role_id) {
+                if seen.len() > MAX_EDGES + 1 {
+                    return Err(Error::resource("secondary role traversal exceeds budget"));
+                }
+                let mut role = identity.clone();
+                role.role_id = role_id;
+                role.role = name;
+                result.push(role);
+            }
+        }
+        index += 1;
+    }
+    Ok(result)
+}
+
 pub(super) fn management_allowed(
     view: &View<'_>,
     identity: &UserSessionIdentity,

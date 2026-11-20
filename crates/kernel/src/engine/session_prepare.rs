@@ -230,6 +230,7 @@ pub(super) fn evaluate(
         lock_wait_timeout: session.lock_wait_timeout,
         privilege_cache_enabled: session.privilege_cache_enabled,
         privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
+        remap_hint: session.remap_hint,
         protected_databases: &session.protected_databases,
         protected_databases_global: &protected_databases_global,
         query_results: Some(&query_results),

@@ -150,7 +150,11 @@ pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
     let name = name.to_ascii_lowercase();
     if !matches!(
         name.as_str(),
-        "autocommit" | "transaction_read_only" | "tx_read_only" | "enable_privilege_cache"
+        "autocommit"
+            | "transaction_read_only"
+            | "tx_read_only"
+            | "enable_privilege_cache"
+            | "enable_remap_hint"
     ) {
         return None;
     }
@@ -219,6 +223,16 @@ pub(crate) fn read(
         } else {
             context.is_none_or(|context| context.privilege_cache_enabled)
         })),
+        "enable_remap_hint" if !global => {
+            Cell::Int(i64::from(context.is_some_and(|context| context.remap_hint)))
+        }
+        "enable_remap_hint" => {
+            return Some(Err(Error::new(
+                20101,
+                "HY000",
+                "enable_remap_hint is a session variable",
+            )));
+        }
         "protected_databases" => Cell::Text(
             if global {
                 context.map_or("", |context| context.protected_databases_global)

@@ -71,6 +71,15 @@ pub(super) fn denied() -> Error {
 
 pub(super) type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;
 
+pub(super) fn rewrite_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    secondary: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<UserSessionIdentity>> {
+    inheritance::rewrite_roles(view, identity, secondary, cancel)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum AccountPrivilege {
     Management(crate::account_privileges::Privilege),
@@ -86,7 +95,7 @@ pub(super) enum OwnershipObject {
     Function,
 }
 
-fn check_management(
+pub(super) fn check_management(
     tx: &WriteTransaction,
     tenant: u64,
     actor: Actor<'_>,
@@ -530,7 +539,7 @@ fn next_id(tx: &WriteTransaction) -> Result<u64> {
     Ok(id)
 }
 
-fn commit(tx: WriteTransaction) -> Result<()> {
+pub(super) fn commit(tx: WriteTransaction) -> Result<()> {
     tx.commit()
         .map_err(|e| storage(format!("role catalog commit outcome unknown: {e}")))
 }
@@ -596,7 +605,7 @@ fn remove_memberships(
                 && role_suffix.as_ref().is_none_or(|s| key.ends_with(s)))
         })
         .map_err(storage)?;
-    Ok(())
+    super::role_rules::remove_grants(tx, tenant, user, role)
 }
 
 impl Engine {
@@ -2163,6 +2172,22 @@ impl Engine {
                     match &target {
                         Target::User(user_id) => {
                             let key = membership_key(tenant, *user_id, *role_id);
+                            let active = memberships
+                                .get(key.as_str())
+                                .map_err(storage)?
+                                .is_some_and(|value| value.value());
+                            super::role_rules::update_grant(
+                                &tx,
+                                tenant,
+                                *user_id,
+                                *role_id,
+                                false,
+                                super::role_rules::GrantTransition {
+                                    active,
+                                    granted,
+                                    option: with_option,
+                                },
+                            )?;
                             memberships.insert(key.as_str(), granted).map_err(storage)?;
                             grant_options::set(
                                 &tx,
@@ -2176,6 +2201,25 @@ impl Engine {
                             lifecycle_checkpoint("membership_record")?;
                         }
                         Target::Role(id, name) => {
+                            let key = membership_key(tenant, *id, *role_id);
+                            let active = tx
+                                .open_table(inheritance::EDGES)
+                                .map_err(storage)?
+                                .get(key.as_str())
+                                .map_err(storage)?
+                                .is_some();
+                            super::role_rules::update_grant(
+                                &tx,
+                                tenant,
+                                *id,
+                                *role_id,
+                                true,
+                                super::role_rules::GrantTransition {
+                                    active,
+                                    granted,
+                                    option: with_option,
+                                },
+                            )?;
                             inheritance::set(
                                 &tx,
                                 tenant,
@@ -2313,6 +2357,9 @@ impl Engine {
                     &AtomicBool::new(false),
                 )?;
                 crate::views::remove_role(&tx, tenant, role.id)?;
+                if version >= 74 {
+                    super::role_rules::remove_role(&tx, tenant, role.id)?;
+                }
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_database_grants")?;
                 if version >= 13 {
@@ -2525,18 +2572,20 @@ fn check_read(
     )
 }
 
-/// Direct roles in creation order; role IDs are allocated monotonically.
 /// Resolve from the same snapshot as the operation so grants and revocations
-/// never leave a cached secondary role active.
-pub(super) fn direct_roles(
+/// never leave a cached secondary role active. Only rewrite opts into MO's
+/// second-precision grant-time order; other callers retain role-ID order.
+fn direct_roles_ordered(
     view: &View<'_>,
     identity: &UserSessionIdentity,
+    rewrite_order: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<UserSessionIdentity>> {
     fn collect(
         users: &impl ReadableTable<&'static str, &'static [u8]>,
         roles: &impl ReadableTable<&'static str, &'static [u8]>,
         memberships: Option<&impl ReadableTable<&'static str, bool>>,
+        grant_times: Option<&impl ReadableTable<&'static str, u64>>,
         version: u64,
         identity: &UserSessionIdentity,
         cancel: &AtomicBool,
@@ -2560,7 +2609,7 @@ pub(super) fn direct_roles(
                 format!("\x01{:016x}0", identity.tenant),
             )
         };
-        let mut result = Vec::new();
+        let mut result: Vec<(u64, UserSessionIdentity)> = Vec::new();
         for entry in roles.range(start.as_str()..end.as_str()).map_err(storage)? {
             check_cancel(cancel)?;
             let (key, value) = entry.map_err(storage)?;
@@ -2581,14 +2630,24 @@ pub(super) fn direct_roles(
                 if result.len() >= 4096 {
                     return Err(Error::resource("secondary role traversal exceeds budget"));
                 }
+                let granted_time = match grant_times {
+                    Some(table) => {
+                        let key = membership_key(tenant, user.id, role.id);
+                        table
+                            .get(key.as_str())
+                            .map_err(storage)?
+                            .map_or(0, |value| value.value())
+                    }
+                    None => 0,
+                };
                 let mut candidate = identity.clone();
                 candidate.role = name.to_owned();
                 candidate.role_id = role.id;
-                result.push(candidate);
+                result.push((granted_time, candidate));
             }
         }
-        result.sort_unstable_by_key(|role| role.role_id);
-        Ok(result)
+        result.sort_unstable_by_key(|(granted_time, role)| (*granted_time, role.role_id));
+        Ok(result.into_iter().map(|(_, role)| role).collect())
     }
     match view {
         View::Read(tx, _, _) => {
@@ -2604,10 +2663,19 @@ pub(super) fn direct_roles(
             } else {
                 None
             };
+            let grant_times = if rewrite_order && version >= 74 {
+                Some(
+                    tx.open_table(super::role_rules::GRANT_TIMES)
+                        .map_err(storage)?,
+                )
+            } else {
+                None
+            };
             collect(
                 &tx.open_table(USERS).map_err(storage)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
+                grant_times.as_ref(),
                 version,
                 identity,
                 cancel,
@@ -2626,16 +2694,42 @@ pub(super) fn direct_roles(
             } else {
                 None
             };
+            let grant_times = if rewrite_order && version >= 74 {
+                Some(
+                    tx.open_table(super::role_rules::GRANT_TIMES)
+                        .map_err(storage)?,
+                )
+            } else {
+                None
+            };
             collect(
                 &tx.open_table(USERS).map_err(storage)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 memberships.as_ref(),
+                grant_times.as_ref(),
                 version,
                 identity,
                 cancel,
             )
         }
     }
+}
+
+/// Direct roles in creation order; role IDs are allocated monotonically.
+pub(super) fn direct_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<Vec<UserSessionIdentity>> {
+    direct_roles_ordered(view, identity, false, cancel)
+}
+
+pub(super) fn rewrite_direct_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<Vec<UserSessionIdentity>> {
+    direct_roles_ordered(view, identity, true, cancel)
 }
 
 pub(super) fn check(
@@ -2903,6 +2997,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     if version >= 34 {
         crate::views::remove_tenant(tx, tenant)?;
     }
+    if version >= 74 {
+        super::role_rules::remove_tenant(tx, tenant, cancel)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -3057,6 +3154,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
             &tenants,
         )?;
     }
+    super::role_rules::validate(tx, version, &role_ids, &user_ids)?;
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);

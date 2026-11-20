@@ -66,7 +66,7 @@ pub(super) fn execute(
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("");
-    if !["create", "drop", "grant", "revoke", "alter"]
+    if !["create", "drop", "grant", "revoke", "alter", "show"]
         .iter()
         .any(|s| first.eq_ignore_ascii_case(s))
     {
@@ -110,6 +110,7 @@ pub(super) fn execute(
     let drop_user = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "user");
     let alter_user = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "user");
     let alter_role = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "role");
+    let show_rules = keyword(tokens.first(), "show") && keyword(tokens.get(1), "rules");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
     let mut hosts = Vec::new();
@@ -133,10 +134,22 @@ pub(super) fn execute(
         && !drop_user
         && !alter_user
         && !alter_role
+        && !show_rules
         && !grant
         && !revoke
     {
         return Ok(None);
+    }
+    if show_rules {
+        if tokens.len() != 5
+            || !keyword(tokens.get(2), "on")
+            || !keyword(tokens.get(3), "role")
+            || !params.is_empty()
+        {
+            return Err(Error::unsupported("SHOW RULES syntax is not implemented"));
+        }
+        let role = role_name(tokens.get(4))?;
+        return session.show_role_rules_statement(&role, prepare).map(Some);
     }
     let scoped_grant = grant
         && keyword(tokens.get(3), "on")
@@ -286,22 +299,67 @@ pub(super) fn execute(
     if alter_role {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
-        if tokens.len() != index + 4
-            || !keyword(tokens.get(index + 1), "rename")
-            || !keyword(tokens.get(index + 2), "to")
+        if tokens.len() == index + 4
+            && keyword(tokens.get(index + 1), "rename")
+            && keyword(tokens.get(index + 2), "to")
         {
+            let old = role_name(tokens.get(index))?;
+            let new = role_name(tokens.get(index + 3))?;
+            session.engine.rename_role(
+                session.tenant,
+                &old,
+                &new,
+                if_exists,
+                actor,
+                &session.cancel,
+            )?;
+        } else if !if_exists
+            && tokens.len() == index + 9
+            && keyword(tokens.get(index + 1), "add")
+            && keyword(tokens.get(index + 2), "rule")
+            && keyword(tokens.get(index + 4), "on")
+            && keyword(tokens.get(index + 5), "table")
+            && tokens.get(index + 7) == Some(&Token::Period)
+        {
+            let role = role_name(tokens.get(index))?;
+            let rule = match tokens.get(index + 3) {
+                Some(Token::SingleQuotedString(rule) | Token::DoubleQuotedString(rule)) => rule,
+                _ => {
+                    return Err(Error::unsupported(
+                        "ALTER ROLE rule requires a string literal",
+                    ));
+                }
+            };
+            let database = crate::schema::ident(&name(tokens.get(index + 6))?)?;
+            let table = crate::schema::ident(&name(tokens.get(index + 8))?)?;
+            session.engine.alter_role_rule(
+                session.tenant,
+                &role,
+                &format!("{database}.{table}"),
+                Some(rule),
+                actor,
+            )?;
+        } else if !if_exists
+            && tokens.len() == index + 8
+            && keyword(tokens.get(index + 1), "drop")
+            && keyword(tokens.get(index + 2), "rule")
+            && keyword(tokens.get(index + 3), "on")
+            && keyword(tokens.get(index + 4), "table")
+            && tokens.get(index + 6) == Some(&Token::Period)
+        {
+            let role = role_name(tokens.get(index))?;
+            let database = crate::schema::ident(&name(tokens.get(index + 5))?)?;
+            let table = crate::schema::ident(&name(tokens.get(index + 7))?)?;
+            session.engine.alter_role_rule(
+                session.tenant,
+                &role,
+                &format!("{database}.{table}"),
+                None,
+                actor,
+            )?;
+        } else {
             return Err(Error::unsupported("ALTER ROLE option is not implemented"));
         }
-        let old = role_name(tokens.get(index))?;
-        let new = role_name(tokens.get(index + 3))?;
-        session.engine.rename_role(
-            session.tenant,
-            &old,
-            &new,
-            if_exists,
-            actor,
-            &session.cancel,
-        )?;
     } else if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };

@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 ALTER ROLE 行列规则与 remap hint
+
+Confirmed（有界规则持久化、授权时间顺序与查询改写，`bea3290e…`）：固定 MO 的 ALTER ROLE 规则、动态目录和 remap 机制适配到现有角色、事务 View 与 AST 绑定边界。格式 v74 保存规则及秒级授权时间，历史授权回填 0；rewrite 的直接/继承角色按授权时间和角色 ID 排序，普通角色授权路径保持原顺序。`enable_remap_hint` 默认关闭且仅属于会话，真实 SELECT 行过滤、列投影、同表合并和后规则覆盖均由执行结果验收。详见 [ADR 0167](adr/0167-role-rewrite-rules.md)，ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `bea3290ea132ffe12a95b15b513fa79f308d7f02a1003d3ddf5c8280f9355831`（mtime `2026-11-20 13:32:31 +0800`，size 29590546）以第 97 块冻结程序 `98b910c0…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/role_rule.sql`](../compatibility/results/2026-11-20-role-rewrite-rules-official-macos-arm64.json) | 94/42/0/0 | 136/0/0/0 | 42 | 0 | 0 | 0 | 0 / 0 / true |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，`case_result_sha256=221bdcef400c9bb9fae4b969b2f51ab97da01cdb15f53e94416008165af392e5`。无法配对新增错误行和错误迁移均为 **0**；最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0，9 个最终证据产物及 9 个基线产物全部复核。42 条原失败全部转为成功，最终 136 条语句严格完整通过，回放前后冻结候选及 `bin/mors` 哈希不变。
+
+最终 28 个 Rust 目标 **117 通过、0 失败、15 个条件忽略、1 个显式排除**，真实 v73 old-reader 条件测试另 **1/1**，故障/强杀恢复另 **1/1**。role_rules 集中测试为 6 通过、1 个 old-reader 条件忽略，覆盖 Matrixflow 原 DDL/变量/目录探针、行列结果、角色顺序、ADD 覆盖、DROP 清空、合并边界、PREPARE、撤权、重开、多租户和 v74 损坏矩阵。恢复矩阵覆盖 12 组 ADD/DROP 提交前后故障及子进程强杀。`account_directory::invalid_names_are_rejected_without_format_upgrade` 继续显式排除且不计通过。
+
+最终 make build（68 秒）、`./bin/mors version`、全目标 Clippy（514 秒）、cargo check、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **460 个代码文件、143558 物理行**。开发中修复了动态目录断言、MO grant-time 顺序、普通角色顺序隔离和 DROP ROLE 双向时间清理；首轮 Clippy 参数过多及 old-reader 入口遗漏 `--ignored` 的日志也完整保留。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`role_rewrite_rule_storage_and_catalog_subscope_accepted=true`、`grant_time_ordered_remap_and_merge_subscope_accepted=true`、`format_v74_fault_recovery_and_previous_reader_rejection_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`role_rule_official_file_accepted=true`、`matrixflow_original_shapes_covered_by_focused_tests=true`、`selected_official_files_accepted=true`。DML/DDL 和带附加表参数的表源不在改写范围，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-role-rewrite-rules-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 REFERENCE、INDEX 与 SHOW TABLES 转授选项
 
 Confirmed（有界扩展授权与目录可见性机制，`98b910c0…`）：固定 MO 的 REFERENCE、INDEX 和 SHOW TABLES 权限及 grant option 适配到现有 redb 位图与角色继承，不建立第二份授权真相。格式 v73 在 `table_extended_grants_v1` 使用低位 1/2/4 和对应本地位保存 TRUNCATE/REFERENCE/INDEX，OPTIONS 使用公开位 32/64/128；数据库非 account 作用域位 128 保存 SHOW TABLES option，且必须伴随实际 SHOW TABLES 位。写新形状前执行完整旧格式初始化；普通 SHOW TABLES 授权不升版。INDEX 直接/继承授权进入真实 CREATE/DROP INDEX 判权，SHOW TABLES option 支持转授真实 `USE`/`SHOW TABLES` 可见性。REFERENCE 只交付授权、转授、撤权、继承和目录事实。详见 [ADR 0166](adr/0166-extended-grant-options.md)，ABI 14、feature bits 31 不变。

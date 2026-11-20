@@ -33,6 +33,7 @@ mod privilege_catalog;
 mod protected_databases;
 mod query_result;
 mod relation_catalog;
+mod role_rules;
 mod role_sql;
 mod roles;
 mod session_prepare;
@@ -124,6 +125,7 @@ pub struct Session {
     block_encryption_mode: String,
     fulltext_relevancy_algorithm: String,
     privilege_cache_enabled: bool,
+    remap_hint: bool,
     protected_databases: String,
     query_results: query_result::SessionState,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
@@ -172,7 +174,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=73) {
+            if !matches!(version, 1..=74) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -247,6 +249,7 @@ impl Engine {
             block_encryption_mode: crate::aes_functions::DEFAULT_MODE.into(),
             fulltext_relevancy_algorithm: "TF-IDF".into(),
             privilege_cache_enabled: self.privilege_cache_global(tenant),
+            remap_hint: false,
             protected_databases: self.protected_databases_global(tenant),
             query_results: query_result::SessionState::new(self.query_results.global(tenant)),
             privilege_cache: RefCell::new(None),
@@ -495,6 +498,7 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::UserGrant => privilege_catalog::user_grants(view, cancel)?,
         crate::storage::SystemTable::RoleGrant => privilege_catalog::role_grants(view, cancel)?,
         crate::storage::SystemTable::RolePrivs => privilege_catalog::role_privileges(view, cancel)?,
+        crate::storage::SystemTable::RoleRule => role_rules::rows(view, cancel)?,
         crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
             view,
             relation_catalog::Relation::InformationColumns,
@@ -752,7 +756,19 @@ impl Session {
                 ..reply
             });
         }
-        let command = crate::sql::compile(sql, params, prepare)?;
+        let command = if self.remap_hint && self.principal.is_some() {
+            self.with_view(|view| {
+                let rules = role_rules::active(
+                    &view,
+                    self.principal.as_ref().expect("checked principal"),
+                    self.secondary_roles,
+                    &self.cancel,
+                )?;
+                crate::sql::compile_remapped(sql, params, prepare, &self.database, &rules)
+            })?
+        } else {
+            crate::sql::compile(sql, params, prepare)?
+        };
         if !prepare
             && !self.autocommit
             && !matches!(
@@ -860,6 +876,7 @@ impl Session {
             lock_wait_timeout: self.lock_wait_timeout,
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
+            remap_hint: self.remap_hint,
             protected_databases: &self.protected_databases,
             protected_databases_global: &protected_databases_global,
             query_results: Some(&query_results),

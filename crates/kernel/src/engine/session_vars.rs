@@ -150,6 +150,8 @@ pub(super) fn execute(
     let auto_increment_offset = word(tokens.get(index), "auto_increment_offset")
         || word(tokens.get(index), "@@auto_increment_offset");
     let is_sql_mode = word(tokens.get(index), "sql_mode") || word(tokens.get(index), "@@sql_mode");
+    let remap_hint = word(tokens.get(index), "enable_remap_hint")
+        || word(tokens.get(index), "@@enable_remap_hint");
     if !view_security
         && !time_zone
         && !aes_mode
@@ -159,6 +161,7 @@ pub(super) fn execute(
         && !lock_wait
         && !auto_increment_offset
         && !is_sql_mode
+        && !remap_hint
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
@@ -470,8 +473,47 @@ pub(super) fn execute(
     {
         return Err(Error::unsupported(if view_security {
             "view security assignment options are not implemented"
+        } else if remap_hint {
+            "remap hint assignment options are not implemented"
         } else {
             "privilege cache assignment options are not implemented"
+        }));
+    }
+    if remap_hint {
+        if global {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "enable_remap_hint is a session variable",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+            Token::Number(value, _)
+            | Token::SingleQuotedString(value)
+            | Token::DoubleQuotedString(value) => value.as_str(),
+            _ => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: convert to the system variable bool type failed",
+                ));
+            }
+        };
+        session.remap_hint = match value.to_ascii_uppercase().as_str() {
+            "ON" | "1" | "TRUE" => true,
+            "OFF" | "0" | "FALSE" | "DEFAULT" => false,
+            _ => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: convert to the system variable bool type failed",
+                ));
+            }
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
         }));
     }
     if view_security {

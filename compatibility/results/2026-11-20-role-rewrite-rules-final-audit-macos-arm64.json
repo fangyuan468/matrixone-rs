@@ -1,0 +1,740 @@
+{
+  "date": "2026-11-20",
+  "stage": 98,
+  "scope": "ALTER ROLE row/column rewrite rules and enable_remap_hint",
+  "conclusion": "Confirmed bounded role rewrite rules, dynamic catalog readback and session remap on one frozen candidate. The unchanged official role_rule file is compared statement by statement with the stage-97 frozen binary; focused Rust tests cover Matrixflow rule shapes, actual row/column results, role inheritance, revocation, tenant cleanup and v74 crash recovery.",
+  "base_head": "b8d75f3659791d7e2dc13798013c36270c82f188",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "bea3290ea132ffe12a95b15b513fa79f308d7f02a1003d3ddf5c8280f9355831",
+  "binary_size": 29590546,
+  "binary_mtime": "2026-11-20 13:32:31 +0800",
+  "binary_frozen_before_replay": true,
+  "binary_unchanged_after_replay": true,
+  "baseline_binary_sha256": "98b910c013d356a3a090409bb02e25263a0b94ae79c6633aa3927b981a4518ca",
+  "maximum_main_storage_format": 74,
+  "abi_major": 14,
+  "feature_bits": 31,
+  "dependency_changes": false,
+  "wire_protocol_changes": false,
+  "main_storage_format_changes": true,
+  "spill_changes": false,
+  "implementation": {
+    "rule_storage": "Format v74 stores tenant, stable role ID, normalized database.table rule names and original SELECT-like SQL in role_rewrite_rules_v1; first ADD upgrades and last DROP does not downgrade.",
+    "catalog": "mo_role_rule dynamically projects current-tenant rules from the same transaction View and joins the stable external role IDs.",
+    "remap": "Session-only enable_remap_hint loads primary, direct secondary and breadth-first inherited role rules in the caller snapshot, then rewrites plain SELECT table factors into derived rule queries before binding.",
+    "grant_order": "v74 persists second-precision role grant times; direct and inherited rewrite traversal sorts by grant time then role ID, refreshes new or option-changing grants, preserves no-op grants and backfills legacy grants at time zero.",
+    "merge": "Compatible projections merge with UNION DISTINCT; wildcard, aggregate, window, subquery, DISTINCT, GROUP BY, HAVING, ORDER BY, LIMIT and incompatible output shapes use the later role rule.",
+    "lifecycle": "ADD/DROP, DROP ROLE and DROP ACCOUNT share the owning transactions; role removal clears grant-time rows in both granted and grantee directions, v74 validates table presence, tenant, role foreign keys, names and SQL, and v73 readers reject it."
+  },
+  "focused_verification": {
+    "focused_log": "target/stage98-verification/role-rules-final.log",
+    "focused_passed": 6,
+    "focused_conditionally_ignored": 1,
+    "old_reader_log": "target/stage98-verification/old-reader-final.log",
+    "old_reader_passed": 1,
+    "lifecycle_log": "target/stage98-verification/role-rules-lifecycle.log",
+    "lifecycle_passed": 1,
+    "lifecycle_scenarios": 12,
+    "expanded_targets": 27,
+    "expanded_passed": 111,
+    "expanded_failed": 0,
+    "expanded_ignored": 15,
+    "explicit_exclusions": 1,
+    "expanded_results": {
+      "extended_grant_options": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-extended_grant_options.log"
+      },
+      "table_grant_options": {
+        "passed": 4,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-table_grant_options.log"
+      },
+      "privilege_catalog": {
+        "passed": 6,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-privilege_catalog.log"
+      },
+      "display_grants": {
+        "passed": 3,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-display_grants.log"
+      },
+      "create_index": {
+        "passed": 4,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-create_index.log"
+      },
+      "drop_index": {
+        "passed": 6,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-drop_index.log"
+      },
+      "index_options": {
+        "passed": 2,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-index_options.log"
+      },
+      "table_grants": {
+        "passed": 6,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-table_grants.log"
+      },
+      "database_grants": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-database_grants.log"
+      },
+      "role_inheritance": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-role_inheritance.log"
+      },
+      "role_grant_option": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-role_grant_option.log"
+      },
+      "ownership_grants": {
+        "passed": 2,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-ownership_grants.log"
+      },
+      "view_ownership": {
+        "passed": 5,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-view_ownership.log"
+      },
+      "relation_catalog": {
+        "passed": 14,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-relation_catalog.log"
+      },
+      "session_roles": {
+        "passed": 3,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-session_roles.log"
+      },
+      "role_login": {
+        "passed": 2,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-role_login.log"
+      },
+      "role_membership": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-role_membership.log"
+      },
+      "system_relations": {
+        "passed": 3,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-system_relations.log"
+      },
+      "password_reuse": {
+        "passed": 4,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-password_reuse.log"
+      },
+      "sql_prepare": {
+        "passed": 6,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-sql_prepare.log"
+      },
+      "account_directory": {
+        "passed": 4,
+        "ignored": 1,
+        "explicitly_excluded": 1,
+        "log": "target/stage98-verification/expanded-account_directory.log"
+      },
+      "create_table_grant_option": {
+        "passed": 2,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-create_table_grant_option.log"
+      },
+      "view_grant_options": {
+        "passed": 4,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-view_grant_options.log"
+      },
+      "drop_privileges": {
+        "passed": 3,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-drop_privileges.log"
+      },
+      "privilege_cache": {
+        "passed": 2,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-privilege_cache.log"
+      },
+      "alter_role": {
+        "passed": 5,
+        "ignored": 1,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-alter_role.log"
+      },
+      "quoted_roles": {
+        "passed": 1,
+        "ignored": 0,
+        "explicitly_excluded": 0,
+        "log": "target/stage98-verification/expanded-quoted_roles.log"
+      }
+    },
+    "total_integration_targets_including_focused": 28,
+    "total_integration_passed_excluding_old_reader": 117,
+    "known_excluded_test": "account_directory::invalid_names_are_rejected_without_format_upgrade",
+    "known_exclusion_evidence": "target/stage96-verification/expanded-account_directory.log and earlier recorded failure",
+    "known_exclusion_disposition": "The unchanged pre-existing format assertion remains explicitly excluded and is not counted as passing or attributed to this block.",
+    "test_binary_execution_boundary": "Test executables were copied to /tmp and run serially with RUST_MIN_STACK=8388608; target was not cleaned."
+  },
+  "development_corrections": [
+    {
+      "issue": "Initial compilation exposed missing imports, private role helpers, incomplete EvalContext construction and redb error/lifetime handling.",
+      "fix": "Use existing owner visibility and explicit result/table bindings, then rerun cargo check.",
+      "evidence": "target/stage98-verification/check-initial.log, check-second.log and check-third.log"
+    },
+    {
+      "issue": "The first focused suite lacked account cleanup, crash atomicity and membership/inheritance revocation coverage.",
+      "fix": "Add direct redb tenant cleanup assertions, twelve ALTER fault/crash scenarios and live revocation/remap checks plus MOI quoted probes.",
+      "evidence": "target/stage98-verification/role-rules-final.log and role-rules-lifecycle.log"
+    },
+    {
+      "issue": "The existing relation catalog projection assertion omitted the newly dynamic mo_role_rule relation.",
+      "fix": "Add mo_role_rule to the intended virtual catalog contract and resume the remaining matrix from the failed target.",
+      "evidence": "target/stage98-verification/expanded-relation_catalog-initial-failure.log and expanded-relation_catalog.log"
+    },
+    {
+      "issue": "The first rewrite traversal used role ID order, which differs from MO when grant order differs from creation order.",
+      "fix": "Persist second-precision grant times in v74, sort direct and inherited rewrite roles by time then role ID, and cover reverse grants, option changes, no-op grants, re-grants and cleanup.",
+      "evidence": "target/stage98-verification/role-rules-final.log and check-grant-order.log"
+    },
+    {
+      "issue": "The first grant-time patch changed the shared direct-role order and role removal only cleaned grant-time rows in the granted direction.",
+      "fix": "Restrict grant-time traversal to rewrite while retaining role-ID order and ordinary inheritance elsewhere, clear both granted and grantee records on DROP ROLE, and rerun focused, crash-recovery and expanded tests.",
+      "evidence": "target/stage98-verification/role-rules-final.log, role-rules-lifecycle.log and expanded-final-status.txt"
+    },
+    {
+      "issue": "Final Clippy rejected the eight-argument grant updater, and the first old-reader wrapper omitted the test harness flag required to execute ignored tests.",
+      "fix": "Pass a cohesive GrantTransition to the updater, invoke the ignored old-reader test explicitly, and rerun focused, recovery, old-reader, Clippy and expanded gates.",
+      "evidence": "target/stage98-verification/gate-first-failure.log, old-reader-final.log and clippy-final-status.txt"
+    }
+  ],
+  "build_and_static_verification": {
+    "build": {
+      "exit_code": "0",
+      "seconds": "68"
+    },
+    "version": {
+      "exit_code": "0"
+    },
+    "clippy": {
+      "exit_code": "0",
+      "seconds": "514"
+    },
+    "static": {
+      "exit_code": "0"
+    },
+    "inventory": {
+      "exit_code": "0"
+    },
+    "official_source": {
+      "exit_code": "0"
+    },
+    "cargo_check": {
+      "exit_code": "0",
+      "log": "target/stage98-verification/check-grant-order.log"
+    },
+    "clippy_allowed_lints": [
+      "unnecessary_map_or",
+      "collapsible_if",
+      "items_after_test_module",
+      "approx_constant"
+    ],
+    "inventory_code_files": 460,
+    "inventory_physical_lines": 143558,
+    "code_size_report": "docs/code-size-report.md"
+  },
+  "official_replay_serial": true,
+  "official_artifact_counts": {
+    "final": 9,
+    "valid_baseline": 9
+  },
+  "official_validation": {
+    "added_successes": 42,
+    "lost_successes": 0,
+    "added_error_rows": 0,
+    "unmatched_added_error_rows": 0,
+    "error_row_migrations": 0,
+    "changed_common_error_blocks": 0,
+    "strict_complete_scopes": [
+      "zz_accesscontrol/role_rule.sql"
+    ],
+    "selected_official_files_accepted": true,
+    "file_infrastructure_diagnostics": 0,
+    "success_and_error_byte_identical": false,
+    "runner_nonzero_scopes": [],
+    "tester_nonzero_scopes": []
+  },
+  "official_comparisons": [
+    {
+      "scope": "zz_accesscontrol/role_rule.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage98-baseline-role-rule-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage98-final-role-rule-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 136,
+        "success": 94,
+        "failed": 42,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 136,
+        "success": 136,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_successes": 94,
+      "final_successes": 136,
+      "added_successes": 42,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 28\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 28\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role non_existent_role add rule \"select * from db1.t1\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 50\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select id from db2.t2_new\" on table db2.t2;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role non_existent_role drop rule on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table no_such.rule;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table db2.t2;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role non_existent_role;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_a add rule \"select a, age from db1.t1 where age > 28\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_b add rule \"select a, age from db1.t1 where age < 3\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_b add rule \"select * from db2.t2 where age > 30\" on table db2.t2;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db2.t2 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:select * from db2.t2 order by a;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_c add rule \"select * from db1.t1 where age > 28\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_d add rule \"select a from db1.t1 where a = 2\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_inherit_b add rule \"select a, age from db2.t2 where age > 30\" on table db2.t2;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_validate add rule \"select a, age from db1.t1 where age > 28\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_validate add rule \"delete from db1.t1 where a = 1\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role_validate;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_unmergeable_a add rule \"select a, age from db1.t1 where age > 28 order by a limit 1\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_unmergeable_b add rule \"select a, age from db1.t1 where age < 3\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_alias_a add rule \"select a, age from db1.t1 where age >= 1\" on table db1.t1;",
+        "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_alias_b add rule \"select age as a, a as age from db1.t1 where a = 100\" on table db1.t1;"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 29,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "row": 30,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;"
+        },
+        {
+          "row": 33,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role non_existent_role add rule \"select * from db1.t1\" on table db1.t1;"
+        },
+        {
+          "row": 36,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 50\" on table db1.t1;"
+        },
+        {
+          "row": 37,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;"
+        },
+        {
+          "row": 40,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select id from db2.t2_new\" on table db2.t2;"
+        },
+        {
+          "row": 41,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;"
+        },
+        {
+          "row": 44,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table db1.t1;"
+        },
+        {
+          "row": 45,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;"
+        },
+        {
+          "row": 48,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role non_existent_role drop rule on table db1.t1;"
+        },
+        {
+          "row": 51,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table no_such.rule;"
+        },
+        {
+          "row": 54,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role drop rule on table db2.t2;"
+        },
+        {
+          "row": 55,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role;"
+        },
+        {
+          "row": 58,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role non_existent_role;"
+        },
+        {
+          "row": 61,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role add rule \"select * from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "row": 66,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 67,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1;"
+        },
+        {
+          "row": 76,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_a add rule \"select a, age from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "row": 77,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_b add rule \"select a, age from db1.t1 where age < 3\" on table db1.t1;"
+        },
+        {
+          "row": 78,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_b add rule \"select * from db2.t2 where age > 30\" on table db2.t2;"
+        },
+        {
+          "row": 86,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 87,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;"
+        },
+        {
+          "row": 90,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db2.t2 order by a;"
+        },
+        {
+          "row": 92,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;"
+        },
+        {
+          "row": 98,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_c add rule \"select * from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "row": 99,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_multi_d add rule \"select a from db1.t1 where a = 2\" on table db1.t1;"
+        },
+        {
+          "row": 106,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 108,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;"
+        },
+        {
+          "row": 114,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_inherit_b add rule \"select a, age from db2.t2 where age > 30\" on table db2.t2;"
+        },
+        {
+          "row": 120,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 121,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db2.t2 order by a;"
+        },
+        {
+          "row": 126,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_validate add rule \"select a, age from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "row": 127,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_validate add rule \"delete from db1.t1 where a = 1\" on table db1.t1;"
+        },
+        {
+          "row": 128,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:show rules on role test_rule_role_validate;"
+        },
+        {
+          "row": 133,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_unmergeable_a add rule \"select a, age from db1.t1 where age > 28 order by a limit 1\" on table db1.t1;"
+        },
+        {
+          "row": 134,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_unmergeable_b add rule \"select a, age from db1.t1 where age < 3\" on table db1.t1;"
+        },
+        {
+          "row": 141,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 143,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;"
+        },
+        {
+          "row": 149,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_alias_a add rule \"select a, age from db1.t1 where age >= 1\" on table db1.t1;"
+        },
+        {
+          "row": 150,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:alter role test_rule_role_alias_b add rule \"select age as a, a as age from db1.t1 where a = 100\" on table db1.t1;"
+        },
+        {
+          "row": 157,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:set enable_remap_hint = 1;"
+        },
+        {
+          "row": 159,
+          "statement": "[cases/zz_accesscontrol/role_rule.sql]:select * from db1.t1 order by a;"
+        }
+      ],
+      "unmapped_added_statements": [],
+      "lost_statements": [],
+      "lost_statement_rows": [],
+      "unmapped_lost_statements": [],
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "baseline_success_sha256": "985e0e2761ecc59f14a1fe060a84bd9c70c86b19449801507eae9a287c6093eb",
+      "final_success_sha256": "92c337d94c35c723b83e62676a78130f04e9faf024963ade0a1fc349016e4ae8",
+      "baseline_error_sha256": "da2100bd59f2e1d4dd0386fc47192c395be9260bca8eada8b5b6c0cca1ce2783",
+      "final_error_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline_error_rows": [
+        29,
+        30,
+        33,
+        36,
+        37,
+        40,
+        41,
+        44,
+        45,
+        48,
+        51,
+        54,
+        55,
+        58,
+        61,
+        66,
+        67,
+        76,
+        77,
+        78,
+        86,
+        87,
+        90,
+        92,
+        98,
+        99,
+        106,
+        108,
+        114,
+        120,
+        121,
+        126,
+        127,
+        128,
+        133,
+        134,
+        141,
+        143,
+        149,
+        150,
+        157,
+        159
+      ],
+      "final_error_rows": [],
+      "removed_error_rows": [
+        29,
+        30,
+        33,
+        36,
+        37,
+        40,
+        41,
+        44,
+        45,
+        48,
+        51,
+        54,
+        55,
+        58,
+        61,
+        66,
+        67,
+        76,
+        77,
+        78,
+        86,
+        87,
+        90,
+        92,
+        98,
+        99,
+        106,
+        108,
+        114,
+        120,
+        121,
+        126,
+        127,
+        128,
+        133,
+        134,
+        141,
+        143,
+        149,
+        150,
+        157,
+        159
+      ],
+      "resolved_error_rows": [
+        29,
+        30,
+        33,
+        36,
+        37,
+        40,
+        41,
+        44,
+        45,
+        48,
+        51,
+        54,
+        55,
+        58,
+        61,
+        66,
+        67,
+        76,
+        77,
+        78,
+        86,
+        87,
+        90,
+        92,
+        98,
+        99,
+        106,
+        108,
+        114,
+        120,
+        121,
+        126,
+        127,
+        128,
+        133,
+        134,
+        141,
+        143,
+        149,
+        150,
+        157,
+        159
+      ],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "migrated_error_rows": [],
+      "migrated_error_blocks_byte_identical": true,
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "remaining_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "baseline_case_result_sha256": "221bdcef400c9bb9fae4b969b2f51ab97da01cdb15f53e94416008165af392e5",
+      "final_case_result_sha256": "221bdcef400c9bb9fae4b969b2f51ab97da01cdb15f53e94416008165af392e5",
+      "case_result_hash_match": true,
+      "baseline_binary_sha256": "98b910c013d356a3a090409bb02e25263a0b94ae79c6633aa3927b981a4518ca",
+      "final_binary_sha256": "bea3290ea132ffe12a95b15b513fa79f308d7f02a1003d3ddf5c8280f9355831",
+      "baseline_artifact_sha256": {
+        "error.txt": "da2100bd59f2e1d4dd0386fc47192c395be9260bca8eada8b5b6c0cca1ce2783",
+        "first-mismatches.json": "3cc7f411b3caf7b7dd703dfdd95ea85bce2a9934d946be322aeee5d53816a886",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "908a88e835fde7cd388c3f0001794c4601ed772a42315f885ec178231cd83879",
+        "server.log": "7ba9d01f003e32117ee7a17eecb66fb58107496ccce9d34f7d3ac9e65bdb9d9d",
+        "success.txt": "985e0e2761ecc59f14a1fe060a84bd9c70c86b19449801507eae9a287c6093eb",
+        "summary.json": "568d99d529c58530f756ab5f8f463a129f19202df0bbe9efe1f1c2dd24ba8431",
+        "tester.log": "8e3a5cbf4eb0753ba50d65ae7e6541ae568d5616e372b8e582f94a7007cdcc33",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "e18ffe7b254f75833f0aee8df4bddd6f83ee60019baf1e30d6a3653d54075fc1",
+        "server.log": "8928ef990d89f2a40d5f0cc661f110ee725b8f8cdd3273cd1dcf35475a56ff00",
+        "success.txt": "92c337d94c35c723b83e62676a78130f04e9faf024963ade0a1fc349016e4ae8",
+        "summary.json": "88fd8d7b386ea90201a9cee43b777b632160a32678a4d2b5c69e3156d20faea1",
+        "tester.log": "6e6c7cb6533f7f6414c0b51656033fc292c3562501713d6cb34fa64103c49053",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "baseline_transaction_isolation": "REPEATABLE-READ",
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 0,
+      "strict_complete": true
+    }
+  ],
+  "unrun_verification": [
+    "aggregate make check",
+    "suite 1009",
+    "workspace full tests",
+    "full Go race/vet",
+    "make experiments",
+    "real Matrixflow process startup (stage 101)",
+    "real power-loss and full-disk recovery"
+  ],
+  "preservation": "Official cases/results/resources/tester/comparator and Matrixflow were unchanged; port 6001, matrixflow-mo and existing MO data were untouched.",
+  "user_development_replacement_line_complete": false
+}

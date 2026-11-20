@@ -181,6 +181,7 @@ pub(crate) struct EvalContext<'a> {
     pub lock_wait_timeout: u64,
     pub privilege_cache_enabled: bool,
     pub privilege_cache_global: bool,
+    pub remap_hint: bool,
     pub protected_databases: &'a str,
     pub protected_databases_global: &'a str,
     pub query_results: Option<&'a dyn QueryResults>,

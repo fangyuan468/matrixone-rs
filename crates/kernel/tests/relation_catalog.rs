@@ -64,6 +64,7 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
             vec![Cell::Int(1), text("mo_role")],
             vec![Cell::Int(1), text("mo_role_grant")],
             vec![Cell::Int(1), text("mo_role_privs")],
+            vec![Cell::Int(1), text("mo_role_rule")],
             vec![Cell::Int(1), text("mo_user")],
             vec![Cell::Int(1), text("mo_user_grant")],
         ]

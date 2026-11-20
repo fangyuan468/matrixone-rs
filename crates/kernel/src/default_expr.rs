@@ -39,6 +39,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             lock_wait_timeout: 0,
             privilege_cache_enabled: false,
             privilege_cache_global: false,
+            remap_hint: false,
             protected_databases: "",
             protected_databases_global: "",
             query_results: None,

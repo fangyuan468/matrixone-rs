@@ -448,6 +448,7 @@ fn information_relation_rows(
                             | "mo_role"
                             | "mo_role_grant"
                             | "mo_role_privs"
+                            | "mo_role_rule"
                             | "mo_tables"
                             | "mo_user"
                             | "mo_user_grant"
@@ -646,6 +647,7 @@ fn table_rows(
                             | "mo_role"
                             | "mo_role_grant"
                             | "mo_role_privs"
+                            | "mo_role_rule"
                             | "mo_user"
                             | "mo_user_grant"
                     )

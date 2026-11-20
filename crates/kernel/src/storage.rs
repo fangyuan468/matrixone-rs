@@ -20,6 +20,7 @@ pub(crate) const SYSTEM_INDEXES_TABLE: &str = "mo_catalog.mo_indexes";
 pub(crate) const SYSTEM_USER_GRANT_TABLE: &str = "mo_catalog.mo_user_grant";
 pub(crate) const SYSTEM_ROLE_GRANT_TABLE: &str = "mo_catalog.mo_role_grant";
 pub(crate) const SYSTEM_ROLE_PRIVS_TABLE: &str = "mo_catalog.mo_role_privs";
+pub(crate) const SYSTEM_ROLE_RULE_TABLE: &str = "mo_catalog.mo_role_rule";
 pub(crate) const SYSTEM_INFORMATION_COLUMNS_TABLE: &str = "information_schema.columns";
 pub(crate) const SYSTEM_INFORMATION_SCHEMATA_TABLE: &str = "information_schema.schemata";
 pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tables";
@@ -287,6 +288,7 @@ impl View<'_> {
             SYSTEM_USER_GRANT_TABLE => (SYSTEM_DATABASE, SystemTable::UserGrant),
             SYSTEM_ROLE_GRANT_TABLE => (SYSTEM_DATABASE, SystemTable::RoleGrant),
             SYSTEM_ROLE_PRIVS_TABLE => (SYSTEM_DATABASE, SystemTable::RolePrivs),
+            SYSTEM_ROLE_RULE_TABLE => (SYSTEM_DATABASE, SystemTable::RoleRule),
             SYSTEM_INFORMATION_COLUMNS_TABLE => {
                 (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationColumns)
             }

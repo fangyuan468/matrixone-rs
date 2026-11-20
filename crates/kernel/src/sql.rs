@@ -9,7 +9,7 @@ use sqlparser::{
     tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace, Word},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
 };
 
@@ -2743,7 +2743,75 @@ fn vector_parameter(value: String, name: &str, size: usize) -> Expr {
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, params, prepare, false)
+    compile_with_legacy_strings(sql, params, prepare, false, None)
+}
+
+pub(crate) fn compile_remapped(
+    sql: &str,
+    params: &[Cell],
+    prepare: bool,
+    database: &str,
+    rules: &BTreeMap<String, Query>,
+) -> Result<Command> {
+    compile_with_legacy_strings(sql, params, prepare, false, Some((database, rules)))
+}
+
+fn apply_rewrites(
+    statement: &mut Statement,
+    database: &str,
+    rules: &BTreeMap<String, Query>,
+) -> Result<()> {
+    if rules.is_empty() || !matches!(statement, Statement::Query(_)) {
+        return Ok(());
+    }
+    struct Apply<'a> {
+        database: &'a str,
+        rules: &'a BTreeMap<String, Query>,
+    }
+    impl VisitorMut for Apply<'_> {
+        type Break = Error;
+        fn post_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Error> {
+            let TableFactor::Table {
+                name,
+                alias,
+                args: None,
+                with_hints,
+                version: None,
+                with_ordinality: false,
+                partitions,
+                json_path: None,
+            } = factor
+            else {
+                return ControlFlow::Continue(());
+            };
+            if !with_hints.is_empty() || !partitions.is_empty() {
+                return ControlFlow::Continue(());
+            }
+            let qualified = match crate::schema::table_name(name, self.database) {
+                Ok(name) => name,
+                Err(error) => return ControlFlow::Break(error),
+            };
+            let Some(rule) = self.rules.get(&qualified) else {
+                return ControlFlow::Continue(());
+            };
+            let alias = alias.clone().or_else(|| {
+                name.0.last().cloned().map(|name| TableAlias {
+                    name,
+                    columns: Vec::new(),
+                })
+            });
+            *factor = TableFactor::Derived {
+                lateral: false,
+                subquery: Box::new(rule.clone()),
+                alias,
+            };
+            ControlFlow::Continue(())
+        }
+    }
+    match statement.visit(&mut Apply { database, rules }) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(error) => Err(error),
+    }
 }
 
 pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
@@ -2766,7 +2834,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
 }
 
 pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
-    compile_with_legacy_strings(sql, &[], prepare, true)
+    compile_with_legacy_strings(sql, &[], prepare, true, None)
 }
 
 fn compile_with_legacy_strings(
@@ -2774,6 +2842,7 @@ fn compile_with_legacy_strings(
     params: &[Cell],
     prepare: bool,
     legacy: bool,
+    rewrites: Option<(&str, &BTreeMap<String, Query>)>,
 ) -> Result<Command> {
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
@@ -2794,6 +2863,9 @@ fn compile_with_legacy_strings(
     validate_select_locks(&statement)?;
     if !legacy {
         lower_update_with(&mut statement)?;
+    }
+    if let Some((database, rules)) = rewrites {
+        apply_rewrites(&mut statement, database, rules)?;
     }
     if crate::variables::in_statement(&statement)
         && !matches!(

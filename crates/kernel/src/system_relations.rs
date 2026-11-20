@@ -50,6 +50,7 @@ pub(crate) enum SystemTable {
     UserGrant,
     RoleGrant,
     RolePrivs,
+    RoleRule,
     InformationColumns,
     InformationSchemata,
     InformationTables,
@@ -70,7 +71,8 @@ impl SystemTable {
             | Self::Indexes
             | Self::UserGrant
             | Self::RoleGrant
-            | Self::RolePrivs => MO_CATALOG,
+            | Self::RolePrivs
+            | Self::RoleRule => MO_CATALOG,
             Self::InformationColumns
             | Self::InformationSchemata
             | Self::InformationTables
@@ -92,6 +94,7 @@ impl SystemTable {
             Self::UserGrant => "mo_user_grant",
             Self::RoleGrant => "mo_role_grant",
             Self::RolePrivs => "mo_role_privs",
+            Self::RoleRule => "mo_role_rule",
             Self::InformationColumns => "columns",
             Self::InformationSchemata => "schemata",
             Self::InformationTables => "tables",
@@ -274,6 +277,16 @@ impl SystemTable {
                 field("granted_time", Kind::Timestamp(0), true),
                 field("with_grant_option", Kind::Bool, true),
             ])),
+            Self::RoleRule => {
+                let mut schema = basic_schema(vec![
+                    field("role_id", Kind::Int, true),
+                    field("rule_name", Kind::Varchar(200), true),
+                    field("rule", Kind::Text, true),
+                ]);
+                schema.primary = vec![0, 1];
+                schema.primary_id = Some(1006);
+                Ok(schema)
+            }
             Self::InformationSchemata => Ok(view_schema(vec![
                 field("catalog_name", Kind::Varchar(3), false),
                 field("schema_name", Kind::Varchar(5000), true),
@@ -458,6 +471,7 @@ pub(crate) fn lookup(qualified: &str) -> Option<SystemTable> {
         "mo_catalog.mo_user_grant" => SystemTable::UserGrant,
         "mo_catalog.mo_role_grant" => SystemTable::RoleGrant,
         "mo_catalog.mo_role_privs" => SystemTable::RolePrivs,
+        "mo_catalog.mo_role_rule" => SystemTable::RoleRule,
         "information_schema.columns" => SystemTable::InformationColumns,
         "information_schema.schemata" => SystemTable::InformationSchemata,
         "information_schema.tables" => SystemTable::InformationTables,

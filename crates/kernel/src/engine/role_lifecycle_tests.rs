@@ -231,6 +231,8 @@ fn fault_child() {
             "REVOKE IF EXISTS MANAGE GRANTS ON ACCOUNT * FROM r,missing,s"
         }
         Ok("rename_role") => "ALTER ROLE r RENAME TO renamed",
+        Ok("role_rule_add") => "ALTER ROLE r ADD RULE \"SELECT a FROM d.t WHERE a>0\" ON TABLE d.t",
+        Ok("role_rule_drop") => "ALTER ROLE r DROP RULE ON TABLE d.t",
         Ok("database_role_drop") => "DROP ROLE r,s",
         Ok("display_grant") => "GRANT CONNECT ON ACCOUNT * TO r,s",
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
@@ -260,6 +262,61 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn role_rules_survive_failures_and_crashes_atomically() {
+    for object in ["role_rule_add", "role_rule_drop"] {
+        for stage in [
+            "role_rule_record",
+            "role_rule_before_commit",
+            "role_rule_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-role-rule-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r",
+                    "CREATE DATABASE d",
+                    "CREATE TABLE d.t(a INT)",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "role_rule_drop" {
+                    sql(
+                        &mut admin,
+                        "ALTER ROLE r ADD RULE \"SELECT a FROM d.t\" ON TABLE d.t",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "role_rule_add" {
+                    usize::from(committed)
+                } else {
+                    usize::from(!committed)
+                };
+                assert_eq!(
+                    admin
+                        .execute("SHOW RULES ON ROLE r", &[], false)
+                        .unwrap()
+                        .rows
+                        .len(),
+                    expected,
+                    "{object} {stage} {mode}"
+                );
+                drop((admin, engine));
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]
