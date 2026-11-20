@@ -184,8 +184,46 @@ impl Temporary {
     }
 }
 
+fn reject_subscription_target(command: &Command, view: &View<'_>, database: &str) -> Result<()> {
+    if matches!(command, Command::DropDatabase(..)) {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    match command {
+        Command::Create(create, ..) => {
+            names.push(crate::schema::table_name(&create.name, database)?);
+        }
+        Command::DropMany(targets, _) => {
+            for target in targets {
+                names.push(crate::schema::table_name(target, database)?);
+            }
+        }
+        Command::Drop(name, _)
+        | Command::Truncate(name)
+        | Command::CreateIndex(name, ..)
+        | Command::DropIndex(name, ..)
+        | Command::Alter(name, ..)
+        | Command::CreateView(name, ..)
+        | Command::DropView(name, _) => {
+            names.push(crate::schema::table_name(name, database)?);
+        }
+        Command::Load(..) | Command::Insert(..) | Command::Update(..) | Command::Delete(..) => {
+            if let Some((name, _)) = crate::table_privileges::target(command, database)? {
+                names.push(name);
+            }
+        }
+        _ => {}
+    }
+    for name in names {
+        let database = name.split('.').next().unwrap_or_default();
+        publication::reject_write(view, view.tenant(), database)?;
+    }
+    Ok(())
+}
+
 /// Determine the write owner before acquiring a durable writer or mutating data.
 pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Result<bool> {
+    reject_subscription_target(command, view, database)?;
     if let Command::Update(statement, ..) = command
         && crate::sql::projected_update(command)
     {

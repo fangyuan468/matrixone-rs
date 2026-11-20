@@ -2516,6 +2516,7 @@ pub(crate) fn execute(
                 ));
             }
             protect_system_database(&view, &name)?;
+            view.check_drop_database(context.tenant, &name)?;
             if let Err(error) = view.database_exists(&name) {
                 return if error.code == 1049 && if_exists {
                     Ok(Reply::default())
@@ -2529,7 +2530,11 @@ pub(crate) fn execute(
                     Err(error)
                 };
             }
-            let tables = view.tables(&name)?;
+            let tables = if view.subscription(context.tenant, &name)?.is_some() {
+                Vec::new()
+            } else {
+                view.tables(&name)?
+            };
             let start = view.key(&format!("{name}."));
             let end = view.key(&format!("{name}/"));
             check_cancel(cancel)?;
@@ -2557,6 +2562,12 @@ pub(crate) fn execute(
                 .remove(database_key.as_str())
                 .map_err(storage)?;
             crate::object_ids::remove_database(tx, &database_key)?;
+            crate::publication_storage::remove_subscription(
+                tx,
+                view.format_version()?,
+                context.tenant,
+                &name,
+            )?;
             // Once DDL mutation starts, finish related metadata cleanup before
             // observing cancellation; otherwise an explicit transaction could
             // retain grants for a deleted and subsequently recreated object.

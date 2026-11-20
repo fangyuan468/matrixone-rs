@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 Publication / Subscription 与动态目录
+
+Confirmed（有界实时订阅读取与动态目录，`ec2e7ba0…`）：固定 MO 的发布、授权、候选/实际订阅和订阅库解析机制适配到现有 redb 事务与租户键。v75 持久化发布及订阅事实，本地数据库身份保持稳定；有效订阅的 schema、表清单、行、普通/IVFFLAT 索引、视图定义和 CLONE 读取进入发布者当前事务快照，写目标统一执行只读拒绝。SHOW 与 `mo_pubs/mo_subs` 共用同一事实，动态 metadata discovery 合并有效订阅关系。详见 [ADR 0169](adr/0169-publication-subscription.md)，ABI 14、feature bits 31 和既有资源预算不变。
+
+最终同一 SHA256 `ec2e7ba080387df33fcd122cd32d38cc435d92b021bdb2fc2784a407021f4157`（mtime `2026-11-20 18:24:18 +0800`，size 43159666）以第 99 块冻结程序 `6aa36bc5…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`publication_subscription/pub_sub.sql`](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json) | 17/20/0/0 | 36/1/0/0 | 19 | 0 | 0 | 0 | 1 / 1 / false |
+| [`publication_subscription/pub_sub2.sql`](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json) | 153/201/0/0 | 256/98/0/0 | 103 | 0 | 0 | 41 | 1 / 1 / false |
+| [`publication_subscription/pub_sub3.sql`](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json) | 36/35/0/0 | 59/12/0/0 | 23 | 0 | 0 | 5 | 1 / 1 / false |
+| [`publication_subscription/pub_sub4.sql`](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json) | 5/4/0/0 | 8/1/0/0 | 3 | 0 | 0 | 0 | 1 / 1 / false |
+| [`publication_subscription/publish_subscribe.sql`](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json) | 62/193/0/0 | 191/64/0/0 | 129 | 0 | 0 | 51 | 1 / 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致。五份无法配对新增错误行和错误迁移均为 **0**；最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0，45 个最终证据产物及 45 个基线产物全部复核。合计新增成功 **277**，仍有 **176** 条失败；**97** 个共同错误块仍与官方预期不同，完整前后块及剩余失败行保存在机器报告中，五份真实 tester/runner exit 均保留为 **1**。
+
+最终 25 个 Rust 目标 **124 通过、0 失败、11 个条件忽略、1 个显式排除**，发布订阅集中目标 **5/5** 包含真实 v74 reader 拒绝 v75。覆盖 Matrixflow 原 SHOW/JOIN/聚合语句、发布授权和状态迁移、跨账号实时 schema/行读取、表子集、事务 RC/RR 与回滚、只读拒绝、动态目录、ACCOUNT ALL 后建账号、重开、DROP 清理及损坏记录。库内提交前后故障与子进程强杀恢复 **1/1**，覆盖 8 个场景。`account_directory::invalid_names_are_rejected_without_format_upgrade` 继续显式排除且不计通过。
+
+最终 make build（107.01 秒）、`./bin/mors version`、全目标 Clippy（389.48 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **467 个代码文件、147586 物理行**。开发中的编译、旧格式初始化、动态目录断言和两层模块依赖环失败均保留日志并复验；最终 `storage` 不再反向依赖 `engine`，`write` 也不再调用高阶 SQL 发布 owner。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`matrixflow_publication_subscription_shapes_accepted=true`、`live_read_only_subscription_and_dynamic_catalogs_accepted=true`、`v75_fault_and_sigkill_recovery_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`。完整 MO 发布订阅语法、分布式对象复制和全部官方结果差异未接受，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-publication-subscription-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 有界 S3 Parquet LOAD DATA URL
 
 Confirmed（Matrixflow 原语句与有界事务写入，`6aa36bc5…`）：固定 MO 的 LOAD 目标解析、对象读取和批量写入边界适配到专用 tokenizer cursor、对象读取和现有 INSERT owner。目标授权及系统/临时表检查先于 I/O，独立 `WriteInput::Load` 保留普通 INSERT SELECT 预算分支。S3 条件读取、取消、脱敏、16 MiB/100,000 行/schema 预算和 Parquet 类型转换均由合成数据直接验收，生产多行 option、双引号 key、反引号两段表名及 `PARALLEL 'TRUE';` 原形状 focused **2/2**。详见 [ADR 0168](adr/0168-parquet-load-data.md)，主库格式 v74、ABI 14、feature bits 31 不变。

@@ -53,6 +53,7 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
             vec![Cell::Text("default".into())],
             vec![Cell::Text("information_schema".into())],
             vec![Cell::Text("mo_catalog".into())],
+            vec![Cell::Text("mysql".into())],
             vec![Cell::Text("shared".into())]
         ]
     );
@@ -62,6 +63,7 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
             vec![Cell::Text("default".into())],
             vec![Cell::Text("information_schema".into())],
             vec![Cell::Text("mo_catalog".into())],
+            vec![Cell::Text("mysql".into())],
             vec![Cell::Text("private_a".into())],
             vec![Cell::Text("shared".into())]
         ]
@@ -281,18 +283,18 @@ fn namespace_creation_upgrades_only_when_needed() {
         "CREATE TABLE existing(id INT PRIMARY KEY)",
     );
     fixture.engine.take();
+    let initial_version;
     {
         let db = Database::open(fixture.path.join("mors.redb")).unwrap();
         let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            1
-        );
+        initial_version = tx
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert!(initial_version >= 7);
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     fixture
@@ -312,7 +314,7 @@ fn namespace_creation_upgrades_only_when_needed() {
                 .unwrap()
                 .unwrap()
                 .value(),
-            7
+            initial_version
         );
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());

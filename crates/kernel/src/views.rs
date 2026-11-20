@@ -140,7 +140,7 @@ pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definitio
             .map(|value| serde_json::from_slice(value.value()).map_err(storage))
             .transpose()
     }
-    let key = view.key(name);
+    let key = view.read_key(name)?;
     let found = match view {
         View::Read(tx, _, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
         View::Write(tx, _, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,

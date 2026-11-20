@@ -706,7 +706,7 @@ pub(crate) fn clone(
                     && index.op_type == source_index.op_type
             })
             .ok_or_else(|| storage("clone target IVFFLAT index mismatch"))?;
-        let source_table = source_view.key(source);
+        let source_table = source_view.read_key(source)?;
         let target_table = target_view.key(target);
         let source_centroid = centroid_key(&source_table, source_index)?;
         let value = match source_view {
@@ -1162,7 +1162,7 @@ fn plan_search(
         limit
     } as usize;
     let metric = Metric::new(&index.op_type)?;
-    let table = view.key(name);
+    let table = view.read_key(name)?;
     let centroids = match view {
         View::Read(tx, _, _) => load_centroids_read(tx, &table, index)?,
         View::Write(tx, _, _) => load_centroids(tx, &table, index)?,

@@ -291,9 +291,14 @@ fn format_version(view: &View<'_>) -> Result<u64> {
     }
 }
 
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(RULES).map_err(storage)?;
+    initialize_grant_times(tx)
+}
+
 /// Preserve the pre-v74 deterministic role-ID order when the original grant
 /// timestamps are unavailable. New and changed grants use MO's second precision.
-pub(super) fn initialize_grant_times(tx: &WriteTransaction) -> Result<()> {
+fn initialize_grant_times(tx: &WriteTransaction) -> Result<()> {
     let version = tx
         .open_table(FORMAT)
         .map_err(storage)?
@@ -533,8 +538,7 @@ impl Engine {
         if let Some(rule) = rule {
             parse_rule(rule)?;
             initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
-            initialize_grant_times(&tx)?;
-            tx.open_table(RULES).map_err(storage)?;
+            initialize(&tx)?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")

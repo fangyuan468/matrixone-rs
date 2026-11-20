@@ -21,6 +21,8 @@ pub(crate) const SYSTEM_USER_GRANT_TABLE: &str = "mo_catalog.mo_user_grant";
 pub(crate) const SYSTEM_ROLE_GRANT_TABLE: &str = "mo_catalog.mo_role_grant";
 pub(crate) const SYSTEM_ROLE_PRIVS_TABLE: &str = "mo_catalog.mo_role_privs";
 pub(crate) const SYSTEM_ROLE_RULE_TABLE: &str = "mo_catalog.mo_role_rule";
+pub(crate) const SYSTEM_PUBLICATIONS_TABLE: &str = "mo_catalog.mo_pubs";
+pub(crate) const SYSTEM_SUBSCRIPTIONS_TABLE: &str = "mo_catalog.mo_subs";
 pub(crate) const SYSTEM_INFORMATION_COLUMNS_TABLE: &str = "information_schema.columns";
 pub(crate) const SYSTEM_INFORMATION_SCHEMATA_TABLE: &str = "information_schema.schemata";
 pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tables";
@@ -196,20 +198,9 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
     Ok(())
 }
 
+pub(crate) use crate::keys::{prefix, tenant_key};
 pub(crate) use crate::system_relations::SystemTable;
 
-// SQL identifiers cannot contain the marker. The system tenant keeps existing
-// keys, while every other tenant has a disjoint, fixed-width numeric prefix.
-fn prefix(tenant: u64) -> String {
-    if tenant == 0 {
-        String::new()
-    } else {
-        format!("\x01{tenant:016x}/")
-    }
-}
-pub(crate) fn tenant_key(tenant: u64, name: &str) -> String {
-    format!("{}{name}", prefix(tenant))
-}
 pub(crate) enum View<'a> {
     Read(&'a ReadTransaction, u64, Option<&'a ReadTransaction>),
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
@@ -223,6 +214,66 @@ pub(crate) struct ScanStats {
 }
 
 impl View<'_> {
+    pub(crate) fn format_version(&self) -> Result<u64> {
+        macro_rules! read {
+            ($tx:expr) => {
+                $tx.open_table(FORMAT)
+                    .map_err(storage)?
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |value| value.value())
+            };
+        }
+        Ok(match self {
+            Self::Read(tx, _, _) => read!(tx),
+            Self::Write(tx, _, _) => read!(tx),
+        })
+    }
+
+    pub(crate) fn subscription(
+        &self,
+        tenant: u64,
+        database: &str,
+    ) -> Result<Option<crate::publication_storage::Subscription>> {
+        if self.format_version()? < crate::publication_storage::VERSION {
+            return Ok(None);
+        }
+        match self {
+            Self::Read(tx, _, _) => crate::publication_storage::read_subscription(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            ),
+            Self::Write(tx, _, _) => crate::publication_storage::read_subscription(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            ),
+        }
+    }
+
+    pub(crate) fn check_drop_database(&self, tenant: u64, database: &str) -> Result<()> {
+        if self.format_version()? < crate::publication_storage::VERSION {
+            return Ok(());
+        }
+        match self {
+            Self::Read(tx, _, _) => crate::publication_storage::check_drop_database(
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            ),
+            Self::Write(tx, _, _) => crate::publication_storage::check_drop_database(
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            ),
+        }
+    }
+
     pub(crate) fn without_temporary(&self) -> View<'_> {
         match self {
             Self::Read(tx, tenant, _) => View::Read(tx, *tenant, None),
@@ -289,6 +340,8 @@ impl View<'_> {
             SYSTEM_ROLE_GRANT_TABLE => (SYSTEM_DATABASE, SystemTable::RoleGrant),
             SYSTEM_ROLE_PRIVS_TABLE => (SYSTEM_DATABASE, SystemTable::RolePrivs),
             SYSTEM_ROLE_RULE_TABLE => (SYSTEM_DATABASE, SystemTable::RoleRule),
+            SYSTEM_PUBLICATIONS_TABLE => (SYSTEM_DATABASE, SystemTable::Publications),
+            SYSTEM_SUBSCRIPTIONS_TABLE => (SYSTEM_DATABASE, SystemTable::Subscriptions),
             SYSTEM_INFORMATION_COLUMNS_TABLE => {
                 (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationColumns)
             }
@@ -351,12 +404,45 @@ impl View<'_> {
         }
     }
 
-    pub(crate) fn key(&self, name: &str) -> String {
-        let tenant = match self {
+    pub(crate) fn tenant(&self) -> u64 {
+        match self {
             Self::Read(_, tenant, _) | Self::Write(_, tenant, _) => *tenant,
-        };
-        tenant_key(tenant, name)
+        }
     }
+
+    pub(crate) fn key(&self, name: &str) -> String {
+        tenant_key(self.tenant(), name)
+    }
+
+    pub(crate) fn read_key(&self, name: &str) -> Result<String> {
+        if self.format_version()? < crate::publication_storage::VERSION {
+            return Ok(self.key(name));
+        }
+        let resolved = match self {
+            Self::Read(tx, tenant, _) => crate::publication_storage::resolve_relation(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                *tenant,
+                name,
+            )?,
+            Self::Write(tx, tenant, _) => crate::publication_storage::resolve_relation(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                *tenant,
+                name,
+            )?,
+        };
+        if let Some(resolved) = resolved {
+            Ok(tenant_key(resolved.tenant, &resolved.name))
+        } else {
+            Ok(self.key(name))
+        }
+    }
+
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
         if let Some(temporary) = self.temporary(name)? {
             return temporary.schema(name);
@@ -376,17 +462,10 @@ impl View<'_> {
                 .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
             serde_json::from_slice(bytes.value()).map_err(storage)
         }
+        let key = self.read_key(name)?;
         match self {
-            Self::Read(tx, _, _) => get(
-                &tx.open_table(CATALOG).map_err(storage)?,
-                name,
-                &self.key(name),
-            ),
-            Self::Write(tx, _, _) => get(
-                &tx.open_table(CATALOG).map_err(storage)?,
-                name,
-                &self.key(name),
-            ),
+            Self::Read(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
+            Self::Write(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
         }
     }
     pub(crate) fn scan_stats(
@@ -424,7 +503,7 @@ impl View<'_> {
             stats.complete = stats.rows <= row_limit as u64;
             Ok(stats)
         }
-        let name = self.key(name);
+        let name = self.read_key(name)?;
         match self {
             Self::Read(tx, _, _) => scan(
                 &tx.open_table(ROWS).map_err(storage)?,
@@ -518,7 +597,7 @@ impl View<'_> {
             }
             Ok(result)
         }
-        let name = self.key(name);
+        let name = self.read_key(name)?;
         match self {
             Self::Read(tx, _, _) => {
                 scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
@@ -591,7 +670,7 @@ impl View<'_> {
                 ))
             }
         }
-        let name = self.key(name);
+        let name = self.read_key(name)?;
         match self {
             Self::Read(tx, _, _) => scan(
                 &tx.open_table(ROWS).map_err(storage)?,
@@ -660,7 +739,52 @@ impl View<'_> {
             ))
         }
     }
+    pub(crate) fn subscription_tables(
+        &self,
+        tenant: u64,
+        database: &str,
+    ) -> Result<Option<Vec<String>>> {
+        if self.format_version()? < crate::publication_storage::VERSION {
+            return Ok(None);
+        }
+        let publication = match self {
+            Self::Read(tx, _, _) => crate::publication_storage::read_active_publication(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            )?,
+            Self::Write(tx, _, _) => crate::publication_storage::read_active_publication(
+                &tx.open_table(crate::publication_storage::SUBSCRIPTIONS)
+                    .map_err(storage)?,
+                &tx.open_table(crate::publication_storage::PUBLICATIONS)
+                    .map_err(storage)?,
+                tenant,
+                database,
+            )?,
+        };
+        let Some(publication) = publication else {
+            return Ok(None);
+        };
+        let source = match self {
+            Self::Read(tx, _, _) => Self::Read(tx, publication.tenant, None),
+            Self::Write(tx, _, _) => Self::Write(tx, publication.tenant, None),
+        };
+        let mut tables = source
+            .tables(&publication.database)?
+            .into_iter()
+            .filter(|table| crate::publication_storage::published_table(&publication, table))
+            .collect::<Vec<_>>();
+        tables.sort();
+        Ok(Some(tables))
+    }
+
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
+        if let Some(tables) = self.subscription_tables(self.tenant(), database)? {
+            return Ok(tables);
+        }
         if self.virtual_system_database(database)? {
             let mut names = crate::system_relations::table_names(database)
                 .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database}")))?;
@@ -676,6 +800,8 @@ impl View<'_> {
                             | "mo_role"
                             | "mo_role_grant"
                             | "mo_role_privs"
+                            | "mo_pubs"
+                            | "mo_subs"
                             | "mo_tables"
                             | "mo_user"
                             | "mo_user_grant"
@@ -742,9 +868,10 @@ pub(crate) fn clone_rows(
         Ok(rows)
     }
 
-    let source_prefix = format!("{}/", source_view.key(source));
+    let source_key = source_view.read_key(source)?;
+    let source_prefix = format!("{source_key}/");
     let target_prefix = format!("{}/", target_view.key(target));
-    let end = format!("{}0", source_view.key(source));
+    let end = format!("{source_key}0");
     let mut start = source_prefix.clone();
     loop {
         let batch = match source_view {

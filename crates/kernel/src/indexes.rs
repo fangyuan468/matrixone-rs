@@ -672,7 +672,7 @@ pub(crate) fn clone(
                     && index.columns == source_index.columns
             })
             .ok_or_else(|| storage("clone target secondary index mismatch"))?;
-        let source_prefix = format!("{}/{}/", source_view.key(source), source_index.name);
+        let source_prefix = format!("{}/{}/", source_view.read_key(source)?, source_index.name);
         let target_prefix = format!("{}/{}/", target_view.key(target), target_index.name);
         let end = format!("{source_prefix}\x7f");
         let mut start = source_prefix.clone();

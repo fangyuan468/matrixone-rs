@@ -424,6 +424,27 @@ fn information_relation_rows(
     if relation == Relation::InformationViews {
         return Ok(rows);
     }
+    publication::for_each_subscribed_relation(view, requested, false, &mut |relation| {
+        check_cancel(cancel)?;
+        let schema = relation.schema;
+        let auto_increment = if schema.view {
+            None
+        } else {
+            sequences.current(&schema)?
+        };
+        let database = relation.subscription.sub_name;
+        budget.charge(database.len() + relation.table.len() + 512)?;
+        budget.push(
+            &mut rows,
+            information_table_row(
+                &database,
+                &relation.table,
+                schema.view,
+                schema.created_time.as_deref(),
+                auto_increment,
+            ),
+        )
+    })?;
     let physical = |database: &str| -> Result<bool> {
         Ok(databases
             .get(tenant_key(requested, database).as_str())
@@ -449,6 +470,8 @@ fn information_relation_rows(
                             | "mo_role_grant"
                             | "mo_role_privs"
                             | "mo_role_rule"
+                            | "mo_pubs"
+                            | "mo_subs"
                             | "mo_tables"
                             | "mo_user"
                             | "mo_user_grant"
@@ -568,6 +591,7 @@ fn push_system_table(
 
 #[allow(clippy::too_many_arguments)]
 fn table_rows(
+    view: &View<'_>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
@@ -626,6 +650,34 @@ fn table_rows(
             )?,
         )?;
     }
+    publication::for_each_subscribed_relation(view, requested, true, &mut |relation| {
+        check_cancel(cancel)?;
+        let database = relation.subscription.sub_name;
+        let tenant = relation.subscription.sub_tenant;
+        let schema = relation.schema;
+        let table = relation.table;
+        let database_id = database_identity(database_ids, &tenant_key(tenant, &database))?;
+        let id = persistent_id(schema.id, "relation")?;
+        let create_sql =
+            (!schema.view).then(|| crate::catalog_query::create_table_sql(&table, &schema, false));
+        if let Some(ddl) = &create_sql {
+            budget.charge(ddl.len())?;
+        }
+        budget.push(
+            &mut rows,
+            catalog_table_row(
+                Cell::UInt(id),
+                &database,
+                &table,
+                Cell::UInt(database_id),
+                schema.view,
+                tenant,
+                schema.created_time.as_deref(),
+                create_sql,
+                None,
+            )?,
+        )
+    })?;
     for &tenant in tenants {
         check_cancel(cancel)?;
         for database in ["mo_catalog", "information_schema", "mysql"] {
@@ -648,6 +700,8 @@ fn table_rows(
                             | "mo_role_grant"
                             | "mo_role_privs"
                             | "mo_role_rule"
+                            | "mo_pubs"
+                            | "mo_subs"
                             | "mo_user"
                             | "mo_user_grant"
                     )
@@ -865,7 +919,9 @@ fn index_rows(
 }
 
 fn column_rows(
+    view: &View<'_>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
     requested: u64,
     budget: &mut Budget,
@@ -914,6 +970,34 @@ fn column_rows(
             )?;
         }
     }
+    publication::for_each_subscribed_relation(view, requested, true, &mut |relation| {
+        check_cancel(cancel)?;
+        let database = relation.subscription.sub_name;
+        let tenant = relation.subscription.sub_tenant;
+        let schema = relation.schema;
+        let table = relation.table;
+        let table_id = persistent_id(schema.id, "relation")?;
+        let database_id = database_identity(database_ids, &tenant_key(tenant, &database))?;
+        let hidden = hidden_primary_field(&schema);
+        for (position, field) in schema.fields.iter().chain(hidden.iter()).enumerate() {
+            budget.charge(database.len() + table.len() + field.name.len() + 64)?;
+            budget.push(
+                &mut rows,
+                vec![
+                    account_id(tenant)?,
+                    Cell::UInt(database_id),
+                    Cell::Text(database.clone()),
+                    Cell::UInt(table_id),
+                    Cell::Text(table.clone()),
+                    Cell::Text(field.name.clone()),
+                    Cell::Int((position + 1) as i64),
+                    Cell::Int(i64::from(!field.nullable)),
+                    Cell::Int(i64::from(position >= schema.fields.len())),
+                ],
+            )?;
+        }
+        Ok(())
+    })?;
     Ok(rows)
 }
 
@@ -1289,6 +1373,8 @@ fn visible_system_relation(relation: crate::system_relations::SystemTable, reque
                 | "mo_role"
                 | "mo_role_grant"
                 | "mo_role_privs"
+                | "mo_pubs"
+                | "mo_subs"
                 | "mo_tables"
                 | "mo_user"
                 | "mo_user_grant"
@@ -1296,6 +1382,7 @@ fn visible_system_relation(relation: crate::system_relations::SystemTable, reque
 }
 
 fn information_column_rows(
+    view: &View<'_>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     databases: &impl ReadableTable<&'static str, u8>,
     tenants: &BTreeSet<u64>,
@@ -1339,7 +1426,7 @@ fn information_column_rows(
                 Some(position) => &schema.fields[position],
                 None => hidden.as_ref().expect("hidden column count"),
             };
-            let primary = user_column.map_or(true, |position| schema.primary.contains(&position));
+            let primary = user_column.is_none_or(|position| schema.primary.contains(&position));
             let unique = user_column.is_some_and(|position| {
                 schema
                     .indexes
@@ -1365,6 +1452,47 @@ fn information_column_rows(
             )?;
         }
     }
+    publication::for_each_subscribed_relation(view, requested, false, &mut |relation| {
+        check_cancel(cancel)?;
+        let database = relation.subscription.sub_name;
+        let schema = relation.schema;
+        let table = relation.table;
+        let hidden = hidden_primary_field(&schema);
+        let column_count = schema.fields.len() + usize::from(hidden.is_some());
+        for position in 0..column_count {
+            check_cancel(cancel)?;
+            let user_column = (position < schema.fields.len()).then_some(position);
+            let field = match user_column {
+                Some(position) => &schema.fields[position],
+                None => hidden.as_ref().expect("hidden column count"),
+            };
+            let primary = user_column.is_none_or(|position| schema.primary.contains(&position));
+            let unique = user_column.is_some_and(|position| {
+                schema
+                    .indexes
+                    .iter()
+                    .any(|index| index.unique && index.columns.contains(&position))
+            });
+            push_information_column(
+                &mut rows,
+                budget,
+                &database,
+                &table,
+                field,
+                position,
+                if primary {
+                    "PRI"
+                } else if unique {
+                    "UNI"
+                } else {
+                    ""
+                }
+                .into(),
+                None,
+            )?;
+        }
+        Ok(())
+    })?;
     for database in ["mo_catalog", "information_schema", "mysql"] {
         if databases
             .get(tenant_key(requested, database).as_str())
@@ -1610,6 +1738,7 @@ macro_rules! collect {
             };
             match $relation {
                 Relation::Tables => table_rows(
+                    $view,
                     &catalog,
                     &databases,
                     &database_ids,
@@ -1619,9 +1748,15 @@ macro_rules! collect {
                     &mut budget,
                     $cancel,
                 ),
-                Relation::Columns => {
-                    column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
-                }
+                Relation::Columns => column_rows(
+                    $view,
+                    &catalog,
+                    &database_ids,
+                    &tenants,
+                    *$tenant,
+                    &mut budget,
+                    $cancel,
+                ),
                 Relation::Indexes => index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel),
                 Relation::ForeignKeys
                 | Relation::InformationKeyColumnUsage
@@ -1634,6 +1769,7 @@ macro_rules! collect {
                     $cancel,
                 ),
                 Relation::InformationColumns => information_column_rows(
+                    $view,
                     &catalog,
                     &databases,
                     &tenants,

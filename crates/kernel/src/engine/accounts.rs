@@ -215,6 +215,7 @@ impl Engine {
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         super::privilege_cache::remove_tenant(&tx, account.tenant)?;
         super::protected_databases::remove_tenant(&tx, account.tenant)?;
+        super::publication::remove_tenant(&tx, account.tenant)?;
         super::password_policy::remove_tenant(&tx, account.tenant)?;
         super::login_control::remove_tenant(&tx, account.tenant, cancel)?;
         super::password_history::remove_tenant(&tx, account.tenant, cancel)?;

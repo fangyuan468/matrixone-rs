@@ -31,6 +31,8 @@ mod password_policy;
 mod privilege_cache;
 mod privilege_catalog;
 mod protected_databases;
+pub(crate) mod publication;
+mod publication_sql;
 mod query_result;
 mod relation_catalog;
 mod role_rules;
@@ -174,7 +176,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=74) {
+            if !matches!(version, 1..=75) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -203,6 +205,7 @@ impl Engine {
         login_control::validate(&tx, version)?;
         password_history::validate(&tx, version)?;
         protected_databases::validate(&tx, version)?;
+        publication::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         let protected_databases_globals = protected_databases::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
@@ -499,6 +502,8 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::RoleGrant => privilege_catalog::role_grants(view, cancel)?,
         crate::storage::SystemTable::RolePrivs => privilege_catalog::role_privileges(view, cancel)?,
         crate::storage::SystemTable::RoleRule => role_rules::rows(view, cancel)?,
+        crate::storage::SystemTable::Publications => publication::catalog_publications(view)?,
+        crate::storage::SystemTable::Subscriptions => publication::catalog_subscriptions(view)?,
         crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
             view,
             relation_catalog::Relation::InformationColumns,
@@ -733,6 +738,9 @@ impl Session {
             return Ok(reply);
         }
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
+        if let Some(reply) = publication_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
         if let Some(reply) = query_result::execute(self, sql, params, prepare)? {

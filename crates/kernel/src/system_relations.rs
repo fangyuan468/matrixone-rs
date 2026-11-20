@@ -51,6 +51,8 @@ pub(crate) enum SystemTable {
     RoleGrant,
     RolePrivs,
     RoleRule,
+    Publications,
+    Subscriptions,
     InformationColumns,
     InformationSchemata,
     InformationTables,
@@ -72,7 +74,9 @@ impl SystemTable {
             | Self::UserGrant
             | Self::RoleGrant
             | Self::RolePrivs
-            | Self::RoleRule => MO_CATALOG,
+            | Self::RoleRule
+            | Self::Publications
+            | Self::Subscriptions => MO_CATALOG,
             Self::InformationColumns
             | Self::InformationSchemata
             | Self::InformationTables
@@ -95,6 +99,8 @@ impl SystemTable {
             Self::RoleGrant => "mo_role_grant",
             Self::RolePrivs => "mo_role_privs",
             Self::RoleRule => "mo_role_rule",
+            Self::Publications => "mo_pubs",
+            Self::Subscriptions => "mo_subs",
             Self::InformationColumns => "columns",
             Self::InformationSchemata => "schemata",
             Self::InformationTables => "tables",
@@ -287,6 +293,45 @@ impl SystemTable {
                 schema.primary_id = Some(1006);
                 Ok(schema)
             }
+            Self::Publications => {
+                let mut schema = basic_schema(vec![
+                    field("account_id", Kind::Int, false),
+                    field("account_name", Kind::Varchar(300), true),
+                    field("pub_name", Kind::Varchar(64), true),
+                    field("database_name", Kind::Varchar(5000), true),
+                    field("database_id", Kind::Uint64, true),
+                    field("all_table", Kind::Bool, true),
+                    field("table_list", Kind::Text, true),
+                    field("account_list", Kind::Text, true),
+                    field("created_time", Kind::Timestamp(0), true),
+                    field("update_time", Kind::Timestamp(0), true),
+                    field("owner", Kind::Uint32, true),
+                    field("creator", Kind::Uint32, true),
+                    field("comment", Kind::Text, true),
+                ]);
+                schema.primary = vec![0, 2];
+                schema.primary_id = Some(1007);
+                Ok(schema)
+            }
+            Self::Subscriptions => {
+                let mut schema = basic_schema(vec![
+                    field("sub_account_id", Kind::Int, false),
+                    field("sub_account_name", Kind::Varchar(300), false),
+                    field("sub_name", Kind::Varchar(5000), true),
+                    field("sub_time", Kind::Timestamp(0), true),
+                    field("pub_account_id", Kind::Int, false),
+                    field("pub_account_name", Kind::Varchar(300), false),
+                    field("pub_name", Kind::Varchar(64), false),
+                    field("pub_database", Kind::Varchar(5000), false),
+                    field("pub_tables", Kind::Text, false),
+                    field("pub_time", Kind::Timestamp(0), true),
+                    field("pub_comment", Kind::Text, true),
+                    field("status", Kind::Int8, false),
+                ]);
+                schema.primary = vec![5, 6, 0];
+                schema.primary_id = Some(1008);
+                Ok(schema)
+            }
             Self::InformationSchemata => Ok(view_schema(vec![
                 field("catalog_name", Kind::Varchar(3), false),
                 field("schema_name", Kind::Varchar(5000), true),
@@ -472,6 +517,8 @@ pub(crate) fn lookup(qualified: &str) -> Option<SystemTable> {
         "mo_catalog.mo_role_grant" => SystemTable::RoleGrant,
         "mo_catalog.mo_role_privs" => SystemTable::RolePrivs,
         "mo_catalog.mo_role_rule" => SystemTable::RoleRule,
+        "mo_catalog.mo_pubs" => SystemTable::Publications,
+        "mo_catalog.mo_subs" => SystemTable::Subscriptions,
         "information_schema.columns" => SystemTable::InformationColumns,
         "information_schema.schemata" => SystemTable::InformationSchemata,
         "information_schema.tables" => SystemTable::InformationTables,
