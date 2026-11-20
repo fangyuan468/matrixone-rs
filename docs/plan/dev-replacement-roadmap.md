@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 93 块已交付（`b59f7a957c39ed405d79a342446f38ef9c2abb7c`）；第 94 块是下一执行块。
+状态：第 94 块已交付（`7083976fc40285a76b9e19cc6e2312b60af3ede1`）；第 95 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -402,13 +402,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `system_variable/system_variables_new.sql`，保持 29/111/0/0，success/error 与第 92 块基线逐字一致；新增/丢失成功、原始/无法配对新增错误行和共同错误块变化均为 0，9+9 个证据产物已复核。官方无直接案例，MOI 原形状由 Rust 集成测试验收，未宣称整文件通过。
 - **依赖**：第 82–92 块均保持已交付；账号基线 `2d6d22f9903b2311dd4de6a8f4d73cb034c040fc`。
 
-### 第 94 块：保存查询结果、`last_query_id()`、`result_scan()`、`meta_scan()`
+### 第 94 块：保存查询结果、`last_query_id()`、`result_scan()`、`meta_scan()`（已交付）
 
-- **范围**：实现 GLOBAL/SESSION save_query_result 及 `SELECT @@save_query_result`；为语句生成真实 ID，保存结果行、列和元数据，支持固定连接读取 ID、last_query_id 历史偏移、result_scan 分页/全量 CSV、meta_scan 验证、query_result_maxsize/timeout、错误/过期边界、租户与角色隔离和重连读取。
-- **当前差距**：mo-rust 未找到变量、函数或结果存储链路。`SET` 成功、`SELECT last_query_id()` 返回固定 UUID 或空表都不构成验收。
-- **可复用 MO 机制**：`pkg/frontend/query_result.go:54-130,187-303` 保存 batch/meta 和过期时间；`pkg/frontend/mysql_cmd_executor.go:196-200` 记录 query ID；`pkg/sql/plan/result_scan.go`、`pkg/sql/plan/meta_scan.go`、`pkg/sql/plan/function/func_unary.go:6728` 附近实现读取。
-- **官方验收**：`test/distributed/cases/save_query_result/save_query_result.sql`、`test/distributed/cases/query_result/query_result.sql`、`test/distributed/cases/query_result/query_result_cloud.sql`；补 `sql_editor.go:125,140-143,619-630` 和 `data_run_sql.go:149,205` 端到端链路。
-- **依赖**：第 82–93 块；存储格式、生命周期和重启持久性必须先有 ADR，测试只用合成结果。
+- **交付**：提交 `7083976fc40285a76b9e19cc6e2312b60af3ede1`；[ADR 0163](../adr/0163-saved-query-results.md)；冻结 `bin/mors` SHA256 `78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8`。
+- **实际范围**：实现账号级 GLOBAL/SESSION 保存开关、大小和超时变量，管理角色 SET GLOBAL、真实语句 UUID、11 项历史、原始 Cell/Schema result_scan 和 13 列 meta_scan。独立 v1 sidecar 原子保存记录，支持回滚、重连、过期、DROP ACCOUNT/orphan 清理和格式校验；当前角色复核保存 SQL 来源及最多 64 条实际嵌套 UUID 依赖。集中测试 8/8、故障/强杀 2/2，十个相邻目标 35 通过、0 失败、3 个既有条件忽略；全目标 Clippy、构建、inventory 和静态复核通过。主库最大格式 v71、ABI 14、feature bits 31 不变。
+- **保留边界**：sidecar 使用 JSON/redb，不兼容 MO objectio 文件路径；未标记 SELECT、失败语句、无列 DML 和 internal SQL 不保存。真实 Matrixflow SQL editor/worker 进程留到第 101 块，原 SQL 形状由 Rust 测试覆盖。三份官方文件保留 86、38、38 条失败，cloud 另有 1 条官方忽略；60 处共同错误块变化及完整限制见[机器审计](../../compatibility/results/2026-11-20-saved-query-results-final-audit-macos-arm64.json)。
+- **参考机制**：固定 MO `pkg/frontend/query_result.go`、`mysql_cmd_executor.go` 的 query ID、保存与过期机制，以及 `pkg/sql/plan/result_scan.go`、`meta_scan.go` 的读取语义。
+- **官方验收**：同一冻结候选串行回放三份未改官方文件，分别从 28/100/0/0、95/101/0/0、91/94/1/0 变为 42/86/0/0、158/38/0/0、147/38/1/0；合计新增成功 133，丢失成功、原始/无法配对新增错误行和错误迁移均为 0，27+27 个证据产物已复核。runner/tester exit 均为 1，未宣称整文件通过。
+- **依赖**：第 82–93 块均保持已交付。
 
 ### 第 95 块：MOI 身份、隐藏列和关系统计目录函数
 
@@ -484,7 +485,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **10 块（94–103）**。其中 94–100 是 7 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **9 块（95–103）**。其中 95–100 是 6 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
