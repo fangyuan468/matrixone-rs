@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 97 块已交付（`4b7ec7dd344fe7607dfac81594191b94442cf9a2`）；第 98 块是下一执行块。
+状态：第 98 块已交付（`11858a6a6e766512b3c8f5fd838aef9b344ec098`）；第 99 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -438,13 +438,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `zz_accesscontrol/grant_privs_role.sql` 与 `dml/show/show6.sql`，前者从 178/48/0/0 变为 182/44/0/0，恰好新增第 187、189、192、222 行成功；后者保持 5/0/0/0 严格完整通过且 success/error 逐字一致。丢失成功、原始/无法配对新增错误行、错误迁移和共同错误块变化均为 0，18+18 个证据产物已复核。前者 tester/runner exit 为 1，后者均为 0；Matrixflow 原授权形状由 Rust 集中测试验收。
 - **依赖**：第 96 块授权目录和第 82–95 块顺序均保持已交付。
 
-### 第 98 块：ALTER ROLE 行列规则与 remap hint
+### 第 98 块：ALTER ROLE 行列规则与 remap hint（已交付）
 
-- **范围**：实现 `ALTER ROLE ... ADD/DROP RULE ... ON TABLE ...`、`mo_role_rule` 真实 readback、`SET enable_remap_hint`/`SELECT @@enable_remap_hint`，并在 SET ROLE 后按固定 MO 对查询进行行过滤/列重写；覆盖角色继承、撤权和清空规则。
-- **当前差距**：mo-rust 没有 remap/rule owner，`mo_role_rule LIMIT 0` 探针也不能仅靠静态列形状判定整个能力完成。
+- **交付**：提交 `11858a6a6e766512b3c8f5fd838aef9b344ec098`；[ADR 0167](../adr/0167-role-rewrite-rules.md)；冻结 `bin/mors` SHA256 `bea3290ea132ffe12a95b15b513fa79f308d7f02a1003d3ddf5c8280f9355831`。
+- **实际范围**：实现 `ALTER ROLE ... ADD/DROP RULE ... ON TABLE ...`、`SHOW RULES`、动态 `mo_role_rule` 和 session-only `enable_remap_hint`。格式 v74 持久化 SELECT-like 规则和秒级授权时间；rewrite 按 primary、直接 secondary 和 BFS 继承角色收集规则，直接和每层继承按 `(granted_time, role_id)` 排序，普通授权与 SET ROLE 保持原顺序。兼容投影使用 `UNION DISTINCT`，其他形状由后规则生效；ADD 覆盖、DROP 清空、撤权、对象/账号删除和故障恢复共用现有事务 owner。28 个 Rust 目标 117 通过、0 失败、15 个条件忽略、1 个显式排除，真实 v73 old-reader 另 1/1，故障/强杀恢复另 1/1；全目标 Clippy、构建、inventory 和静态复核通过。
+- **保留边界**：只改写普通 SELECT 表源，DML/DDL 和带 table hints、partitions、table arguments、version、ordinality 或 JSON path 的表源不扩张；规则扫描限每租户 4096 条。真实 Matrixflow 进程留到第 101 块，既有 account_directory 格式断言继续单列排除且不计通过。完整限制见[机器审计](../../compatibility/results/2026-11-20-role-rewrite-rules-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/frontend/rewrite_rule.go:76-80,121,609,671`、`pkg/frontend/types.go:1458-1459`、`pkg/frontend/variables.go:3571-3576`。
-- **官方验收**：`test/distributed/cases/zz_accesscontrol/role_rule.sql`；补 `data_privilege_capabilities.go:44-83`、`iam_data_privilege.go:64-90` 和实际行/列结果断言。
-- **依赖**：第 95–97 块的身份、规则目录与授权语义。
+- **官方验收**：同一冻结候选串行回放未改 `test/distributed/cases/zz_accesscontrol/role_rule.sql`，从 **94/42/0/0** 变为 **136/0/0/0** 严格完整通过，tester/runner exit 均为 0；新增成功 42，丢失成功、原始及无法配对新增错误行、错误迁移和共同错误块变化均为 0，9+9 个证据产物已复核。Matrixflow 原 DDL、探针和实际行/列结果由 Rust 集中测试验收。
+- **依赖**：第 95–97 块的身份、规则目录与授权语义，均保持已交付。
 
 ### 第 99 块：S3 Parquet `LOAD DATA URL`
 
@@ -488,7 +489,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **6 块（98–103）**。其中 98–100 是 3 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **5 块（99–103）**。其中 99–100 是 2 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
