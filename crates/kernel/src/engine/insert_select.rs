@@ -2,7 +2,32 @@
 use super::*;
 use crate::sql::Command;
 use crate::write::WriteInput;
-use sqlparser::ast::{SelectItem, SetExpr};
+use sqlparser::ast::{Insert, SelectItem, SetExpr};
+
+fn load_insert(load: &crate::load::LoadData) -> Insert {
+    Insert {
+        or: None,
+        ignore: false,
+        into: true,
+        table_name: load.table.clone(),
+        table_alias: None,
+        columns: load.columns.clone(),
+        overwrite: false,
+        // This empty SELECT is an internal marker for materialized input. The
+        // rows come from LOAD, never from executing that marker as SQL.
+        source: Some(Box::new(crate::sql::bare_query(SetExpr::Select(Box::new(
+            crate::sql::empty_select(),
+        ))))),
+        partitioned: None,
+        after_columns: Vec::new(),
+        table: true,
+        on: None,
+        returning: None,
+        replace_into: false,
+        priority: None,
+        insert_alias: None,
+    }
+}
 
 pub(super) fn source(command: &Command) -> Option<&sqlparser::ast::Query> {
     let query = match command {
@@ -20,6 +45,26 @@ pub(super) fn materialize(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Command, Option<WriteInput>)> {
+    if let Command::Load(load) = command {
+        let target = crate::schema::table_name(&load.table, context.database)?;
+        crate::write::protect_system_table(view, &target)?;
+        let target_schema = view.schema(&target)?;
+        if target_schema.view {
+            return Err(Error::unsupported(
+                "writes through views are not implemented",
+            ));
+        }
+        let insert = load_insert(&load);
+        let columns = crate::write::insert_columns(&insert, &target_schema)?;
+        if prepare {
+            return Ok((
+                Command::Insert(insert, 0),
+                Some(WriteInput::Load(Vec::new())),
+            ));
+        }
+        let rows = crate::load::rows(&load.source, &target_schema, &columns, context.cancel)?;
+        return Ok((Command::Insert(insert, 0), Some(WriteInput::Load(rows))));
+    }
     if crate::sql::projected_update(&command) {
         let Command::Update(statement, limit, order_by, _) = &command else {
             unreachable!()

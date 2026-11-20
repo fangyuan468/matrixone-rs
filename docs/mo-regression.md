@@ -1,5 +1,24 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 有界 S3 Parquet LOAD DATA URL
+
+Confirmed（Matrixflow 原语句与有界事务写入，`6aa36bc5…`）：固定 MO 的 LOAD 目标解析、对象读取和批量写入边界适配到专用 tokenizer cursor、对象读取和现有 INSERT owner。目标授权及系统/临时表检查先于 I/O，独立 `WriteInput::Load` 保留普通 INSERT SELECT 预算分支。S3 条件读取、取消、脱敏、16 MiB/100,000 行/schema 预算和 Parquet 类型转换均由合成数据直接验收，生产多行 option、双引号 key、反引号两段表名及 `PARALLEL 'TRUE';` 原形状 focused **2/2**。详见 [ADR 0168](adr/0168-parquet-load-data.md)，主库格式 v74、ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `6aa36bc508d29c00cd1f075cf49ae016d4aee332d5959ff9ec02220f72d6465e`（mtime `2026-11-20 15:16:20 +0800`，size 42896178）以第 98 块冻结程序 `bea3290e…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`load_data/load_data_parquet.sql`](../compatibility/results/2026-11-20-parquet-load-data-official-macos-arm64.json) | 87/101/0/0 | 142/46/0/0 | 55 | 0 | 0 | 32 | 1 / 1 / false |
+| [`load_data/load_data.sql`](../compatibility/results/2026-11-20-parquet-load-data-official-macos-arm64.json) | 183/180/2/0 | 183/180/2/0 | 0 | 0 | 0 | 96 | 1 / 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致。两份无法配对新增错误行和错误迁移均为 **0**；最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0，18 个最终证据产物及 18 个基线产物全部复核。Parquet 新增成功行 **8、9、12、13、34、35、38、39、54、55、59、60、72、77、79、113、125、135、145、155、165、175、196、197、201、202、211、212、215、216、223、229、281、282、283、287、288、301、302、304、305、316、327、328、329、330、331、342、348、349、350、362、363、369、370**。其余失败继续可见。专用 LOAD parser 将原先通用 SQL parser 错误改为明确的有界诊断，因此 **32+96=128** 个共同错误块变化，完整前后块保留在机器报告中，未据此宣称严格一致或整文件通过。
+
+最终 16 个 Rust 目标 **81 通过、0 失败、6 个条件忽略、2 个显式排除**。load_parquet 使用最终 Matrixflow 原形状重新执行为 **2/2**，覆盖本地/S3 成功、大小写列名、类型/NULL/nested JSON、DECIMAL 和时间、事务 ROLLBACK、重复键原子性、权限先于网络、直接及 SQL PREPARE 无 I/O、取消、16 MiB 文件上限和固定脱敏诊断。`time_columns::time_bounds_and_failed_or_noop_ddl` 与 `time_columns::time_column_format_gate` 两条未修改断言首次分别以 left **67**/right **1**、left **67**/right **60** 失败；最终仅显式排除这两条，保留首次日志且不计通过或归因于 LOAD。
+
+最终 make build（109.93 秒）、`./bin/mors version`、全目标 Clippy（425.87 秒）、focused Clippy、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **462 个代码文件、144802 物理行**。初次 trait/API、EOF sentinel、nested JSON 分隔符、Clippy Copy clone 和生产语句形状修正均保留日志并复验。新增直接依赖及 266 个解析包的许可证清点完成；Arrow 未启用。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`matrixflow_s3option_original_shape_subscope_accepted=true`、`typed_transactional_parquet_write_subscope_accepted=true`、`authorization_cancellation_budget_and_redaction_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`。独立 STAGE、CSV/JSONLINE、LOCAL、多文件和其他 Parquet 类型未扩张；page 解压不提供完整压缩炸弹隔离，S3 使用 loopback 兼容服务而非真实 MinIO/云服务，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-parquet-load-data-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 ALTER ROLE 行列规则与 remap hint
 
 Confirmed（有界规则持久化、授权时间顺序与查询改写，`bea3290e…`）：固定 MO 的 ALTER ROLE 规则、动态目录和 remap 机制适配到现有角色、事务 View 与 AST 绑定边界。格式 v74 保存规则及秒级授权时间，历史授权回填 0；rewrite 的直接/继承角色按授权时间和角色 ID 排序，普通角色授权路径保持原顺序。`enable_remap_hint` 默认关闭且仅属于会话，真实 SELECT 行过滤、列投影、同表合并和后规则覆盖均由执行结果验收。详见 [ADR 0167](adr/0167-role-rewrite-rules.md)，ABI 14、feature bits 31 不变。

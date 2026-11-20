@@ -814,6 +814,7 @@ impl Session {
                 | crate::sql::Command::DropMany(..)
                 | crate::sql::Command::DropView(..)
                 | crate::sql::Command::Truncate(..)
+                | crate::sql::Command::Load(..)
                 | crate::sql::Command::Insert(..)
                 | crate::sql::Command::Update(..)
                 | crate::sql::Command::Delete(..)

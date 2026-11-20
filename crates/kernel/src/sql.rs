@@ -951,6 +951,7 @@ pub(crate) enum Command {
     DropMany(Vec<ObjectName>, bool),
     DropView(ObjectName, bool),
     Truncate(ObjectName),
+    Load(crate::load::LoadData),
     Insert(Insert, usize),
     Update(Statement, Option<Box<Expr>>, Vec<OrderByExpr>, usize),
     Delete(Delete, usize),
@@ -2847,6 +2848,13 @@ fn compile_with_legacy_strings(
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
+    if crate::load::has_statement_prefix(sql) {
+        let tokens = tokenize(sql, legacy).map_err(|_| bad("invalid LOAD DATA statement"))?;
+        if !params.is_empty() {
+            return Err(bad("parameter count mismatch"));
+        }
+        return crate::load::parse(tokens).map(Command::Load);
+    }
     let (mut statement, extracted_index_options, wide_auto_increment_start) =
         match parse_details(sql, legacy) {
             Ok(parsed) => parsed,
@@ -3246,6 +3254,31 @@ fn drop_index(sql: &str) -> Result<Option<Command>> {
         return Err(Error::unsupported("DROP INDEX clause is not implemented"));
     }
     Ok(Some(Command::DropIndex(ObjectName(parts), name, if_exists)))
+}
+
+pub(crate) fn empty_select() -> Select {
+    Select {
+        select_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+        distinct: None,
+        top: None,
+        top_before_distinct: false,
+        projection: Vec::new(),
+        into: None,
+        from: Vec::new(),
+        lateral_views: Vec::new(),
+        prewhere: None,
+        selection: None,
+        group_by: GroupByExpr::Expressions(Vec::new(), Vec::new()),
+        cluster_by: Vec::new(),
+        distribute_by: Vec::new(),
+        sort_by: Vec::new(),
+        having: None,
+        named_window: Vec::new(),
+        qualify: None,
+        window_before_qualify: false,
+        value_table_mode: None,
+        connect_by: None,
+    }
 }
 
 pub(crate) fn bare_query(body: SetExpr) -> Query {

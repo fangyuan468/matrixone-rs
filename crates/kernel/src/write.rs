@@ -1854,6 +1854,7 @@ pub(crate) struct CloneInput {
 
 pub(crate) enum WriteInput {
     Rows(Vec<Row>),
+    Load(Vec<Row>),
     Update(Box<MaterializedUpdate>),
     Clone(Box<CloneInput>),
 }
@@ -2491,8 +2492,13 @@ pub(crate) fn execute(
         return execute_multi_update(*update, tx, context, cancel, sequences);
     }
     let mut clone_input = None;
+    let mut load_input = false;
     let selected_rows = match selected_rows {
         Some(WriteInput::Rows(rows)) => Some(rows),
+        Some(WriteInput::Load(rows)) => {
+            load_input = true;
+            Some(rows)
+        }
         Some(WriteInput::Clone(input)) => {
             clone_input = Some(*input);
             None
@@ -3259,10 +3265,10 @@ pub(crate) fn execute(
                     };
                     let mut rows = Vec::new();
                     let mut input_bytes = 0;
-                    let selected_source = insert
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| matches!(source.body.as_ref(), SetExpr::Select(_)));
+                    let bounded_input = load_input
+                        || !insert.source.as_ref().is_some_and(|source| {
+                            matches!(source.body.as_ref(), SetExpr::Select(_))
+                        });
                     enum InputRow<'a> {
                         Values(&'a [Expr]),
                         Selected(Row),
@@ -3329,7 +3335,7 @@ pub(crate) fn execute(
                                 }
                             })
                             .collect::<Result<Row>>()?;
-                        if !selected_source {
+                        if bounded_input {
                             input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
                             if input_bytes > MAX_SCAN {
                                 return Err(Error::resource("write set exceeds 16 MiB"));
@@ -3378,7 +3384,7 @@ pub(crate) fn execute(
                         sequences.advance_update(&schema, &state.sequence_values)?;
                         for (key, row) in state.rows {
                             let bytes = serde_json::to_vec(&row).map_err(storage)?;
-                            if !selected_source {
+                            if bounded_input {
                                 changed_bytes += bytes.len();
                                 if changed_bytes > MAX_SCAN {
                                     return Err(Error::resource("write set exceeds 16 MiB"));
@@ -3412,7 +3418,7 @@ pub(crate) fn execute(
                                 return Err(duplicate_primary(&schema, &row)?);
                             }
                             let bytes = serde_json::to_vec(&row).map_err(storage)?;
-                            if !selected_source {
+                            if bounded_input {
                                 changed_bytes += bytes.len();
                                 if changed_bytes > MAX_SCAN {
                                     return Err(Error::resource("write set exceeds 16 MiB"));

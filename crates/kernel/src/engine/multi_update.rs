@@ -1,9 +1,9 @@
 //! MatrixOne-style UPDATE projection over one or more stored targets.
 use super::*;
-use crate::sql::Command;
+use crate::sql::{Command, empty_select};
 use crate::types::Schema;
 use crate::write::{MaterializedUpdate, UpdateAssignment, UpdateTarget};
-use sqlparser::ast::{helpers::attached_token::AttachedToken, *};
+use sqlparser::ast::*;
 use std::collections::HashSet;
 
 struct Source {
@@ -30,31 +30,6 @@ fn update_projection(position: usize, expression: Expr) -> SelectItem {
     SelectItem::ExprWithAlias {
         expr: expression,
         alias: Ident::with_quote('[', format!("__mors_update_{position}")),
-    }
-}
-
-fn empty_select() -> Select {
-    Select {
-        select_token: AttachedToken::empty(),
-        distinct: None,
-        top: None,
-        top_before_distinct: false,
-        projection: Vec::new(),
-        into: None,
-        from: Vec::new(),
-        lateral_views: Vec::new(),
-        prewhere: None,
-        selection: None,
-        group_by: GroupByExpr::Expressions(Vec::new(), Vec::new()),
-        cluster_by: Vec::new(),
-        distribute_by: Vec::new(),
-        sort_by: Vec::new(),
-        having: None,
-        named_window: Vec::new(),
-        qualify: None,
-        window_before_qualify: false,
-        value_table_mode: None,
-        connect_by: None,
     }
 }
 

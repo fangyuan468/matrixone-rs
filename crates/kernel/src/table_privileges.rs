@@ -28,6 +28,7 @@ pub(crate) fn target(
     use crate::sql::{Command, relation};
     use sqlparser::ast::{FromTable, SetExpr, Statement};
     let (name, bit) = match command {
+        Command::Load(load) => (&load.table, INSERT),
         Command::Insert(insert, _) => (&insert.table_name, INSERT),
         Command::Truncate(name) => (name, TRUNCATE),
         Command::Update(Statement::Update { table, .. }, _, _, _) => (relation(table)?, UPDATE),

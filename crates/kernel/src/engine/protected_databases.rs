@@ -83,6 +83,7 @@ pub(super) fn authorize(
         | Command::Drop(name, _)
         | Command::DropView(name, _)
         | Command::Truncate(name) => name,
+        Command::Load(load) => &load.table,
         Command::Insert(insert, _) => &insert.table_name,
         Command::Update(Statement::Update { table, .. }, ..) => crate::sql::relation(table)?,
         Command::Delete(delete, _) => {

@@ -219,7 +219,7 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         | Command::DropIndex(name, ..)
         | Command::Alter(name, ..)
         | Command::DropView(name, _) => Some(crate::schema::table_name(name, database)?),
-        Command::Insert(..) | Command::Update(..) | Command::Delete(..) => {
+        Command::Load(..) | Command::Insert(..) | Command::Update(..) | Command::Delete(..) => {
             crate::table_privileges::target(command, database)?.map(|(name, _)| name)
         }
         Command::CreateView(name, query, _) => {
@@ -263,7 +263,11 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         && !index_ddl
         && !matches!(
             command,
-            Command::Drop(..) | Command::Insert(..) | Command::Update(..) | Command::Delete(..)
+            Command::Drop(..)
+                | Command::Load(..)
+                | Command::Insert(..)
+                | Command::Update(..)
+                | Command::Delete(..)
         )
     {
         return Err(Error::unsupported(

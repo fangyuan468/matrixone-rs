@@ -1,0 +1,708 @@
+//! Bounded Parquet LOAD DATA parsing, object reads and record conversion.
+use crate::types::{Cell, Error, Kind, MAX_SCAN, Result, Row, Schema, bad, check_cancel};
+use bytes::Bytes;
+use chrono::{DateTime, Datelike, NaiveDate};
+use futures::StreamExt;
+use object_store::{
+    ClientOptions, GetOptions, ObjectStore, ObjectStoreExt, RetryConfig, aws::AmazonS3Builder,
+    path::Path as ObjectPath,
+};
+use parquet::{
+    basic::{LogicalType, TimeUnit},
+    file::reader::{FileReader, SerializedFileReader},
+    record::Field as ParquetField,
+    schema::types::Type as ParquetType,
+};
+use sqlparser::{
+    ast::{Ident, ObjectName},
+    tokenizer::{Token, TokenWithSpan, Whitespace},
+};
+use std::{collections::HashMap, io::Read, sync::atomic::AtomicBool, time::Duration};
+
+const MAX_ROWS: usize = 100_000;
+const MAX_SCHEMA_DEPTH: usize = 32;
+const MAX_SCHEMA_NODES: usize = 4096;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) struct LoadData {
+    pub table: ObjectName,
+    pub columns: Vec<Ident>,
+    pub source: LoadSource,
+}
+
+pub(crate) enum LoadSource {
+    File(String),
+    S3(S3Options),
+}
+
+pub(crate) struct S3Options {
+    endpoint: String,
+    region: String,
+    bucket: String,
+    filepath: String,
+    access_key_id: String,
+    secret_access_key: String,
+}
+
+fn invalid_statement() -> Error {
+    bad("invalid LOAD DATA statement")
+}
+
+fn unsupported(message: &'static str) -> Error {
+    Error::unsupported(message)
+}
+
+fn object_failure() -> Error {
+    Error::new(1105, "HY000", "LOAD DATA object request failed")
+}
+
+fn invalid_parquet() -> Error {
+    Error::new(20301, "HY000", "invalid input: invalid Parquet input")
+}
+
+pub(crate) fn has_statement_prefix(sql: &str) -> bool {
+    // Skip only leading whitespace and comments. Credentials are never included
+    // in this probe or in any subsequent parser diagnostic.
+    let bytes = sql.as_bytes();
+    let mut offset = 0;
+    loop {
+        while bytes.get(offset).is_some_and(u8::is_ascii_whitespace) {
+            offset += 1;
+        }
+        if bytes.get(offset..offset + 2) == Some(b"--") {
+            offset += 2;
+            while bytes.get(offset).is_some_and(|byte| *byte != b'\n') {
+                offset += 1;
+            }
+            continue;
+        }
+        if bytes.get(offset) == Some(&b'#') {
+            while bytes.get(offset).is_some_and(|byte| *byte != b'\n') {
+                offset += 1;
+            }
+            continue;
+        }
+        if bytes.get(offset..offset + 2) == Some(b"/*") {
+            let Some(end) = sql[offset + 2..].find("*/") else {
+                return false;
+            };
+            offset += end + 4;
+            continue;
+        }
+        break;
+    }
+    sql.get(offset..offset + 4)
+        .is_some_and(|word| word.eq_ignore_ascii_case("load"))
+        && bytes
+            .get(offset + 4)
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+}
+
+struct LoadParser {
+    tokens: Vec<TokenWithSpan>,
+    offset: usize,
+}
+
+impl LoadParser {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.offset].token
+    }
+
+    fn next(&mut self) -> Token {
+        let token = self.tokens[self.offset].token.clone();
+        self.offset = (self.offset + 1).min(self.tokens.len() - 1);
+        token
+    }
+
+    fn word_at(&self, word: &str) -> bool {
+        matches!(self.peek(), Token::Word(current)
+            if current.quote_style.is_none() && current.value.eq_ignore_ascii_case(word))
+    }
+
+    fn consume_word(&mut self, word: &str) -> bool {
+        if self.word_at(word) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_word(&mut self, word: &str) -> Result<()> {
+        self.consume_word(word)
+            .then_some(())
+            .ok_or_else(invalid_statement)
+    }
+
+    fn consume(&mut self, expected: &Token) -> bool {
+        if std::mem::discriminant(self.peek()) == std::mem::discriminant(expected) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, expected: &Token) -> Result<()> {
+        self.consume(expected)
+            .then_some(())
+            .ok_or_else(invalid_statement)
+    }
+
+    fn identifier(&mut self) -> Result<Ident> {
+        match self.next() {
+            Token::Word(word) if !word.value.is_empty() => Ok(Ident {
+                value: word.value,
+                quote_style: word.quote_style,
+                span: sqlparser::tokenizer::Span::empty(),
+            }),
+            _ => Err(invalid_statement()),
+        }
+    }
+
+    fn object_name(&mut self) -> Result<ObjectName> {
+        let mut parts = vec![self.identifier()?];
+        if self.consume(&Token::Period) {
+            parts.push(self.identifier()?);
+        }
+        if parts.len() > 2 || matches!(self.peek(), Token::Period) {
+            return Err(invalid_statement());
+        }
+        Ok(ObjectName(parts))
+    }
+
+    fn string(&mut self) -> Result<String> {
+        match self.next() {
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => Ok(value),
+            _ => Err(invalid_statement()),
+        }
+    }
+
+    fn options(&mut self) -> Result<HashMap<String, String>> {
+        self.expect(&Token::LBrace)?;
+        let mut options = HashMap::new();
+        if self.consume(&Token::RBrace) {
+            return Ok(options);
+        }
+        loop {
+            if options.len() >= 16 {
+                return Err(unsupported("LOAD DATA option count exceeds 16"));
+            }
+            let key = match self.next() {
+                Token::Word(word) if word.quote_style.is_none() => word.value,
+                Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value,
+                _ => return Err(invalid_statement()),
+            };
+            if key.is_empty() || key.len() > 64 {
+                return Err(invalid_statement());
+            }
+            self.expect(&Token::Eq)?;
+            let value = self.string()?;
+            if options.insert(key.to_ascii_lowercase(), value).is_some() {
+                return Err(unsupported("duplicate LOAD DATA option"));
+            }
+            if self.consume(&Token::RBrace) {
+                break;
+            }
+            self.expect(&Token::Comma)?;
+        }
+        Ok(options)
+    }
+
+    fn columns(&mut self) -> Result<Vec<Ident>> {
+        if !self.consume(&Token::LParen) {
+            return Ok(Vec::new());
+        }
+        let mut columns = Vec::new();
+        loop {
+            columns.push(self.identifier()?);
+            if self.consume(&Token::RParen) {
+                return Ok(columns);
+            }
+            self.expect(&Token::Comma)?;
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if self.word_at("PARALLEL") {
+            self.next();
+            let parallel = self.string()?;
+            if !parallel.eq_ignore_ascii_case("true") && !parallel.eq_ignore_ascii_case("false") {
+                return Err(unsupported("LOAD DATA PARALLEL requires TRUE or FALSE"));
+            }
+        }
+        self.consume(&Token::SemiColon);
+        if matches!(self.peek(), Token::EOF) {
+            Ok(())
+        } else {
+            Err(unsupported(
+                "LOAD DATA clause is not implemented for Parquet",
+            ))
+        }
+    }
+}
+
+fn required<'a>(options: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
+    options.get(key).map(String::as_str).ok_or_else(|| {
+        if key == "format" {
+            unsupported("LOAD DATA requires Parquet format")
+        } else {
+            invalid_statement()
+        }
+    })
+}
+
+fn reject_unknown(options: &HashMap<String, String>, allowed: &[&str]) -> Result<()> {
+    if options.keys().all(|key| allowed.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(unsupported(
+            "LOAD DATA option is not implemented for Parquet",
+        ))
+    }
+}
+
+fn validate_path(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.trim() != path
+        || path.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+    {
+        Err(invalid_statement())
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_endpoint(endpoint: &str) -> Result<()> {
+    let remainder = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+        .ok_or_else(|| unsupported("LOAD DATA endpoint requires an absolute HTTP(S) URL"))?;
+    if endpoint.len() > 2048
+        || remainder.is_empty()
+        || remainder.starts_with('/')
+        || remainder.contains(['@', '\\', '#'])
+        || endpoint.chars().any(char::is_whitespace)
+    {
+        return Err(unsupported("LOAD DATA endpoint is invalid"));
+    }
+    Ok(())
+}
+
+fn local_source(mut options: HashMap<String, String>) -> Result<LoadSource> {
+    reject_unknown(&options, &["filepath", "format"])?;
+    if !required(&options, "format")?.eq_ignore_ascii_case("parquet") {
+        return Err(unsupported("LOAD DATA requires Parquet format"));
+    }
+    let filepath = options.remove("filepath").ok_or_else(invalid_statement)?;
+    validate_path(&filepath)?;
+    Ok(LoadSource::File(filepath))
+}
+
+fn s3_source(options: HashMap<String, String>) -> Result<LoadSource> {
+    reject_unknown(
+        &options,
+        &[
+            "access_key_id",
+            "bucket",
+            "endpoint",
+            "filepath",
+            "format",
+            "provider",
+            "region",
+            "secret_access_key",
+        ],
+    )?;
+    if !required(&options, "format")?.eq_ignore_ascii_case("parquet") {
+        return Err(unsupported("LOAD DATA requires Parquet format"));
+    }
+    if !required(&options, "provider")?.eq_ignore_ascii_case("minio") {
+        return Err(unsupported("LOAD DATA provider must be minio"));
+    }
+    let endpoint = required(&options, "endpoint")?.to_owned();
+    let region = required(&options, "region")?.to_owned();
+    let bucket = required(&options, "bucket")?.to_owned();
+    let filepath = required(&options, "filepath")?.to_owned();
+    let access_key_id = required(&options, "access_key_id")?.to_owned();
+    let secret_access_key = required(&options, "secret_access_key")?.to_owned();
+    validate_endpoint(&endpoint)?;
+    validate_path(&bucket)?;
+    validate_path(&filepath)?;
+    if region.is_empty()
+        || region.trim() != region
+        || access_key_id.is_empty()
+        || secret_access_key.is_empty()
+    {
+        return Err(invalid_statement());
+    }
+    Ok(LoadSource::S3(S3Options {
+        endpoint,
+        region,
+        bucket,
+        filepath,
+        access_key_id,
+        secret_access_key,
+    }))
+}
+
+pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
+    let mut tokens = tokens
+        .into_iter()
+        .filter(|token| {
+            !matches!(
+                token.token,
+                Token::Whitespace(
+                    Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+                )
+            )
+        })
+        .filter(|token| !matches!(token.token, Token::Whitespace(_)))
+        .collect::<Vec<_>>();
+    // The shared tokenizer omits EOF; the dedicated cursor needs one stable
+    // sentinel after consuming the final string or semicolon.
+    if !matches!(tokens.last().map(|token| &token.token), Some(Token::EOF)) {
+        tokens.push(TokenWithSpan {
+            token: Token::EOF,
+            span: sqlparser::tokenizer::Span::empty(),
+        });
+    }
+    let mut parser = LoadParser { tokens, offset: 0 };
+    parser.expect_word("LOAD")?;
+    parser.expect_word("DATA")?;
+    if parser.consume_word("LOCAL") {
+        return Err(unsupported(
+            "LOAD DATA LOCAL is not implemented for Parquet",
+        ));
+    }
+    let source = if parser.consume_word("INFILE") {
+        if matches!(parser.peek(), Token::LBrace) {
+            local_source(parser.options()?)?
+        } else {
+            return Err(unsupported(
+                "LOAD DATA INFILE requires a Parquet option map",
+            ));
+        }
+    } else if parser.consume_word("URL") {
+        parser.expect_word("S3OPTION")?;
+        s3_source(parser.options()?)?
+    } else {
+        return Err(unsupported("LOAD DATA source is not implemented"));
+    };
+    parser.expect_word("INTO")?;
+    parser.consume_word("TABLE");
+    let table = parser.object_name()?;
+    let columns = parser.columns()?;
+    parser.finish()?;
+    Ok(LoadData {
+        table,
+        columns,
+        source,
+    })
+}
+
+fn bounded_local_read(path: &str, cancel: &AtomicBool) -> Result<Bytes> {
+    check_cancel(cancel)?;
+    let file = std::fs::File::open(path).map_err(|_| object_failure())?;
+    if file.metadata().map_err(|_| object_failure())?.len() > MAX_SCAN as u64 {
+        return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SCAN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| object_failure())?;
+    if bytes.len() > MAX_SCAN {
+        return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+    }
+    check_cancel(cancel)?;
+    Ok(Bytes::from(bytes))
+}
+
+async fn s3_request(options: &S3Options) -> Result<Bytes> {
+    let client = ClientOptions::new()
+        .with_allow_http(true)
+        .with_connect_timeout(Duration::from_secs(5))
+        .with_timeout(REQUEST_TIMEOUT);
+    let retry = RetryConfig {
+        max_retries: 0,
+        ..RetryConfig::default()
+    };
+    let store = AmazonS3Builder::new()
+        .with_endpoint(options.endpoint.clone())
+        .with_region(options.region.clone())
+        .with_bucket_name(options.bucket.clone())
+        .with_access_key_id(options.access_key_id.clone())
+        .with_secret_access_key(options.secret_access_key.clone())
+        .with_virtual_hosted_style_request(false)
+        .with_client_options(client)
+        .with_retry(retry)
+        .build()
+        .map_err(|_| object_failure())?;
+    let location = ObjectPath::from(options.filepath.clone());
+    let head = store.head(&location).await.map_err(|_| object_failure())?;
+    if head.size > MAX_SCAN as u64 {
+        return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+    }
+    let get = GetOptions::new()
+        .with_range(Some(0..MAX_SCAN as u64 + 1))
+        .with_if_match(head.e_tag.clone());
+    let result = store
+        .get_opts(&location, get)
+        .await
+        .map_err(|_| object_failure())?;
+    let mut stream = result.into_stream();
+    let mut bytes = Vec::with_capacity(head.size as usize);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| object_failure())?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_SCAN {
+            return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() as u64 != head.size {
+        return Err(object_failure());
+    }
+    Ok(Bytes::from(bytes))
+}
+
+fn bounded_s3_read(options: &S3Options, cancel: &AtomicBool) -> Result<Bytes> {
+    check_cancel(cancel)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| object_failure())?;
+    let result = runtime.block_on(async {
+        let request = tokio::time::timeout(REQUEST_TIMEOUT, s3_request(options));
+        tokio::pin!(request);
+        let mut interval = tokio::time::interval(Duration::from_millis(10));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut request => {
+                    return result.map_err(|_| Error::new(1105, "HY000", "LOAD DATA object request timed out"))?;
+                }
+                _ = interval.tick() => check_cancel(cancel)?,
+            }
+        }
+    });
+    runtime.shutdown_background();
+    result
+}
+
+fn check_schema(schema: &ParquetType, depth: usize, nodes: &mut usize) -> Result<()> {
+    *nodes = nodes.saturating_add(1);
+    if depth > MAX_SCHEMA_DEPTH || *nodes > MAX_SCHEMA_NODES {
+        return Err(Error::resource("Parquet schema exceeds LOAD DATA budget"));
+    }
+    if schema.is_group() {
+        for field in schema.get_fields() {
+            check_schema(field, depth + 1, nodes)?;
+        }
+    }
+    Ok(())
+}
+
+fn timestamp_cell(value: i64, unit: TimeUnit, adjusted: bool) -> Result<Cell> {
+    let micros = match unit {
+        TimeUnit::MILLIS => value.checked_mul(1_000),
+        TimeUnit::MICROS => Some(value),
+        TimeUnit::NANOS => None,
+    }
+    .ok_or_else(|| unsupported("Parquet TIMESTAMP NANOS is not implemented"))?;
+    let utc = DateTime::from_timestamp_micros(micros)
+        .ok_or_else(invalid_parquet)?
+        .naive_utc();
+    if !(1..=9999).contains(&utc.year()) {
+        return Err(invalid_parquet());
+    }
+    let value = utc.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    Ok(if adjusted {
+        Cell::Timestamp(value)
+    } else {
+        Cell::DateTime(value)
+    })
+}
+
+fn convert_cell(field: ParquetField, schema: &ParquetType, target: &Kind) -> Result<Cell> {
+    let cell = match field {
+        ParquetField::Null => Cell::Null,
+        ParquetField::Bool(value) => Cell::Int(i64::from(value)),
+        ParquetField::Byte(value) => Cell::Int(i64::from(value)),
+        ParquetField::Short(value) => Cell::Int(i64::from(value)),
+        ParquetField::Int(value) => Cell::Int(i64::from(value)),
+        ParquetField::Long(value) => Cell::Int(value),
+        ParquetField::UByte(value) => Cell::UInt(u64::from(value)),
+        ParquetField::UShort(value) => Cell::UInt(u64::from(value)),
+        ParquetField::UInt(value) => Cell::UInt(u64::from(value)),
+        ParquetField::ULong(value) => Cell::UInt(value),
+        ParquetField::Float16(value) => Cell::Float(f64::from(value)),
+        ParquetField::Float(value) => Cell::Float(f64::from(value)),
+        ParquetField::Double(value) => Cell::Float(value),
+        value @ ParquetField::Decimal(_) => Cell::Decimal(value.to_string()),
+        ParquetField::Str(value) => Cell::Text(value),
+        ParquetField::Bytes(value) => Cell::Binary(value.data().to_vec()),
+        ParquetField::Date(days) => {
+            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid Unix epoch");
+            let date = epoch
+                .checked_add_signed(chrono::Duration::days(i64::from(days)))
+                .filter(|date| (1..=9999).contains(&date.year()))
+                .ok_or_else(invalid_parquet)?;
+            Cell::Date(date.format("%Y-%m-%d").to_string())
+        }
+        ParquetField::TimeMillis(value) => Cell::Time(
+            i64::from(value)
+                .checked_mul(1_000)
+                .ok_or_else(invalid_parquet)?,
+        ),
+        ParquetField::TimeMicros(value) => Cell::Time(value),
+        ParquetField::TimestampMillis(value) => {
+            let (adjusted, unit) = match schema.get_basic_info().logical_type_ref() {
+                Some(LogicalType::Timestamp(timestamp)) => {
+                    (timestamp.is_adjusted_to_u_t_c, timestamp.unit)
+                }
+                _ => (true, TimeUnit::MILLIS),
+            };
+            timestamp_cell(value, unit, adjusted)?
+        }
+        ParquetField::TimestampMicros(value) => {
+            let (adjusted, unit) = match schema.get_basic_info().logical_type_ref() {
+                Some(LogicalType::Timestamp(timestamp)) => {
+                    (timestamp.is_adjusted_to_u_t_c, timestamp.unit)
+                }
+                _ => (true, TimeUnit::MICROS),
+            };
+            timestamp_cell(value, unit, adjusted)?
+        }
+        value @ (ParquetField::Group(_)
+        | ParquetField::ListInternal(_)
+        | ParquetField::MapInternal(_)) => {
+            if !target.is_text() && *target != Kind::Json {
+                return Err(unsupported(
+                    "Parquet nested columns require JSON or TEXT targets",
+                ));
+            }
+            let json =
+                crate::json::render_value(&value.to_json_value()).map_err(|_| invalid_parquet())?;
+            if *target == Kind::Json {
+                Cell::Json(json)
+            } else {
+                Cell::Text(json)
+            }
+        }
+    };
+    if matches!(cell, Cell::Float(value) if !value.is_finite()) {
+        return Err(invalid_parquet());
+    }
+    Ok(cell)
+}
+
+fn parquet_rows(
+    bytes: Bytes,
+    schema: &Schema,
+    columns: &[usize],
+    cancel: &AtomicBool,
+) -> Result<Vec<Row>> {
+    let reader = SerializedFileReader::new(bytes).map_err(|_| invalid_parquet())?;
+    let root = reader
+        .metadata()
+        .file_metadata()
+        .schema_descr()
+        .root_schema()
+        .clone();
+    let mut schema_nodes = 0;
+    check_schema(&root, 0, &mut schema_nodes)?;
+    let count = reader.metadata().file_metadata().num_rows();
+    if count < 0 || count > MAX_ROWS as i64 {
+        return Err(Error::resource("LOAD DATA row count exceeds 100000"));
+    }
+    let fields = root.get_fields();
+    if count == 0 {
+        if fields.len() != columns.len() {
+            return Err(Error::new(
+                1136,
+                "21S01",
+                "Column count doesn't match value count at row 1",
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    let mut mapping = Vec::with_capacity(columns.len());
+    for &column in columns {
+        let name = &schema.fields[column].name;
+        let mut matches = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| field.name().eq_ignore_ascii_case(name));
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: ambiguous Parquet column {name}"),
+            ));
+        }
+        let Some((index, field)) = first else {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: Parquet column {name} not found"),
+            ));
+        };
+        mapping.push((column, index, field.clone()));
+    }
+    let iter = reader
+        .get_row_iter(None)
+        .map_err(|_| invalid_parquet())?
+        .with_batch_size(1024);
+    let mut rows = Vec::with_capacity(count as usize);
+    let mut decoded_bytes = 0usize;
+    for record in iter {
+        check_cancel(cancel)?;
+        let record = record.map_err(|_| invalid_parquet())?;
+        let mut record = record
+            .into_columns()
+            .into_iter()
+            .map(|(_, field)| Some(field))
+            .collect::<Vec<_>>();
+        if record.len() != fields.len() {
+            return Err(invalid_parquet());
+        }
+        let mut row = Vec::with_capacity(mapping.len());
+        for (column, index, source_type) in &mapping {
+            let field = record[*index].take().ok_or_else(invalid_parquet)?;
+            row.push(convert_cell(
+                field,
+                source_type,
+                &schema.fields[*column].kind,
+            )?);
+        }
+        decoded_bytes = decoded_bytes
+            .checked_add(
+                serde_json::to_vec(&row)
+                    .map_err(|_| invalid_parquet())?
+                    .len(),
+            )
+            .ok_or_else(|| Error::resource("LOAD DATA write set exceeds 16 MiB"))?;
+        if decoded_bytes > MAX_SCAN {
+            return Err(Error::resource("write set exceeds 16 MiB"));
+        }
+        rows.push(row);
+    }
+    if rows.len() != count as usize {
+        return Err(invalid_parquet());
+    }
+    Ok(rows)
+}
+
+pub(crate) fn rows(
+    source: &LoadSource,
+    schema: &Schema,
+    columns: &[usize],
+    cancel: &AtomicBool,
+) -> Result<Vec<Row>> {
+    let bytes = match source {
+        LoadSource::File(path) => bounded_local_read(path, cancel)?,
+        LoadSource::S3(options) => bounded_s3_read(options, cancel)?,
+    };
+    parquet_rows(bytes, schema, columns, cancel)
+}

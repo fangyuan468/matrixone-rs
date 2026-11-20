@@ -24,6 +24,7 @@ mod join;
 mod json;
 mod labels;
 mod like;
+mod load;
 mod number_format;
 mod numeric_cast;
 mod object_ids;

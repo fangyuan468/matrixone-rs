@@ -460,6 +460,7 @@ pub(crate) fn authorize(
             let table = table(name)?;
             db_of(&table)
         }
+        Command::Load(load) => table(&load.table)?,
         Command::Insert(insert, _) => table(&insert.table_name)?,
         Command::CreateIndex(name, ..) | Command::DropIndex(name, ..) => table(name)?,
         Command::Truncate(name) => table(name)?,
