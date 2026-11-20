@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 94 块已交付（`7083976fc40285a76b9e19cc6e2312b60af3ede1`）；第 95 块是下一执行块。
+状态：第 95 块已交付（`b37785a3ee43e8de67e5293cb5b77bbc200ab279`）；第 96 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -411,12 +411,13 @@
 - **官方验收**：同一冻结候选串行回放三份未改官方文件，分别从 28/100/0/0、95/101/0/0、91/94/1/0 变为 42/86/0/0、158/38/0/0、147/38/1/0；合计新增成功 133，丢失成功、原始/无法配对新增错误行和错误迁移均为 0，27+27 个证据产物已复核。runner/tester exit 均为 1，未宣称整文件通过。
 - **依赖**：第 82–93 块均保持已交付。
 
-### 第 95 块：MOI 身份、隐藏列和关系统计目录函数
+### 第 95 块：MOI 身份、隐藏列和关系统计目录函数（已交付）
 
-- **范围**：实现 `current_account_id()`；补齐 mo_user/mo_role/mo_account 查询需要的稳定 ID、mo_columns.att_is_hidden、mo_table_rows/mo_table_size 及现有 rel_createsql 的真实回读；覆盖多租户同库表名和空表统计。
-- **当前差距**：`crates/kernel/src/system_relations.rs:128-143,198-212` 是窄投影；当前代码没有上述三个函数。`current_role()` 已完成，不重做。
+- **交付**：提交 `b37785a3ee43e8de67e5293cb5b77bbc200ab279`；[ADR 0164](../adr/0164-moi-identity-and-relation-statistics.md)；冻结 `bin/mors` SHA256 `0d74c3207eadc15175af0f335f2838e9dbd18cb5f8e41870dae707fe2fba4672`。
+- **实际范围**：实现 `current_account_id()` 和 mo_user/mo_role/mo_account 稳定 ID；内建身份使用 MO 保留 ID，普通用户/角色复用持久 ID 加 2 的无损目录映射。mo_columns.att_is_hidden 从当前 Schema 派生，rel_createsql 与 SHOW CREATE 共用 DDL renderer 并回读当前事务定义。mo_table_rows/mo_table_size 在当前租户、同一事务 View 上完整扫描，覆盖多租户同库表名、空表、NULL、未提交写入和 ROLLBACK。八个 Rust 目标 37 通过、0 失败、3 个条件忽略、1 个显式排除；全目标 Clippy、构建、inventory 和静态复核通过。主库最大格式 v71、ABI 14、feature bits 31 不变。
+- **保留边界**：mo_table_size 统计 redb 行值字节，不等同 MO 对象存储估算或磁盘占用；完整身份目录和授权目录另列后续块。未修改的 account_directory 格式断言单列排除且不计通过。选定官方文件没有新函数和字段的直接案例，MOI 原形状由 Rust 集成测试验收。真实 Matrixflow 进程留到第 101 块，完整限制见[机器审计](../../compatibility/results/2026-11-20-moi-identity-relation-statistics-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/sql/plan/function/func_builtin.go:1324`、`pkg/sql/plan/function/func_mo.go:133,150` 附近目录函数；目录字段 owner 参考 `pkg/frontend/authenticate.go:1281-1340` 和固定 MO catalog 定义。
-- **官方验收**：`test/distributed/cases/metadata/information_schema.sql`、`test/distributed/cases/metadata/information_schema_statistics.sql`；直接覆盖三个函数的单一官方案例**未知/待查**，补 `matrixone_table_read.go:338-344,765-775` 和 `catalog_metadata_discovery.go:53-64`。
+- **官方验收**：同一冻结候选串行回放未改 `metadata/information_schema.sql` 与 `metadata/information_schema_statistics.sql`，success/error 均与第 94 块基线逐字一致，新增/丢失成功、新增错误行和共同错误块变化均为 0。statistics 保持 32/0/0/0 严格完整通过；information_schema tester 为 2/0/0/0、exit 0，但基线与候选均保留相同 drop database 权限清理诊断，runner exit 1、状态 blocked，因此 `selected_official_files_accepted=false`。18+18 个证据产物已复核。
 - **依赖**：第 82–94 块；目录基础 `13bfbd8dd6194fefc2a462e292a97aa63b8833aa`、`c86be4b7987f31900a8a07ef210b8c7a3dcdc0a0`。
 
 ### 第 96 块：授权目录动态 readback
@@ -485,7 +486,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **9 块（95–103）**。其中 95–100 是 6 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **8 块（96–103）**。其中 96–100 是 5 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
