@@ -13,6 +13,8 @@ enum SourceKind {
     RandomInt,
     RandomFloat,
     Unnest,
+    ResultScan,
+    MetaScan,
 }
 
 pub(crate) struct Source<'a> {
@@ -40,6 +42,8 @@ fn function_name(factor: &TableFactor) -> Option<&str> {
         "generate_random_int64",
         "generate_random_float64",
         "unnest",
+        "result_scan",
+        "meta_scan",
     ]
     .into_iter()
     .find(|candidate| name.eq_ignore_ascii_case(candidate))
@@ -71,6 +75,10 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
         SourceKind::RandomFloat
     } else if function.eq_ignore_ascii_case("unnest") {
         SourceKind::Unnest
+    } else if function.eq_ignore_ascii_case("result_scan") {
+        SourceKind::ResultScan
+    } else if function.eq_ignore_ascii_case("meta_scan") {
+        SourceKind::MetaScan
     } else {
         return Err(Error::unsupported("table function is not implemented"));
     };
@@ -88,6 +96,7 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
         SourceKind::Series => (1..=3).contains(&args.args.len()),
         SourceKind::RandomInt | SourceKind::RandomFloat => args.args.len() <= 4,
         SourceKind::Unnest => (1..=3).contains(&args.args.len()),
+        SourceKind::ResultScan | SourceKind::MetaScan => args.args.len() == 1,
     };
     if !valid_count {
         return Err(Error::unsupported(match kind {
@@ -96,6 +105,9 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
                 "random table function accepts at most four arguments"
             }
             SourceKind::Unnest => "UNNEST requires one to three arguments",
+            SourceKind::ResultScan | SourceKind::MetaScan => {
+                "saved-result table function requires one argument"
+            }
         }));
     }
     if kind == SourceKind::Unnest && alias.is_none() {
@@ -263,6 +275,7 @@ pub(crate) enum Plan {
     Datetime(DateRange),
     Random(RandomPlan),
     Unnest(crate::unnest::Plan),
+    SavedRows(Vec<Row>),
 }
 
 impl Source<'_> {
@@ -310,6 +323,59 @@ impl Source<'_> {
                 outer_row,
             )
             .map(|(plan, schema)| (plan.map(Plan::Unnest), schema)),
+            SourceKind::ResultScan | SourceKind::MetaScan => {
+                self.saved_result(context, prepare, outer_schema, outer_row)
+            }
+        }
+    }
+
+    fn saved_result(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        let results = context
+            .query_results
+            .ok_or_else(|| Error::unsupported("saved-result scans require a live session"))?;
+        if !results.configured() {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "no configure: save query result",
+            ));
+        }
+        let metadata = self.kind == SourceKind::MetaScan;
+        if prepare && metadata {
+            return Ok((None, results.metadata_schema()));
+        }
+        if prepare && matches!(self.args[0], Expr::Value(Value::Null)) {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "invalid input: invalid argument of result_scan",
+            ));
+        }
+        let query_id = match self.eval(self.args[0], context, outer_schema, outer_row)? {
+            Cell::Text(value) => value,
+            _ => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    if metadata {
+                        "invalid input: invalid argument of meta_scan"
+                    } else {
+                        "invalid input: invalid argument of result_scan"
+                    },
+                ));
+            }
+        };
+        let (schema, rows) = results.scan(&query_id, metadata)?;
+        if prepare {
+            Ok((None, schema))
+        } else {
+            Ok((Some(Plan::SavedRows(rows)), schema))
         }
     }
 
@@ -632,6 +698,15 @@ impl Plan {
             Self::Datetime(range) => range.for_each(cancel, emit),
             Self::Random(random) => random.for_each(cancel, emit),
             Self::Unnest(unnest) => unnest.for_each(cancel, emit),
+            Self::SavedRows(rows) => {
+                for row in rows {
+                    check_cancel(cancel)?;
+                    if !emit((String::new(), row.clone()))? {
+                        break;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

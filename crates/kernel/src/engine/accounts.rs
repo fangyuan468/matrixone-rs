@@ -245,6 +245,7 @@ impl Engine {
         tx.commit().map_err(|error| {
             storage(format!("account deletion commit outcome unknown: {error}"))
         })?;
+        self.query_results.remove_tenant(account.tenant)?;
         self.forget_privilege_cache_global(account.tenant);
         self.forget_protected_databases_global(account.tenant);
         #[cfg(test)]

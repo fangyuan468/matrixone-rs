@@ -778,6 +778,7 @@ where
         return Ok((
             Reply {
                 columns,
+                result_schema: Some(output.clone()),
                 ..Default::default()
             },
             output,
@@ -980,6 +981,7 @@ where
         Reply {
             columns,
             rows: reply_rows,
+            result_schema: Some(output.clone()),
             ..Default::default()
         },
         output,

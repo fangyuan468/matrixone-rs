@@ -293,6 +293,15 @@ pub(crate) fn read(
                 .into(),
         ),
         "experimental_fulltext_index" => Cell::Int(0),
+        "save_query_result" | "query_result_maxsize" | "query_result_timeout" => {
+            let name = name.to_ascii_lowercase();
+            let Some(results) = context.and_then(|context| context.query_results) else {
+                return Some(Err(Error::unsupported(
+                    "query result variables require a live session",
+                )));
+            };
+            results.variable(&name, global)
+        }
         "system_time_zone" => Cell::Text("UTC".into()),
         "transaction_isolation" | "tx_isolation" => Cell::Text(
             if global {

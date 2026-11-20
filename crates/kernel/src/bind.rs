@@ -1533,6 +1533,16 @@ fn validate_expr_with(
                 }
                 "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
                 "last_insert_id" if values.is_empty() => Ok(Kind::Uint64),
+                "last_query_id" | "last_uuid" if values.len() <= 1 => {
+                    if let Some(value) = values.first() {
+                        let kind = validate_expr(value, schema)?;
+                        if !kind.is_integer() && !matches!(value, Expr::Value(Value::Null)) {
+                            return Err(bad("last_query_id offset must be an integer"));
+                        }
+                    }
+                    Ok(Kind::Varchar(36))
+                }
+                "last_query_id" | "last_uuid" => Err(bad("invalid function arguments")),
                 _ => Err(Error::unsupported("function is not implemented")),
             }
         }

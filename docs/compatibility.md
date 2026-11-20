@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（保存查询结果与 result_scan/meta_scan，`78eb708d…`，2026-11-20）：实现账号级 GLOBAL/SESSION 保存开关、大小和超时变量，SET GLOBAL 仅允许管理角色，真实语句 UUID、11 项 `last_query_id()` 历史、原始 Cell/Schema 的 `result_scan` 以及 13 列 `meta_scan`。独立 `query_results.redb` sidecar 原子保存元数据和行，支持事务回滚、重连、过期、DROP ACCOUNT/orphan 清理和格式/损坏校验。当前角色重新复核保存 SQL 来源表及实际嵌套 UUID 依赖，metadata 额外要求保存角色。主库最大格式 v71、sidecar v1；详见 [ADR 0163](adr/0163-saved-query-results.md)。ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8`（mtime `2026-11-20 09:11:38 +0800`，size 29102322）串行回放三份未改官方文件，`metadata_compared=true`：保存结果主文件从 **28/100/0/0** 变为 **42/86/0/0**，query_result 从 **95/101/0/0** 变为 **158/38/0/0**，cloud 从 **91/94/1/0** 变为 **147/38/1/0**。合计新增成功 **133**、丢失成功 **0**、原始及无法配对新增错误行 **0**，共同错误块变化 **60** 处；未执行、未报告、上游跳过、结果解析和基础设施诊断、文件级超时均为 0。27 个最终产物及 27 个基线产物见[逐文件结果](../compatibility/results/2026-11-20-saved-query-results-official-macos-arm64.json)。
+
+保存结果集中测试 **8/8**、commit 前后故障与子进程强杀恢复 **2/2**；最终十个相邻 Rust 目标 **35 通过、0 失败、3 个既有条件忽略、0 排除**，合计 **43 个集成测试通过**。候选 make build（68 秒）、版本检查、全目标 Clippy（355 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **455 个代码文件、138492 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-saved-query-results-final-audit-macos-arm64.json)。
+
+`matrixflow_saved_result_round_trip_subscope_accepted=true`、`sidecar_fault_recovery_subscope_accepted=true`、`current_role_and_nested_dependency_authorization_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`selected_official_files_accepted=false`、`user_development_replacement_line_complete=false`。
+
+三份官方 runner/tester exit 均为 **1**，分别保留 **86、38、38** 条失败，cloud 另有 **1** 条官方忽略；60 处共同错误块变化完整留档。sidecar 不兼容 MO objectio 文件路径，未标记 SELECT、失败语句、无列 DML 和 internal SQL 不保存。未运行真实 Matrixflow SQL editor/worker 进程；未跑 1009 或 make experiments，真实断电和满盘恢复未验证。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。工作树内新 Rust 测试二进制复制到 /tmp 后串行执行。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-保存查询结果与-result_scanmeta_scan)。
+
 Confirmed（protected_databases 全局变量与写保护，`5250ee47…`，2026-11-20）：按 MatrixOne 4.2.6 独立空实例实测及 Matrixflow 原 SQL 实现账号级 GLOBAL 持久值、SESSION 连接快照、SHOW 两列回读和 `SELECT @@...`。普通角色对保护库只读，DDL/DML/DROP DATABASE 在真实目标解析后、执行前拒绝，覆盖零行 UPDATE/DELETE；普通库、SELECT、临时 CREATE 和管理探针保留既有行为。原始列表保留空格和大小写，匹配 trim 且数据库名大小写不敏感；非空列表不能直接清空。DROP ACCOUNT 清理设置，重开校验租户归属和元数据。首次非空 SET 升至格式 v71，空赋值不升版。详见 [ADR 0162](adr/0162-protected-databases.md)。ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `5250ee475170b66a3e7088845309be04d66ebf955bdc085967c35f38995cbce3`（mtime `2026-11-20 08:07:30 +0800`，size 28912962）串行回放未改官方 `system_variable/system_variables_new.sql`，`metadata_compared=true`：基线与最终均为 **29/111/0/0**，新增成功、丢失成功、原始新增错误行、无法配对新增错误行、共同错误块变化均为 **0**，success/error 逐字一致。异常、未执行、未报告、上游跳过、结果解析及基础设施诊断、文件级超时均为 0；9 个最终产物及 9 个有效基线产物见[逐文件结果](../compatibility/results/2026-11-20-protected-databases-official-macos-arm64.json)。

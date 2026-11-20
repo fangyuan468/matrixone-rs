@@ -145,6 +145,14 @@ pub(crate) trait Subqueries {
     ) -> Result<Cell>;
 }
 
+pub(crate) trait QueryResults {
+    fn configured(&self) -> bool;
+    fn variable(&self, name: &str, global: bool) -> Cell;
+    fn last_query_id(&self, offset: i64) -> Result<Cell>;
+    fn metadata_schema(&self) -> Schema;
+    fn scan(&self, query_id: &str, metadata: bool) -> Result<(Schema, Vec<Row>)>;
+}
+
 pub(crate) trait Fulltext {
     fn eval(
         &self,
@@ -171,6 +179,7 @@ pub(crate) struct EvalContext<'a> {
     pub privilege_cache_global: bool,
     pub protected_databases: &'a str,
     pub protected_databases_global: &'a str,
+    pub query_results: Option<&'a dyn QueryResults>,
     pub view_security_invoker: bool,
     pub time_zone: &'a crate::time_zone::TimeZone,
     pub block_encryption_mode: &'a str,

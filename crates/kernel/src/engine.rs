@@ -30,6 +30,7 @@ mod password_history;
 mod password_policy;
 mod privilege_cache;
 mod protected_databases;
+mod query_result;
 mod relation_catalog;
 mod role_sql;
 mod roles;
@@ -78,6 +79,7 @@ pub struct Engine {
     cache_epoch: AtomicU64,
     privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
     protected_databases_globals: RwLock<BTreeMap<u64, String>>,
+    query_results: Arc<query_result::Store>,
     // Transient generations prevent session aliases surviving DROP/recreate.
     temporary_database_versions: RwLock<BTreeMap<String, u64>>,
     stopped: AtomicBool,
@@ -122,6 +124,7 @@ pub struct Session {
     fulltext_relevancy_algorithm: String,
     privilege_cache_enabled: bool,
     protected_databases: String,
+    query_results: query_result::SessionState,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
     #[cfg(test)]
     privilege_cache_hits: std::cell::Cell<u64>,
@@ -210,6 +213,9 @@ impl Engine {
         crate::object_ids::migrate(&tx)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
         tx.commit().map_err(storage)?;
+        let main = db.begin_read().map_err(storage)?;
+        let query_results = query_result::Store::open(path, &main)?;
+        drop(main);
         Ok(Arc::new(Self {
             db,
             sequences,
@@ -221,6 +227,7 @@ impl Engine {
             cache_epoch: AtomicU64::new(0),
             privilege_cache_globals: RwLock::new(privilege_cache_globals),
             protected_databases_globals: RwLock::new(protected_databases_globals),
+            query_results,
             temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped: AtomicBool::new(false),
         }))
@@ -240,6 +247,7 @@ impl Engine {
             fulltext_relevancy_algorithm: "TF-IDF".into(),
             privilege_cache_enabled: self.privilege_cache_global(tenant),
             protected_databases: self.protected_databases_global(tenant),
+            query_results: query_result::SessionState::new(self.query_results.global(tenant)),
             privilege_cache: RefCell::new(None),
             #[cfg(test)]
             privilege_cache_hits: std::cell::Cell::new(0),
@@ -673,9 +681,13 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
+        let query_id = self.begin_query_result()?;
         let result = self
             .execute_inner(sql, params, prepare)
             .and_then(|mut reply| {
+                if !prepare {
+                    self.save_query_result(&query_id, sql, &mut reply)?;
+                }
                 for row in &mut reply.rows {
                     for cell in row {
                         if let Cell::Timestamp(value) = cell {
@@ -686,6 +698,7 @@ impl Session {
                 reply.autocommit = self.autocommit;
                 Ok(reply)
             });
+        self.finish_query_result(query_id);
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stopped.store(true, Ordering::Release);
             self.transaction.take();
@@ -708,6 +721,9 @@ impl Session {
             return Ok(reply);
         }
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
+        if let Some(reply) = query_result::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
         if let Some(reply) = protected_databases::execute(self, sql, params, prepare)? {
@@ -809,6 +825,14 @@ impl Session {
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
+        let query_results = query_result::Reader {
+            engine: &self.engine,
+            tenant: self.tenant,
+            state: &self.query_results,
+            principal: self.principal.as_ref(),
+            secondary_roles: self.secondary_roles,
+            cancel: &self.cancel,
+        };
         let context = EvalContext {
             database: &self.database,
             current_role: self.principal.as_ref().map_or(
@@ -830,6 +854,7 @@ impl Session {
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
             protected_databases: &self.protected_databases,
             protected_databases_global: &protected_databases_global,
+            query_results: Some(&query_results),
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             block_encryption_mode: &self.block_encryption_mode,

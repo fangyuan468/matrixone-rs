@@ -203,6 +203,14 @@ pub(super) fn evaluate(
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
     let protected_databases_global = session.engine.protected_databases_global(session.tenant);
+    let query_results = super::query_result::Reader {
+        engine: &session.engine,
+        tenant: session.tenant,
+        state: &session.query_results,
+        principal: session.principal.as_ref(),
+        secondary_roles: session.secondary_roles,
+        cancel: &session.cancel,
+    };
     let context = EvalContext {
         database: &session.database,
         current_role: session.principal.as_ref().map_or(
@@ -224,6 +232,7 @@ pub(super) fn evaluate(
         privilege_cache_global: session.engine.privilege_cache_global(session.tenant),
         protected_databases: &session.protected_databases,
         protected_databases_global: &protected_databases_global,
+        query_results: Some(&query_results),
         view_security_invoker: session.view_security_invoker,
         time_zone: &session.time_zone,
         block_encryption_mode: &session.block_encryption_mode,

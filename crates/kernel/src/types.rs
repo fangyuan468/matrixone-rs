@@ -427,6 +427,8 @@ pub struct Reply {
     pub in_transaction: bool,
     pub autocommit: bool,
     pub parameters: usize,
+    #[serde(skip)]
+    pub(crate) result_schema: Option<Schema>,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

@@ -56,6 +56,7 @@ crates/kernel/src/
   engine/accounts.rs            账号目录、创建/删除事务、校验与故障注入
   engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
   engine/protected_databases.rs protected_databases 变量、v71 租户持久值与普通角色写保护
+  engine/query_result.rs         保存结果 sidecar、GLOBAL/SESSION、连接历史、依赖鉴权与生命周期
   engine/derived_query.rs       有界派生来源执行、真实来源鉴权与事务快照
   engine/subquery.rs            同一事务内的独立谓词/标量子查询、逐来源鉴权、缓存和预算
   engine/insert_select.rs       同一授权事务内的来源物化、类型化赋值与直接字面量转换
@@ -99,6 +100,7 @@ crates/kernel/src/
   bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
 crates/kernel/tests/protected_databases.rs protected_databases 的 MOI 原形状、账号隔离、写保护、重开与格式验收
+crates/kernel/tests/query_results.rs 保存结果、历史、扫描/metadata、依赖权限、损坏/orphan 与重开验收
 crates/kernel/tests/auto_increment_offset.rs 会话建表偏移、变量校验、持久/临时序号与重开验收
 crates/kernel/tests/transaction_snapshots.rs 只读稳定快照、首次持久写升级、写纪元冲突与临时/PREPARE 边界
 crates/kernel/tests/transaction_isolation.rs RC 语句行/目录快照、写等待、超时、取消、SET TRANSACTION 与 SI 守护

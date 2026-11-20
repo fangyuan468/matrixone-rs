@@ -1416,6 +1416,22 @@ pub(crate) fn eval(
                     crate::VERSION
                 ))),
                 "last_insert_id" => Ok(Cell::UInt(context.last_insert_id)),
+                "last_query_id" | "last_uuid" if values.len() <= 1 => {
+                    let offset = match values.first().map(|value| recurse(value)).transpose()? {
+                        None => -1,
+                        Some(Cell::Int(value)) => value,
+                        Some(Cell::UInt(value)) => {
+                            i64::try_from(value).map_err(|_| bad("invalid last_query_id offset"))?
+                        }
+                        Some(Cell::Null) => return Ok(Cell::Null),
+                        Some(_) => return Err(bad("last_query_id offset must be an integer")),
+                    };
+                    context
+                        .query_results
+                        .ok_or_else(|| Error::unsupported("last_query_id requires a live session"))?
+                        .last_query_id(offset)
+                }
+                "last_query_id" | "last_uuid" => Err(bad("invalid function arguments")),
                 "database" => Ok(Cell::Text(context.database.into())),
                 "current_role" | "current_role_name" if values.is_empty() => {
                     Ok(Cell::Text(context.current_role.into()))

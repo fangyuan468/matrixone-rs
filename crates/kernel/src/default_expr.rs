@@ -41,6 +41,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             privilege_cache_global: false,
             protected_databases: "",
             protected_databases_global: "",
+            query_results: None,
             view_security_invoker: false,
             time_zone: &time_zone,
             block_encryption_mode: crate::aes_functions::DEFAULT_MODE,

@@ -1,0 +1,36 @@
+# ADR 0163：独立 sidecar 的保存查询结果
+
+- 日期：2026-11-20
+- 状态：Confirmed（设计固定；最终实现与验证范围见 `docs/mo-regression.md` 和机器审计）
+
+## 参考语义与目标
+
+固定 MO revision `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `save_query_result`、`query_result_maxsize` 和 `query_result_timeout` 是动态 GLOBAL/SESSION 变量，默认分别为 OFF、100 MiB 和 24 小时。`save_result` 与 `cloud_user` 首注释允许 SELECT 保存；其他可返回结果的语句不因缺少 SELECT marker 而被同一条件排除。
+
+每条客户端语句使用新的 UUID。执行中的 `last_query_id()` 读取执行前历史，默认返回上一语句 ID；语句结束后 ID 进入最多 11 项的连接历史。无历史返回 NULL，负偏移从末尾倒数，非负偏移从零开始，越界报错。结果使用当前语句 UUID 保存，事务 ROLLBACK 后仍可读取。
+
+`result_scan` 返回原始 Cell 类型和小写列名，重复列名按 MO 规则增加序号；`meta_scan` 投影 `query_id, statement, account_id, role_id, result_path, create_time, result_size, tables, user_id, expired_time, ColumnMap, savedRowCount, queryRowCount` 13 列。大小限制为 0 时仍保存元数据，但结果路径为空且 result_size 为 0。关闭变量、未知或过期 UUID、空结果路径均显式报错。result_scan 的 prepared 参数拒绝，meta_scan 的 prepared 参数在执行时求值。
+
+## 决策
+
+`engine/query_result.rs` 统一负责变量、连接历史、记录编码、读取和生命周期。独立 `query_results.redb` 使用 v1 格式，包含 `query_result_records_v1`、`query_result_settings_v1` 和 `query_result_format`。记录键由固定宽度 tenant ID 与规范 UUID 组成；单条 JSON 记录同时保存原始 Schema fields、Cell 行、原始 SQL、所选数据库、保存者身份、来源表、时间、大小和行列计数。元数据与行在同一个 Immediate redb 事务提交，避免半条记录。
+
+sidecar 与主业务事务分离：已返回的 SELECT/SHOW 结果在用户事务回滚后仍存在，Session 持有主库写事务时也不需要再获取主库写锁。主库最大格式保持 v71，sidecar v1 单独校验。打开时校验 live tenant 的记录和设置，清除 DROP ACCOUNT 已提交后遗留的 orphan；账号 ID 不复用，崩溃留下的 orphan 不会被其他账号读取。DROP ACCOUNT 在主库提交后删除 sidecar 记录与 GLOBAL 设置，后续打开完成崩溃恢复清理。
+
+GLOBAL 值按 tenant 持久化，新连接取得快照；SESSION 修改只影响当前连接。SET GLOBAL 仅允许 moadmin/accountadmin 或内部管理会话。GLOBAL 写入与 DROP ACCOUNT 清理统一按 globals、writing 顺序加锁；GLOBAL 写入在 globals 锁内复核主库 tenant 存活状态，先提交 sidecar，再发布内存值，避免与账号清理死锁或在删除后重新发布设置。过期记录在打开和后续保存时清理。结果序列化大小超过当前 SESSION maxsize 时仅保存元数据，queryRowCount 保留实际返回行数。
+
+`Reply` 增加不进入 ABI/wire 序列化的内部结果 Schema；SELECT 输出现有 owner 填充它，SHOW 等结果由现有 Column 元数据构造读取 Schema。结果在会话时区显示转换前保存，TIMESTAMP 读取后仍由当前会话时区统一显示。
+
+非管理读取按保存 SQL、保存时数据库和当前角色重新调用 `roles::authorize`。执行 result_scan/meta_scan 时记录实际读取的 UUID 依赖，并随新结果持久化；后续读取沿依赖链递归复核，去重且最多检查 64 条记录，避免嵌套保存结果绕过原始表权限或在新连接中重新解释 last_query_id。result_scan 使用当前角色及继承权限复核；固定官方 `query_result.sql` 要求切换角色后的 meta_scan 仍拒绝，因此 meta_scan 额外要求当前角色与保存角色一致。tenant 键隔离先于记录读取，跨 tenant 使用相同 UUID 返回 not found。
+
+无新增外部依赖、wire、ABI 或 spill；ABI 14、feature bits 31 不变。
+
+## 保留边界
+
+本块只保存已经成功物化且有客户端列的结果，不为失败语句、无列 DML、internal SQL 或未带允许 marker 的直接 SELECT 创建记录。记录使用 JSON/redb，而不是 MO objectio 文件格式；result_path 是本地逻辑标识，不承诺与 MO 文件服务路径互换。单次结果仍受现有执行器预算限制，过期清理不声称提供跨多个 Engine 进程的协调。
+
+## 验证要求
+
+集中测试覆盖 MOI SQL editor/worker 原形状、显式 UUID、历史偏移、原始类型与列名、分页/JOIN、metadata 13 列、prepared 差异、大小为 0、过期、关闭变量、事务回滚、重连、账号与角色隔离、嵌套结果依赖撤权、DROP ACCOUNT 清理、损坏记录、格式版本、orphan 记录/设置和 sidecar 重开。库内故障与子进程强杀覆盖设置和记录的 commit 前后。
+
+最终运行相邻变量/PREPARE/账号/角色/生成表函数回归、全目标 Clippy、release build、inventory 和静态检查；用同一冻结候选串行回放三份官方保存结果文件，逐语句比较成功 SQL 与完整错误块，保留所有独立失败。
