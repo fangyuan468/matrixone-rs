@@ -2,7 +2,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const EDGES: TableDefinition<&str, &str> = TableDefinition::new("role_inheritance_v1");
+pub(in crate::engine) const EDGES: TableDefinition<&str, &str> =
+    TableDefinition::new("role_inheritance_v1");
 const MAX_EDGES: usize = 4096;
 
 fn tenant_range(tenant: u64) -> (String, String) {

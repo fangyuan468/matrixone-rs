@@ -1,9 +1,9 @@
 //! Grant options for existing role-to-user and role-to-role memberships.
 use super::*;
 
-pub(super) const ROLE_OPTIONS: TableDefinition<&str, bool> =
+pub(in crate::engine) const ROLE_OPTIONS: TableDefinition<&str, bool> =
     TableDefinition::new("role_inheritance_grant_options_v1");
-const USER_OPTIONS: TableDefinition<&str, bool> =
+pub(in crate::engine) const USER_OPTIONS: TableDefinition<&str, bool> =
     TableDefinition::new("role_membership_grant_options_v1");
 
 fn version(tx: &WriteTransaction) -> Result<u64> {

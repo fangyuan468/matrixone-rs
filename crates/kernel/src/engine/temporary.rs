@@ -39,7 +39,7 @@ impl Temporary {
             .map_err(storage)?
             .insert(tenant, 1)
             .map_err(storage)?;
-        initialize_format(&tx, crate::write::FormatFeature::PersistedType)?;
+        initialize_format(&tx, crate::storage::FormatFeature::PersistedType)?;
         crate::indexes::initialize(&tx)?;
         crate::object_ids::migrate(&tx)?;
         tx.commit().map_err(storage)?;

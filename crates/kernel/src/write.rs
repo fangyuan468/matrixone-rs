@@ -2,7 +2,9 @@ use crate::context::{EvalContext, OuterColumn, OuterScope};
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
-use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, RowIdLane, View, next_row_id, row_key};
+use crate::storage::{
+    CATALOG, DATABASES, FORMAT, FormatFeature, ROWS, RowIdLane, View, next_row_id, row_key,
+};
 use crate::types::*;
 use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
@@ -990,10 +992,6 @@ mod foreign_key_tests;
 #[cfg(test)]
 #[path = "write_tests.rs"]
 mod tests;
-
-pub(crate) enum FormatFeature {
-    PersistedType,
-}
 
 fn require_hyphen_format(
     tx: &WriteTransaction,
@@ -2591,7 +2589,7 @@ pub(crate) fn execute(
                 require_unicode_name_format(tx, initialize_format)?;
             }
             crate::object_ids::create_database(tx, &key)?;
-            crate::ownership::record(tx, context.tenant, &name, role)?;
+            crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
             Ok(Reply::default())
         }
         Command::Create(
@@ -2785,7 +2783,7 @@ pub(crate) fn execute(
             if schema.fields.iter().any(|field| !field.comment.is_empty()) {
                 crate::ownership::checkpoint("column_comment_catalog_written")?;
             }
-            crate::ownership::record(tx, context.tenant, &name, role)?;
+            crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
             if let Some(input) = clone_input {
                 // Catalog mutation has started. Finish the complete raw copy so a
                 // recoverable cancellation cannot expose a partially cloned table.
@@ -3089,7 +3087,7 @@ pub(crate) fn execute(
             crate::views::insert(tx, context.tenant, &name, &definition)?;
             #[cfg(test)]
             crate::ownership::checkpoint("view_definition_written")?;
-            crate::ownership::record(tx, context.tenant, &name, role)?;
+            crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
             Ok(Reply::default())
         }
         Command::DropView(object, if_exists) => {

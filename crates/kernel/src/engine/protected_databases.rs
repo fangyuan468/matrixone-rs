@@ -103,6 +103,11 @@ pub(super) fn authorize(
     check(view, database)
 }
 
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(SETTINGS).map_err(storage)?;
+    Ok(())
+}
+
 pub(super) fn validate(tx: &WriteTransaction, version: u64) -> Result<()> {
     let present = tx
         .list_tables()
@@ -197,7 +202,7 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         View::Write(&tx, tenant, None).check_tenant()?;
-        initialize_format(&tx, crate::write::FormatFeature::PersistedType)?;
+        initialize_format(&tx, crate::storage::FormatFeature::PersistedType)?;
         crate::indexes::initialize(&tx)?;
         crate::ivfflat::initialize(&tx)?;
         {

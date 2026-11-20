@@ -10,10 +10,14 @@ mod inheritance;
 #[path = "role_rename.rs"]
 mod rename;
 
+pub(super) use grant_options::{ROLE_OPTIONS, USER_OPTIONS};
+pub(super) use inheritance::EDGES;
+
 pub(super) const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
-const MEMBERSHIPS: TableDefinition<&str, bool> = TableDefinition::new("role_memberships_v1");
+pub(super) const MEMBERSHIPS: TableDefinition<&str, bool> =
+    TableDefinition::new("role_memberships_v1");
 const VALIDATION_IDS: TableDefinition<u64, u64> = TableDefinition::new("role_validation_ids_tmp");
 const VALIDATION_ROLES: TableDefinition<u64, u64> =
     TableDefinition::new("role_validation_roles_tmp");
@@ -26,15 +30,15 @@ const MAX_RECORD: usize = 4096;
 #[serde(deny_unknown_fields)]
 pub(super) struct Role {
     pub(super) id: u64,
-    create_database: bool,
+    pub(super) create_database: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct User {
     pub(super) id: u64,
-    role: String,
-    role_id: u64,
+    pub(super) role: String,
+    pub(super) role_id: u64,
     pub(super) verifier: [u8; 20],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) host: Option<String>,
@@ -398,7 +402,7 @@ fn reserved_role(name: &str) -> bool {
     matches!(name, "public" | "accountadmin" | "moadmin")
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: &[u8]) -> Result<T> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &[u8]) -> Result<T> {
     if value.len() > MAX_RECORD {
         return Err(storage("role catalog record exceeds size limit"));
     }
@@ -3035,7 +3039,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     Ok(())
 }
 
-fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
+pub(super) fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
     let (tenant, ids) = if let Some(rest) = key.strip_prefix('\x01') {
         if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
             return Err(storage("invalid role membership key"));
@@ -3059,7 +3063,7 @@ fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
     Ok((tenant, user, role))
 }
 
-fn parse_key(key: &str, version: u64, user: bool) -> Result<(u64, &str)> {
+pub(super) fn parse_key(key: &str, version: u64, user: bool) -> Result<(u64, &str)> {
     let valid = |name: &str| {
         if user && version >= 32 {
             valid_user_name(name)

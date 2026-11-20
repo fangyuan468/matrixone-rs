@@ -14,7 +14,7 @@ use std::{
 };
 
 const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
+pub(crate) const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
 
 pub(crate) struct Creator {
     pub role: Option<u64>,
@@ -677,7 +677,7 @@ fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
-fn valid_grant(scope: &str, value: u8, version: u64) -> bool {
+pub(crate) fn valid_grant(scope: &str, value: u8, version: u64) -> bool {
     let mask = if version >= 44 { 7 } else { 3 };
     value & 1 != 0 && value & !mask == 0 && (scope != "*" || value & 2 == 0)
 }

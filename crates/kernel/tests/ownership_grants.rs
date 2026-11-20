@@ -114,7 +114,7 @@ fn corrupted_or_misversioned_ownership_grants_fail_closed() {
             let mut owners = tx.open_table(OWNERS).unwrap();
             match corruption {
                 "unknown-bit" => {
-                    owners.insert(key.as_str(), 9).unwrap();
+                    owners.insert(key.as_str(), 17).unwrap();
                 }
                 "no-grant" => {
                     owners.insert(key.as_str(), 4).unwrap();

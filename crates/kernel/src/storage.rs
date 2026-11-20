@@ -17,6 +17,9 @@ pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
 pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
 pub(crate) const SYSTEM_COLUMNS_TABLE: &str = "mo_catalog.mo_columns";
 pub(crate) const SYSTEM_INDEXES_TABLE: &str = "mo_catalog.mo_indexes";
+pub(crate) const SYSTEM_USER_GRANT_TABLE: &str = "mo_catalog.mo_user_grant";
+pub(crate) const SYSTEM_ROLE_GRANT_TABLE: &str = "mo_catalog.mo_role_grant";
+pub(crate) const SYSTEM_ROLE_PRIVS_TABLE: &str = "mo_catalog.mo_role_privs";
 pub(crate) const SYSTEM_INFORMATION_COLUMNS_TABLE: &str = "information_schema.columns";
 pub(crate) const SYSTEM_INFORMATION_SCHEMATA_TABLE: &str = "information_schema.schemata";
 pub(crate) const SYSTEM_INFORMATION_TABLES_TABLE: &str = "information_schema.tables";
@@ -25,6 +28,11 @@ pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics"
 
 pub(crate) const CLONE_BATCH_ROWS: usize = 4096;
 pub(crate) const CLONE_BATCH_BYTES: usize = 1024 * 1024;
+
+pub(crate) enum FormatFeature {
+    PersistedType,
+    Creator,
+}
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
     let databases = tx.open_table(DATABASES).map_err(storage)?;
@@ -276,6 +284,9 @@ impl View<'_> {
             SYSTEM_TABLES_TABLE => (SYSTEM_DATABASE, SystemTable::Tables),
             SYSTEM_COLUMNS_TABLE => (SYSTEM_DATABASE, SystemTable::Columns),
             SYSTEM_INDEXES_TABLE => (SYSTEM_DATABASE, SystemTable::Indexes),
+            SYSTEM_USER_GRANT_TABLE => (SYSTEM_DATABASE, SystemTable::UserGrant),
+            SYSTEM_ROLE_GRANT_TABLE => (SYSTEM_DATABASE, SystemTable::RoleGrant),
+            SYSTEM_ROLE_PRIVS_TABLE => (SYSTEM_DATABASE, SystemTable::RolePrivs),
             SYSTEM_INFORMATION_COLUMNS_TABLE => {
                 (INFORMATION_SCHEMA_DATABASE, SystemTable::InformationColumns)
             }
@@ -661,8 +672,11 @@ impl View<'_> {
                             | "mo_database"
                             | "mo_indexes"
                             | "mo_role"
+                            | "mo_role_grant"
+                            | "mo_role_privs"
                             | "mo_tables"
                             | "mo_user"
+                            | "mo_user_grant"
                     )
                 });
             }

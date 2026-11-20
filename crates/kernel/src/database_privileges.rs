@@ -4,9 +4,11 @@ use crate::storage::{DATABASES, FORMAT, View, tenant_key};
 use crate::types::{Result, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_create_table_grants_v1");
-const VIEW_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_view_grants_v1");
-const ACCOUNT: &str = "@"; // Cannot be a valid database identifier.
+pub(crate) const GRANTS: TableDefinition<&str, u8> =
+    TableDefinition::new("database_create_table_grants_v1");
+pub(crate) const VIEW_GRANTS: TableDefinition<&str, u8> =
+    TableDefinition::new("database_view_grants_v1");
+pub(crate) const ACCOUNT: &str = "@"; // Cannot be a valid database identifier.
 const ACCOUNT_ALL: u8 = 1;
 const ACCOUNT_ALL_OPTION: u8 = 2;
 const DATABASE_ALL: u8 = 4;
@@ -87,7 +89,7 @@ fn key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
-fn marker(scope: &str, value: u8, view: bool) -> Result<u8> {
+pub(crate) fn marker(scope: &str, value: u8, view: bool) -> Result<u8> {
     if view {
         if scope == ACCOUNT
             || value == 0

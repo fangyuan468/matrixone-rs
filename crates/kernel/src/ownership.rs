@@ -1,13 +1,13 @@
 //! Transactional, role-scoped ownership records for the supported SQL subset.
 use crate::schema::{ident, table_name};
 use crate::sql::{Command, relation};
-use crate::storage::{CATALOG, DATABASES, FORMAT, View, tenant_key};
+use crate::storage::{CATALOG, DATABASES, FORMAT, FormatFeature, View, tenant_key};
 use crate::types::{Error, Result, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use sqlparser::ast::{FromTable, SetExpr, Statement};
 use std::sync::atomic::AtomicBool;
 
-const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
+pub(crate) const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(OWNERS).map_err(storage)?;
@@ -26,9 +26,66 @@ fn key(tenant: u64, object: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, object))
 }
 
+pub(crate) fn valid_marker(value: u8, version: u64) -> bool {
+    value & !15 == 0 && (version >= 72 || value & 8 == 0) && (value & 1 != 0 || value == 8)
+}
+
+pub(crate) fn creators(
+    table: &impl ReadableTable<&'static str, u8>,
+    requested: u64,
+    cancel: &AtomicBool,
+) -> Result<std::collections::BTreeMap<(u64, String), u64>> {
+    let mut creators = std::collections::BTreeMap::new();
+    let mut bytes = 0usize;
+    for (count, entry) in table.iter().map_err(storage)?.enumerate() {
+        crate::types::check_cancel(cancel)?;
+        let (key, marker) = entry.map_err(storage)?;
+        bytes = bytes.saturating_add(key.value().len());
+        if count >= 100_000 || bytes > crate::types::MAX_SCAN {
+            return Err(crate::types::Error::resource(
+                "object creator scan exceeds local-alpha budget",
+            ));
+        }
+        let raw = key.value();
+        let (object_key, role_hex) = raw
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid object ownership key"))?;
+        let (tenant, object) = if let Some(rest) = object_key.strip_prefix('\x01') {
+            if rest.len() < 18 || rest.as_bytes().get(16) != Some(&b'/') {
+                return Err(storage("invalid object ownership tenant"));
+            }
+            let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+            if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+                return Err(storage("invalid object ownership tenant"));
+            }
+            (tenant, &rest[17..])
+        } else {
+            (0, object_key)
+        };
+        if requested != 0 && tenant != requested {
+            continue;
+        }
+        let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
+        let marker = marker.value();
+        if format!("{role:016x}") != role_hex || !valid_marker(marker, 72) {
+            return Err(storage("invalid object ownership marker"));
+        }
+        if marker & 8 == 0 {
+            continue;
+        }
+        if object.starts_with('@')
+            || object.contains('*')
+            || creators.insert((tenant, object.to_owned()), role).is_some()
+        {
+            return Err(storage("invalid object creator metadata"));
+        }
+    }
+    Ok(creators)
+}
+
 fn has(table: &impl ReadableTable<&'static str, u8>, key: &str, option: bool) -> Result<bool> {
     match table.get(key).map_err(storage)?.map(|v| v.value()) {
-        Some(value) if value & 1 != 0 && value & !7 == 0 => Ok(!option || value & 4 != 0),
+        Some(value) if valid_marker(value, 72) => Ok(value & 1 != 0 && (!option || value & 4 != 0)),
         None => Ok(false),
         Some(_) => Err(storage("invalid object ownership marker")),
     }
@@ -330,26 +387,40 @@ fn set_object(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |value| value.value());
     let mut owners = tx.open_table(OWNERS).map_err(storage)?;
     let key = key(tenant, object, role);
     let old = owners
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old != 0 && (old & 1 == 0 || old & !7 != 0) {
+    if old != 0 && !valid_marker(old, version) {
         return Err(storage("invalid object ownership marker"));
     }
     if grant {
-        let origin = if old == 0 {
+        let origin = if old & 1 == 0 {
             u8::from(local) * 2
         } else {
             old & 2
         };
         owners
-            .insert(key.as_str(), 1 | origin | (u8::from(with_option) * 4))
+            .insert(
+                key.as_str(),
+                1 | origin | (u8::from(with_option) * 4) | (old & 8),
+            )
             .map_err(storage)?;
     } else if old != 0 && (old & 2 != 0) == local {
-        owners.remove(key.as_str()).map_err(storage)?;
+        let creator = old & 8;
+        if creator == 0 {
+            owners.remove(key.as_str()).map_err(storage)?;
+        } else {
+            owners.insert(key.as_str(), creator).map_err(storage)?;
+        }
     }
     Ok(())
 }
@@ -423,13 +494,15 @@ pub(crate) fn record(
     tenant: u64,
     object: &str,
     role: Option<u64>,
+    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<()> {
     let Some(role) = role else { return Ok(()) };
+    initialize_format(tx, FormatFeature::Creator)?;
     #[cfg(test)]
     checkpoint("before_owner")?;
     tx.open_table(OWNERS)
         .map_err(storage)?
-        .insert(key(tenant, object, role).as_str(), 1)
+        .insert(key(tenant, object, role).as_str(), 1 | 8)
         .map_err(storage)?;
     let mut format = tx.open_table(FORMAT).map_err(storage)?;
     let version = format
@@ -437,7 +510,7 @@ pub(crate) fn record(
         .map_err(storage)?
         .map(|v| v.value())
         .unwrap_or(1);
-    format.insert("version", version.max(11)).map_err(storage)?;
+    format.insert("version", version.max(72)).map_err(storage)?;
     #[cfg(test)]
     checkpoint("after_owner")?;
     Ok(())
@@ -554,6 +627,7 @@ pub(crate) fn validate_catalog(
     let owners = tx.open_table(OWNERS).map_err(storage)?;
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    let mut creators = std::collections::BTreeSet::new();
     for entry in owners.iter().map_err(storage)? {
         let (key, marker) = entry.map_err(storage)?;
         let key = key.value();
@@ -615,11 +689,15 @@ pub(crate) fn validate_catalog(
             (false, [_, _]) => catalog.get(object_key).map_err(storage)?.is_some(),
             _ => false,
         };
-        let valid_marker = marker.value() & 1 != 0
-            && marker.value() & !7 == 0
-            && (version >= 30 || marker.value() == 1)
-            && (!matches!(object, "@t:*" | "@v:*") || marker.value() & 2 == 0)
-            && (!(view_owner || table_view_alias) || version >= 45);
+        let marker = marker.value();
+        let creator = marker & 8 != 0;
+        let creator_valid = !creator
+            || (!wildcard && !object.starts_with('@') && creators.insert(object_key.to_owned()));
+        let valid_marker = valid_marker(marker, version)
+            && (version >= 30 || marker == 1)
+            && (!matches!(object, "@t:*" | "@v:*") || marker & 2 == 0)
+            && (!(view_owner || table_view_alias) || version >= 45)
+            && creator_valid;
         let valid_tenant =
             tenant == 0 || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) == Some(1);
         if format!("{role:016x}") != role_hex

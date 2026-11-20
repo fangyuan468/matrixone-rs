@@ -29,6 +29,7 @@ pub(crate) mod multi_update;
 mod password_history;
 mod password_policy;
 mod privilege_cache;
+mod privilege_catalog;
 mod protected_databases;
 mod query_result;
 mod relation_catalog;
@@ -171,7 +172,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=71) {
+            if !matches!(version, 1..=72) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -491,6 +492,9 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::Indexes => {
             relation_catalog::rows(view, relation_catalog::Relation::Indexes, sequences, cancel)?
         }
+        crate::storage::SystemTable::UserGrant => privilege_catalog::user_grants(view, cancel)?,
+        crate::storage::SystemTable::RoleGrant => privilege_catalog::role_grants(view, cancel)?,
+        crate::storage::SystemTable::RolePrivs => privilege_catalog::role_privileges(view, cancel)?,
         crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
             view,
             relation_catalog::Relation::InformationColumns,
@@ -621,15 +625,19 @@ fn view_creator(
     Ok(creator)
 }
 
-// New persisted schema types advance the same reader gate as identity and view
-// metadata. Prepare every earlier format prerequisite in this transaction.
-fn initialize_format(tx: &WriteTransaction, feature: crate::write::FormatFeature) -> Result<()> {
+// New persisted schema types and creators advance the same reader gate as
+// identity and view metadata. Prepare every earlier prerequisite in this transaction.
+fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeature) -> Result<()> {
+    let creator = matches!(feature, crate::storage::FormatFeature::Creator);
     roles::prepare_view_objects_format(tx)?;
-    if matches!(feature, crate::write::FormatFeature::PersistedType) {
-        login_control::initialize(tx)?;
-        password_history::initialize(tx)?;
-        crate::table_privileges::initialize_extended(tx)?;
-        crate::table_privileges::initialize_options(tx)?;
+    login_control::initialize(tx)?;
+    password_history::initialize(tx)?;
+    crate::table_privileges::initialize_extended(tx)?;
+    crate::table_privileges::initialize_options(tx)?;
+    if creator {
+        crate::indexes::initialize(tx)?;
+        crate::ivfflat::initialize(tx)?;
+        protected_databases::initialize(tx)?;
     }
     Ok(())
 }

@@ -1,5 +1,24 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 授权目录动态 readback 与物理 creator
+
+Confirmed（有界同事务目录与 creator 机制，`949c4838…`）：固定 MO 的授权目录和物理对象 owner 语义适配到现有 redb 身份、membership/options、继承和权限表。`mo_user_grant/mo_role_grant/mo_role_privs` 在主查询同一 `View` 动态生成，复用第 95 块外部 ID 映射以及真实 database/`Schema.id`，没有第二份持久授权副本。格式 v72 用 ownership marker bit3 保存 creator，authenticated DDL 写 `1|8`，撤权保留 creator-only `8`；旧格式出现该位、重复 creator 和未知位均 fail closed。无 principal 的 root/账号管理员 DDL 保持 NULL owner。Matrixflow `permission_reconcile.go`、`iam_authorization.go` 的授权及 owner JOIN 原查询由集中测试覆盖。详见 [ADR 0165](adr/0165-privilege-catalog-readback.md)，ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `949c483820dc2ed49c441298fb6bd6bd257ee41cdf6cf02f62d3a8fc3ca71371`（mtime `2026-11-20 11:32:10 +0800`，size 29391362）以第 95 块冻结程序 `0d74c320…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/grant_privs_role.sql`](../compatibility/results/2026-11-20-privilege-catalog-readback-official-macos-arm64.json) | 162/64/0/0 | 178/48/0/0 | 16 | 0 | 0 | 4 | 1 / 1 / false |
+| [`tenant/privilege/create_user_default_role.sql`](../compatibility/results/2026-11-20-privilege-catalog-readback-official-macos-arm64.json) | 122/5/0/0 | 122/5/0/0 | 0 | 0 | 0 | 0 | 1 / 1 / false |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致。两份无法配对新增错误行和错误迁移均为 **0**；最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0，18 个最终证据产物及 18 个基线产物全部复核。create_user_default_role 的 success/error 与基线逐字一致。grant_privs_role 新增 16 条动态目录及 JOIN 查询成功；共同错误行 **66、76、110、189** 从 `no such table` 变为动态目录结果，但仍与官方预期不同，完整前后块保存在 `target/stage96-verification/changed-common-errors.txt` 和机器报告中，未据此宣称整文件通过。
+
+最终 13 个 Rust 目标 **61 通过、0 失败、7 个条件忽略、1 个显式排除**，其中 privilege_catalog **6/6**。覆盖默认/显式/撤销 membership、角色继承及 option、account/database/table/view/ownership 的真实 ID 和层级、creator-only、同一事务与重开、多租户、对象/角色删除、损坏元数据和 Matrixflow 权限协调/IAM/owner 原查询。`account_directory::invalid_names_are_rejected_without_format_upgrade` 继续显式排除，exit 0 的目标为 4 通过、1 忽略、1 filtered out，该排除不计通过。`role_login` 在 authenticated CREATE DATABASE 后的格式契约由 v11 更新为 v72；首次 left 72/right 11 失败及修正后通过日志均保留。
+
+最终 make build（65 秒）、`./bin/mors version`、全目标 Clippy（516 秒）、cargo check、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **457 个代码文件、141147 物理行**。首次私有可见性、creator 前置格式初始化、Matrixflow 合成目录夹具、Clippy 参数数和 `ownership -> write -> ownership` 依赖环均保留失败日志，修正后复验；`FormatFeature` 最终归入 storage owner。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`transactional_privilege_catalog_subscope_accepted=true`、`real_identity_object_id_and_owner_join_subscope_accepted=true`、`format_v72_physical_creator_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=false`、`official_files_directly_cover_dynamic_privilege_catalogs=true`、`matrixflow_original_shapes_covered_by_focused_tests=true`、`selected_official_files_accepted=false`。REFERENCE、INDEX 和 SHOW TABLES grant option 留到第 97 块，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-privilege-catalog-readback-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 MOI 身份、隐藏列与关系统计
 
 Confirmed（有界目录与同事务统计机制，`0d74c320…`）：固定 MO 的账号/用户/角色保留 ID 和目录函数语义适配到现有身份存储与关系目录。普通用户和角色通过 `roles::catalog_id` 将持久 ID 加 2 后投影，避免与 0/1/2 内建身份冲突；第 96 块必须复用该映射。`att_is_hidden` 复用 `hidden_primary_field`，SHOW CREATE 与 `rel_createsql` 复用同一 DDL renderer。关系统计通过主 SELECT 已有的 `subquery::Execution` 和事务 `View` 完整扫描，不使用 JOIN 的 1024 行采样。详见 [ADR 0164](adr/0164-moi-identity-and-relation-statistics.md)，主库最大格式 v71、ABI 14、feature bits 31 不变。

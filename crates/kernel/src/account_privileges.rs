@@ -3,8 +3,10 @@ use crate::storage::{FORMAT, View, tenant_key};
 use crate::types::{Result, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
-const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("account_management_options_v1");
+pub(crate) const GRANTS: TableDefinition<&str, u8> =
+    TableDefinition::new("account_management_grants_v1");
+pub(crate) const OPTIONS: TableDefinition<&str, u8> =
+    TableDefinition::new("account_management_options_v1");
 const V19_BITS: u8 = 31;
 const V24_BITS: u8 = 63;
 const MANAGE_GRANTS_OPTION: u8 = 128;
@@ -32,7 +34,7 @@ fn valid_bits(version: u64) -> u8 {
     }
 }
 
-fn valid_marker(bits: u8, version: u64) -> bool {
+pub(crate) fn valid_marker(bits: u8, version: u64) -> bool {
     bits & !valid_bits(version) == 0
         && (bits & MANAGE_GRANTS_OPTION == 0 || bits & Privilege::ManageGrants as u8 != 0)
 }

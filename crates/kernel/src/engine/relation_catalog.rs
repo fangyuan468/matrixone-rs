@@ -97,7 +97,21 @@ fn database_identity(table: &impl ReadableTable<&'static str, u64>, key: &str) -
         .ok_or_else(|| storage("missing persistent database identity"))
 }
 
-fn database_row(id: u64, name: &str, tenant: u64, system: bool) -> Result<Row> {
+fn role_id(id: u64) -> Result<Cell> {
+    if id == roles::PUBLIC_ROLE_ID {
+        Ok(Cell::Int(1))
+    } else {
+        Ok(Cell::Int(roles::catalog_id(id)?))
+    }
+}
+
+fn database_row(
+    id: u64,
+    name: &str,
+    tenant: u64,
+    system: bool,
+    creator: Option<u64>,
+) -> Result<Row> {
     Ok(vec![
         Cell::UInt(id),
         Cell::Text(name.into()),
@@ -118,7 +132,7 @@ fn database_row(id: u64, name: &str, tenant: u64, system: bool) -> Result<Row> {
         } else {
             Cell::Null
         },
-        Cell::Null,
+        creator.map(role_id).transpose()?.unwrap_or(Cell::Null),
         Cell::Null,
         Cell::Null,
         account_id(tenant)?,
@@ -131,6 +145,7 @@ fn database_rows(
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
     requested: u64,
+    creators: &BTreeMap<(u64, String), u64>,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
@@ -159,6 +174,7 @@ fn database_rows(
                 name,
                 tenant,
                 false,
+                creators.get(&(tenant, name.to_owned())).copied(),
             )?,
         )?;
     }
@@ -166,7 +182,7 @@ fn database_rows(
     // system database already supplies its own row in the system scan.
     if requested != 0 || databases.get("mo_catalog").map_err(storage)?.is_none() {
         budget.charge("mo_catalog".len())?;
-        budget.push(&mut rows, database_row(1, "mo_catalog", 0, true)?)?;
+        budget.push(&mut rows, database_row(1, "mo_catalog", 0, true, None)?)?;
     }
     for &tenant in tenants {
         check_cancel(cancel)?;
@@ -176,7 +192,7 @@ fn database_rows(
                 continue;
             }
             budget.charge(key.len())?;
-            budget.push(&mut rows, database_row(id, name, tenant, true)?)?;
+            budget.push(&mut rows, database_row(id, name, tenant, true, None)?)?;
         }
     }
     Ok(rows)
@@ -190,7 +206,15 @@ fn information_schemata_rows(
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
-    let databases = database_rows(databases, database_ids, tenants, requested, budget, cancel)?;
+    let databases = database_rows(
+        databases,
+        database_ids,
+        tenants,
+        requested,
+        &BTreeMap::new(),
+        budget,
+        cancel,
+    )?;
     let current_account = account_id(requested)?;
     let mut rows = Vec::with_capacity(databases.len());
     for (_, row) in databases {
@@ -422,8 +446,11 @@ fn information_relation_rows(
                             | "mo_database"
                             | "mo_indexes"
                             | "mo_role"
+                            | "mo_role_grant"
+                            | "mo_role_privs"
                             | "mo_tables"
                             | "mo_user"
+                            | "mo_user_grant"
                     ))
             {
                 continue;
@@ -440,7 +467,7 @@ fn information_relation_rows(
     Ok(rows)
 }
 
-fn system_table_id(database: &str, name: &str) -> Cell {
+pub(super) fn system_table_id(database: &str, name: &str) -> Cell {
     let id = match (database, name) {
         ("mo_catalog", "mo_database") => 1,
         ("mo_catalog", "mo_tables") => 2,
@@ -468,7 +495,7 @@ fn system_table_id(database: &str, name: &str) -> Cell {
     Cell::UInt(id)
 }
 
-fn system_database_id(database: &str) -> Cell {
+pub(super) fn system_database_id(database: &str) -> Cell {
     Cell::UInt(match database {
         "mo_catalog" => 1,
         "information_schema" => 2,
@@ -487,6 +514,7 @@ fn catalog_table_row(
     tenant: u64,
     created_time: Option<&str>,
     create_sql: Option<String>,
+    creator: Option<u64>,
 ) -> Result<Row> {
     Ok(vec![
         id.clone(),
@@ -499,7 +527,7 @@ fn catalog_table_row(
         create_sql.map_or(Cell::Null, Cell::Text),
         created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into())),
         Cell::Null,
-        Cell::Null,
+        creator.map(role_id).transpose()?.unwrap_or(Cell::Null),
         account_id(tenant)?,
         Cell::Int(0),
         Cell::Null,
@@ -532,16 +560,19 @@ fn push_system_table(
             tenant,
             None,
             None,
+            None,
         )?,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn table_rows(
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenants: &BTreeSet<u64>,
     requested: u64,
+    creators: &BTreeMap<(u64, String), u64>,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
@@ -590,6 +621,7 @@ fn table_rows(
                 tenant,
                 schema.created_time.as_deref(),
                 create_sql,
+                creators.get(&(tenant, name.to_owned())).copied(),
             )?,
         )?;
     }
@@ -608,7 +640,15 @@ fn table_rows(
             {
                 if database == "mo_catalog"
                     && tenant != 0
-                    && !matches!(name.as_str(), "mo_indexes" | "mo_role" | "mo_user")
+                    && !matches!(
+                        name.as_str(),
+                        "mo_indexes"
+                            | "mo_role"
+                            | "mo_role_grant"
+                            | "mo_role_privs"
+                            | "mo_user"
+                            | "mo_user_grant"
+                    )
                 {
                     continue;
                 }
@@ -1241,7 +1281,15 @@ fn visible_system_relation(relation: crate::system_relations::SystemTable, reque
         || relation.database() != "mo_catalog"
         || matches!(
             relation.name(),
-            "mo_columns" | "mo_database" | "mo_indexes" | "mo_role" | "mo_tables" | "mo_user"
+            "mo_columns"
+                | "mo_database"
+                | "mo_indexes"
+                | "mo_role"
+                | "mo_role_grant"
+                | "mo_role_privs"
+                | "mo_tables"
+                | "mo_user"
+                | "mo_user_grant"
         )
 }
 
@@ -1522,12 +1570,23 @@ macro_rules! collect {
         let database_ids = $tx
             .open_table(crate::storage::DATABASE_IDS)
             .map_err(storage)?;
+        let creators =
+            if version >= 72 && matches!($relation, Relation::Databases | Relation::Tables) {
+                crate::ownership::creators(
+                    &$tx.open_table(crate::ownership::OWNERS).map_err(storage)?,
+                    *$tenant,
+                    $cancel,
+                )?
+            } else {
+                BTreeMap::new()
+            };
         if $relation == Relation::Databases {
             database_rows(
                 &databases,
                 &database_ids,
                 &tenants,
                 *$tenant,
+                &creators,
                 &mut budget,
                 $cancel,
             )
@@ -1554,6 +1613,7 @@ macro_rules! collect {
                     &database_ids,
                     &tenants,
                     *$tenant,
+                    &creators,
                     &mut budget,
                     $cancel,
                 ),

@@ -47,6 +47,9 @@ pub(crate) enum SystemTable {
     Tables,
     Columns,
     Indexes,
+    UserGrant,
+    RoleGrant,
+    RolePrivs,
     InformationColumns,
     InformationSchemata,
     InformationTables,
@@ -64,7 +67,10 @@ impl SystemTable {
             | Self::Database
             | Self::Tables
             | Self::Columns
-            | Self::Indexes => MO_CATALOG,
+            | Self::Indexes
+            | Self::UserGrant
+            | Self::RoleGrant
+            | Self::RolePrivs => MO_CATALOG,
             Self::InformationColumns
             | Self::InformationSchemata
             | Self::InformationTables
@@ -83,6 +89,9 @@ impl SystemTable {
             Self::Tables => "mo_tables",
             Self::Columns => "mo_columns",
             Self::Indexes => "mo_indexes",
+            Self::UserGrant => "mo_user_grant",
+            Self::RoleGrant => "mo_role_grant",
+            Self::RolePrivs => "mo_role_privs",
             Self::InformationColumns => "columns",
             Self::InformationSchemata => "schemata",
             Self::InformationTables => "tables",
@@ -239,6 +248,32 @@ impl SystemTable {
                 schema.primary_id = Some(1005);
                 Ok(schema)
             }
+            Self::UserGrant => Ok(basic_schema(vec![
+                field("role_id", Kind::Int, true),
+                field("user_id", Kind::Int, true),
+                field("granted_time", Kind::Timestamp(0), true),
+                field("with_grant_option", Kind::Bool, true),
+            ])),
+            Self::RoleGrant => Ok(basic_schema(vec![
+                field("granted_id", Kind::Int, true),
+                field("grantee_id", Kind::Int, true),
+                field("operation_role_id", Kind::Int, true),
+                field("operation_user_id", Kind::Int, true),
+                field("granted_time", Kind::Timestamp(0), true),
+                field("with_grant_option", Kind::Bool, true),
+            ])),
+            Self::RolePrivs => Ok(basic_schema(vec![
+                field("role_id", Kind::Int, true),
+                field("role_name", Kind::Varchar(100), true),
+                field("obj_type", Kind::Varchar(16), true),
+                field("obj_id", Kind::Uint64, true),
+                field("privilege_id", Kind::Int32, true),
+                field("privilege_name", Kind::Varchar(100), true),
+                field("privilege_level", Kind::Varchar(100), true),
+                field("operation_user_id", Kind::Uint32, true),
+                field("granted_time", Kind::Timestamp(0), true),
+                field("with_grant_option", Kind::Bool, true),
+            ])),
             Self::InformationSchemata => Ok(view_schema(vec![
                 field("catalog_name", Kind::Varchar(3), false),
                 field("schema_name", Kind::Varchar(5000), true),
@@ -420,6 +455,9 @@ pub(crate) fn lookup(qualified: &str) -> Option<SystemTable> {
         "mo_catalog.mo_tables" => SystemTable::Tables,
         "mo_catalog.mo_columns" => SystemTable::Columns,
         "mo_catalog.mo_indexes" => SystemTable::Indexes,
+        "mo_catalog.mo_user_grant" => SystemTable::UserGrant,
+        "mo_catalog.mo_role_grant" => SystemTable::RoleGrant,
+        "mo_catalog.mo_role_privs" => SystemTable::RolePrivs,
         "information_schema.columns" => SystemTable::InformationColumns,
         "information_schema.schemata" => SystemTable::InformationSchemata,
         "information_schema.tables" => SystemTable::InformationTables,

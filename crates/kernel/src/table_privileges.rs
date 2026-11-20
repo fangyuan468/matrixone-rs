@@ -5,10 +5,13 @@ use crate::types::{Result, check_cancel, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
-const ALL_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_all_grants_v1");
-const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
-const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grant_options_v1");
+pub(crate) const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
+pub(crate) const ALL_GRANTS: TableDefinition<&str, u8> =
+    TableDefinition::new("table_all_grants_v1");
+pub(crate) const EXTENDED_GRANTS: TableDefinition<&str, u8> =
+    TableDefinition::new("table_extended_grants_v1");
+pub(crate) const OPTIONS: TableDefinition<&str, u8> =
+    TableDefinition::new("table_data_grant_options_v1");
 pub(crate) const SELECT: u8 = 1;
 pub(crate) const INSERT: u8 = 2;
 pub(crate) const UPDATE: u8 = 4;
@@ -58,16 +61,16 @@ fn key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
-fn valid_marker(scope: &str, value: u8) -> bool {
+pub(crate) fn valid_marker(scope: &str, value: u8) -> bool {
     let bits = value & 15;
     bits != 0 && (value >> 4) & !bits == 0 && (scope != "*" || value >> 4 == 0)
 }
 
-fn valid_all_marker(scope: &str, value: u8) -> bool {
+pub(crate) fn valid_all_marker(scope: &str, value: u8) -> bool {
     value & 1 != 0 && value & !7 == 0 && (scope != "*" || value & 2 == 0)
 }
 
-fn valid_extended_marker(scope: &str, value: u8) -> bool {
+pub(crate) fn valid_extended_marker(scope: &str, value: u8) -> bool {
     value & !0x11 == 0 && valid_marker(scope, value)
 }
 
