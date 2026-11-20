@@ -1,0 +1,577 @@
+{
+  "date": "2026-11-20",
+  "stage": 97,
+  "scope": [
+    "zz_accesscontrol/grant_privs_role.sql",
+    "dml/show/show6.sql"
+  ],
+  "conclusion": "Confirmed bounded extended table grants and SHOW TABLES delegation on one frozen candidate. The two unchanged official authorization files are compared statement by statement with the stage-96 frozen binary; focused Rust tests cover Matrixflow grant shapes, inheritance, revocation, INDEX DDL and real table visibility.",
+  "base_head": "5c95fa358bb74dd8a8eb48773f5f0d8fef4e93c2",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_binary_sha256": "949c483820dc2ed49c441298fb6bd6bd257ee41cdf6cf02f62d3a8fc3ca71371",
+  "final_binary_sha256": "98b910c013d356a3a090409bb02e25263a0b94ae79c6633aa3927b981a4518ca",
+  "official_replay_serial": true,
+  "metadata_compared": true,
+  "files": [
+    {
+      "scope": "zz_accesscontrol/grant_privs_role.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage97-baseline-grant-privs-role-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage97-final-grant-privs-role-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 226,
+        "success": 178,
+        "failed": 48,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 226,
+        "success": 182,
+        "failed": 44,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_tester_exit": 1,
+      "final_tester_exit": 1,
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "final_case_result_sha256": "11030cded5eed1a349124f23cc3024a317f8d00280dd803bacbf8b652ee3dbaf",
+      "added_successes": 4,
+      "lost_successes": 0,
+      "added_statements": [
+        "[cases/zz_accesscontrol/grant_privs_role.sql]:select * from testdb4.table_1;",
+        "[cases/zz_accesscontrol/grant_privs_role.sql]:delete from testdb4.table_1;",
+        "[cases/zz_accesscontrol/grant_privs_role.sql]:grant truncate ,delete ,reference ,index on table testdb4.* to role_account_priv_7;",
+        "[cases/zz_accesscontrol/grant_privs_role.sql]:select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_7';"
+      ],
+      "added_statement_rows": [
+        {
+          "row": 187,
+          "statement": "[cases/zz_accesscontrol/grant_privs_role.sql]:grant truncate ,delete ,reference ,index on table testdb4.* to role_account_priv_7;"
+        },
+        {
+          "row": 189,
+          "statement": "[cases/zz_accesscontrol/grant_privs_role.sql]:select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_7';"
+        },
+        {
+          "row": 192,
+          "statement": "[cases/zz_accesscontrol/grant_privs_role.sql]:delete from testdb4.table_1;"
+        },
+        {
+          "row": 222,
+          "statement": "[cases/zz_accesscontrol/grant_privs_role.sql]:select * from testdb4.table_1;"
+        }
+      ],
+      "lost_statement_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "removed_error_rows": [
+        187,
+        189,
+        192,
+        222
+      ],
+      "resolved_error_rows": [
+        187,
+        189,
+        192,
+        222
+      ],
+      "migrated_error_rows": [],
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_byte_identical": false,
+      "error_byte_identical": false,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "remaining_error_blocks": [
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 31,
+          "sql": "grant select,insert,update on testdb.* to test_role;",
+          "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 36 near \" testdb.* to test_role;\";[12,0,0]",
+          "actual": "internal error: the privilege \"select\" can only be granted to the object type \"table\" or \"view\"",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: grant select,insert,update on testdb.* to test_role;\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 36 near \" testdb.* to test_role;\";[12,0,0]\n[ACTUAL RESULT]:\ninternal error: the privilege \"select\" can only be granted to the object type \"table\" or \"view\""
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 33,
+          "sql": "grant show tables,create,drop,alter on  testdb.* to 'test_role';",
+          "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \",alter on  testdb.* to 'test_role';\";[12,0,0]",
+          "actual": "role or privilege statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: grant show tables,create,drop,alter on  testdb.* to 'test_role';\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \",alter on  testdb.* to 'test_role';\";[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 34,
+          "sql": "grant show tables,create,drop,alter on  table testdb.* to 'test_role';",
+          "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \",alter on  table testdb.* to 'test_role';\";[12,0,0]",
+          "actual": "role or privilege statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 34\n[SQL STATEMENT]: grant show tables,create,drop,alter on  table testdb.* to 'test_role';\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 30 near \",alter on  table testdb.* to 'test_role';\";[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 35,
+          "sql": "grant select,insert,create database on table testdb.* to test_role;",
+          "expected": "➤ internal error: the privilege \"create database\" can only be granted to the object type \"account\"[12,0,0]",
+          "actual": "expected user or role names",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: grant select,insert,create database on table testdb.* to test_role;\n[EXPECT RESULT]:\n➤ internal error: the privilege \"create database\" can only be granted to the object type \"account\"[12,0,0]\n[ACTUAL RESULT]:\nexpected user or role names"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 36,
+          "sql": "grant select,insert,update on table to 'test_role';",
+          "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 38 near \" to 'test_role';\";[12,0,0]",
+          "actual": "table privilege statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: grant select,insert,update on table to 'test_role';\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 38 near \" to 'test_role';\";[12,0,0]\n[ACTUAL RESULT]:\ntable privilege statement is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 37,
+          "sql": "grant select,insert,update on table testdb.* to 'trole';",
+          "expected": "➤ internal error: there is no role trole[12,0,0]",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: grant select,insert,update on table testdb.* to 'trole';\n[EXPECT RESULT]:\n➤ internal error: there is no role trole[12,0,0]\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 38,
+          "sql": "grant select,insert,create database on account * to test_role;",
+          "expected": "➤ internal error: the privilege \"select\" can only be granted to the object type \"table\" or \"view\"[12,0,0]",
+          "actual": "expected user or role names",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: grant select,insert,create database on account * to test_role;\n[EXPECT RESULT]:\n➤ internal error: the privilege \"select\" can only be granted to the object type \"table\" or \"view\"[12,0,0]\n[ACTUAL RESULT]:\nexpected user or role names"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 39,
+          "sql": "grant select,insert,create database on account *.* to testuser;",
+          "expected": "➤ internal error: there is no role testuser[12,0,0]",
+          "actual": "expected user or role names",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: grant select,insert,create database on account *.* to testuser;\n[EXPECT RESULT]:\n➤ internal error: there is no role testuser[12,0,0]\n[ACTUAL RESULT]:\nexpected user or role names"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 42,
+          "sql": "grant role_not_exists to dump;",
+          "expected": "➤ internal error: there is no role role_not_exists[12,0,0]",
+          "actual": "internal error: user does not exist",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: grant role_not_exists to dump;\n[EXPECT RESULT]:\n➤ internal error: there is no role role_not_exists[12,0,0]\n[ACTUAL RESULT]:\ninternal error: user does not exist"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 43,
+          "sql": "grant moadmin to user_not_exists;",
+          "expected": "➤ internal error: there is no role or user user_not_exists[12,0,0]",
+          "actual": "role or user name is not supported",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: grant moadmin to user_not_exists;\n[EXPECT RESULT]:\n➤ internal error: there is no role or user user_not_exists[12,0,0]\n[ACTUAL RESULT]:\nrole or user name is not supported"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 45,
+          "sql": "grant  create account, drop account, alter account on *  to 'grant_role_1' with grant option;",
+          "expected": "➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 55 near \" *  to 'grant_role_1' with grant option;\";[12,0,0]",
+          "actual": "internal error: the privilege create account can not be granted",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: grant  create account, drop account, alter account on *  to 'grant_role_1' with grant option;\n[EXPECT RESULT]:\n➤ SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 55 near \" *  to 'grant_role_1' with grant option;\";[12,0,0]\n[ACTUAL RESULT]:\ninternal error: the privilege create account can not be granted"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 47,
+          "sql": "grant show tables,create table,drop table on database * to moadmin;",
+          "expected": "➤ internal error: the privilege can not be granted to the role moadmin[12,0,0]",
+          "actual": "role or privilege statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: grant show tables,create table,drop table on database * to moadmin;\n[EXPECT RESULT]:\n➤ internal error: the privilege can not be granted to the role moadmin[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 63,
+          "sql": "grant  create user, drop user, alter user, create role, drop role, create database,drop database,show databases,connect,manage grants on account *  to role_account_priv_1 with grant option;",
+          "expected": "null",
+          "actual": "mixed account privilege is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 63\n[SQL STATEMENT]: grant  create user, drop user, alter user, create role, drop role, create database,drop database,show databases,connect,manage grants on account *  to role_account_priv_1 with grant option;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nmixed account privilege is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 66,
+          "sql": "select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_1';",
+          "expected": "➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  alter user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create role  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop role  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create database  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop database  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  show databases  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  connect  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  manage grants  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  table  ¦  select  ¦  *.*",
+          "actual": "➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  table  ¦  select  ¦  *.*",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_1';\n[EXPECT RESULT]:\n➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  alter user  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create role  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop role  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  create database  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  drop database  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  show databases  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  connect  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  account  ¦  manage grants  ¦  *  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  table  ¦  select  ¦  *.*\n[ACTUAL RESULT]:\n➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]  𝄀\nuser_grant_2  ¦  role_account_priv_1  ¦  table  ¦  select  ¦  *.*"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 69,
+          "sql": "create user user_test_2 identified by '123456';",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: create user user_test_2 identified by '123456';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 70,
+          "sql": "select user_name,authentication_string from mo_catalog.mo_user where user_name='user_test_2';",
+          "expected": "➤ user_name[12,0,0]  ¦  authentication_string[12,0,0]  𝄀\nuser_test_2  ¦  *6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9",
+          "actual": "invalid input: column authentication_string does not exist",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 70\n[SQL STATEMENT]: select user_name,authentication_string from mo_catalog.mo_user where user_name='user_test_2';\n[EXPECT RESULT]:\n➤ user_name[12,0,0]  ¦  authentication_string[12,0,0]  𝄀\nuser_test_2  ¦  *6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9\n[ACTUAL RESULT]:\ninvalid input: column authentication_string does not exist"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 71,
+          "sql": "create role if not exists role_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 71\n[SQL STATEMENT]: create role if not exists role_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 72,
+          "sql": "select role_name from mo_catalog.mo_role where role_name='role_test_01';",
+          "expected": "➤ role_name[12,0,0]  𝄀\nrole_test_01",
+          "actual": "➤ role_name[12,-1,0]",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: select role_name from mo_catalog.mo_role where role_name='role_test_01';\n[EXPECT RESULT]:\n➤ role_name[12,0,0]  𝄀\nrole_test_01\n[ACTUAL RESULT]:\n➤ role_name[12,-1,0]"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 73,
+          "sql": "grant create user, drop user on account * to role_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: grant create user, drop user on account * to role_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 75,
+          "sql": "grant role_test_01 to user_test_2;",
+          "expected": "null",
+          "actual": "internal error: user does not exist",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: grant role_test_01 to user_test_2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 76,
+          "sql": "select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_test_01';",
+          "expected": "➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_test_2  ¦  role_test_01  ¦  account  ¦  create user  ¦  *  𝄀\nuser_test_2  ¦  role_test_01  ¦  account  ¦  drop user  ¦  *",
+          "actual": "➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 76\n[SQL STATEMENT]: select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_test_01';\n[EXPECT RESULT]:\n➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_test_2  ¦  role_test_01  ¦  account  ¦  create user  ¦  *  𝄀\nuser_test_2  ¦  role_test_01  ¦  account  ¦  drop user  ¦  *\n[ACTUAL RESULT]:\n➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 77,
+          "sql": "drop role role_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 77\n[SQL STATEMENT]: drop role role_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 79,
+          "sql": "drop user user_test_2;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 79\n[SQL STATEMENT]: drop user user_test_2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 80,
+          "sql": "select user_name,authentication_string from mo_catalog.mo_user where user_name='user_test_2';",
+          "expected": "➤ user_name[12,0,0]  ¦  authentication_string[12,0,0]",
+          "actual": "invalid input: column authentication_string does not exist",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 80\n[SQL STATEMENT]: select user_name,authentication_string from mo_catalog.mo_user where user_name='user_test_2';\n[EXPECT RESULT]:\n➤ user_name[12,0,0]  ¦  authentication_string[12,0,0]\n[ACTUAL RESULT]:\ninvalid input: column authentication_string does not exist"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 81,
+          "sql": "create database db_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 81\n[SQL STATEMENT]: create database db_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 82,
+          "sql": "use db_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 82\n[SQL STATEMENT]: use db_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 83,
+          "sql": "drop database db_test_01;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 83\n[SQL STATEMENT]: drop database db_test_01;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 107,
+          "sql": "grant show tables,create table ,drop table,alter table on database grant_db to role_account_priv_3;",
+          "expected": "null",
+          "actual": "role or privilege statement is not implemented",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 107\n[SQL STATEMENT]: grant show tables,create table ,drop table,alter table on database grant_db to role_account_priv_3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 110,
+          "sql": "select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_3';",
+          "expected": "➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  show tables  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  create table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  drop table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  alter table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  account  ¦  connect  ¦  *",
+          "actual": "➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  account  ¦  connect  ¦  *",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 110\n[SQL STATEMENT]: select user_name,role_name,obj_type,privilege_name,privilege_level from mo_catalog.mo_user_grant,mo_catalog.mo_user,mo_catalog.mo_role_privs where mo_user_grant.user_id=mo_user.user_id and mo_role_privs.role_id=mo_user_grant.role_id and role_name='role_account_priv_3';\n[EXPECT RESULT]:\n➤ user_name[12,0,0]  ¦  role_name[12,0,0]  ¦  obj_type[12,0,0]  ¦  privilege_name[12,0,0]  ¦  privilege_level[12,0,0]  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  show tables  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  create table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  drop table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  database  ¦  alter table  ¦  d  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  account  ¦  connect  ¦  *\n[ACTUAL RESULT]:\n➤ user_name[12,-1,0]  ¦  role_name[12,-1,0]  ¦  obj_type[12,-1,0]  ¦  privilege_name[12,-1,0]  ¦  privilege_level[12,-1,0]  𝄀\nuser_grant_4  ¦  role_account_priv_3  ¦  account  ¦  connect  ¦  *"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 113,
+          "sql": "show tables;",
+          "expected": "➤ tables_in_grant_db[12,0,0]",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: show tables;\n[EXPECT RESULT]:\n➤ tables_in_grant_db[12,0,0]\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 114,
+          "sql": "create table grant_table_03 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 114\n[SQL STATEMENT]: create table grant_table_03 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 115,
+          "sql": "show create table grant_table_03;",
+          "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ngrant_table_03  ¦  CREATE TABLE `grant_table_03` (\\n  `id` int DEFAULT NULL,\\n  `name` varchar(50) DEFAULT NULL,\\n  `num` double DEFAULT NULL\\n) partition by key algorithm = 2 (`id`) partitions 4",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 115\n[SQL STATEMENT]: show create table grant_table_03;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ngrant_table_03  ¦  CREATE TABLE `grant_table_03` (\\n  `id` int DEFAULT NULL,\\n  `name` varchar(50) DEFAULT NULL,\\n  `num` double DEFAULT NULL\\n) partition by key algorithm = 2 (`id`) partitions 4\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 117,
+          "sql": "drop table grant_table_03;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 117\n[SQL STATEMENT]: drop table grant_table_03;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 133,
+          "sql": "create table grant_table_04 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 133\n[SQL STATEMENT]: create table grant_table_04 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 134,
+          "sql": "show create table grant_table_04;",
+          "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ngrant_table_04  ¦  CREATE TABLE `grant_table_04` (\\n  `id` int DEFAULT NULL,\\n  `name` varchar(50) DEFAULT NULL,\\n  `num` double DEFAULT NULL\\n) partition by key algorithm = 2 (`id`) partitions 4",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 134\n[SQL STATEMENT]: show create table grant_table_04;\n[EXPECT RESULT]:\n➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\ngrant_table_04  ¦  CREATE TABLE `grant_table_04` (\\n  `id` int DEFAULT NULL,\\n  `name` varchar(50) DEFAULT NULL,\\n  `num` double DEFAULT NULL\\n) partition by key algorithm = 2 (`id`) partitions 4\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 135,
+          "sql": "create view grant_v_2 as select * from grant_table_04;",
+          "expected": "null",
+          "actual": "no such table grant_db4.grant_table_04",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 135\n[SQL STATEMENT]: create view grant_v_2 as select * from grant_table_04;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table grant_db4.grant_table_04"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 136,
+          "sql": "drop table grant_table_04;",
+          "expected": "null",
+          "actual": "no such table grant_db4.grant_table_04",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 136\n[SQL STATEMENT]: drop table grant_table_04;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table grant_db4.grant_table_04"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 137,
+          "sql": "drop view grant_v_2;",
+          "expected": "null",
+          "actual": "no such table grant_db4.grant_v_2",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: drop view grant_v_2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nno such table grant_db4.grant_v_2"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 140,
+          "sql": "create table grant_table_04 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;",
+          "expected": "➤ internal error: do not have privilege to execute the statement[12,0,0]",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 140\n[SQL STATEMENT]: create table grant_table_04 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 153,
+          "sql": "create table grant_table_05 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;",
+          "expected": "null",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 153\n[SQL STATEMENT]: create table grant_table_05 (id int,name varchar(50),num double)PARTITION BY KEY(id) PARTITIONS 4;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 73 near \"PARTITION BY KEY(id) PARTITIONS 4;\";"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 155,
+          "sql": "grant create table,drop table on database * to role_account_priv_10;",
+          "expected": "null",
+          "actual": "internal error: do not have privilege to execute the statement",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 155\n[SQL STATEMENT]: grant create table,drop table on database * to role_account_priv_10;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: do not have privilege to execute the statement"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 225,
+          "sql": "select * from testdb4.table_1;",
+          "expected": "➤ internal error: do not have privilege to execute the statement[12,0,0]",
+          "actual": "➤ id[4,32,0]  ¦  name[12,-1,0]  ¦  num[8,54,0]",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 225\n[SQL STATEMENT]: select * from testdb4.table_1;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\n➤ id[4,32,0]  ¦  name[12,-1,0]  ¦  num[8,54,0]"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 242,
+          "sql": "grant create table on database *.* to r1,r2,r15,r4,r5;",
+          "expected": "➤ internal error: there is no role r15[12,0,0]",
+          "actual": "role does not exist",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 242\n[SQL STATEMENT]: grant create table on database *.* to r1,r2,r15,r4,r5;\n[EXPECT RESULT]:\n➤ internal error: there is no role r15[12,0,0]\n[ACTUAL RESULT]:\nrole does not exist"
+        },
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_role.sql",
+          "row": 271,
+          "sql": "select mr.role_name,mp.role_name,obj_type,privilege_name,privilege_level from mo_role_grant mg,mo_role mr ,mo_role_privs mp where  mg.grantee_id=mr.role_id and mg.granted_id = mp.role_id and mr.role_name in ('r8','r9','10');",
+          "expected": "➤ SQL parser error: table \"mo_role_grant\" does not exist[12,0,0]",
+          "actual": "no such table grant_privs_role.mo_role_grant",
+          "block": "[SCRIPT   FILE]: cases/zz_accesscontrol/grant_privs_role.sql\n[ROW    NUMBER]: 271\n[SQL STATEMENT]: select mr.role_name,mp.role_name,obj_type,privilege_name,privilege_level from mo_role_grant mg,mo_role mr ,mo_role_privs mp where  mg.grantee_id=mr.role_id and mg.granted_id = mp.role_id and mr.role_name in ('r8','r9','10');\n[EXPECT RESULT]:\n➤ SQL parser error: table \"mo_role_grant\" does not exist[12,0,0]\n[ACTUAL RESULT]:\nno such table grant_privs_role.mo_role_grant"
+        }
+      ],
+      "baseline_artifact_sha256": {
+        "error.txt": "ed353329a8826d563baac2897eb908c0270ae17dda14153732a9c95147e6243c",
+        "first-mismatches.json": "73250eb54704b905673c9ebda37885b6ec9e0fac41d3ba575df3ee9c2c59af41",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "1064ee5581a07f40c9a15627d5cd0bfda33afb8e093db57bfc40c9201294be36",
+        "server.log": "4c8d34d377755b4983e21721878828e7f7532e741ec26c8ca95bc5e347ab4ffb",
+        "success.txt": "cacef974ca7f33e879b96cdbf41f13e49c5456dd4dbd6d0516e2fe6fdecdf511",
+        "summary.json": "994cf0e6b34319fabd12257870f42d303b512c53621f69b26f127a746a489098",
+        "tester.log": "3d4c56633a9784ef564f936e2875412c387deb3c26da4c1e7c1e3edd43ba5b1a",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "38bc58ef6be98389423e49a489e953d5546a9e0b9ae51f56203ac3de79243e1f",
+        "first-mismatches.json": "73250eb54704b905673c9ebda37885b6ec9e0fac41d3ba575df3ee9c2c59af41",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "5a7994eb7aa8e275f786a668e29a5f629bc629335b52d63e9667c618a30b5b82",
+        "server.log": "271c4c7a61d0ba3b144e15c4d4302adb5524005733024098db7cb081ea58f96f",
+        "success.txt": "c425fdbfb54e609eb6072fd588c282c794af49208f3958b923a8a25f5288d67f",
+        "summary.json": "f57b32edf06bf95a48d1d14b5775fa1e43c5a2de5f7d3faac07fe6cf7db7ef50",
+        "tester.log": "51cc7826d420dbeb06e9026404470a07e49f96ff747c97e31f52a41beb0fcdfe",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "strict_complete": false,
+      "baseline_status": "failed",
+      "final_status": "failed",
+      "transaction_isolation": "REPEATABLE-READ",
+      "socket_timeout_ms": 6000,
+      "final_seconds": 2.4989501659874804,
+      "case_result_sha256": "11030cded5eed1a349124f23cc3024a317f8d00280dd803bacbf8b652ee3dbaf",
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "timed_out": false,
+      "baseline_runner_exit": 1,
+      "final_runner_exit": 1
+    },
+    {
+      "scope": "dml/show/show6.sql",
+      "baseline_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage97-baseline-show6-20261120",
+      "final_evidence": "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-regression/gg-stage97-final-show6-20261120",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 5,
+        "success": 5,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 5,
+        "success": 5,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "baseline_tester_exit": 0,
+      "final_tester_exit": 0,
+      "final_transaction_isolation": "REPEATABLE-READ",
+      "final_case_result_sha256": "297b2adb8a7a95a5545ed67d4d015410ba5725ca0346ca7e069199c3f5eb6b4b",
+      "added_successes": 0,
+      "lost_successes": 0,
+      "added_statements": [],
+      "added_statement_rows": [],
+      "lost_statement_rows": [],
+      "added_error_rows": [],
+      "unmatched_added_error_rows": [],
+      "removed_error_rows": [],
+      "resolved_error_rows": [],
+      "migrated_error_rows": [],
+      "changed_common_error_rows": [],
+      "changed_common_error_blocks": [],
+      "common_error_blocks_byte_identical": true,
+      "success_byte_identical": true,
+      "error_byte_identical": true,
+      "success_statement_count_matches_summary": true,
+      "error_block_count_matches_summary": true,
+      "remaining_error_blocks": [],
+      "baseline_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "d9973da79f7e8ca9cdaf1fa938851c332637614e40cbdccd9e5120809a6127f1",
+        "server.log": "0d71df0a5891b2e6b98239630002f5123bf26b5cb558253dfb7c774231fba764",
+        "success.txt": "83efa9c6c8e5a2086fcd4f517d2b2b20111946455fb9b7bb56a252190f799d42",
+        "summary.json": "e28076f956a34727e5afbca121f076aa1e03d555b17afea583a6b73027a3893b",
+        "tester.log": "62617e3b2ada871ec01efa3f988aa9cb2a83683f9f9dbeb696906ca79fd1fef3",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "final_artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "report.txt": "f9e6bc8b2b72e106a53422dc2d587b2bf1407adca80e006670d581a705885325",
+        "server.log": "b8cf54bc59f5c2223cf088ab0034480f01ac766c3abb5311fb4c5088fde3bac0",
+        "success.txt": "83efa9c6c8e5a2086fcd4f517d2b2b20111946455fb9b7bb56a252190f799d42",
+        "summary.json": "f80f3ad71540214f123be966b0509671adf5c4e6242f90c1d26495c938463512",
+        "tester.log": "e8ef85cc05e063eb83da17dfb55fac04d20a22f69c17acb9ff323bc265cb9571",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      },
+      "strict_complete": true,
+      "baseline_status": "passed",
+      "final_status": "passed",
+      "transaction_isolation": "REPEATABLE-READ",
+      "socket_timeout_ms": 6000,
+      "final_seconds": 0.2523417500196956,
+      "case_result_sha256": "297b2adb8a7a95a5545ed67d4d015410ba5725ca0346ca7e069199c3f5eb6b4b",
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "timed_out": false,
+      "baseline_runner_exit": 0,
+      "final_runner_exit": 0
+    }
+  ],
+  "acceptance": {
+    "official_no_lost_success_or_unmatched_added_error_rows": true,
+    "official_common_error_blocks_byte_identical": true,
+    "accepted_scopes": [
+      "dml/show/show6.sql"
+    ],
+    "selected_official_files_accepted": false,
+    "matrixflow_original_shapes_covered_by_focused_tests": true,
+    "user_development_replacement_line_complete": false
+  }
+}

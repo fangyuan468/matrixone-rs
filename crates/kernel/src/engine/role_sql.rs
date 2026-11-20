@@ -192,9 +192,18 @@ pub(super) fn execute(
                 && keyword(tokens.get(3), "on")
                 && keyword(tokens.get(4), "account")));
     let table_grant = grant
-        && ["all", "select", "insert", "update", "delete", "truncate"]
-            .iter()
-            .any(|word| keyword(tokens.get(1), word))
+        && [
+            "all",
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "truncate",
+            "reference",
+            "index",
+        ]
+        .iter()
+        .any(|word| keyword(tokens.get(1), word))
         && tokens
             .iter()
             .position(|token| keyword(Some(token), "on"))
@@ -682,9 +691,18 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && ["all", "select", "insert", "update", "delete", "truncate"]
-            .iter()
-            .any(|privilege| keyword(tokens.get(1), privilege))
+        && [
+            "all",
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "truncate",
+            "reference",
+            "index",
+        ]
+        .iter()
+        .any(|privilege| keyword(tokens.get(1), privilege))
     {
         let on = tokens
             .iter()
@@ -696,7 +714,7 @@ pub(super) fn execute(
             if let Some(privilege) = privileges.iter().find(|privilege| {
                 matches!(
                     privilege.as_str(),
-                    "select" | "insert" | "update" | "delete" | "truncate"
+                    "select" | "insert" | "update" | "delete" | "truncate" | "reference" | "index"
                 )
             }) {
                 return Err(Error::new(
@@ -720,6 +738,8 @@ pub(super) fn execute(
                 "update" => crate::table_privileges::UPDATE,
                 "delete" => crate::table_privileges::DELETE,
                 "truncate" => crate::table_privileges::TRUNCATE,
+                "reference" => crate::table_privileges::REFERENCE,
+                "index" => crate::table_privileges::INDEX,
                 _ => return Err(Error::unsupported("table privilege is not implemented")),
             };
         }
@@ -834,11 +854,6 @@ pub(super) fn execute(
         } else {
             crate::database_privileges::Privilege::ShowTables
         };
-        if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
-            return Err(Error::unsupported(
-                "show tables grant option is not implemented",
-            ));
-        }
         session.engine.set_scoped_privilege(
             session.tenant,
             &scope,

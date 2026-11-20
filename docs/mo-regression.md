@@ -1,5 +1,24 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-20 REFERENCE、INDEX 与 SHOW TABLES 转授选项
+
+Confirmed（有界扩展授权与目录可见性机制，`98b910c0…`）：固定 MO 的 REFERENCE、INDEX 和 SHOW TABLES 权限及 grant option 适配到现有 redb 位图与角色继承，不建立第二份授权真相。格式 v73 在 `table_extended_grants_v1` 使用低位 1/2/4 和对应本地位保存 TRUNCATE/REFERENCE/INDEX，OPTIONS 使用公开位 32/64/128；数据库非 account 作用域位 128 保存 SHOW TABLES option，且必须伴随实际 SHOW TABLES 位。写新形状前执行完整旧格式初始化；普通 SHOW TABLES 授权不升版。INDEX 直接/继承授权进入真实 CREATE/DROP INDEX 判权，SHOW TABLES option 支持转授真实 `USE`/`SHOW TABLES` 可见性。REFERENCE 只交付授权、转授、撤权、继承和目录事实。详见 [ADR 0166](adr/0166-extended-grant-options.md)，ABI 14、feature bits 31 不变。
+
+最终同一 SHA256 `98b910c013d356a3a090409bb02e25263a0b94ae79c6633aa3927b981a4518ca`（mtime `2026-11-20 12:22:55 +0800`，size 29391458）以第 96 块冻结程序 `949c4838…` 为基线，串行回放未改官方原文件：
+
+| 官方原文件 | 基线 成功/失败/忽略/异常 | 最终 成功/失败/忽略/异常 | 新增成功 | 丢失成功 | 原始新增失败行 | 共同错误块变化 | tester / runner / 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/grant_privs_role.sql`](../compatibility/results/2026-11-20-extended-grant-options-official-macos-arm64.json) | 178/48/0/0 | 182/44/0/0 | 4 | 0 | 0 | 0 | 1 / 1 / false |
+| [`dml/show/show6.sql`](../compatibility/results/2026-11-20-extended-grant-options-official-macos-arm64.json) | 5/0/0/0 | 5/0/0/0 | 0 | 0 | 0 | 0 | 0 / 0 / true |
+
+基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致。两份无法配对新增错误行和错误迁移均为 **0**；最终文件级超时、未报告、上游跳过、未执行、结果解析诊断和基础设施错误均为 0，18 个最终证据产物及 18 个基线产物全部复核。grant_privs_role 恰好新增第 **187、189、192、222** 行，覆盖 REFERENCE/INDEX 组合授权、目录回读和后续 DELETE/SELECT；其余共同错误块逐字一致。show6 的 success/error 与基线逐字一致并严格完整通过。
+
+最终 24 个 Rust 目标 **103 通过、0 失败、13 个条件忽略、1 个显式排除**，真实 v72 old-reader 条件测试另 **1/1**。extended_grant_options 为 4 通过、1 个 old-reader 条件忽略，覆盖 Matrixflow 原组合授权、REFERENCE/INDEX/SHOW TABLES 独立及组合转授、继承角色、重复授权去 option、非级联撤权、重启、真实 INDEX DDL 和 SHOW TABLES 可见性、目录 ID/层级/option、对象/角色/账号清理、多租户及损坏元数据。`account_directory::invalid_names_are_rejected_without_format_upgrade` 继续显式排除且不计通过。`role_login` 的旧断言首次仍要求 GRANT INDEX 失败，修正为实际授撤权并将格式契约更新为 v73 后，剩余矩阵全部通过；首次失败日志完整保留。
+
+最终 make build（68 秒）、`./bin/mors version`、全目标 Clippy（514 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **458 个代码文件、141738 物理行**。集中测试抓出并修复普通角色 `check_table_grant` 遗漏 REFERENCE/INDEX 导致 option 移除后仍可转授的问题；修复后完整相关矩阵通过。测试二进制复制到 /tmp 串行执行，未清理 target。聚合 make check、workspace 全量测试、全量 Go race/vet、1009 和 make experiments 未运行，真实断电和满盘恢复未验证。
+
+`extended_table_grant_and_index_ddl_subscope_accepted=true`、`show_tables_delegation_and_visibility_subscope_accepted=true`、`format_v73_and_previous_reader_rejection_subscope_accepted=true` 只接受有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`、`official_common_error_blocks_byte_identical=true`、`show6_official_file_accepted=true`、`matrixflow_original_shapes_covered_by_focused_tests=true`、`selected_official_files_accepted=false`。grant_privs_role 保留 **44** 条独立失败，REFERENCE 没有新增独立执行分派，真实 Matrixflow 进程留到第 101 块。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。本块不代表空数据开发替换达标线完成。完整机器断言见[最终审计](../compatibility/results/2026-11-20-extended-grant-options-final-audit-macos-arm64.json)。
+
 ## 2026-11-20 授权目录动态 readback 与物理 creator
 
 Confirmed（有界同事务目录与 creator 机制，`949c4838…`）：固定 MO 的授权目录和物理对象 owner 语义适配到现有 redb 身份、membership/options、继承和权限表。`mo_user_grant/mo_role_grant/mo_role_privs` 在主查询同一 `View` 动态生成，复用第 95 块外部 ID 映射以及真实 database/`Schema.id`，没有第二份持久授权副本。格式 v72 用 ownership marker bit3 保存 creator，authenticated DDL 写 `1|8`，撤权保留 creator-only `8`；旧格式出现该位、重复 creator 和未知位均 fail closed。无 principal 的 root/账号管理员 DDL 保持 NULL owner。Matrixflow `permission_reconcile.go`、`iam_authorization.go` 的授权及 owner JOIN 原查询由集中测试覆盖。详见 [ADR 0165](adr/0165-privilege-catalog-readback.md)，ABI 14、feature bits 31 不变。

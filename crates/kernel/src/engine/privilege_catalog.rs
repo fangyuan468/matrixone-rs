@@ -639,6 +639,7 @@ fn account_privilege_rows(
 fn database_privilege_rows(
     records: Vec<Marker>,
     extended: bool,
+    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     tenant: u64,
@@ -650,7 +651,7 @@ fn database_privilege_rows(
     for record in records {
         check_cancel(cancel)?;
         let scope = record.object.as_str();
-        crate::database_privileges::marker(scope, record.value, extended)?;
+        crate::database_privileges::marker(scope, record.value, extended, version)?;
         if !valid_database_scope(scope, !extended)
             || (extended && scope == crate::database_privileges::ACCOUNT)
         {
@@ -691,7 +692,7 @@ fn database_privilege_rows(
         } else {
             &[
                 (1, 20, Some(16)),
-                (2, 18, None),
+                (2, 18, Some(crate::database_privileges::SHOW_TABLES_OPTION)),
                 (4, 28, Some(8)),
                 (32, 23, Some(64)),
             ]
@@ -721,6 +722,7 @@ fn table_privilege_rows(
     all: Vec<Marker>,
     extended: Vec<Marker>,
     options: Vec<Marker>,
+    version: u64,
     databases: &impl ReadableTable<&'static str, u8>,
     database_ids: &impl ReadableTable<&'static str, u64>,
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -757,7 +759,7 @@ fn table_privilege_rows(
             return Err(storage("invalid table ALL privilege marker"));
         }
         if let Some(&value) = extended.get(&(scope.clone(), role_id))
-            && !crate::table_privileges::valid_extended_marker(&scope, value)
+            && !crate::table_privileges::valid_extended_marker(&scope, value, version)
         {
             return Err(storage("invalid extended table privilege marker"));
         }
@@ -765,15 +767,10 @@ fn table_privilege_rows(
             .get(&(scope.clone(), role_id))
             .map_or(0, |value| value & 15)
             | extended.get(&(scope.clone(), role_id)).map_or(0, |value| {
-                if value & 1 != 0 {
-                    crate::table_privileges::TRUNCATE
-                } else {
-                    0
-                }
+                crate::table_privileges::extended_privileges(*value)
             });
         if let Some(&value) = options.get(&(scope.clone(), role_id))
-            && (value == 0
-                || value & !(15 | crate::table_privileges::TRUNCATE) != 0
+            && (!crate::table_privileges::valid_option_marker(value, version)
                 || value & !available != 0)
         {
             return Err(storage("invalid table grant option marker"));
@@ -814,20 +811,29 @@ fn table_privilege_rows(
             }
         }
         if let Some(&value) = extended.get(&(scope.clone(), role_id)) {
-            let local = value & 16 != 0;
-            let option = options
-                .get(&(scope.clone(), role_id))
-                .is_some_and(|bits| bits & crate::table_privileges::TRUNCATE != 0);
-            push_privilege(
-                rows,
-                budget,
-                role,
-                "table",
-                object_id,
-                33,
-                table_level(&scope, local),
-                option,
-            )?;
+            for (stored, privilege, id) in [
+                (1, crate::table_privileges::TRUNCATE, 33),
+                (2, crate::table_privileges::REFERENCE, 35),
+                (4, crate::table_privileges::INDEX, 36),
+            ] {
+                if value & stored == 0 {
+                    continue;
+                }
+                let local = value & (stored << 4) != 0;
+                let option = options
+                    .get(&(scope.clone(), role_id))
+                    .is_some_and(|bits| bits & privilege != 0);
+                push_privilege(
+                    rows,
+                    budget,
+                    role,
+                    "table",
+                    object_id,
+                    id,
+                    table_level(&scope, local),
+                    option,
+                )?;
+            }
         }
         if let Some(&value) = all.get(&(scope.clone(), role_id)) {
             push_privilege(
@@ -1080,6 +1086,7 @@ macro_rules! role_privilege_snapshot {
             database_privilege_rows(
                 grants,
                 false,
+                version,
                 &databases,
                 &database_ids,
                 tenant,
@@ -1100,6 +1107,7 @@ macro_rules! role_privilege_snapshot {
             database_privilege_rows(
                 grants,
                 true,
+                version,
                 &databases,
                 &database_ids,
                 tenant,
@@ -1155,6 +1163,7 @@ macro_rules! role_privilege_snapshot {
                 all,
                 extended,
                 options,
+                version,
                 &databases,
                 &database_ids,
                 &catalog,

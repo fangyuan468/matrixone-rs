@@ -111,12 +111,9 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
         20101
     );
     assert!(other.execute("USE permitted", &[], false).is_err());
-    // Do not reinterpret an unknown grant or a missing default role as success.
-    assert!(
-        admin
-            .execute("GRANT INDEX ON TABLE *.* TO r1", &[], false)
-            .is_err()
-    );
+    sql(&mut admin, "GRANT INDEX ON TABLE *.* TO r1");
+    sql(&mut admin, "REVOKE INDEX ON TABLE *.* FROM r1");
+    // A missing default role must never be reinterpreted as success.
     assert!(
         admin
             .execute(
@@ -173,7 +170,7 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
             .unwrap()
             .unwrap()
             .value(),
-        72
+        73
     );
     drop((tx, db));
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());

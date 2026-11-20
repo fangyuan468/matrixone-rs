@@ -659,7 +659,15 @@ pub(super) fn authorize(
         | crate::sql::Command::DropIndex(name, ..) = command
         {
             let table = crate::schema::table_name(name, database)?;
-            if crate::table_privileges::allows_all(view, identity.tenant, &table, role, false)? {
+            if crate::table_privileges::allows_all(view, identity.tenant, &table, role, false)?
+                || crate::table_privileges::allows(
+                    view,
+                    identity.tenant,
+                    &table,
+                    role,
+                    crate::table_privileges::INDEX,
+                )?
+            {
                 return Ok(());
             }
         }

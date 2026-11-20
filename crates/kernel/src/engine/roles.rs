@@ -299,6 +299,8 @@ fn check_table_grant(
         crate::table_privileges::UPDATE,
         crate::table_privileges::DELETE,
         crate::table_privileges::TRUNCATE,
+        crate::table_privileges::REFERENCE,
+        crate::table_privileges::INDEX,
         crate::table_privileges::ALL,
     ] {
         if bits & bit == 0 {
@@ -1433,6 +1435,15 @@ impl Engine {
                 .map_or(1, |v| v.value());
             format.insert("version", version.max(20)).map_err(storage)?;
         }
+        if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
+            super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(73)).map_err(storage)?;
+        }
         for id in role_ids {
             check_cancel(cancel)?;
             crate::database_privileges::set(
@@ -1971,7 +1982,11 @@ impl Engine {
                 .map_or(1, |v| v.value());
             format.insert("version", version.max(28)).map_err(storage)?;
         }
-        if bits & crate::table_privileges::TRUNCATE != 0
+        if bits
+            & (crate::table_privileges::TRUNCATE
+                | crate::table_privileges::REFERENCE
+                | crate::table_privileges::INDEX)
+            != 0
             || (with_option && bits != crate::table_privileges::ALL)
         {
             prepare_view_objects_format(&tx)?;
@@ -1981,12 +1996,24 @@ impl Engine {
             if with_option && bits != crate::table_privileges::ALL {
                 crate::table_privileges::initialize_options(&tx)?;
             }
+            let required = if bits
+                & (crate::table_privileges::REFERENCE | crate::table_privileges::INDEX)
+                != 0
+            {
+                73
+            } else if with_option {
+                43
+            } else {
+                42
+            };
+            if required >= 73 {
+                super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
+            }
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            let required = if with_option { 43 } else { 42 };
             format
                 .insert("version", version.max(required))
                 .map_err(storage)?;
