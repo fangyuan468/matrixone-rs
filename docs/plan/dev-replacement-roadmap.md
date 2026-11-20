@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 96 块已交付（`3fc53421765d1f1a74d42f5c63e1088456a268b4`）；第 97 块是下一执行块。
+状态：第 97 块已交付（`4b7ec7dd344fe7607dfac81594191b94442cf9a2`）；第 98 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -429,13 +429,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `zz_accesscontrol/grant_privs_role.sql` 与 `tenant/privilege/create_user_default_role.sql`，分别从 162/64/0/0 变为 178/48/0/0、保持 122/5/0/0；新增成功 16，丢失成功、原始/无法配对新增错误行和错误迁移均为 0，18+18 个证据产物已复核。两份 tester/runner exit 均为 1，无 strict complete scope；Matrixflow 权限协调、IAM 和 owner JOIN 原查询由 Rust 集中测试验收。
 - **依赖**：第 95 块的稳定身份/对象 ID 和第 82–94 块顺序均保持已交付。
 
-### 第 97 块：REFERENCE、INDEX 与 SHOW TABLES grant option
+### 第 97 块：REFERENCE、INDEX 与 SHOW TABLES grant option（已交付）
 
-- **范围**：补齐 MOI 实际使用的表级 REFERENCE/INDEX 授撤权，以及 SHOW TABLES WITH GRANT OPTION 的授予、撤权、继承、目录回读和实际元数据可见性；保留已有 CREATE/DROP DATABASE 等无 grant option 形状。
-- **当前差距**：`crates/kernel/src/engine/role_sql.rs:685-724` 的权限映射没有 REFERENCE/INDEX，`:839-840` 明确拒绝 SHOW TABLES grant option。未在 MOI 证据中出现的 CREATE DATABASE/CONNECT grant option 不自动扩张本块。
-- **可复用 MO 机制**：`pkg/frontend/authenticate.go` 的 privilege 定义、对象级校验和 grant option 持久化；mo-rust 复用 `table_privileges.rs`、`database_privileges.rs` 现有位边界。
-- **官方验收**：`test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`、`test/distributed/cases/dml/show/show6.sql`；补 `iam_role.go:229-253`、`iam_data_privilege.go:44-60`。
-- **依赖**：第 96 块授权目录和第 82–95 块顺序；已有授权提交 `80f43eda6dc32637ac0ee67d2b1b880cf5e885bf`、`7181bea70b084cb3aa6950242bd6b3f209973c54`。
+- **交付**：提交 `4b7ec7dd344fe7607dfac81594191b94442cf9a2`；[ADR 0166](../adr/0166-extended-grant-options.md)；冻结 `bin/mors` SHA256 `98b910c013d356a3a090409bb02e25263a0b94ae79c6633aa3927b981a4518ca`。
+- **实际范围**：表级 REFERENCE、INDEX 与 SHOW TABLES grant option 共用现有授撤权、继承和动态目录事实，支持 Matrixflow 原组合授权、转授、重复授权去 option、非级联撤权、重开及对象/角色/账号清理。INDEX 直接/继承授权可执行 CREATE/DROP INDEX，SHOW TABLES option 可转授真实目录可见性。格式 v73 保存扩展表权限和 SHOW TABLES option，普通 SHOW TABLES 授权不升版；旧格式新位、未知位和孤儿 option fail-closed，真实 v72 reader 拒绝 v73。24 个 Rust 目标 103 通过、0 失败、13 个条件忽略、1 个显式排除，old-reader 另 1/1；全目标 Clippy、构建、inventory 和静态复核通过。ABI 14、feature bits 31 不变。
+- **保留边界**：REFERENCE 只交付授权、转授、撤权、继承和目录事实，固定 MO 当前没有独立执行分派。真实 Matrixflow 进程留到第 101 块；grant_privs_role 保留 44 条失败，未宣称整文件通过；既有 account_directory 格式断言继续单列排除且不计通过。完整限制见[机器审计](../../compatibility/results/2026-11-20-extended-grant-options-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：`pkg/frontend/authenticate.go` 的 privilege 定义、对象级校验和 grant option 持久化；mo-rust 复用 `table_privileges.rs`、`database_privileges.rs` 现有位边界，并补齐普通角色 REFERENCE/INDEX 转授预检。
+- **官方验收**：同一冻结候选串行回放未改 `zz_accesscontrol/grant_privs_role.sql` 与 `dml/show/show6.sql`，前者从 178/48/0/0 变为 182/44/0/0，恰好新增第 187、189、192、222 行成功；后者保持 5/0/0/0 严格完整通过且 success/error 逐字一致。丢失成功、原始/无法配对新增错误行、错误迁移和共同错误块变化均为 0，18+18 个证据产物已复核。前者 tester/runner exit 为 1，后者均为 0；Matrixflow 原授权形状由 Rust 集中测试验收。
+- **依赖**：第 96 块授权目录和第 82–95 块顺序均保持已交付。
 
 ### 第 98 块：ALTER ROLE 行列规则与 remap hint
 
@@ -487,7 +488,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **7 块（97–103）**。其中 97–100 是 4 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **6 块（98–103）**。其中 98–100 是 3 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
