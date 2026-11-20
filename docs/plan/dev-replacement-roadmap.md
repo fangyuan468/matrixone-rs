@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 95 块已交付（`b37785a3ee43e8de67e5293cb5b77bbc200ab279`）；第 96 块是下一执行块。
+状态：第 96 块已交付（`3fc53421765d1f1a74d42f5c63e1088456a268b4`）；第 97 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -420,13 +420,14 @@
 - **官方验收**：同一冻结候选串行回放未改 `metadata/information_schema.sql` 与 `metadata/information_schema_statistics.sql`，success/error 均与第 94 块基线逐字一致，新增/丢失成功、新增错误行和共同错误块变化均为 0。statistics 保持 32/0/0/0 严格完整通过；information_schema tester 为 2/0/0/0、exit 0，但基线与候选均保留相同 drop database 权限清理诊断，runner exit 1、状态 blocked，因此 `selected_official_files_accepted=false`。18+18 个证据产物已复核。
 - **依赖**：第 82–94 块；目录基础 `13bfbd8dd6194fefc2a462e292a97aa63b8833aa`、`c86be4b7987f31900a8a07ef210b8c7a3dcdc0a0`。
 
-### 第 96 块：授权目录动态 readback
+### 第 96 块：授权目录动态 readback（已交付）
 
-- **范围**：让 `mo_role_privs`、`mo_user_grant`、`mo_role_grant` 反映同一事务快照中的真实授权，包含 role/user IDs、obj_type/obj_id、privilege_level、with_grant_option、角色继承和撤权；支持 MOI JOIN、聚合和物理 owner 查询。
-- **当前差距**：`crates/kernel/src/system_relations.rs:409-425` 没有这些关系的动态 lookup，名单登记不能响应查询。执行授权与目录读取必须使用同一身份/权限事实源。
+- **交付**：提交 `3fc53421765d1f1a74d42f5c63e1088456a268b4`；[ADR 0165](../adr/0165-privilege-catalog-readback.md)；冻结 `bin/mors` SHA256 `949c483820dc2ed49c441298fb6bd6bd257ee41cdf6cf02f62d3a8fc3ca71371`。
+- **实际范围**：`mo_user_grant/mo_role_grant/mo_role_privs` 在同一事务 `View` 中动态投影既有身份、membership/options、继承和授权事实，使用稳定外部身份 ID、真实 database/Schema `obj_id` 和 MO 权限层级，覆盖撤权、对象/角色删除和损坏 fail-closed。格式 v72 在 ownership marker 保存物理 creator，`mo_database/mo_tables.owner` 映射外部 role ID；无 principal 管理会话保持 NULL owner。13 个 Rust 目标 61 通过、0 失败、7 个条件忽略、1 个显式排除，其中授权目录集中测试 6/6；全目标 Clippy、构建、cargo check、inventory 和静态复核通过。ABI 14、feature bits 31 不变。
+- **保留边界**：无持久事实的 creator 用户、授权时间和操作者字段保持 NULL；REFERENCE、INDEX 和 SHOW TABLES grant option 留到第 97 块，真实 Matrixflow 进程留到第 101 块。两个官方文件分别保留 48、5 条失败，首份四个共同错误块仍与官方预期不同，未宣称整文件通过；既有 account_directory 格式断言继续单列排除且不计通过。完整限制见[机器审计](../../compatibility/results/2026-11-20-privilege-catalog-readback-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：`pkg/frontend/authenticate.go:1281-1340` 的权限目录读写及固定 MO `mo_user_grant/mo_role_grant/mo_role_privs` schema；复用 mo-rust `engine/roles.rs` 的现有存储，不另建第二份授权真相。
-- **官方验收**：`test/distributed/cases/zz_accesscontrol/grant_privs_role.sql`、`test/distributed/cases/tenant/privilege/create_user_default_role.sql`；补 `permission_reconcile.go:457-510`、`iam_authorization.go:618-680` 原查询。
-- **依赖**：第 95 块的稳定身份/对象 ID 和第 82–94 块顺序。
+- **官方验收**：同一冻结候选串行回放未改 `zz_accesscontrol/grant_privs_role.sql` 与 `tenant/privilege/create_user_default_role.sql`，分别从 162/64/0/0 变为 178/48/0/0、保持 122/5/0/0；新增成功 16，丢失成功、原始/无法配对新增错误行和错误迁移均为 0，18+18 个证据产物已复核。两份 tester/runner exit 均为 1，无 strict complete scope；Matrixflow 权限协调、IAM 和 owner JOIN 原查询由 Rust 集中测试验收。
+- **依赖**：第 95 块的稳定身份/对象 ID 和第 82–94 块顺序均保持已交付。
 
 ### 第 97 块：REFERENCE、INDEX 与 SHOW TABLES grant option
 
@@ -486,7 +487,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **8 块（96–103）**。其中 96–100 是 5 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **7 块（97–103）**。其中 97–100 是 4 个 SQL/事务/目录能力块，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
