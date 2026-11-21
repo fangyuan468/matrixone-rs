@@ -15,3 +15,5 @@ MO 4.2.8 隔离 JDBC 实验确认：系统库可切入，创建同名库报已�
 早期 mo-rust 允许用户创建物理 `mo_catalog`。为避免升级后隐藏已有数据，对此租户保留已有物理库的原有行为，不同时覆盖为系统目录；新租户及没有冲突的旧租户使用受保护的虚拟系统库。该冲突租户尚不兼容 MO 的系统目录，须在未来提供明确的数据迁移；不能自动覆盖或清除。无新增依赖或存储格式，身份和锁定状态仍在单个 redb 快照中读取。真实旧版创建的物理库经新版本读取和写入后，旧版本重新打开仍能读写；另一个无冲突租户可使用系统目录。此实验不证明其他存储升级、迁移和回退路径均兼容。
 
 主验收是未修改的 `create_user_default_role.sql`、`alter_user_password.sql` 及直接相关的原始权限用例，前两者仍失败；隔离实验和本地客户端只作补充。具体数据与剩余差异见[原始回归](../mo-regression.md#租户用户目录阶段复测)和[机器记录](../../experiments/results/2026-11-11-user-catalog-macos-arm64.json)。
+
+2026-11-20 第 101 块补充：Matrixflow `CreateSystemRoleUser` 在 `CREATE USER ... DEFAULT ROLE ...` 后通过 `mo_user.default_role = mo_role.role_id` 强制回读，因此只读目录增加该列。普通用户直接投影 `roles::User.role_id` 的稳定外部 ID；root、租户初始管理员和 public 分别复用内建 `moadmin/accountadmin/public` 目录 ID。身份、默认角色和角色目录继续来自同一事务快照，角色重命名只更新现有持久用户事实，不增加存储副本或格式。该列不代表 `mo_user` 其他认证、审计字段已经实现。

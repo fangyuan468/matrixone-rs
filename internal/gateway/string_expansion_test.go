@@ -381,7 +381,7 @@ func TestStringExpansionTextPreparedAndFailures(t *testing.T) {
 		t.Fatalf("failed statement changed rows: %d %v", count, err)
 	}
 	for _, query := range []string{
-		"SELECT " + strings.Repeat("'x'+", 69) + "'x'",
+		"SELECT " + strings.Repeat("'x'+", 128) + "'x'",
 		"SET @expansion=LPAD()",
 		"SET @expansion=RPAD('a',2)",
 		"SET @expansion=SPACE(-2.5)",

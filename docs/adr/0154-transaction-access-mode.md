@@ -23,6 +23,10 @@ Confirmed：使用固定 MO 源码构建的独立参考程序 SHA256 `dd0e0b52ca
 
 这确认固定 revision 在该独立配置中只接受访问模式语法，没有执行只读约束。本块按 Matrixflow 已定位的真实调用实现 1792/25006，属于明确登记的对外语义差异，不声称与固定 MO 此处逐字一致。参考服务已停止，16085 无监听；未连接或修改 6001、既有 MO 容器及数据。构建日志、独立配置、探针、完整输出、参考程序哈希、固定源码状态和端口关闭证据保存在 `target/stage85-verification/mo-reference/`。
 
+## 2026-11-20 SAVEPOINT 补充
+
+固定 MO `pkg/frontend/mysql_cmd_executor.go:2943-2947` 对 `SAVEPOINT` 与 `RELEASE SAVEPOINT` 返回成功空操作，并明确拒绝 `ROLLBACK TO SAVEPOINT`。GORM `CreateInBatches` 在真实 worker 元数据事务中使用前两个命令，因此 Rust 复用现有事务命令分派实现相同合同；它们本身不在 autocommit=0 时创建隐式事务，PREPARE 仍拒绝事务命令。`ROLLBACK TO SAVEPOINT` 返回 1235，避免伪造不存在的部分回滚；完整 ROLLBACK 继续撤销当前事务全部未提交写入。该补充不新增持久事实、存储格式、ABI、依赖或事务隔离级别，Go 真实驱动与 Rust 事务测试覆盖 GORM 保存点提交及完整回滚边界。
+
 ## 验证要求
 
 集中测试覆盖 MOI 原语句、持久 INSERT/UPDATE/DELETE/DDL 拒绝、SELECT FOR UPDATE 拒绝、错误后的可读性、嵌套 BEGIN、READ WRITE、COMMIT/ROLLBACK 和 autocommit=0 复位，以及 RC 逐语句新快照与 RR 稳定快照。交付前使用独立空数据目录和非 6001 端口实测固定 MO 参考行为，保留构建、配置、探针及关闭证据，不连接既有 MO 服务。

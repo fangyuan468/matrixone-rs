@@ -143,31 +143,67 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         trimmed
             .get(..prefix.len())
             .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
-    }) {
+    }) && !trimmed.starts_with("/*")
+        && !trimmed.starts_with("--")
+        && !trimmed.starts_with('#')
+    {
         return Ok(None);
     }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return Ok(None);
     };
-    if raw.iter().any(|token| {
-        matches!(
-            token,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
-    }) {
+    let tokens = raw
+        .iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)))
+        .collect::<Vec<_>>();
+    let is_publication_statement = if word(tokens.first().copied(), "show") {
+        word(tokens.get(1).copied(), "publications")
+            || word(tokens.get(1).copied(), "subscriptions")
+            || (word(tokens.get(1).copied(), "create")
+                && (word(tokens.get(2).copied(), "publication")
+                    || word(tokens.get(2).copied(), "database")))
+    } else if word(tokens.first().copied(), "create") {
+        if word(tokens.get(1).copied(), "publication") {
+            true
+        } else if word(tokens.get(1).copied(), "database") {
+            let mut cursor = 2;
+            if word(tokens.get(cursor).copied(), "if")
+                && word(tokens.get(cursor + 1).copied(), "not")
+                && word(tokens.get(cursor + 2).copied(), "exists")
+            {
+                cursor += 3;
+            }
+            word(tokens.get(cursor + 1).copied(), "from")
+        } else {
+            false
+        }
+    } else {
+        (word(tokens.first().copied(), "alter") || word(tokens.first().copied(), "drop"))
+            && word(tokens.get(1).copied(), "publication")
+    };
+    if !is_publication_statement {
+        return Ok(None);
+    }
+    let mut statement_started = false;
+    let has_comment = raw.iter().any(|token| match token {
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        ) => statement_started,
+        Token::Whitespace(_) => false,
+        _ => {
+            statement_started = true;
+            false
+        }
+    });
+    if has_comment {
         return Err(Error::unsupported(
             "comments in publication statements are not implemented",
         ));
     }
-    let tokens = raw
-        .into_iter()
-        .filter(|token| !matches!(token, Token::Whitespace(_)))
-        .collect::<Vec<_>>();
+    let tokens = tokens.into_iter().cloned().collect::<Vec<_>>();
     let mut index = 1;
     if word(tokens.first(), "show") {
         if word(tokens.get(index), "publications") {

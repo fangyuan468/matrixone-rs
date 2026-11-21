@@ -1393,6 +1393,7 @@ fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
         &mut sys,
         "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
     );
+    sql(&mut sys, "CREATE USER p IDENTIFIED BY 'synthetic'");
     sql(
         &mut sys,
         "CREATE ACCOUNT acct ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
@@ -1409,6 +1410,7 @@ fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
         &mut account,
         "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
     );
+    sql(&mut account, "CREATE USER p IDENTIFIED BY 'synthetic'");
     sql(&mut account, "CREATE DATABASE d");
 
     let current = sql(&mut account, "SELECT current_account_id()");
@@ -1435,7 +1437,7 @@ fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
         vec![
             vec![Cell::Int(1), Cell::Text("public".into())],
             vec![Cell::Int(2), Cell::Text("accountadmin".into())],
-            vec![Cell::Int(5), Cell::Text("r".into())],
+            vec![Cell::Int(6), Cell::Text("r".into())],
         ]
     );
     let sys_users = sql(&mut sys, users).rows;
@@ -1445,14 +1447,45 @@ fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
         vec![
             vec![Cell::Int(0), Cell::Text("root".into())],
             vec![Cell::Int(4), Cell::Text("u".into())],
+            vec![Cell::Int(5), Cell::Text("p".into())],
         ]
     );
     assert_eq!(
         account_users,
         vec![
             vec![Cell::Int(2), Cell::Text("admin".into())],
-            vec![Cell::Int(6), Cell::Text("u".into())],
+            vec![Cell::Int(7), Cell::Text("u".into())],
+            vec![Cell::Int(8), Cell::Text("p".into())],
         ]
+    );
+    let default_roles = "SELECT users.user_name,roles.role_name FROM mo_catalog.mo_user AS users JOIN mo_catalog.mo_role AS roles ON roles.role_id=users.default_role ORDER BY users.user_name";
+    assert_eq!(
+        sql(&mut sys, default_roles).rows,
+        vec![
+            vec![Cell::Text("p".into()), Cell::Text("public".into())],
+            vec![Cell::Text("root".into()), Cell::Text("moadmin".into())],
+            vec![Cell::Text("u".into()), Cell::Text("r".into())],
+        ]
+    );
+    assert_eq!(
+        sql(&mut account, default_roles).rows,
+        vec![
+            vec![
+                Cell::Text("admin".into()),
+                Cell::Text("accountadmin".into())
+            ],
+            vec![Cell::Text("p".into()), Cell::Text("public".into())],
+            vec![Cell::Text("u".into()), Cell::Text("r".into())],
+        ]
+    );
+    let default_role_readback = "SELECT count(*) FROM mo_catalog.mo_user AS users JOIN mo_catalog.mo_role AS roles ON roles.role_id=users.default_role WHERE users.user_name='u' AND roles.role_name='r'";
+    assert_eq!(
+        sql(&mut sys, default_role_readback).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut account, default_role_readback).rows,
+        vec![vec![Cell::Int(1)]]
     );
     assert_eq!(
         sql(
@@ -1497,6 +1530,31 @@ fn identity_catalog_ids_are_mo_compatible_stable_and_tenant_scoped() {
     assert_eq!(sql(&mut account, roles).rows, account_roles);
     assert_eq!(sql(&mut sys, users).rows, sys_users);
     assert_eq!(sql(&mut account, users).rows, account_users);
+    assert_eq!(
+        sql(&mut sys, default_role_readback).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut account, default_role_readback).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut account, "ALTER ROLE r RENAME TO renamed");
+    assert_eq!(
+        sql(
+            &mut account,
+            "SELECT roles.role_name FROM mo_catalog.mo_user AS users JOIN mo_catalog.mo_role AS roles ON roles.role_id=users.default_role WHERE users.user_name='u'"
+        )
+        .rows,
+        vec![vec![Cell::Text("renamed".into())]]
+    );
+    assert_eq!(
+        sql(&mut sys, default_role_readback).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut account, default_role_readback).rows,
+        vec![vec![Cell::Int(0)]]
+    );
 }
 
 #[test]

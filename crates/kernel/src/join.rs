@@ -221,6 +221,7 @@ fn schema(sources: &[Source]) -> Schema {
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     }
 }
@@ -1335,6 +1336,7 @@ fn select_impl(
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
+            crate::sql::validate_index_hints(table, &source_schema)?;
             let stored_view = source_schema.view && view.virtual_system_table(&name)?.is_none();
             if stored_view && !update_keys {
                 return Err(Error::unsupported("joining views is not implemented"));

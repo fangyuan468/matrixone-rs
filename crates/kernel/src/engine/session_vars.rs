@@ -1,5 +1,5 @@
 //! Implemented session and global settings; unrelated SETs use the SQL parser.
-use super::{Error, MAX_REQUEST, Reply, Result, Session, roles};
+use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
 use crate::types::Cell;
 use sqlparser::{
     ast::{Expr, Statement},
@@ -75,15 +75,18 @@ pub(super) fn execute(
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    if !sql
-        .trim_start()
+    let leading = sql.trim_start();
+    if !leading
         .get(..3)
         .is_some_and(|s| s.eq_ignore_ascii_case("set"))
+        && !leading.starts_with("/*")
+        && !leading.starts_with("--")
+        && !leading.starts_with('#')
     {
         return Ok(None);
     }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return Ok(None);
@@ -121,6 +124,91 @@ pub(super) fn execute(
             return Ok(None);
         }
         index += 1;
+    }
+    if word(tokens.get(index), "names") {
+        if !params.is_empty() {
+            return Err(Error::unsupported(
+                "SET NAMES parameters are not implemented",
+            ));
+        }
+        // The session and wire protocol have one UTF-8 character set. Matching
+        // SET NAMES statements are idempotent; other settings stay explicit errors.
+        match crate::sql::parse(sql)? {
+            Statement::SetNames {
+                charset_name,
+                collation_name,
+            } => {
+                if !charset_name.eq_ignore_ascii_case("utf8mb4") {
+                    return Err(Error::unsupported(format!(
+                        "character set {charset_name} is not implemented"
+                    )));
+                }
+                if let Some(name) = collation_name.as_deref()
+                    && !name.eq_ignore_ascii_case("utf8mb4_bin")
+                {
+                    return Err(Error::unsupported(format!(
+                        "collation {name} is not implemented for SET NAMES"
+                    )));
+                }
+            }
+            Statement::SetNamesDefault {} => {}
+            _ => return Err(Error::unsupported("invalid SET NAMES statement")),
+        }
+        session.character_set_results = "utf8mb4".into();
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
+    }
+    if word(tokens.get(index), "character_set_results")
+        || word(tokens.get(index), "@@character_set_results")
+    {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "character_set_results assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "GLOBAL character_set_results assignment is not implemented",
+            ));
+        }
+        // Fixed MO converts NULL to an empty string. Result bytes remain UTF-8;
+        // the requested client/result transcoding modes are not implemented.
+        session.character_set_results = match &tokens[index + 2] {
+            Token::Word(value)
+                if value.quote_style.is_none() && value.value.eq_ignore_ascii_case("NULL") =>
+            {
+                String::new()
+            }
+            Token::Word(value)
+                if value.quote_style.is_none()
+                    && matches!(
+                        value.value.to_ascii_lowercase().as_str(),
+                        "default" | "utf8mb4"
+                    ) =>
+            {
+                "utf8mb4".into()
+            }
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)
+                if value.eq_ignore_ascii_case("utf8mb4") =>
+            {
+                "utf8mb4".into()
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "character_set_results requires NULL, DEFAULT, or utf8mb4",
+                ));
+            }
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if word(tokens.get(index), "transaction") {
         if prepare || !params.is_empty() {

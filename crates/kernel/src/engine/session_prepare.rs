@@ -1,4 +1,4 @@
-use super::{Cell, EvalContext, MAX_REQUEST, Reply, Result, Session};
+use super::{Cell, EvalContext, MAX_REQUEST, MAX_SQL_REQUEST, Reply, Result, Session};
 use crate::types::{Error, Kind, bad};
 use crate::user_variable::{UserVariable, UserVariables};
 use crate::variables::user_variable;
@@ -13,8 +13,8 @@ const MAX_VARIABLES: usize = 128;
 // Only route the supported session commands here. The regular compiler remains
 // authoritative for all other SQL, including malformed or unsupported forms.
 pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>> {
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let first = sql
         .trim_start()
@@ -226,6 +226,7 @@ pub(super) fn evaluate(
         autocommit: session.autocommit,
         transaction_isolation: session.isolation.name(),
         sql_mode: &session.sql_mode,
+        character_set_results: &session.character_set_results,
         auto_increment_offset: session.auto_increment_offset,
         lock_wait_timeout: session.lock_wait_timeout,
         privilege_cache_enabled: session.privilege_cache_enabled,

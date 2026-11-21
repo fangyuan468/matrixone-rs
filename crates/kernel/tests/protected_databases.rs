@@ -49,6 +49,37 @@ fn protect_like_matrixflow(session: &mut Session, database: &str, global: bool) 
     );
 }
 
+#[test]
+fn leading_comments_preserve_protected_database_dispatch() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let reply = sql(
+        &mut session,
+        "/* cloud_nonuser */ SHOW VARIABLES LIKE 'protected_databases'",
+    );
+    assert_eq!(text(&reply, 0, 0), "protected_databases");
+    assert_eq!(text(&reply, 0, 1), "");
+    sql(
+        &mut session,
+        "/* cloud_nonuser */ SET GLOBAL protected_databases = 'tenant_db'",
+    );
+    assert_eq!(show(&mut session, "GLOBAL"), "tenant_db");
+    let error = session
+        .execute(
+            "SET /* hidden */ GLOBAL protected_databases = 'other'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert_eq!(show(&mut session, "GLOBAL"), "tenant_db");
+    sql(
+        &mut session,
+        "/* cloud_nonuser */ SET GLOBAL protected_databases = 'tenant_db,upgrade_db'",
+    );
+    assert_eq!(show(&mut session, "GLOBAL"), "tenant_db,upgrade_db");
+}
+
 fn account_user(engine: &Arc<Engine>, account: &str, user: &str) -> Session {
     let identity = engine
         .internal_account_user(account, user, None)
@@ -204,7 +235,7 @@ fn matrixflow_read_modify_write_is_scoped_durable_and_deleted_with_account() {
             .unwrap()
             .unwrap()
             .value(),
-        71
+        76
     );
     assert!(tx.open_table(SETTINGS).unwrap().get(a).unwrap().is_none());
     drop((tx, db));

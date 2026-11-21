@@ -134,11 +134,14 @@ fn length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics() 
             .execute("SELECT a FROM first_row LEFT JOIN second_row", &[], false)
             .is_err()
     );
-    // Shape validation still rejects INSERT clauses that have no executor.
-    assert!(
-        session
-            .execute("INSERT IGNORE first_row VALUES(2,'x')", &[], false)
-            .is_err()
+    // INSERT IGNORE shares the optional-INTO executor used by plain INSERT.
+    sql(&mut session, "INSERT IGNORE first_row VALUES(2,'x')");
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM first_row ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("ab".into())],
+            vec![Cell::Int(2), Cell::Text("x".into())],
+        ]
     );
 }
 
@@ -918,11 +921,11 @@ fn string_functions_bound_results_reject_unimplemented_conversions_and_persisted
         .execute(&format!("SELECT CONCAT({expression}) FROM t"), &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1037);
-    let expression = vec!["s"; 70].join("+");
+    let expression = vec!["s"; 140].join("+");
     let error = session
         .execute(&format!("SELECT {expression} FROM t"), &[], false)
         .unwrap_err();
-    assert!(error.message.contains("expression depth exceeds 24"));
+    assert!(error.message.contains("expression depth exceeds 128"));
     let mut parts = vec!["s".to_string(); 70];
     while parts.len() > 1 {
         parts = parts
@@ -1364,8 +1367,12 @@ fn expansion_converts_decimal_literals_and_typed_counts_without_float_loss() {
         "SELECT REPEAT('x',f*(0.1+0.2)) FROM exact_counts",
     ] {
         assert_eq!(
-            session.execute(statement, &[], false).unwrap_err().code,
-            1235,
+            sql(&mut session, statement).rows,
+            vec![
+                vec![Cell::Text(String::new())],
+                vec![Cell::Null],
+                vec![Cell::Text(String::new())],
+            ],
             "{statement}"
         );
     }

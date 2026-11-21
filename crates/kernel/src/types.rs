@@ -3,8 +3,12 @@ use std::{
     fmt::Display,
     sync::atomic::{AtomicBool, Ordering},
 };
+// Logical catalog records, SQL PREPARE and user variables retain this budget.
 pub const MAX_REQUEST: usize = 65_536;
+pub const MAX_SQL_REQUEST: usize = 4 * 1024 * 1024;
+pub const MAX_NATIVE_REQUEST: usize = 8 * 1024 * 1024;
 pub const MAX_RESULT: usize = 4 * 1024 * 1024;
+pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_SCAN: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -204,6 +208,8 @@ pub(crate) struct Schema {
     pub sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_time: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub view: bool,
 }
@@ -216,6 +222,7 @@ pub(crate) struct IndexOptions {
     pub generated: bool,
     pub lists: Option<String>,
     pub op_type: String,
+    pub prefix_lengths: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +231,8 @@ pub(crate) struct Index {
     pub id: Option<u64>,
     pub name: String,
     pub columns: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix_lengths: Vec<Option<u32>>,
     pub unique: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub algorithm: String,

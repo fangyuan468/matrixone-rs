@@ -1,8 +1,12 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::Engine;
+use mors_kernel::engine::{Cell, Engine};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+
+fn text(value: &str) -> Cell {
+    Cell::Text(value.to_owned())
+}
 
 #[test]
 fn batch_role_membership_validates_all_targets_and_is_durable() {
@@ -220,6 +224,142 @@ fn public_and_membership_are_scoped_revocable_and_durable() {
 }
 
 #[test]
+fn account_admin_role_grants_are_atomic_durable_and_scoped() {
+    let mut fixture = Fixture::new();
+    let mut system = fixture.session();
+    for account in ["a", "b"] {
+        sql(
+            &mut system,
+            &format!("CREATE ACCOUNT {account} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+    }
+    let engine = fixture.engine.as_ref().unwrap();
+    let a = engine
+        .internal_account_admin("a", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let b = engine
+        .internal_account_admin("b", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = engine.session_for_tenant(a).unwrap();
+    let mut other = engine.session_for_tenant(b).unwrap();
+    for session in [&mut admin, &mut other] {
+        sql(session, "CREATE ROLE moi_role_1,moi_role_2");
+    }
+
+    let grants = "SELECT r.role_name,g.with_grant_option FROM mo_catalog.mo_user_grant g JOIN mo_catalog.mo_role r ON g.role_id=r.role_id JOIN mo_catalog.mo_user u ON g.user_id=u.user_id WHERE u.user_name='admin' ORDER BY r.role_id";
+    let builtins = vec![
+        vec![text("public"), Cell::Int(1)],
+        vec![text("accountadmin"), Cell::Int(1)],
+    ];
+    assert_eq!(sql(&mut admin, grants).rows, builtins);
+    assert!(
+        admin
+            .execute("GRANT moi_role_1,missing TO admin", &[], false)
+            .is_err()
+    );
+    assert!(
+        admin
+            .execute("GRANT moi_role_1 TO admin,missing", &[], false)
+            .is_err()
+    );
+    assert_eq!(sql(&mut admin, grants).rows, builtins);
+
+    sql(&mut admin, "GRANT moi_role_1 TO admin WITH GRANT OPTION");
+    let granted = vec![
+        vec![text("public"), Cell::Int(1)],
+        vec![text("accountadmin"), Cell::Int(1)],
+        vec![text("moi_role_1"), Cell::Int(1)],
+    ];
+    assert_eq!(sql(&mut admin, grants).rows, granted);
+    assert_eq!(sql(&mut other, grants).rows, builtins);
+
+    drop((admin, other, system));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session_for_tenant(a).unwrap();
+    let mut other = engine.session_for_tenant(b).unwrap();
+    assert_eq!(sql(&mut admin, grants).rows, granted);
+    sql(&mut admin, "REVOKE moi_role_1 FROM admin");
+    assert_eq!(sql(&mut admin, grants).rows, builtins);
+
+    sql(&mut admin, "GRANT moi_role_1,moi_role_2 TO admin");
+    sql(&mut admin, "DROP ROLE moi_role_1");
+    let remaining = vec![
+        vec![text("public"), Cell::Int(1)],
+        vec![text("accountadmin"), Cell::Int(1)],
+        vec![text("moi_role_2"), Cell::Int(0)],
+    ];
+    assert_eq!(sql(&mut admin, grants).rows, remaining);
+    assert_eq!(sql(&mut other, grants).rows, builtins);
+    drop((admin, other));
+
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut system = fixture.session();
+    sql(&mut system, "DROP ACCOUNT a");
+    drop(system);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let memberships = tx
+        .open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+        .unwrap();
+    for entry in memberships.iter().unwrap() {
+        let (key, _) = entry.unwrap();
+        assert!(!key.value().starts_with(&format!("\u{1}{a:016x}/")));
+    }
+    assert_eq!(
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        77
+    );
+    drop((memberships, tx, db));
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+}
+
+#[test]
+fn account_admin_membership_is_rejected_before_v77() {
+    let mut fixture = Fixture::new();
+    let mut system = fixture.session();
+    sql(
+        &mut system,
+        "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let tenant = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .internal_account_admin("a", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    sql(&mut system, "CREATE ROLE r");
+    drop(system);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+        .unwrap()
+        .insert(
+            format!("\u{1}{tenant:016x}/0000000000000000/0000000000000001").as_str(),
+            false,
+        )
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Engine::open(&fixture.path).is_err());
+}
+
+#[test]
 fn orphan_membership_is_rejected_on_open() {
     let mut fixture = Fixture::new();
     let mut sys = fixture.session();
@@ -276,6 +416,57 @@ fn legacy_exhausted_ids_cannot_collide_with_public() {
         sys.execute("CREATE USER x IDENTIFIED BY 'synthetic'", &[], false)
             .is_err()
     );
+}
+
+#[test]
+#[ignore = "requires MORS_OLD_BINARY pointing at a v76 reader"]
+fn previous_reader_refuses_v77() {
+    let mut fixture = Fixture::new();
+    let mut system = fixture.session();
+    sql(
+        &mut system,
+        "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let tenant = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .internal_account_admin("a", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .session_for_tenant(tenant)
+        .unwrap();
+    sql(&mut admin, "CREATE ROLE r");
+    sql(&mut admin, "GRANT r TO admin");
+    drop((admin, system));
+    fixture.engine.take();
+    let mut child = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
+        .args(["serve", "--data"])
+        .arg(&fixture.path)
+        .args(["--listen", "127.0.0.1:0"])
+        .env("MORS_PASSWORD", "synthetic")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("old reader did not reject v77");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
 #[test]

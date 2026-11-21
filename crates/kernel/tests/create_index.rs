@@ -253,3 +253,119 @@ fn index_ddl_checks_table_all_ownership_and_rejects_unhandled_shapes() {
     }
     assert_eq!(index_names(&mut admin, "d.t"), ["granted"]);
 }
+
+#[test]
+fn mysql_index_hints_validate_names_after_authorization_without_changing_rows() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.hinted(id INT PRIMARY KEY,status INT,updated_at TIMESTAMP NULL,INDEX idx_status(status,updated_at))",
+        "INSERT INTO d.hinted VALUES(1,6,'2026-01-01 00:00:00'),(2,7,'2026-01-02 00:00:00')",
+        "CREATE TABLE d.no_primary(id INT,INDEX idx_id(id))",
+        "INSERT INTO d.no_primary VALUES(1)",
+        "CREATE ROLE reader",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    assert_eq!(
+        user.execute(
+            "SELECT id FROM d.hinted IGNORE INDEX(missing_index)",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        20101
+    );
+    sql(&mut admin, "GRANT SELECT ON TABLE d.hinted TO reader");
+    sql(&mut admin, "GRANT SELECT ON TABLE d.no_primary TO reader");
+    for query in [
+        "SELECT id FROM d.hinted IGNORE INDEX(idx_status) WHERE status=6",
+        "SELECT id FROM d.hinted USE INDEX(idx_status) WHERE status=6",
+        "SELECT id FROM d.hinted FORCE INDEX FOR JOIN(idx_status) WHERE status=6",
+        "SELECT id FROM d.hinted IGNORE INDEX FOR ORDER BY(idx_status) WHERE status=6",
+        "SELECT id FROM d.hinted USE KEY FOR GROUP BY(idx_status) WHERE status=6",
+        "SELECT h.id FROM d.hinted AS h USE INDEX(PRIMARY) IGNORE INDEX(`idx_status`) WHERE h.status=6",
+        "SELECT id FROM d.hinted USE INDEX() WHERE status=6",
+    ] {
+        assert_eq!(
+            user.execute(query, &[], false).unwrap().rows,
+            vec![vec![Cell::Int(1)]],
+            "{query}"
+        );
+        assert_eq!(
+            user.execute(query, &[], true).unwrap().parameters,
+            0,
+            "prepare: {query}"
+        );
+    }
+    for (query, key, table) in [
+        (
+            "SELECT id FROM d.hinted IGNORE INDEX(missing_index)",
+            "missing_index",
+            "hinted",
+        ),
+        (
+            "SELECT id FROM d.no_primary USE INDEX(PRIMARY)",
+            "PRIMARY",
+            "no_primary",
+        ),
+    ] {
+        let error = user.execute(query, &[], false).unwrap_err();
+        assert_eq!(error.code, 1176, "{query}");
+        assert_eq!(
+            error.message,
+            format!("Key '{key}' doesn't exist in table '{table}'")
+        );
+    }
+    sql(
+        &mut user,
+        "PREPARE hinted_query FROM 'SELECT id FROM d.hinted IGNORE INDEX(`idx_status`) WHERE status=6'",
+    );
+    assert_eq!(
+        sql(&mut user, "EXECUTE hinted_query").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut user, "DEALLOCATE PREPARE hinted_query");
+    assert_eq!(
+        sql(
+            &mut user,
+            "SELECT h.id FROM d.hinted AS h USE INDEX(idx_status) JOIN d.no_primary AS n FORCE INDEX(idx_id) ON n.id=h.id WHERE h.status=6",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        user.execute(
+            "SELECT h.id FROM d.hinted AS h JOIN d.no_primary AS n IGNORE INDEX(missing_join_index) ON n.id=h.id",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1176
+    );
+    for statement in [
+        "UPDATE d.hinted USE INDEX(idx_status) SET status=8 WHERE id=1",
+        "DELETE FROM d.hinted FORCE INDEX(idx_status) WHERE id=1",
+        "SELECT id FROM d.hinted WITH(NOLOCK)",
+    ] {
+        assert!(admin.execute(statement, &[], false).is_err(), "{statement}");
+    }
+    assert_eq!(
+        sql(&mut admin, "SELECT id,status FROM d.hinted ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(6)],
+            vec![Cell::Int(2), Cell::Int(7)],
+        ]
+    );
+}

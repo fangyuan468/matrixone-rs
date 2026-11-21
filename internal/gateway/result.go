@@ -243,8 +243,8 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			row = append(row, data...)
 		}
 		encodedBytes += len(row)
-		if encodedBytes > 4*1024*1024 {
-			return nil, &kernel.Error{Code: 1037, State: "HY001", Message: "encoded result exceeds 4 MiB"}
+		if encodedBytes > kernel.MaxResultBytes {
+			return nil, &kernel.Error{Code: 1037, State: "HY001", Message: "encoded result exceeds 8 MiB"}
 		}
 		rs.RowDatas = append(rs.RowDatas, row)
 	}

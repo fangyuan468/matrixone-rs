@@ -7,13 +7,21 @@ use std::ops::ControlFlow;
 
 struct Source {
     name: Option<String>,
+    table: Option<Ident>,
+}
+
+#[derive(Clone, Copy)]
+enum QualifiedColumnMode {
+    Unqualify,
+    Preserve,
+    Persist,
 }
 
 impl Source {
     fn new(table: Option<&TableWithJoins>) -> Result<Self> {
-        let name = if let Some(table) = table {
+        let (name, persistent_table) = if let Some(table) = table {
             if let Some(series) = crate::series::source(table)? {
-                Some(series.alias)
+                (Some(series.alias), None)
             } else {
                 match &table.relation {
                     TableFactor::Derived {
@@ -21,29 +29,31 @@ impl Source {
                         alias,
                         ..
                     } if table.joins.is_empty() => {
-                        alias.as_ref().map(|alias| alias.name.value.clone())
+                        (alias.as_ref().map(|alias| alias.name.value.clone()), None)
                     }
                     _ => {
                         let name = relation(table)?;
                         let TableFactor::Table { alias, .. } = &table.relation else {
                             unreachable!()
                         };
-                        Some(
-                            alias
-                                .as_ref()
-                                .map(|alias| &alias.name)
-                                .or_else(|| name.0.last())
-                                .ok_or_else(|| Error::unsupported("empty relation name"))?
-                                .value
-                                .clone(),
-                        )
+                        let source = alias
+                            .as_ref()
+                            .map(|alias| &alias.name)
+                            .or_else(|| name.0.last())
+                            .ok_or_else(|| Error::unsupported("empty relation name"))?
+                            .value
+                            .clone();
+                        (Some(source), name.0.last().cloned())
                     }
                 }
             }
         } else {
-            None
+            (None, None)
         };
-        Ok(Self { name })
+        Ok(Self {
+            name,
+            table: persistent_table,
+        })
     }
 
     fn matches(&self, name: &Ident) -> bool {
@@ -73,11 +83,25 @@ impl Source {
     }
 
     fn expression(&self, expression: &mut Expr, allow_subqueries: bool) -> Result<bool> {
-        self.expression_with_policy(expression, allow_subqueries, false)
+        self.expression_with_policy(
+            expression,
+            allow_subqueries,
+            false,
+            QualifiedColumnMode::Unqualify,
+        )
+    }
+
+    fn order_expression(&self, expression: &mut Expr, remove_alias: bool) -> Result<bool> {
+        let mode = if remove_alias {
+            QualifiedColumnMode::Persist
+        } else {
+            QualifiedColumnMode::Preserve
+        };
+        self.expression_with_policy(expression, !remove_alias, false, mode)
     }
 
     fn write_selection(&self, expression: &mut Expr) -> Result<bool> {
-        self.expression_with_policy(expression, true, true)
+        self.expression_with_policy(expression, true, true, QualifiedColumnMode::Unqualify)
     }
 
     fn assignments(&self, assignments: &mut [Assignment]) -> Result<()> {
@@ -112,12 +136,14 @@ impl Source {
         expression: &mut Expr,
         allow_subqueries: bool,
         in_subqueries_only: bool,
+        qualified_columns: QualifiedColumnMode,
     ) -> Result<bool> {
         struct Binder<'a> {
             source: &'a Source,
             changed: bool,
             allow_subqueries: bool,
             in_subqueries_only: bool,
+            qualified_columns: QualifiedColumnMode,
             depth: usize,
         }
         impl VisitorMut for Binder<'_> {
@@ -159,12 +185,22 @@ impl Source {
                         // The expression binder resolves an enclosing query scope.
                         return ControlFlow::Continue(());
                     }
-                    match self.source.column(parts) {
-                        Ok(column) => {
+                    let column = match self.source.column(parts) {
+                        Ok(column) => column,
+                        Err(error) => return ControlFlow::Break(error),
+                    };
+                    match self.qualified_columns {
+                        QualifiedColumnMode::Unqualify => {
                             *expression = Expr::Identifier(column);
                             self.changed = true;
                         }
-                        Err(error) => return ControlFlow::Break(error),
+                        QualifiedColumnMode::Preserve => {}
+                        QualifiedColumnMode::Persist => {
+                            if let Some(table) = &self.source.table {
+                                let qualifier = parts.len() - 2;
+                                parts[qualifier] = table.clone();
+                            }
+                        }
                     }
                 }
                 ControlFlow::Continue(())
@@ -175,6 +211,7 @@ impl Source {
             changed: false,
             allow_subqueries,
             in_subqueries_only,
+            qualified_columns,
             depth: 0,
         };
         if let ControlFlow::Break(error) = expression.visit(&mut binder) {
@@ -236,7 +273,12 @@ pub(crate) fn write_scope_columns(
     schema: &crate::types::Schema,
 ) -> Result<Vec<OuterColumn>> {
     let source = match command {
-        Command::Update(Statement::Update { table, .. }, _, _, _) => Source::new(Some(table))?,
+        Command::Update(statement, _, _, _) => {
+            let Statement::Update { table, .. } = statement.as_ref() else {
+                unreachable!()
+            };
+            Source::new(Some(table))?
+        }
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(from) = &delete.from else {
                 return Err(Error::unsupported("DELETE requires FROM"));
@@ -293,12 +335,10 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
     }
     if let Some(order) = &mut query.order_by {
         for item in &mut order.exprs {
-            let qualified_column = matches!(&item.expr, Expr::CompoundIdentifier(_));
-            if source.expression(&mut item.expr, !remove_alias)? && qualified_column {
-                // ORDER BY x.a must refer to the source even if the projection
-                // also defines an output alias named a.
-                item.expr = Expr::Nested(Box::new(item.expr.clone()));
-            }
+            // Qualified ORDER BY columns never resolve through a same-named
+            // projection alias. Stored views replace a removed alias with the
+            // persistent table name instead of losing that source distinction.
+            source.order_expression(&mut item.expr, remove_alias)?;
         }
     }
     if let Some(expr) = &mut query.limit {
@@ -328,17 +368,16 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
         Command::CreateView(_, view, _) => {
             query(view, true)?;
         }
-        Command::Update(
-            Statement::Update {
+        Command::Update(statement, _, _, _) => {
+            let Statement::Update {
                 table,
                 assignments,
                 selection,
                 ..
-            },
-            _,
-            _,
-            _,
-        ) => {
+            } = statement.as_mut()
+            else {
+                unreachable!()
+            };
             let source = Source::new(Some(table))?;
             source.assignments(assignments)?;
             if let Some(selection) = selection {
@@ -349,6 +388,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
             if let Some(OnInsert::DuplicateKeyUpdate(assignments)) = &mut insert.on {
                 let source = Source {
                     name: insert.table_name.0.last().map(|part| part.value.clone()),
+                    table: None,
                 };
                 source.assignments(assignments)?;
             }

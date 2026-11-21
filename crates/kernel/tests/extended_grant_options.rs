@@ -174,6 +174,50 @@ fn matrixflow_table_grants_delegate_inherit_and_authorize_index_ddl() {
 }
 
 #[test]
+fn matrixflow_database_grant_list_is_atomic_persistent_and_reversible() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    sql(&mut admin, "CREATE ROLE moi_role_1,atomic");
+    let grant = "GRANT CREATE TABLE, SHOW TABLES, CREATE VIEW, ALTER TABLE, DROP TABLE, ALTER VIEW, DROP VIEW ON DATABASE *.* TO `moi_role_1`";
+    sql(&mut admin, grant);
+    let facts = "SELECT privilege_id,with_grant_option FROM mo_catalog.mo_role_privs WHERE role_name='moi_role_1' AND privilege_id IN (18,20,21,23,24,26,27) ORDER BY privilege_id";
+    assert_eq!(
+        sql(&mut admin, facts).rows,
+        [18, 20, 21, 23, 24, 26, 27]
+            .into_iter()
+            .map(|id| vec![Cell::Int(id), Cell::Int(0)])
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        admin
+            .execute(
+                "GRANT CREATE TABLE, SELECT ON DATABASE *.* TO atomic",
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    assert!(
+        sql(
+            &mut admin,
+            "SELECT privilege_id FROM mo_catalog.mo_role_privs WHERE role_name='atomic'"
+        )
+        .rows
+        .is_empty()
+    );
+    drop(admin);
+    reopen(&mut fixture);
+    let mut admin = fixture.engine.as_ref().unwrap().session();
+    assert_eq!(sql(&mut admin, facts).rows.len(), 7);
+    sql(
+        &mut admin,
+        "REVOKE CREATE TABLE, SHOW TABLES, CREATE VIEW, ALTER TABLE, DROP TABLE, ALTER VIEW, DROP VIEW ON DATABASE *.* FROM `moi_role_1`",
+    );
+    assert!(sql(&mut admin, facts).rows.is_empty());
+}
+
+#[test]
 fn show_tables_option_delegates_real_visibility_without_upgrading_plain_grants() {
     let mut fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

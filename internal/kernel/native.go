@@ -4,6 +4,7 @@ package kernel
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../api/native
 #cgo LDFLAGS: ${SRCDIR}/../../target/release/libmors_bridge.a
+#cgo darwin LDFLAGS: -framework CoreFoundation -framework Security
 #cgo linux LDFLAGS: -ldl -lpthread -lm
 #include "mors.h"
 */

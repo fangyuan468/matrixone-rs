@@ -1,5 +1,5 @@
 use crate::bind::args;
-use crate::context::EvalContext;
+use crate::context::{EvalContext, resolve_scope};
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -227,6 +227,53 @@ fn compare_expr(
     compare(&a, &b)
 }
 
+fn eval_boolean_chain(
+    expr: &Expr,
+    operator: &BinaryOperator,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    let mut pending = vec![expr];
+    let mut operands = Vec::new();
+    while let Some(expr) = pending.pop() {
+        let mut expr = expr;
+        while let Expr::Nested(inner) = expr {
+            expr = inner;
+        }
+        if let Expr::BinaryOp { left, op, right } = expr
+            && op == operator
+        {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            operands.push(expr);
+        }
+    }
+    let mut result = Some(operator == &BinaryOperator::And);
+    for operand in operands {
+        let value = truth(eval(operand, schema, row, context)?)?;
+        result = if operator == &BinaryOperator::And {
+            if result == Some(false) || value == Some(false) {
+                Some(false)
+            } else if result.is_none() || value.is_none() {
+                None
+            } else {
+                Some(true)
+            }
+        } else if result == Some(true) || value == Some(true) {
+            Some(true)
+        } else if result.is_none() || value.is_none() {
+            None
+        } else {
+            Some(false)
+        };
+    }
+    Ok(result
+        .map(|value| Cell::Int(i64::from(value)))
+        .unwrap_or(Cell::Null))
+}
+
 pub(crate) fn eval(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -259,12 +306,17 @@ pub(crate) fn eval(
             Err(field_index(schema, &name.value).unwrap_err())
         }
         Expr::CompoundIdentifier(parts) => {
+            if !(2..=3).contains(&parts.len()) {
+                return Err(Error::unsupported("qualified column is not implemented"));
+            }
+            let table = &parts[parts.len() - 2].value;
+            let column = &parts[parts.len() - 1].value;
+            if let Some(resolved) = resolve_scope(schema, context.scope_columns, table, column)? {
+                return resolved.value(row);
+            }
             if let Some(resolved) = crate::bind::outer_reference(expr, context.outer)? {
                 return resolved.value();
             }
-            let table = parts
-                .get(parts.len().saturating_sub(2))
-                .map_or("", |part| part.value.as_str());
             Err(Error::new(
                 20301,
                 "HY000",
@@ -278,6 +330,9 @@ pub(crate) fn eval(
         }
         Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => {
             crate::string_functions::bit_literal(value).map(Cell::Binary)
+        }
+        Expr::IntroducedString { introducer, value } => {
+            crate::string_functions::introduced_binary(introducer, value).map(Cell::Binary)
         }
         Expr::TypedString { data_type, value } => {
             if *data_type == sqlparser::ast::DataType::Binary(None) {
@@ -694,6 +749,9 @@ pub(crate) fn eval(
                     |value| crate::bind::validate_expr_in(value, schema, context),
                 );
             }
+            if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
+                return eval_boolean_chain(expr, op, schema, row, context);
+            }
             if *op == BinaryOperator::Minus {
                 let left_kind = crate::bind::validate_expr_in(left, schema, context)?;
                 let right_kind = crate::bind::validate_expr_in(right, schema, context)?;
@@ -765,7 +823,7 @@ pub(crate) fn eval(
             } else {
                 None
             };
-            let decimal_kind = if arithmetic {
+            let decimal_kind = if arithmetic && !result_kind.as_ref().is_some_and(Kind::is_text) {
                 let l = crate::bind::validate_expr_in(left, schema, context)?;
                 let r = crate::bind::validate_expr_in(right, schema, context)?;
                 let l = crate::string_functions::numeric_kind(left, &l)?;
@@ -794,28 +852,7 @@ pub(crate) fn eval(
             } else {
                 operand(right)?
             };
-            if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
-                let a = truth(a)?;
-                let b = truth(b)?;
-                let result = if *op == BinaryOperator::And {
-                    if a == Some(false) || b == Some(false) {
-                        Some(false)
-                    } else if a.is_none() || b.is_none() {
-                        None
-                    } else {
-                        Some(true)
-                    }
-                } else if a == Some(true) || b == Some(true) {
-                    Some(true)
-                } else if a.is_none() || b.is_none() {
-                    None
-                } else {
-                    Some(false)
-                };
-                return Ok(result
-                    .map(|v| Cell::Int(i64::from(v)))
-                    .unwrap_or(Cell::Null));
-            }
+
             if result_kind == Some(Kind::Uint64) {
                 return crate::arithmetic::uint64_arithmetic(
                     op,

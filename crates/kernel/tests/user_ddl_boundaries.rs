@@ -86,3 +86,44 @@ fn rejected_user_ddl_preserves_credentials_and_enforces_privileges() {
             .is_none()
     );
 }
+
+#[test]
+fn leading_comments_preserve_user_role_and_grant_dispatch() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "/* cloud_nonuser */ CREATE ROLE app_role",
+        "/* cloud_nonuser */ CREATE USER app_user IDENTIFIED BY 'synthetic' DEFAULT ROLE app_role",
+        "/* cloud_nonuser */ GRANT CREATE DATABASE ON ACCOUNT * TO app_role",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "app_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    assert_eq!(identity.role, "app_role");
+    let mut user = engine.session_for_user(identity).unwrap();
+    sql(&mut user, "CREATE DATABASE comment_visible");
+    assert!(
+        user.execute("/* cloud_nonuser */ CREATE ROLE denied", &[], false)
+            .is_err()
+    );
+    assert!(
+        admin
+            .execute(
+                "CREATE /* hidden */ USER hidden IDENTIFIED BY 'synthetic'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        engine
+            .internal_account_user("sys", "hidden", None)
+            .unwrap()
+            .is_none()
+    );
+}

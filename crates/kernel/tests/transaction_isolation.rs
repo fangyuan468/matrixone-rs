@@ -166,6 +166,7 @@ fn set_transaction_matches_the_frontend_noop_and_live_variables_are_explicit() {
     let mut session = f.session();
     for statement in [
         "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "/* cloud_nonuser */ SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
         "SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE, ISOLATION LEVEL READ COMMITTED, READ ONLY",
         "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE, ISOLATION LEVEL READ COMMITTED, READ ONLY",
         "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED, ISOLATION LEVEL READ UNCOMMITTED, ISOLATION LEVEL REPEATABLE READ, ISOLATION LEVEL SERIALIZABLE",
@@ -460,5 +461,37 @@ fn transaction_access_mode_rejects_unsupported_shapes_and_prepare() {
     assert_eq!(
         sql(&mut session, "SELECT id FROM t").rows,
         vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn gorm_batch_savepoints_match_the_frontend_transaction_contract() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES(1)");
+    sql(&mut session, "SAVEPOINT sp_batch");
+    sql(&mut session, "INSERT INTO t VALUES(2)");
+    sql(&mut session, "RELEASE SAVEPOINT sp_batch");
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES(3)");
+    sql(&mut session, "SAVEPOINT sp_batch");
+    sql(&mut session, "INSERT INTO t VALUES(4)");
+    let error = session
+        .execute("ROLLBACK TO SAVEPOINT sp_batch", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert!(sql(&mut session, "SELECT 1").in_transaction);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(2)]]
     );
 }

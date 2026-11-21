@@ -31,6 +31,7 @@ pub(crate) fn show_names(
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     };
     let selection = match filter {
@@ -135,7 +136,8 @@ pub(crate) fn show_index(
                        fields: &[usize],
                        algorithm: &str,
                        comment: &str,
-                       params: &str| {
+                       params: &str,
+                       prefixes: &[Option<u32>]| {
             for (position, &field) in fields.iter().enumerate() {
                 let field = &schema.fields[field];
                 let text = |value: &str| Cell::Text(value.into());
@@ -147,7 +149,11 @@ pub(crate) fn show_index(
                     text(&field.name),
                     text("A"),
                     Cell::Int(0),
-                    text("NULL"),
+                    prefixes
+                        .get(position)
+                        .copied()
+                        .flatten()
+                        .map_or_else(|| text("NULL"), |length| text(&length.to_string())),
                     text("NULL"),
                     text(if field.nullable { "YES" } else { "" }),
                     text(algorithm),
@@ -171,10 +177,11 @@ pub(crate) fn show_index(
                 },
                 &index.comment,
                 &index.ivfflat_params(),
+                &index.prefix_lengths,
             );
         }
         if !schema.primary.is_empty() {
-            add("PRIMARY", true, &schema.primary, "", "", "");
+            add("PRIMARY", true, &schema.primary, "", "", "", &[]);
         }
     }
     Ok(Reply {
@@ -275,6 +282,9 @@ pub(crate) fn describe(
     prepare: bool,
 ) -> Result<Reply> {
     let (_, schema, system) = resolve(view, name, database)?;
+    if let Some(system) = system {
+        system.check_complete_column_support()?;
+    }
     let display_names = system
         .map(|table| {
             (0..schema.fields.len())
@@ -427,7 +437,14 @@ pub(crate) fn create_table_sql(table: &str, schema: &Schema, temporary: bool) ->
         let columns = index
             .columns
             .iter()
-            .map(|&i| format!("`{}`", schema.fields[i].name))
+            .enumerate()
+            .map(|(position, &i)| {
+                let mut column = format!("`{}`", schema.fields[i].name);
+                if let Some(length) = index.prefix_lengths.get(position).copied().flatten() {
+                    column.push_str(&format!("({length})"));
+                }
+                column
+            })
             .collect::<Vec<_>>()
             .join(",");
         if index.is_fulltext() {
@@ -492,11 +509,17 @@ pub(crate) fn create_table_sql(table: &str, schema: &Schema, temporary: bool) ->
             foreign_key.name, foreign_key.on_delete, foreign_key.on_update
         ));
     }
-    format!(
+    let mut sql = format!(
         "CREATE {}TABLE `{table}` (\n{}\n)",
         if temporary { "TEMPORARY " } else { "" },
         definitions.join(",\n")
-    )
+    );
+    if !schema.comment.is_empty() {
+        sql.push_str(" COMMENT='");
+        sql.push_str(&schema.comment.replace('\\', "\\\\").replace('\'', "''"));
+        sql.push('\'');
+    }
+    sql
 }
 
 pub(crate) fn show_create(

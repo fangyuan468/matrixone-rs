@@ -549,14 +549,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
                     let version = format.get("version").unwrap().unwrap().value();
-                    assert_eq!(
-                        version,
-                        if stage == "after_commit" {
-                            if object == "on_update_table" { 68 } else { 67 }
-                        } else {
-                            previous_version
-                        }
-                    );
+                    let expected = if stage == "after_commit" {
+                        previous_version.max(if object == "on_update_table" { 68 } else { 67 })
+                    } else {
+                        previous_version
+                    };
+                    assert_eq!(version, expected, "{object} {stage} {mode}");
                 }
                 fs::remove_dir_all(path).unwrap();
             }

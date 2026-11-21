@@ -4,6 +4,8 @@
 
 后续 [ADR 0021](0021-account-deletion.md) 增加了有限账号删除路径，[ADR 0022](0022-explicit-account-admin-role.md) 支持初始管理员显式角色；下文保留本阶段的决定与验证。
 
+2026-11-20 后续：固定 MO `GetTenantInfo` 在没有原始 `:` / `#` 时把大写 `%3A` 还原为账号分隔符，原始分隔符优先。网关复用同一认证入口支持 Matrixflow `url.QueryEscape(account + ":" + user)` 及显式角色形状；小写 `%3a` 和混合原始/转义分隔符不隐式解码。启动身份的直接匹配保持不变。新增真实 Go 驱动回归先复现 1449，再覆盖账号管理员、显式角色及上述拒绝边界。
+
 ## 依据和取舍
 
 固定 MO 的 [`CREATE ACCOUNT` 语法](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/dialect/mysql/mysql_sql.y)、[`InitGeneralTenant` 和 `GetTenantInfo`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 说明：系统管理员创建账号，账号与管理员初始化在事务中完成，连接名包含账号和用户。沿用 Rust 已有的同事务账号目录和租户存储隔离，Go 负责挑战认证并仅在成功后打开对应内核会话；SQL 创建由内核执行。不复制 MO 系统表或 CN/TN 拓扑，也不把客户端传入的租户 ID 当作认证身份。

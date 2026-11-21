@@ -73,6 +73,43 @@ fn comma_join_and_derived_sources_share_the_original_row_projection() {
 }
 
 #[test]
+fn moi_framework_guard_updates_zero_target_offsets_from_the_joined_upgrade() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE moi_upgrade(id BIGINT UNSIGNED PRIMARY KEY,to_version_offset INT UNSIGNED)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE moi_upgrade_tenant(upgrade_id BIGINT UNSIGNED,target_version_offset INT UNSIGNED)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO moi_upgrade VALUES(1,217),(2,0),(3,218)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO moi_upgrade_tenant VALUES(1,0),(2,0),(3,99)",
+    );
+    let statement = "UPDATE moi_upgrade_tenant t JOIN moi_upgrade u ON t.upgrade_id = u.id SET t.target_version_offset = u.to_version_offset WHERE t.target_version_offset = 0 AND u.to_version_offset > 0";
+    assert_eq!(sql(&mut s, statement).affected, 1);
+    assert_eq!(sql(&mut s, statement).affected, 0);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT target_version_offset FROM moi_upgrade_tenant ORDER BY upgrade_id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(217)],
+            vec![Cell::Int(0)],
+            vec![Cell::Int(99)]
+        ]
+    );
+}
+
+#[test]
 fn primary_keys_indexes_and_automatic_timestamps_use_the_write_owner() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

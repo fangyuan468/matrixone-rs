@@ -50,7 +50,7 @@ fn utf8mb4_declarations_and_collate_binding() {
     for statement in [
         "CREATE TABLE invalid_charset(id INT) CHARACTER SET utf8",
         "CREATE TABLE invalid_collation(id INT) CHARACTER SET utf8mb4 COLLATE invalid_collation",
-        "CREATE TABLE invalid_engine(id INT) ENGINE=InnoDB",
+        "CREATE TABLE invalid_engine(id INT) ENGINE=MyISAM",
         "CREATE TABLE invalid_column_charset(name VARCHAR(10) CHARACTER SET utf8mb4)",
         "CREATE TABLE invalid_column_collation(name VARCHAR(10) COLLATE utf8mb4_bin)",
         "SELECT 1 COLLATE utf8mb4_bin",

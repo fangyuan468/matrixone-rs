@@ -109,32 +109,6 @@ pub(crate) fn crc32(value: Cell, cancel: &std::sync::atomic::AtomicBool) -> Resu
     Ok(Cell::Int(i64::from(hasher.finalize())))
 }
 
-#[cfg(test)]
-mod crc32_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn crc32_limits_and_cancellation() {
-        let cancel = AtomicBool::new(false);
-        assert_eq!(
-            crc32(Cell::Binary(vec![0; MAX_RESULT]), &cancel).unwrap(),
-            Cell::Int(289882218)
-        );
-        assert!(
-            crc32(Cell::Binary(vec![0; MAX_RESULT + 1]), &cancel)
-                .unwrap_err()
-                .message
-                .contains("4 MiB")
-        );
-        cancel.store(true, Ordering::Relaxed);
-        assert_eq!(
-            crc32(Cell::Text("abc".into()), &cancel).unwrap_err().code,
-            1317
-        );
-    }
-}
-
 pub(crate) fn binary_literal(value: &str) -> Result<Vec<u8>> {
     if !value.len().is_multiple_of(2) || !value.is_ascii() {
         return Err(bad("invalid hexadecimal byte literal"));
@@ -146,6 +120,29 @@ pub(crate) fn binary_literal(value: &str) -> Result<Vec<u8>> {
                 .map_err(|_| bad("invalid hexadecimal byte literal"))
         })
         .collect()
+}
+
+pub(crate) fn introduced_binary(introducer: &str, value: &Value) -> Result<Vec<u8>> {
+    if !introducer.eq_ignore_ascii_case("_binary") {
+        return Err(Error::unsupported(
+            "character set introducer is not implemented",
+        ));
+    }
+    let bytes = match value {
+        Value::SingleQuotedString(value) | Value::DoubleQuotedString(value) => {
+            value.as_bytes().to_vec()
+        }
+        Value::HexStringLiteral(value) => binary_literal(value)?,
+        _ => {
+            return Err(Error::unsupported(
+                "binary string introducer requires a quoted or hexadecimal literal",
+            ));
+        }
+    };
+    if bytes.len() > MAX_RESULT {
+        return Err(Error::resource("binary literal exceeds 4 MiB"));
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn bit_literal(value: &str) -> Result<Vec<u8>> {
@@ -172,6 +169,7 @@ pub(crate) fn binary_number(expr: &Expr) -> Option<Result<Cell>> {
         Expr::Nested(inner) => return binary_number(inner),
         Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => bit_literal(value),
         Expr::Value(Value::HexStringLiteral(value)) => binary_literal(value),
+        Expr::IntroducedString { introducer, value } => introduced_binary(introducer, value),
         _ => return None,
     };
     Some(bytes.and_then(|bytes| {
@@ -2341,4 +2339,30 @@ fn oct_text(value: &str) -> Result<u64> {
             format!("invalid argument function oct, bad value {value}"),
         )
     })
+}
+
+#[cfg(test)]
+mod crc32_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn crc32_limits_and_cancellation() {
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            crc32(Cell::Binary(vec![0; MAX_RESULT]), &cancel).unwrap(),
+            Cell::Int(289882218)
+        );
+        assert!(
+            crc32(Cell::Binary(vec![0; MAX_RESULT + 1]), &cancel)
+                .unwrap_err()
+                .message
+                .contains("4 MiB")
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            crc32(Cell::Text("abc".into()), &cancel).unwrap_err().code,
+            1317
+        );
+    }
 }

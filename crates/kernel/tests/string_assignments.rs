@@ -253,20 +253,27 @@ fn insert_column_counts_are_bound_before_writes_with_one_based_rows() {
 fn string_defaults_are_normalized_before_storage_and_alter_backfill() {
     let mut fixture = Fixture::new();
     let mut s = fixture.session();
-    for default in [
-        "1e999".to_owned(),
-        "9".repeat(66),
-        format!("0.{}", "1".repeat(39)),
-    ] {
-        assert!(
-            s.execute(
-                &format!("CREATE TABLE rejected_default(s TEXT DEFAULT {default})"),
-                &[],
-                false
-            )
-            .is_err()
-        );
-    }
+    assert!(
+        s.execute(
+            "CREATE TABLE rejected_default(s TEXT DEFAULT 1e999)",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    let wide_integer = "9".repeat(66);
+    let wide_decimal = format!("0.{}", "1".repeat(39));
+    sql(
+        &mut s,
+        &format!(
+            "CREATE TABLE wide_defaults(i TEXT DEFAULT {wide_integer},d TEXT DEFAULT {wide_decimal})"
+        ),
+    );
+    sql(&mut s, "INSERT INTO wide_defaults VALUES()");
+    assert_eq!(
+        sql(&mut s, "SELECT * FROM wide_defaults").rows,
+        vec![vec![text(&wide_integer), text(&wide_decimal)]]
+    );
     sql(
         &mut s,
         "CREATE TABLE string_defaults(a TEXT DEFAULT 1.230,b VARCHAR(30) DEFAULT 18446744073709551615,c CHAR(4) DEFAULT 0.10)",

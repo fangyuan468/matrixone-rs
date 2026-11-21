@@ -62,6 +62,18 @@ pub(crate) enum SystemTable {
 }
 
 impl SystemTable {
+    pub(crate) fn check_complete_column_support(self) -> Result<()> {
+        if matches!(
+            self,
+            Self::User | Self::Role | Self::Account | Self::Columns
+        ) {
+            return Err(Error::unsupported(
+                "complete system table columns are not implemented",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn database(self) -> &'static str {
         match self {
             Self::User
@@ -153,6 +165,7 @@ impl SystemTable {
                 field("status", Kind::Varchar(8), true),
                 field("login_attempts", Kind::Int, true),
                 field("user_host", Kind::Varchar(100), true),
+                field("default_role", Kind::Int, true),
             ])),
             Self::Role => Ok(basic_schema(vec![
                 field("role_id", Kind::Int, true),
@@ -161,6 +174,9 @@ impl SystemTable {
             Self::Account => Ok(basic_schema(vec![
                 field("account_id", Kind::Int, true),
                 field("account_name", Kind::Varchar(300), true),
+                field("status", Kind::Varchar(300), true),
+                field("created_time", Kind::Timestamp(0), true),
+                field("comments", Kind::Varchar(256), true),
             ])),
             Self::Database => {
                 let mut schema = basic_schema(vec![
@@ -208,6 +224,7 @@ impl SystemTable {
                     id: Some(1003),
                     name: "idx_rel_logical_id".into(),
                     columns: vec![18],
+                    prefix_lengths: Vec::new(),
                     unique: true,
                     algorithm: String::new(),
                     comment: String::new(),
@@ -448,6 +465,7 @@ fn basic_schema(fields: Vec<Field>) -> Schema {
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     }
 }

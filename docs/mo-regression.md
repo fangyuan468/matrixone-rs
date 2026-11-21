@@ -1,5 +1,73 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-21 fresh MOI 启动、租户链路与第 82–100 块汇集回放
+
+Confirmed（focused fresh MOI 生命周期，`91a46b46…`）：未修改 Matrixflow revision `86f6cd7fb2bc43a013d68dffa196378ca0309980` 的独立源码、生成资产和新编译测试二进制，在全新空数据目录及隔离端口 16101 上执行 `TestFeatureSuiteWorkspaceLifecycleUsesProductSDK`。fresh system schema、初始验证、系统资源、Java/Python/Go worker、fresh tenant schema/seed、账号/用户/默认角色及运行时停止均完成，测试进程 exit 0，隔离级别为 READ COMMITTED。日志同时保留 `scope_full=false`、`native_complete=false`、`product_complete=false`、`native_run_passed=false`，因此这里只接受该 focused SDK/workspace 生命周期，不接受完整 Matrixflow 产品套件。
+
+8 次重连及重启后的目录查询均为 3 accounts、1 user、2 roles、2 user grants、35 role privileges，`dump` 可见 `moadmin` 和 `public`。未修改生产 `OpenSystemDatabaseDSN`、transaction runner 和 `WorkflowRepository` 探针完成 100 条批量写入、207315 字节单条写入及读回，`catalog_items=121`、`readback_count=176`；读回计数不是性能指标。Matrixflow 测试二进制 SHA256 为 `5985297f06b61067aa1892679fd5e8006f5d29485cdb0d1dcf847d2fc8bb3965`。首次旧预编译测试二进制在候选 SQL 前因 `SetKnowledgeSchedulerPaused` 参数数量不匹配退出，失败证据保留且不计通过。
+
+最终冻结 `bin/mors` SHA256 为 `91a46b46f37a50323cece0d3f01ceeffaa9af1d0a9313615a984d15023765f7d`（size 43309298，mtime `2026-11-21 11:35:00 +0800`）。同一源码的完整 `make check` 以 exit 0 完成，耗时约 4704 秒，包含脚本单测、fmt、全 workspace Clippy/Rust tests、release build、Go race/vet 和版本检查；`make inventory` 以 exit 0 完成，库存为 **469 个代码文件、151315 物理行**。门禁及回放前后候选哈希不变，ABI 14、feature bits 31、最高存储格式 v77 及既有资源预算保持登记边界。
+
+以第 82–100 块各自冻结证据为基线，并补充 `comment/comment.sql` 的本块基线，同一候选串行回放以下 **47 份**未改官方文件。所有基线与最终均为 REPEATABLE-READ、socket timeout 6000 ms，逐文件 `case_result_sha256` 一致且 `metadata_compared=true`。表内计数依次是成功/失败/官方忽略/异常，退出码依次是 tester/runner：
+
+| 官方原文件 | 基线 | 最终 | 新增成功 | 丢失成功 | 共同错误块变化 | tester / runner | 严格完整通过 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `database/create_table_like.sql` | 24/1/0/0 | 24/1/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `ddl/create_table_like.sql` | 113/25/0/0 | 120/18/0/0 | 7 | 0 | 2 | 1 / 1 | false |
+| `fulltext/fulltext.sql` | 160/51/0/0 | 160/51/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `fulltext/fulltext1.sql` | 47/18/0/0 | 47/18/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `fulltext/fulltext2.sql` | 177/44/3/0 | 181/40/3/0 | 4 | 0 | 4 | 1 / 1 | false |
+| `metadata/information_schema_statistics.sql` | 32/0/0/0 | 32/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `vector/vector_ivf.sql` | 6/12/1/0 | 6/12/1/0 | 0 | 0 | 1 | 1 / 1 | false |
+| `vector/vector_ivf_f64.sql` | 6/12/1/0 | 6/12/1/0 | 0 | 0 | 1 | 1 / 1 | false |
+| `vector/vector_ivfflat_committed_search.sql` | 33/0/0/0 | 33/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `vector/vector_ivfflat_inmem_search.sql` | 9/0/0/0 | 9/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `pessimistic_transaction/atomicity.sql` | 197/13/12/0 | 198/12/12/0 | 1 | 0 | 0 | 1 / 1 | false |
+| `pessimistic_transaction/transaction_enhance.sql` | 279/34/0/0 | 285/28/0/0 | 6 | 0 | 2 | 1 / 1 | false |
+| `set/set_transaction.sql` | 4/0/0/0 | 4/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `git4data/clone/clone_autoincrement_col.sql` | 24/8/0/0 | 24/8/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `git4data/clone/clone_can_rollback.sql` | 22/20/0/0 | 22/20/0/0 | 0 | 0 | 5 | 1 / 1 | false |
+| `git4data/clone/table_clone.sql` | 45/27/0/0 | 45/27/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `pessimistic_transaction/clone/clone.sql` | 303/251/1/0 | 310/244/1/0 | 7 | 0 | 6 | 1 / 1 | false |
+| `pessimistic_transaction/clone/clone_in_alter_table.sql` | 17/42/0/0 | 20/39/0/0 | 3 | 0 | 5 | 1 / 1 | false |
+| `ddl/alter_table.sql` | 142/82/4/0 | 142/82/4/0 | 0 | 0 | 3 | 1 / 1 | false |
+| `ddl/alter_table_modify_column.sql` | 715/49/0/0 | 715/49/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `foreign_key/fk_base.sql` | 162/63/0/0 | 162/63/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `foreign_key/foreign_key.sql` | 261/56/0/0 | 261/56/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `foreign_key/foreign_key_multilayer.sql` | 122/38/0/0 | 122/38/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `function/func_like.test` | 42/6/0/0 | 42/6/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `ddl/json_type.sql` | 76/38/2/0 | 85/29/2/0 | 9 | 0 | 9 | 1 / 1 | false |
+| `dtype/json.test` | 32/32/0/0 | 32/32/0/0 | 0 | 0 | 7 | 1 / 1 | false |
+| `function/func_json_extract.test` | 104/98/0/0 | 104/98/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `function/func_json_valid.test` | 34/0/0/0 | 34/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `function/table_func_unnest.test` | 22/31/0/0 | 22/31/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `window/window.sql` | 557/509/3/1 | 557/509/3/1 | 0 | 0 | 3 | 1 / 1 | false |
+| `system_variable/system_variables_new.sql` | 29/111/0/0 | 31/109/0/0 | 2 | 0 | 10 | 1 / 1 | false |
+| `query_result/query_result.sql` | 158/38/0/0 | 158/38/0/0 | 0 | 0 | 8 | 1 / 1 | false |
+| `query_result/query_result_cloud.sql` | 147/38/1/0 | 147/38/1/0 | 0 | 0 | 8 | 1 / 1 | false |
+| `save_query_result/save_query_result.sql` | 42/86/0/0 | 50/78/0/0 | 8 | 0 | 9 | 1 / 1 | false |
+| `metadata/information_schema.sql` | 2/0/0/0 | 2/0/0/0 | 0 | 0 | 0 | 0 / 1 | false |
+| `tenant/privilege/create_user_default_role.sql` | 122/5/0/0 | 123/4/0/0 | 1 | 0 | 0 | 1 / 1 | false |
+| `zz_accesscontrol/grant_privs_role.sql` | 182/44/0/0 | 186/40/0/0 | 4 | 0 | 2 | 1 / 1 | false |
+| `dml/show/show6.sql` | 5/0/0/0 | 5/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `zz_accesscontrol/role_rule.sql` | 136/0/0/0 | 136/0/0/0 | 0 | 0 | 0 | 0 / 0 | true |
+| `load_data/load_data.sql` | 183/180/2/0 | 183/180/2/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `load_data/load_data_parquet.sql` | 142/46/0/0 | 142/46/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `publication_subscription/pub_sub.sql` | 36/1/0/0 | 36/1/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `publication_subscription/pub_sub2.sql` | 256/98/0/0 | 275/79/0/0 | 19 | 0 | 8 | 1 / 1 | false |
+| `publication_subscription/pub_sub3.sql` | 59/12/0/0 | 59/12/0/0 | 0 | 0 | 2 | 1 / 1 | false |
+| `publication_subscription/pub_sub4.sql` | 8/1/0/0 | 8/1/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `publication_subscription/publish_subscribe.sql` | 191/64/0/0 | 191/64/0/0 | 0 | 0 | 0 | 1 / 1 | false |
+| `comment/comment.sql` | 35/21/0/0 | 48/8/0/0 | 13 | 0 | 0 | 1 / 1 | false |
+
+47 份合计成功从 **5500** 增至 **5584**，新增成功 **84**，丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，共同错误块变化 **95** 处。7 份严格完整通过；其余 40 份 tester/runner exit 均为 **1**。`metadata/information_schema.sql` 的 tester exit 为 0，但文件清理权限诊断使 runner exit 为 1、状态 blocked，不计严格完整通过。最终保留 **2221 failed、30 ignored、1 abnormal**，`selected_official_files_accepted=false`。
+
+423 个最终证据产物及 423 个有效基线产物全部复核。最终没有文件级超时、未执行、未报告、上游跳过、结果解析或全局基础设施诊断。`window/window.sql` 保留一次活动写事务导致的数据库清理诊断，`metadata/information_schema.sql` 保留一次权限清理诊断；时间戳归一化后与各自基线一致，均未隐藏为通过。逐语句、逐错误块和真实退出码见[逐文件机器结果](../compatibility/results/2026-11-21-fresh-moi-official-macos-arm64.json)，完整环境、源码哈希及历史失败处置见[最终机器审计](../compatibility/results/2026-11-21-fresh-moi-final-audit-macos-arm64.json)。
+
+官方 case/result/resources/comparator 与 Matrixflow 源码保持未改。tester 仅保留既有 `RSMetaData.equals` 的 null/列数防护，补丁 SHA256 `feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91`，与冻结 `tester-pj.patch` 逐字一致；本块没有新增 tester 或 comparator 修改。未清理 target，未触碰 6001、现有 MO 容器或既有数据。
+
+`focused_fresh_moi_lifecycle_accepted=true`、`fresh_account_user_default_role_reconnect_accepted=true`、`production_workitem_repository_probe_accepted=true`、`official_no_lost_success_or_unmatched_added_error_rows=true` 仅覆盖上述范围。`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。完整 Matrixflow 产品套件、1009、make experiments、真实断电和满盘恢复未运行；容器打包及同机同负载评价分别属于第 102、103 块，本块未执行。
+
 ## 2026-11-20 Publication / Subscription 与动态目录
 
 Confirmed（有界实时订阅读取与动态目录，`ec2e7ba0…`）：固定 MO 的发布、授权、候选/实际订阅和订阅库解析机制适配到现有 redb 事务与租户键。v75 持久化发布及订阅事实，本地数据库身份保持稳定；有效订阅的 schema、表清单、行、普通/IVFFLAT 索引、视图定义和 CLONE 读取进入发布者当前事务快照，写目标统一执行只读拒绝。SHOW 与 `mo_pubs/mo_subs` 共用同一事实，动态 metadata discovery 合并有效订阅关系。详见 [ADR 0169](adr/0169-publication-subscription.md)，ABI 14、feature bits 31 和既有资源预算不变。

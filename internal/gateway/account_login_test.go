@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -95,6 +96,13 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 		}
 		db.Close()
 	}
+	for _, identity := range []string{"alpha:admin", "alpha:admin:accountadmin"} {
+		db := connect(addr, url.QueryEscape(identity), "synthetic-a", "default")
+		if err := db.Ping(); err != nil {
+			t.Fatalf("URL-escaped account login %s: %v", identity, err)
+		}
+		db.Close()
+	}
 	for _, statement := range []string{
 		"CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'",
 		"CREATE ACCOUNT suspended ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' SUSPEND",
@@ -113,6 +121,7 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 		{"alpha:different:accountadmin", "synthetic-a"},
 		{"alpha:admin:public", "synthetic-a"}, {"alpha:admin:ACCOUNTADMIN", "synthetic-a"},
 		{"alpha:admin:no_such_role", "synthetic-a"}, {"alpha:admin:", "synthetic-a"},
+		{"alpha%3aadmin", "synthetic-a"}, {"alpha:admin%3Aaccountadmin", "synthetic-a"},
 		{"alpha:admin:accountadmin:extra", "synthetic-a"},
 		{"suspended:admin", "synthetic"},
 		{"hidden:admin", "synthetic"}, {"multiple:admin", "synthetic"},

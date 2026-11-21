@@ -28,8 +28,8 @@ fn cleanup_large_object_ranges_preserves_transactions_and_neighbors() {
     drop(session);
     fixture.engine.take();
 
-    // Seed valid rows and index entries beyond the scan limit without using the
-    // very INSERT/scan budget this test is intended to exceed.
+    // Seed valid rows and index entries beyond the materialized scan limit
+    // without using the INSERT/write-set budget exercised by cleanup.
     let database = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
     let tx = database.begin_write().unwrap();
     {
@@ -65,19 +65,12 @@ fn cleanup_large_object_ranges_preserves_transactions_and_neighbors() {
     drop(database);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
-    assert!(
-        session
-            .execute("SELECT * FROM big.t", &[], false)
-            .unwrap_err()
-            .message
-            .contains("scan exceeds")
-    );
-    assert!(
-        session
-            .execute("SELECT id FROM big.wide", &[], false)
-            .unwrap_err()
-            .message
-            .contains("scan exceeds")
+    // ADR 0120 streams ordinary SELECT input and bounds the final response;
+    // these projections fit that response budget despite their stored size.
+    assert_eq!(sql(&mut session, "SELECT * FROM big.t").rows.len(), 100_001);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM big.wide").rows.len(),
+        1_000
     );
 
     sql(&mut session, "BEGIN");

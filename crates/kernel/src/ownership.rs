@@ -439,6 +439,8 @@ pub(crate) fn authorize(
         Command::Begin(_)
         | Command::Commit
         | Command::Rollback
+        | Command::Savepoint
+        | Command::ReleaseSavepoint
         | Command::SetAutocommit(_)
         | Command::CreateDatabase(..) => return Ok(()),
         // MO checks CONNECT separately; database ownership alone does not authorize USE.
@@ -464,7 +466,10 @@ pub(crate) fn authorize(
         Command::Insert(insert, _) => table(&insert.table_name)?,
         Command::CreateIndex(name, ..) | Command::DropIndex(name, ..) => table(name)?,
         Command::Truncate(name) => table(name)?,
-        Command::Update(Statement::Update { table: target, .. }, _, _, _) => {
+        Command::Update(statement, _, _, _) => {
+            let Statement::Update { table: target, .. } = statement.as_ref() else {
+                unreachable!()
+            };
             table(relation(target)?)?
         }
         Command::Delete(delete, _) => {

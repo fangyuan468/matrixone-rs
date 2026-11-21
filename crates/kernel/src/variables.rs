@@ -262,7 +262,7 @@ pub(crate) fn read(
             context.map_or(1, |context| context.auto_increment_offset) as i64
         }),
         "auto_increment_increment" | "lower_case_table_names" => Cell::Int(1),
-        "max_allowed_packet" => Cell::Int(MAX_REQUEST as i64),
+        "max_allowed_packet" => Cell::Int(MAX_SQL_REQUEST as i64),
         "interactive_timeout" | "wait_timeout" | "net_write_timeout" => Cell::Int(30),
         "lock_wait_timeout" => Cell::Int(if global {
             31_536_000
@@ -272,11 +272,15 @@ pub(crate) fn read(
         "query_cache_size" | "query_cache_type" | "transaction_read_only" | "tx_read_only" => {
             Cell::Int(0)
         }
+        // The wire layer accepts and emits UTF-8 without result transcoding.
+        "character_set_results" if !global => Cell::Text(
+            context
+                .map_or("utf8mb4", |context| context.character_set_results)
+                .into(),
+        ),
         "character_set_client" | "character_set_connection" | "character_set_server" => {
             Cell::Text("utf8mb4".into())
         }
-        // The wire layer emits each column's UTF-8 encoding without result transcoding.
-        "character_set_results" => Cell::Null,
         "collation_server" | "collation_connection" => Cell::Text("utf8mb4_bin".into()),
         "init_connect" => Cell::Text(String::new()),
         "sql_mode" => Cell::Text(

@@ -133,15 +133,14 @@ fn unique_conflicts_follow_primary_key_rules_and_preserve_indexes() {
         &mut s,
         "INSERT INTO explicit_pk VALUES(1,10,100),(2,20,200)",
     );
-    let duplicate = s
-        .execute(
+    assert_eq!(
+        sql(
+            &mut s,
             "INSERT INTO explicit_pk VALUES(3,10,300) ON DUPLICATE KEY UPDATE v=v+1",
-            &[],
-            false,
         )
-        .unwrap_err();
-    assert_eq!(duplicate.code, 1062);
-    assert_eq!(duplicate.message, "Duplicate entry '10' for key 'u'");
+        .affected,
+        1
+    );
     sql(
         &mut s,
         "INSERT INTO explicit_pk VALUES(1,30,300) ON DUPLICATE KEY UPDATE v=VALUES(v)",
@@ -225,6 +224,63 @@ fn primary_and_unique_update_targets_are_rejected_during_prepare() {
     assert_eq!(
         sql(&mut s, "SELECT id,u,v FROM t").rows,
         vec![vec![Cell::Int(1), Cell::Int(10), Cell::Int(100)]]
+    );
+}
+
+#[test]
+fn auto_increment_primary_key_composite_unique_conflict_updates_existing_row() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE saga_step_states(id BIGINT AUTO_INCREMENT PRIMARY KEY,saga_id VARCHAR(255) NOT NULL,step_name VARCHAR(128) NOT NULL,step_index INT NOT NULL,status VARCHAR(32) NOT NULL DEFAULT 'pending',retry_count INT NOT NULL DEFAULT 0,UNIQUE INDEX idx_saga_step_unique(saga_id,step_index))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO saga_step_states(saga_id,step_name,step_index,status,retry_count) VALUES('saga-a','delete',0,'pending',0),('saga-b','delete',0,'pending',0)",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "INSERT INTO saga_step_states(saga_id,step_name,step_index,status,retry_count) VALUES('saga-a','delete',0,'running',1) ON DUPLICATE KEY UPDATE status=VALUES(status),retry_count=VALUES(retry_count)",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id,saga_id,step_index,status,retry_count FROM saga_step_states ORDER BY id",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Text("saga-a".into()),
+                Cell::Int(0),
+                Cell::Text("running".into()),
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Text("saga-b".into()),
+                Cell::Int(0),
+                Cell::Text("pending".into()),
+                Cell::Int(0),
+            ],
+        ]
+    );
+    sql(
+        &mut s,
+        "INSERT INTO saga_step_states(saga_id,step_name,step_index,status,retry_count) VALUES('saga-a','delete',0,'completed',2) ON DUPLICATE KEY UPDATE status=VALUES(status),retry_count=VALUES(retry_count)",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT status,retry_count FROM saga_step_states WHERE id=1",
+        )
+        .rows,
+        vec![vec![Cell::Text("completed".into()), Cell::Int(2)]]
     );
 }
 

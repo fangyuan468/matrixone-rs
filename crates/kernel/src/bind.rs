@@ -1,5 +1,5 @@
 use crate::conditional::null_literal;
-use crate::context::{EvalContext, outer_qualifier_exists};
+use crate::context::{EvalContext, outer_qualifier_exists, resolve_scope};
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -639,18 +639,24 @@ fn validate_expr_with(
             if !(2..=3).contains(&parts.len()) {
                 return Err(Error::unsupported("qualified column is not implemented"));
             }
+            let table = &parts[parts.len() - 2].value;
+            let column = &parts[parts.len() - 1].value;
+            if let Some(resolved) = resolve_scope(
+                schema,
+                validation.and_then(|context| context.scope_columns),
+                table,
+                column,
+            )? {
+                return Ok(resolved.kind());
+            }
             if let Some(resolved) =
                 outer_reference(expr, validation.and_then(|context| context.outer))?
             {
                 return resolved.kind();
             }
-            let table = &parts[parts.len() - 2].value;
             let message =
                 if outer_qualifier_exists(validation.and_then(|context| context.outer), table) {
-                    format!(
-                        "invalid input: column '{}' does not exist",
-                        parts[parts.len() - 1].value
-                    )
+                    format!("invalid input: column '{column}' does not exist")
                 } else {
                     format!("invalid input: missing FROM-clause entry for table '{table}'")
                 };
@@ -675,6 +681,10 @@ fn validate_expr_with(
         }
         Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => {
             crate::string_functions::bit_literal(value)?;
+            Ok(Kind::Binary)
+        }
+        Expr::IntroducedString { introducer, value } => {
+            crate::string_functions::introduced_binary(introducer, value)?;
             Ok(Kind::Binary)
         }
         Expr::TypedString { data_type, .. } => {
@@ -1189,20 +1199,23 @@ fn validate_expr_with(
                     .eq_ignore_ascii_case("json_extract"),
                 _ => false,
             };
-            let json_comparison = matches!(
-                op,
-                BinaryOperator::Eq
-                    | BinaryOperator::NotEq
-                    | BinaryOperator::Gt
-                    | BinaryOperator::Lt
-                    | BinaryOperator::GtEq
-                    | BinaryOperator::LtEq
-            ) && ((l == Kind::Json
-                && json_extraction(left)
-                && (r.is_text() || r.is_number() || r == Kind::Json))
-                || (r == Kind::Json
-                    && json_extraction(right)
-                    && (l.is_text() || l.is_number() || l == Kind::Json)));
+            let json_text_equality = matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq)
+                && ((l == Kind::Json && r.is_text()) || (r == Kind::Json && l.is_text()));
+            let json_comparison = json_text_equality
+                || (matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::Lt
+                        | BinaryOperator::GtEq
+                        | BinaryOperator::LtEq
+                ) && ((l == Kind::Json
+                    && json_extraction(left)
+                    && (r.is_text() || r.is_number() || r == Kind::Json))
+                    || (r == Kind::Json
+                        && json_extraction(right)
+                        && (l.is_text() || l.is_number() || l == Kind::Json))));
             if !json_comparison {
                 reject_json(&l)?;
                 reject_json(&r)?;

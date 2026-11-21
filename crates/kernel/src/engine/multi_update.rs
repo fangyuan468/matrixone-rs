@@ -300,14 +300,14 @@ pub(crate) fn authorization_commands(
         }
         if source.target.is_some() {
             commands.push(Command::Update(
-                Statement::Update {
+                Box::new(Statement::Update {
                     table: source.table,
                     assignments: Vec::new(),
                     from: None,
                     selection: None,
                     returning: None,
                     or: None,
-                },
+                }),
                 None,
                 Vec::new(),
                 0,

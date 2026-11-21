@@ -268,6 +268,22 @@ impl Binder<'_, '_> {
         }
         Ok(())
     }
+
+    fn current_column(&self, expr: &Expr) -> Result<Option<Ident>> {
+        let Expr::CompoundIdentifier(parts) = expr else {
+            return Ok(None);
+        };
+        if !(2..=3).contains(&parts.len()) {
+            return Ok(None);
+        }
+        Ok(crate::context::resolve_scope(
+            self.source,
+            self.context.scope_columns,
+            &parts[parts.len() - 2].value,
+            &parts[parts.len() - 1].value,
+        )?
+        .map(|column| Ident::new(column.name())))
+    }
 }
 impl VisitorMut for Binder<'_, '_> {
     type Break = Error;
@@ -282,6 +298,11 @@ impl VisitorMut for Binder<'_, '_> {
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
         if self.depth != 0 {
             return ControlFlow::Continue(());
+        }
+        match self.current_column(expr) {
+            Ok(Some(column)) => *expr = Expr::Identifier(column),
+            Ok(None) => {}
+            Err(error) => return ControlFlow::Break(error),
         }
         if let Some(index) = self
             .plan
@@ -669,6 +690,7 @@ pub(crate) fn plan(
         foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     };
     Ok((rewritten, schema, binder.plan))

@@ -17,7 +17,7 @@
 
 sidecar 与主业务事务分离：已返回的 SELECT/SHOW 结果在用户事务回滚后仍存在，Session 持有主库写事务时也不需要再获取主库写锁。主库最大格式保持 v71，sidecar v1 单独校验。打开时校验 live tenant 的记录和设置，清除 DROP ACCOUNT 已提交后遗留的 orphan；账号 ID 不复用，崩溃留下的 orphan 不会被其他账号读取。DROP ACCOUNT 在主库提交后删除 sidecar 记录与 GLOBAL 设置，后续打开完成崩溃恢复清理。
 
-GLOBAL 值按 tenant 持久化，新连接取得快照；SESSION 修改只影响当前连接。SET GLOBAL 仅允许 moadmin/accountadmin 或内部管理会话。GLOBAL 写入与 DROP ACCOUNT 清理统一按 globals、writing 顺序加锁；GLOBAL 写入在 globals 锁内复核主库 tenant 存活状态，先提交 sidecar，再发布内存值，避免与账号清理死锁或在删除后重新发布设置。过期记录在打开和后续保存时清理。结果序列化大小超过当前 SESSION maxsize 时仅保存元数据，queryRowCount 保留实际返回行数。
+GLOBAL 值按 tenant 持久化，新连接取得快照；SESSION 修改只影响当前连接。SET GLOBAL 仅允许 moadmin/accountadmin 或内部管理会话。2026-11-20 集成修补沿用固定 MO 首注释分派：词法分派忽略语句主体前的 SQL 注释，`SET` 主体内的注释和未支持选项仍返回 1235；权限检查、参数拒绝和变量写入顺序不变。GLOBAL 写入与 DROP ACCOUNT 清理统一按 globals、writing 顺序加锁；GLOBAL 写入在 globals 锁内复核主库 tenant 存活状态，先提交 sidecar，再发布内存值，避免与账号清理死锁或在删除后重新发布设置。过期记录在打开和后续保存时清理。结果序列化大小超过当前 SESSION maxsize 时仅保存元数据，queryRowCount 保留实际返回行数。
 
 `Reply` 增加不进入 ABI/wire 序列化的内部结果 Schema；SELECT 输出现有 owner 填充它，SHOW 等结果由现有 Column 元数据构造读取 Schema。结果在会话时区显示转换前保存，TIMESTAMP 读取后仍由当前会话时区统一显示。
 

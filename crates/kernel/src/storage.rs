@@ -35,6 +35,7 @@ pub(crate) const CLONE_BATCH_BYTES: usize = 1024 * 1024;
 pub(crate) enum FormatFeature {
     PersistedType,
     Creator,
+    TableMetadata,
 }
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
@@ -77,6 +78,12 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             return Err(storage(
                 "relation creation metadata requires storage format v67",
             ));
+        }
+        if !schema.comment.is_empty() && version < 76 {
+            return Err(storage("table comment requires storage format v76"));
+        }
+        if schema.comment.chars().count() > 2048 {
+            return Err(storage("invalid persisted table comment length"));
         }
         if version < 63
             && (!key.value().is_ascii()
@@ -137,6 +144,23 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             }
         }
         for index in &schema.indexes {
+            if !index.prefix_lengths.is_empty() && version < 76 {
+                return Err(storage("index prefix requires storage format v76"));
+            }
+            let valid_prefixes =
+                index.prefix_lengths.is_empty()
+                    || (index.is_regular()
+                        && index.prefix_lengths.iter().any(Option::is_some)
+                        && index.prefix_lengths.len() == index.columns.len()
+                        && index.prefix_lengths.iter().zip(&index.columns).all(
+                            |(prefix, &column)| {
+                                prefix.is_none_or(|length| {
+                                    schema.fields.get(column).is_some_and(|field| {
+                                        crate::schema::valid_index_prefix(field, length)
+                                    })
+                                })
+                            },
+                        ));
             let valid_options = if index.is_fulltext() {
                 !index.unique
                     && !schema.primary.is_empty()
@@ -169,7 +193,7 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                     && index.op_type.is_empty()
                     && index.ivfflat_catalog_ids.is_none()
             };
-            if !valid_options || index.comment.chars().count() > 2048 {
+            if !valid_options || !valid_prefixes || index.comment.chars().count() > 2048 {
                 return Err(storage("invalid persisted secondary index options"));
             }
         }

@@ -20,14 +20,16 @@ fn single_source_qualifiers_bind_queries_aggregates_and_writes() {
     assert_eq!(reply.rows, vec![vec![Cell::Int(1), Cell::Int(15)]]);
     assert_eq!(reply.columns[0].name, "id");
     assert_eq!(reply.columns[1].name, "x.a + x.b");
-    assert_eq!(
-        sql(
-            &mut session,
-            "SELECT -x.a AS a FROM t x WHERE x.id<3 ORDER BY x.a"
-        )
-        .rows,
-        vec![vec![Cell::Int(-10)], vec![Cell::Int(-20)]]
-    );
+    for order in ["x.a", "x.a + 0"] {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT -x.a AS a FROM t x WHERE x.id<3 ORDER BY {order}")
+            )
+            .rows,
+            vec![vec![Cell::Int(-10)], vec![Cell::Int(-20)]]
+        );
+    }
     assert_eq!(
         sql(
             &mut session,
@@ -77,6 +79,28 @@ fn single_source_qualifiers_bind_queries_aggregates_and_writes() {
     assert_eq!(
         sql(&mut session, "SELECT a FROM t WHERE id=1").rows[0][0],
         Cell::Int(10)
+    );
+}
+
+#[test]
+fn qualified_order_columns_do_not_capture_projection_aliases_in_views() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t(id INT PRIMARY KEY, a INT)",
+        "INSERT INTO t VALUES(1,10),(2,20)",
+        "CREATE VIEW ordered AS SELECT -x.a AS a FROM t x ORDER BY x.a",
+    ] {
+        sql(&mut session, statement);
+    }
+    let expected = vec![vec![Cell::Int(-10)], vec![Cell::Int(-20)]];
+    assert_eq!(sql(&mut session, "SELECT * FROM ordered").rows, expected);
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(
+        sql(&mut fixture.session(), "SELECT * FROM ordered").rows,
+        expected
     );
 }
 

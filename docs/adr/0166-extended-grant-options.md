@@ -19,6 +19,8 @@ SQL 分类、普通角色转授预检、授撤权持久化、角色继承和动�
 
 普通角色只能转出自己直接或继承获得且带 option 的权限，或由 TABLE/DATABASE ALL、ownership 获得的等价授权；组合权限缺少任一项时整句失败。REVOKE 清实际权限及其 option，不级联撤销已经转出的授权。对象、角色和账号删除沿用现有同事务清理。
 
+第 101 块 fresh MOI 验收将同一组合规则扩展到数据库作用域的逗号权限列表：`CREATE/DROP/ALTER TABLE`、`CREATE/DROP/ALTER VIEW` 和 `SHOW TABLES` 与单项授权共用分类和位图。全部目标角色、权限、数据库存在性和调用方权限在任何授权写入前完成校验，随后在同一 redb 事务逐项写入并只提交一次；任一权限失败不留下部分授权。具体数据库、`*` 和 `*.*` 使用既有作用域，`ON ACCOUNT` 与单权限形状不变。
+
 无新增依赖、wire、ABI 或 spill；ABI 14、feature bits 31 不变。
 
 ## 验证要求

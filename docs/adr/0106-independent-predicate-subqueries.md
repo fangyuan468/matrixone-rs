@@ -64,6 +64,12 @@ Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMa
 
 最终候选 `e22f2639…` 的 `subquery/subquery-with-in.sql` 为 **675 成功、39 失败、21 官方忽略**，相对上一候选第 651/653 行直接成功、第 652/654 行结果级联恢复，新增成功 4 条、新增失败 0 条，其余失败字段逐字不变。`join/join.sql` 保持 **172 成功、8 失败**，成功/失败日志逐字不变。新增 DML IN 2 项、JOIN 9 项和 relation binding 2 项守护通过；完整 `predicate_subqueries` 为 **14 通过、3 失败**，实际失败为 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开。详见[机器审计](../../compatibility/results/2026-11-15-dml-in-final-audit-macos-arm64.json)。本接续只接受 `bounded_update_delete_in_subquery_subscope_accepted=true`，两份官方文件、完整 DML、子查询、JOIN、派生表和完整 wire 未验收。
 
+## 2026-11-21 当前 SELECT 限定源列接续
+
+固定 MO `order_binder.go` 以 `AliasBeforeColumn` 调用 `qualifyColumnNames`，而 `bind_context.go` 只对单段 `UnresolvedName` 查 SELECT alias；带 qualifier 的源列因此不会被同名投影 alias 捕获。Rust 的 `relation_bind` 在普通 ORDER BY 中保留限定列，持久视图去除来源 alias 时改写为真实表名。`context.rs` 复用现有 `OuterColumn` 元数据解析当前 SELECT 的 qualifier、列名和行索引，`bind.rs` 与 `expr.rs` 分别取得类型和值，本地 qualifier 未命中时才进入原有 `OuterScope.parent` 关联解析。
+
+该本地解析只适用于 schema 与完整当前 scope 一致的阶段。嵌套 JOIN ON 使用子树 schema 和父上下文时，兄弟来源不能借全局 `scope_columns` 进入该子树；其限定名继续交给 JOIN 子树绑定及外层作用域诊断。聚合 Binder 在 GROUP BY 表达式匹配前用同一解析结果规范化当前源列，不放宽未分组列、歧义列、未知 qualifier 或缺失列规则。未限定 SELECT alias、序号、HAVING 和普通表达式路径不变；无新增依赖、预算、存储格式、ABI 或 wire 变化。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

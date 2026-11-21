@@ -108,6 +108,12 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         .rows,
         vec![vec![Cell::Int(1)]]
     );
+    let exists_offset = "SELECT EXISTS(SELECT id FROM b LIMIT 1 OFFSET 1)";
+    assert!(session.execute(exists_offset, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut session, exists_offset).rows,
+        vec![vec![Cell::Int(1)]]
+    );
     for statement in [
         "SELECT (1,2) IN (SELECT id FROM b)",
         "SELECT 1 IN (SELECT id,v FROM b)",
@@ -116,7 +122,6 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         "SELECT EXISTS(SELECT missing FROM b)",
         "SELECT 1 LIMIT (SELECT id FROM b)",
         "SELECT 1 LIMIT (EXISTS(SELECT id FROM b))",
-        "SELECT EXISTS(SELECT id FROM b LIMIT 1 OFFSET 1)",
         "SELECT NULL IN (SELECT j FROM typed)",
         "SELECT NULL IN (SELECT v FROM typed)",
         "SELECT v IN (SELECT NULL) FROM typed",
@@ -983,6 +988,43 @@ fn correlated_in_uses_outer_scopes_and_per_row_membership() {
             .rows,
         vec![vec![Cell::Int(1)]]
     );
+}
+
+#[test]
+fn correlated_exists_projection_finishes_outer_write_scan() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE roles(id VARCHAR(36),lifecycle_version BIGINT,provisioning_version BIGINT,name VARCHAR(64),is_system INT,lifecycle_state VARCHAR(16),provisioning_state VARCHAR(16))",
+        "CREATE TABLE user_roles(user_id VARCHAR(64),role_id VARCHAR(36))",
+        "CREATE TABLE iam_principal_default_roles(workspace_id VARCHAR(36),principal_type VARCHAR(16),principal_id VARCHAR(64),default_role_id VARCHAR(36),state VARCHAR(16),default_role_version BIGINT)",
+        "CREATE TABLE iam_policy_workspace_versions(workspace_id VARCHAR(36),policy_generation BIGINT)",
+    ] {
+        sql(&mut session, statement);
+    }
+    sql(&mut session, "BEGIN");
+    for statement in [
+        "INSERT INTO roles VALUES('role-1',3,4,'superadmin',1,'active','ready')",
+        "INSERT INTO user_roles VALUES('uc-integration-user','role-1')",
+        "INSERT INTO iam_principal_default_roles VALUES('workspace-1','user','uc-integration-user','role-1','active',1)",
+        "INSERT INTO iam_policy_workspace_versions VALUES('workspace-1',1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query = "SELECT r.id, r.lifecycle_version, r.provisioning_version, EXISTS (SELECT 1 FROM user_roles AS b WHERE b.user_id = 'uc-integration-user' AND b.role_id = r.id) AS owner_binding, EXISTS (SELECT 1 FROM iam_principal_default_roles AS d WHERE d.workspace_id = 'workspace-1' AND d.principal_type = 'user' AND d.principal_id = 'uc-integration-user' AND d.default_role_id = CAST(r.id AS CHAR) AND d.state = 'active' AND d.default_role_version > 0) AS default_role, EXISTS (SELECT 1 FROM iam_policy_workspace_versions AS p WHERE p.workspace_id = 'workspace-1' AND p.policy_generation > 0) AS policy_version FROM roles AS r WHERE r.name = 'superadmin' AND r.is_system = 1 AND r.lifecycle_state = 'active' AND r.provisioning_state = 'ready' LIMIT 2";
+    assert_eq!(
+        sql(&mut session, query).rows,
+        vec![vec![
+            Cell::Text("role-1".into()),
+            Cell::Int(3),
+            Cell::Int(4),
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Int(1),
+        ]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(sql(&mut session, query).rows.is_empty());
 }
 
 #[test]

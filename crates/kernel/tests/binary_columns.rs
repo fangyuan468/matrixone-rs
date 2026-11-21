@@ -54,6 +54,49 @@ fn bit_literals_preserve_width_bytes_and_numeric_context() {
 }
 
 #[test]
+fn introduced_binary_literals_preserve_bytes_and_numeric_positions() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let result = sql(
+        &mut s,
+        r#"SELECT HEX(_binary 'a\0b'),HEX(_binary "c\nd"),HEX(_BINARY X'00ff80'),OCTET_LENGTH(_binary '客'),_binary '2'+1"#,
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Text("610062".into()),
+            Cell::Text("630A64".into()),
+            Cell::Text("00FF80".into()),
+            Cell::Int(3),
+            Cell::Int(51),
+        ]]
+    );
+    sql(&mut s, "CREATE TABLE introduced(n INT,b BLOB)");
+    sql(
+        &mut s,
+        r"INSERT INTO introduced SELECT _binary X'03',_binary 'first'",
+    );
+    sql(
+        &mut s,
+        r#"UPDATE introduced SET b=_binary 'a\0\n\r\Z\'\"\\b' WHERE n=3"#,
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT n,b FROM introduced").rows,
+        vec![vec![
+            Cell::Int(3),
+            bytes(&[b'a', 0, b'\n', b'\r', 0x1a, b'\'', b'"', b'\\', b'b'])
+        ]]
+    );
+    for statement in [
+        "SELECT _utf8mb4 'text'",
+        "SELECT _binary X'0'",
+        "SELECT _binary B'1'",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
+}
+
+#[test]
 fn byte_literals_convert_only_in_numeric_positions() {
     let mut fixture = Fixture::new();
     let mut s = fixture.session();

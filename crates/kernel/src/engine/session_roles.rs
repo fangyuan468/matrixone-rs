@@ -1,4 +1,4 @@
-use super::{Error, MAX_REQUEST, Reply, Result, Session, View, roles, storage};
+use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, View, roles, storage};
 use crate::types::Cell;
 use redb::ReadableDatabase;
 use sqlparser::{
@@ -21,8 +21,8 @@ pub(super) fn execute(
     {
         return Ok(None);
     }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return Ok(None);

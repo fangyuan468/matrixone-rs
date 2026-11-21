@@ -521,16 +521,21 @@ pub(crate) fn comparison(value: Cell, peer: &Kind) -> Result<Cell> {
     let value: Value = serde_json::from_str(&text)
         .map_err(|_| Error::unsupported("invalid JSON comparison value"))?;
     match value {
+        Value::Null if peer.is_text() => Ok(Cell::Text("null".into())),
         Value::Null => Ok(Cell::Null),
         Value::String(value) if peer.is_integer() => {
             crate::numeric_cast::cast(Cell::Text(value), peer)
         }
         Value::String(value) => Ok(Cell::Text(value)),
+        Value::Bool(value) if peer.is_text() => Ok(Cell::Text(value.to_string())),
         Value::Bool(value) => Ok(Cell::Int(i64::from(value))),
         Value::Number(value) if peer.is_integer() => {
             crate::numeric_cast::cast(Cell::Text(value.to_string()), peer)
         }
         Value::Number(value) => Ok(Cell::Text(value.to_string())),
+        Value::Array(_) | Value::Object(_) if peer.is_text() => {
+            render_value(&value).map(Cell::Text)
+        }
         // UNNEST parent matching compares two normalized JSON documents. Keep
         // composite values as JSON so the existing JSON/JSON comparator can
         // evaluate their structural rendering instead of rejecting the pair.

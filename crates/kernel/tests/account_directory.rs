@@ -109,12 +109,89 @@ fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
 }
 
 #[test]
+fn account_catalog_exposes_persistent_creation_time_and_open_status() {
+    let mut fixture = Fixture::new();
+    fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .create_internal_account("first", "admin", [7; 20])
+        .unwrap();
+    let query = "SELECT account_name, status, created_time, comments \
+                 FROM mo_catalog.mo_account WHERE account_name = 'first'";
+    let rows = sql(&mut fixture.session(), query).rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], Cell::Text("first".into()));
+    assert_eq!(rows[0][1], Cell::Text("open".into()));
+    assert!(matches!(rows[0][2], Cell::Timestamp(_)));
+    assert_eq!(rows[0][3], Cell::Null);
+
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(sql(&mut fixture.session(), query).rows, rows);
+    assert_eq!(
+        sql(
+            &mut fixture.session(),
+            "SELECT created_time,comments FROM mo_catalog.mo_account WHERE account_name='sys'"
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Null]]
+    );
+}
+
+#[test]
+fn historical_account_without_creation_time_remains_readable_as_null() {
+    let mut fixture = Fixture::new();
+    fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .create_internal_account("first", "admin", [7; 20])
+        .unwrap();
+    fixture.engine.take();
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(ACCOUNTS)
+            .unwrap()
+            .insert("first", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
+            .unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 75)
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(
+        sql(
+            &mut fixture.session(),
+            "SELECT status,created_time,comments FROM mo_catalog.mo_account WHERE account_name='first'"
+        )
+        .rows,
+        vec![vec![Cell::Text("open".into()), Cell::Null, Cell::Null]]
+    );
+}
+
+#[test]
 fn invalid_names_are_rejected_without_format_upgrade() {
     let mut fixture = Fixture::new();
     sql(
         &mut fixture.session(),
         "CREATE TABLE existing(id INT PRIMARY KEY)",
     );
+    fixture.engine.take();
+    let version_before = {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_read().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value()
+    };
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     for (name, admin) in [
         ("", "admin"),
@@ -140,7 +217,7 @@ fn invalid_names_are_rejected_without_format_upgrade() {
             .unwrap()
             .unwrap()
             .value(),
-        1
+        version_before
     );
 }
 
@@ -231,6 +308,7 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
         "missing_admins",
         "missing_account",
         "bad_record",
+        "bad_created_time",
         "oversized_record",
         "bad_tenant",
         "duplicate_tenant",
@@ -268,6 +346,15 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
                     tx.open_table(ACCOUNTS)
                         .unwrap()
                         .insert("test", &b"not json"[..])
+                        .unwrap();
+                }
+                "bad_created_time" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert(
+                            "test",
+                            &b"{\"tenant\":1,\"admin\":\"admin\",\"created_time\":\"invalid\"}"[..],
+                        )
                         .unwrap();
                 }
                 "oversized_record" => {

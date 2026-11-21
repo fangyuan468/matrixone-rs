@@ -700,7 +700,15 @@ impl DuplicateState {
         if matches!(&action, DuplicateAction::Ignore) && (primary.is_some() || !unique.is_empty()) {
             return Ok(0);
         }
-        let conflict = if schema.primary.is_empty() {
+        let conflict = if let Some(primary) = primary {
+            if let Some(conflict) = unique
+                .into_iter()
+                .find(|conflict| conflict.key != primary.key)
+            {
+                return Err(conflict.duplicate);
+            }
+            Some(primary)
+        } else {
             if unique.iter().skip(1).any(|conflict| {
                 unique
                     .first()
@@ -710,15 +718,6 @@ impl DuplicateState {
                 return Err(unique.remove(1).duplicate);
             }
             unique.into_iter().next()
-        } else {
-            if let Some(conflict) = unique.into_iter().find(|conflict| {
-                primary
-                    .as_ref()
-                    .is_none_or(|primary| primary.key != conflict.key)
-            }) {
-                return Err(conflict.duplicate);
-            }
-            primary
         };
         if let Some(conflict) = conflict {
             match action {
@@ -742,17 +741,18 @@ fn dml_schema<'a>(
 ) -> Result<(String, Schema, Option<&'a Expr>, Vec<OuterColumn>)> {
     let (name, selection) = match command {
         Command::Insert(insert, _) => (table_name(&insert.table_name, context.database)?, None),
-        Command::Update(
-            Statement::Update {
+        Command::Update(statement, _, _, _) => {
+            let Statement::Update {
                 table, selection, ..
-            },
-            _,
-            _,
-            _,
-        ) => (
-            table_name(relation(table)?, context.database)?,
-            selection.as_ref(),
-        ),
+            } = statement.as_ref()
+            else {
+                unreachable!()
+            };
+            (
+                table_name(relation(table)?, context.database)?,
+                selection.as_ref(),
+            )
+        }
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(from) = &delete.from else {
                 unreachable!()
@@ -832,7 +832,10 @@ pub(crate) fn validate_prepare(
             insert_assignments(insert, &schema, context)?;
             duplicate_assignments(insert, &schema, context)?;
         }
-        Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
+        Command::Update(statement, limit, _, _) => {
+            let Statement::Update { assignments, .. } = statement.as_ref() else {
+                unreachable!()
+            };
             update_assignments(assignments, &schema, context, true)?;
             if let Some(limit) = limit {
                 crate::bind::validate_expr_in(
@@ -1755,6 +1758,18 @@ fn alter(
     } else {
         1
     });
+    required = required.max(if schema.comment.is_empty() { 1 } else { 76 });
+    required = required.max(
+        if schema
+            .indexes
+            .iter()
+            .any(|index| !index.prefix_lengths.is_empty())
+        {
+            76
+        } else {
+            1
+        },
+    );
     required = required.max(if schema.foreign_keys.is_empty() {
         1
     } else {
@@ -1765,6 +1780,9 @@ fn alter(
     }
     if required >= 59 {
         crate::indexes::initialize(tx)?;
+    }
+    if required >= 76 {
+        initialize_format(tx, FormatFeature::TableMetadata)?;
     }
     if required > 1 {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
@@ -2639,6 +2657,18 @@ pub(crate) fn execute(
                     schema
                 }
             };
+            match &create.comment {
+                Some(CommentDef::WithEq(comment) | CommentDef::WithoutEq(comment)) => {
+                    schema.comment.clone_from(comment);
+                }
+                Some(CommentDef::AfterColumnDefsWithoutEq(_)) => {
+                    return Err(Error::unsupported(
+                        "table comment placement is not implemented",
+                    ));
+                }
+                None if create.query.is_some() => schema.comment.clear(),
+                None => {}
+            }
             schema.created_time = Some(creation_time(context)?);
             for field in &mut schema.fields {
                 bind_timestamp_default(field, context)?;
@@ -2704,6 +2734,18 @@ pub(crate) fn execute(
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
                 .max(if schema.created_time.is_some() { 67 } else { 1 })
+                .max(if schema.comment.is_empty() { 1 } else { 76 })
+                .max(
+                    if schema
+                        .indexes
+                        .iter()
+                        .any(|index| !index.prefix_lengths.is_empty())
+                    {
+                        76
+                    } else {
+                        1
+                    },
+                )
                 .max(
                     if schema
                         .fields
@@ -2765,6 +2807,9 @@ pub(crate) fn execute(
             if required >= 69 {
                 crate::ivfflat::initialize(tx)?;
             }
+            if required >= 76 {
+                initialize_format(tx, FormatFeature::TableMetadata)?;
+            }
             if required > 1 {
                 // Atomically prevent older readers from opening an unknown value/schema type.
                 // Existing rows need no rewrite; the minimum reader is never downgraded.
@@ -2799,6 +2844,10 @@ pub(crate) fn execute(
             #[cfg(test)]
             if schema.fields.iter().any(|field| !field.comment.is_empty()) {
                 crate::ownership::checkpoint("column_comment_catalog_written")?;
+            }
+            #[cfg(test)]
+            if !schema.comment.is_empty() {
+                crate::ownership::checkpoint("table_comment_catalog_written")?;
             }
             crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
             if let Some(input) = clone_input {
@@ -2904,6 +2953,7 @@ pub(crate) fn execute(
                     "Multiple IVFFLAT indexes are not allowed to use the same column",
                 ));
             }
+            let index_name = index.name.clone();
             schema.indexes.push(index);
             schema.indexes.sort_by_key(|index| !index.unique);
             crate::object_ids::initialize_schema(
@@ -2914,7 +2964,7 @@ pub(crate) fn execute(
             let index = schema
                 .indexes
                 .iter()
-                .find(|index| index.name == name)
+                .find(|index| index.name == index_name)
                 .ok_or_else(|| storage("new index definition is missing"))?;
             let changes = if index.is_fulltext() {
                 None
@@ -2942,6 +2992,15 @@ pub(crate) fn execute(
             check_cancel(cancel)?;
             // From here, storage errors are fatal and the complete write transaction is discarded.
             initialize_format(tx, FormatFeature::PersistedType)?;
+            if !index.prefix_lengths.is_empty() {
+                initialize_format(tx, FormatFeature::TableMetadata)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |value| value.value());
+                format.insert("version", version.max(76)).map_err(storage)?;
+            }
             crate::indexes::initialize(tx)?;
             if index.is_ivfflat() {
                 crate::ivfflat::initialize(tx)?;
@@ -3439,7 +3498,10 @@ pub(crate) fn execute(
                         }
                     }
                 }
-                Command::Update(Statement::Update { assignments, .. }, limit, _, _) => {
+                Command::Update(statement, limit, _, _) => {
+                    let Statement::Update { assignments, .. } = statement.as_ref() else {
+                        unreachable!()
+                    };
                     let assignments = update_assignments(assignments, &schema, context, true)?;
                     let limit = limit.as_ref().map_or(Ok(u64::MAX), |limit| {
                         crate::expr::row_count(

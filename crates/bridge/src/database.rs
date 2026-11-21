@@ -1,6 +1,6 @@
 use mors_kernel::engine::{
-    AuthAttempt, Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, TransactionIsolation,
-    UserSessionIdentity,
+    AuthAttempt, Cell, Engine, Error, MAX_NATIVE_REQUEST, MAX_RESPONSE, Session,
+    TransactionIsolation, UserSessionIdentity,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -380,9 +380,9 @@ fn response(result: Result<Value>) -> Result<MorsBuffer> {
     };
     let mut bytes =
         serde_json::to_vec(&value).map_err(|_| internal("JSON serialization failure"))?;
-    if bytes.len() > MAX_RESULT {
+    if bytes.len() > MAX_RESPONSE {
         bytes = serde_json::to_vec(
-            &json!({"error": Error::new(1037, "HY001", "serialized result exceeds 4 MiB")}),
+            &json!({"error": Error::new(1037, "HY001", "serialized result exceeds 8 MiB")}),
         )
         .map_err(|_| internal("JSON serialization failure"))?;
     }
@@ -412,9 +412,9 @@ fn response(result: Result<Value>) -> Result<MorsBuffer> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mors_call(input: *const u8, len: u64) -> MorsBuffer {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if len == 0 || len > MAX_REQUEST as u64 || input.is_null() {
+        if len == 0 || len > MAX_NATIVE_REQUEST as u64 || input.is_null() {
             return response(Err(internal(
-                "invalid request pointer or size (maximum 64 KiB)",
+                "invalid request pointer or size (maximum 8 MiB)",
             )));
         }
         // SAFETY: caller guarantees readability; length was bounded before forming the slice.

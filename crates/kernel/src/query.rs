@@ -172,6 +172,25 @@ pub(crate) fn select_ordered(
     )
 }
 
+fn has_subquery(query: &Query) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
+            if matches!(
+                expr,
+                Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
+            ) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    query.visit(&mut Find).is_break()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn select_with_options<F>(
     query: &Query,
@@ -203,27 +222,19 @@ where
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
+    if let (Some(from), Some(schema)) = (select.from.first(), schema.as_ref()) {
+        crate::sql::validate_index_hints(from, schema)?;
+    }
     if let Some(name) = &name
-        && matches!(
-            view.virtual_system_table(name)?,
-            Some(table) if matches!(
-                table,
-                crate::storage::SystemTable::User
-                    | crate::storage::SystemTable::Role
-                    | crate::storage::SystemTable::Account
-                    | crate::storage::SystemTable::Columns
-            )
-        )
         && select.projection.iter().any(|item| {
             matches!(
                 item,
                 SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _)
             )
         })
+        && let Some(table) = view.virtual_system_table(name)?
     {
-        return Err(Error::unsupported(
-            "complete system table columns are not implemented",
-        ));
+        table.check_complete_column_support()?;
     }
     let scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
     let fulltext = crate::fulltext::Statement::new(view, name.clone(), schema.as_ref());
@@ -247,8 +258,9 @@ where
     };
     let input_schema = schema.clone();
     // redb write transactions permit one open rows table at a time. Finish the
-    // outer scan before MATCH builds its statement statistics on the same view.
-    let materialize_fulltext = matches!(view, View::Write(..)) && crate::fulltext::needed(query);
+    // outer scan before fulltext statistics or a subquery reads the same view.
+    let materialize_nested_read =
+        matches!(view, View::Write(..)) && (crate::fulltext::needed(query) || has_subquery(query));
     let input = move |order: Option<bool>,
                       materialize: bool,
                       emit: &mut RowVisitor<'_>,
@@ -267,7 +279,7 @@ where
                 Some(rows) => batches(rows),
                 None => match &ivfflat {
                     Some(search) => batches(search.rows(view, name)?),
-                    None if materialize || materialize_fulltext => batches(view.rows(
+                    None if materialize || materialize_nested_read => batches(view.rows(
                         name,
                         cancel,
                         crate::expr::primary_key(
@@ -772,6 +784,7 @@ where
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     };
     if prepare || limit == 0 {
@@ -850,9 +863,9 @@ where
         if charge_result && collect_result {
             result_bytes =
                 result_bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
-            if result_bytes > MAX_RESULT {
+            if result_bytes > MAX_RESPONSE {
                 return Err(Error::resource(
-                    "result/sort exceeds 4 MiB; reduce projection or data",
+                    "result/sort exceeds 8 MiB; reduce projection or data",
                 ));
             }
         }
@@ -928,9 +941,9 @@ where
                 scan_bytes = scan_bytes
                     .saturating_add(serde_json::to_vec(&row).map_err(storage)?.len())
                     .saturating_add(serde_json::to_vec(&keys).map_err(storage)?.len());
-                if scan_bytes > MAX_RESULT {
+                if scan_bytes > MAX_RESPONSE {
                     return Err(Error::resource(
-                        "result/sort exceeds 4 MiB; reduce projection or data",
+                        "result/sort exceeds 8 MiB; reduce projection or data",
                     ));
                 }
             }

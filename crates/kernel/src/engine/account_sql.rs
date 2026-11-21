@@ -1,4 +1,4 @@
-use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session};
+use super::{Cell, Error, MAX_SQL_REQUEST, Reply, Result, Session};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
 use sqlparser::{
@@ -21,22 +21,28 @@ pub(super) fn execute(
         && !trimmed
             .get(..4)
             .is_some_and(|s| s.eq_ignore_ascii_case("drop"))
+        && !trimmed.starts_with("/*")
+        && !trimmed.starts_with("--")
+        && !trimmed.starts_with('#')
     {
         return Ok(None);
     }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return Ok(None);
     };
-    let has_comment = raw.iter().any(|token| {
-        matches!(
-            token,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
+    let mut statement_started = false;
+    let has_comment = raw.iter().any(|token| match token {
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        ) => statement_started,
+        Token::Whitespace(_) => false,
+        _ => {
+            statement_started = true;
+            false
+        }
     });
     let tokens: Vec<_> = raw
         .into_iter()

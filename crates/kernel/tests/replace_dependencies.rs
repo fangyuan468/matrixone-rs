@@ -151,6 +151,435 @@ fn comment_limits_failures_rollbacks_and_noops_do_not_upgrade_storage() {
 }
 
 #[test]
+fn table_comments_roundtrip_catalogs_like_clone_ctas_alter_and_reopen() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE table_comments(id INT PRIMARY KEY, note VARCHAR(20) COMMENT '列') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT=' durable \\'表'",
+    );
+    let comment = " durable '表";
+    let Cell::Text(ddl) = sql(&mut s, "SHOW CREATE TABLE table_comments")
+        .rows
+        .remove(0)
+        .remove(1)
+    else {
+        panic!()
+    };
+    assert!(ddl.ends_with(") COMMENT=' durable ''表'"), "{ddl}");
+    sql(&mut s, &ddl.replace("`table_comments`", "`rendered_copy`"));
+    assert_eq!(
+        sql(&mut s, "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA='default' AND TABLE_NAME='table_comments'").rows,
+        vec![vec![text(comment)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT rel_comment FROM mo_catalog.mo_tables WHERE reldatabase='default' AND relname='table_comments'").rows,
+        vec![vec![text(comment)]]
+    );
+    sql(&mut s, "CREATE TABLE liked LIKE table_comments");
+    sql(&mut s, "CREATE TABLE cloned CLONE table_comments");
+    sql(&mut s, "CREATE TABLE ctas AS SELECT * FROM table_comments");
+    sql(
+        &mut s,
+        "CREATE TABLE ctas_commented COMMENT='explicit' AS SELECT * FROM table_comments",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT TABLE_NAME,TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA='default' AND TABLE_NAME IN ('liked','cloned','ctas','ctas_commented','rendered_copy') ORDER BY TABLE_NAME").rows,
+        vec![
+            vec![text("cloned"), text(comment)],
+            vec![text("ctas"), text("")],
+            vec![text("ctas_commented"), text("explicit")],
+            vec![text("liked"), text(comment)],
+            vec![text("rendered_copy"), text(comment)],
+        ]
+    );
+    sql(
+        &mut s,
+        "ALTER TABLE table_comments MODIFY COLUMN note VARCHAR(40) COMMENT '新列'",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA='default' AND TABLE_NAME='table_comments'").rows,
+        vec![vec![text(comment)]]
+    );
+    drop(s);
+    assert_eq!(version(&mut f), 76);
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        sql(&mut s, "SELECT rel_comment,rel_createsql FROM mo_catalog.mo_tables WHERE reldatabase='default' AND relname='table_comments'").rows,
+        vec![vec![text(comment), text(&ddl.replace("`rendered_copy`", "`table_comments`").replace("varchar(20)", "varchar(40)").replace("COMMENT '列'", "COMMENT '新列'"))]]
+    );
+}
+
+#[test]
+fn table_comment_limits_noops_and_rollback_do_not_upgrade_storage() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE existing(id INT) COMMENT=''");
+    sql(
+        &mut s,
+        "CREATE TABLE IF NOT EXISTS existing(id INT) COMMENT='no-op'",
+    );
+    for statement in [
+        "CREATE TABLE wrong_engine(id INT) ENGINE=MyISAM",
+        "CREATE TABLE wrong_engine(id INT) ENGINE=InnoDB(unbounded)",
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1235, "{statement}: {error:?}");
+    }
+    let error = s
+        .execute(
+            &format!("CREATE TABLE bad(id INT) COMMENT='{}'", "你".repeat(2049)),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert!(
+        error
+            .message
+            .contains("comment for field 'bad' is too long")
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "CREATE TABLE rolled(id INT) COMMENT='回滚'");
+    sql(&mut s, "ROLLBACK");
+    assert!(s.execute("SHOW CREATE TABLE rolled", &[], false).is_err());
+    drop(s);
+    assert_eq!(version(&mut f), 67);
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    sql(
+        &mut s,
+        &format!(
+            "CREATE TABLE boundary(id INT) COMMENT='{}'",
+            "你".repeat(2048)
+        ),
+    );
+    drop(s);
+    assert_eq!(version(&mut f), 76);
+}
+
+#[test]
+fn table_comment_storage_rejects_early_versions_and_oversized_metadata() {
+    for corruption in ["version", "length"] {
+        let mut f = Fixture::new();
+        let mut s = f.session();
+        sql(&mut s, "CREATE TABLE commented(id INT) COMMENT='kept'");
+        drop(s);
+        f.engine.take();
+        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut catalog = tx
+                .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
+                .unwrap();
+            let original = catalog
+                .get("default.commented")
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            if corruption == "version" {
+                tx.open_table(TableDefinition::<&str, u64>::new("format"))
+                    .unwrap()
+                    .insert("version", 75)
+                    .unwrap();
+            } else {
+                schema["comment"] = "你".repeat(2049).into();
+                catalog
+                    .insert(
+                        "default.commented",
+                        serde_json::to_vec(&schema).unwrap().as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        drop(db);
+        let error = match Engine::open(&f.path) {
+            Ok(_) => panic!("accepted corrupt table comment metadata: {corruption}"),
+            Err(error) => error,
+        };
+        let expected = if corruption == "version" {
+            "table comment requires storage format v76"
+        } else {
+            "invalid persisted table comment length"
+        };
+        assert!(error.message.contains(expected), "{corruption}: {error:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires MORS_OLD_BINARY pointing at the v75 reader"]
+fn v75_reader_refuses_table_comment_metadata() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE commented(id INT) COMMENT='durable'");
+    drop(s);
+    assert_eq!(version(&mut f), 76);
+    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
+        .args([
+            "serve",
+            "--data",
+            f.path.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--user",
+            "fixture",
+        ])
+        .env("MORS_PASSWORD", "synthetic-test-only")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
+}
+
+#[test]
+fn index_prefixes_enforce_composite_uniqueness_and_survive_ddl_replay_and_reopen() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE prefix_keys(id INT PRIMARY KEY, workspace_id INT, target VARCHAR(512), note VARCHAR(32), UNIQUE KEY uk_target(workspace_id,target(3)), KEY ik_note(note(2)))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO prefix_keys VALUES(1,7,'甲乙丙丁','alpha-one'),(2,8,'甲乙丙丁','beta-one'),(3,7,'甲乙X','gamma-one')",
+    );
+    let duplicate = s
+        .execute(
+            "INSERT INTO prefix_keys VALUES(4,7,'甲乙丙X','delta-one')",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(duplicate.code, 1062);
+    assert_eq!(
+        duplicate.message,
+        "Duplicate entry '(7,甲乙丙)' for key '(workspace_id,target)'"
+    );
+
+    let Cell::Text(ddl) = sql(&mut s, "SHOW CREATE TABLE prefix_keys")
+        .rows
+        .remove(0)
+        .remove(1)
+    else {
+        panic!()
+    };
+    assert!(
+        ddl.contains("UNIQUE KEY `uk_target` (`workspace_id`,`target`(3))"),
+        "{ddl}"
+    );
+    assert!(ddl.contains("KEY `ik_note` (`note`(2))"), "{ddl}");
+    let shown = sql(&mut s, "SHOW INDEX FROM prefix_keys");
+    let target = shown
+        .rows
+        .iter()
+        .filter(|row| row[2] == text("uk_target"))
+        .collect::<Vec<_>>();
+    assert_eq!(target.len(), 2);
+    assert_eq!(target[0][7], text("NULL"));
+    assert_eq!(target[1][7], text("3"));
+    assert_eq!(
+        sql(&mut s, "SELECT column_name,sub_part FROM information_schema.statistics WHERE table_schema='default' AND table_name='prefix_keys' AND index_name='uk_target' ORDER BY seq_in_index").rows,
+        vec![vec![text("workspace_id"), Cell::Null], vec![text("target"), Cell::Int(3)]]
+    );
+
+    sql(&mut s, "CREATE TABLE prefix_like LIKE prefix_keys");
+    sql(&mut s, &ddl.replace("`prefix_keys`", "`prefix_rendered`"));
+    for table in ["prefix_like", "prefix_rendered"] {
+        assert!(
+            matches!(&sql(&mut s, &format!("SHOW CREATE TABLE {table}")).rows[0][1], Cell::Text(ddl) if ddl.contains("`target`(3)"))
+        );
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES(1,7,'甲乙丙丁','alpha-one')"),
+        );
+        assert_eq!(
+            s.execute(
+                &format!("INSERT INTO {table} VALUES(2,7,'甲乙丙X','beta-one')"),
+                &[],
+                false,
+            )
+            .unwrap_err()
+            .code,
+            1062
+        );
+    }
+    sql(&mut s, "CREATE TABLE prefix_clone CLONE prefix_keys");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM prefix_clone").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        s.execute(
+            "INSERT INTO prefix_clone VALUES(4,7,'甲乙丙X','delta-one')",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+
+    sql(
+        &mut s,
+        "ALTER TABLE prefix_keys ADD UNIQUE KEY uk_note(note(4))",
+    );
+    assert_eq!(
+        s.execute(
+            "INSERT INTO prefix_keys VALUES(4,9,'other','alphabet')",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+    drop(s);
+    assert_eq!(version(&mut f), 76);
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        s.execute(
+            "INSERT INTO prefix_keys VALUES(4,7,'甲乙丙X','delta-one')",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+}
+
+#[test]
+fn index_prefix_backfill_is_atomic_and_create_index_uses_the_same_key_projection() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE backfill(id INT PRIMARY KEY,v VARCHAR(20))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO backfill VALUES(1,'abcdef'),(2,'abcXYZ')",
+    );
+    let duplicate = s
+        .execute("CREATE UNIQUE INDEX uk_v ON backfill(v(3))", &[], false)
+        .unwrap_err();
+    assert_eq!(duplicate.code, 1062);
+    assert_eq!(
+        duplicate.message,
+        "Duplicate entry 'abc' for key '__mo_index_idx_col'"
+    );
+    assert_eq!(sql(&mut s, "SHOW INDEX FROM backfill").rows.len(), 1);
+    sql(&mut s, "DELETE FROM backfill WHERE id=2");
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "CREATE UNIQUE INDEX uk_v ON backfill(v(3))");
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, "SHOW INDEX FROM backfill").rows.len(), 1);
+    sql(
+        &mut s,
+        "CREATE UNIQUE INDEX uk_v USING BTREE ON backfill(v(3))",
+    );
+    assert_eq!(
+        s.execute("INSERT INTO backfill VALUES(3,'abcXYZ')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO backfill VALUES(3,'abdXYZ')");
+    drop(s);
+    assert_eq!(version(&mut f), 76);
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        s.execute("INSERT INTO backfill VALUES(4,'abcXYZ')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn invalid_or_rolled_back_index_prefixes_do_not_upgrade_storage() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    for statement in [
+        "CREATE TABLE bad(id INT,n INT,UNIQUE KEY uk(n(2)))",
+        "CREATE TABLE bad(id INT,v VARCHAR(20),UNIQUE KEY uk(v(0)))",
+        "CREATE TABLE bad(id INT,v VARCHAR(20),UNIQUE KEY uk(v(21)))",
+        "CREATE TABLE bad(id INT,v TEXT,UNIQUE KEY uk(v(3)))",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
+    sql(&mut s, "BEGIN");
+    sql(
+        &mut s,
+        "CREATE TABLE rolled(id INT,v VARCHAR(20),UNIQUE KEY uk(v(3)))",
+    );
+    sql(&mut s, "ROLLBACK");
+    assert!(s.execute("SHOW CREATE TABLE rolled", &[], false).is_err());
+    drop(s);
+    assert_eq!(version(&mut f), 1);
+}
+
+#[test]
+fn index_prefix_storage_rejects_early_versions_and_invalid_metadata() {
+    for corruption in ["version", "length"] {
+        let mut f = Fixture::new();
+        let mut s = f.session();
+        sql(
+            &mut s,
+            "CREATE TABLE prefixed(id INT,v VARCHAR(20),UNIQUE KEY uk(v(3)))",
+        );
+        drop(s);
+        f.engine.take();
+        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut catalog = tx
+                .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
+                .unwrap();
+            let original = catalog
+                .get("default.prefixed")
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec();
+            let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            if corruption == "version" {
+                tx.open_table(TableDefinition::<&str, u64>::new("format"))
+                    .unwrap()
+                    .insert("version", 75)
+                    .unwrap();
+            } else {
+                schema["indexes"][0]["prefix_lengths"][0] = 0.into();
+                catalog
+                    .insert(
+                        "default.prefixed",
+                        serde_json::to_vec(&schema).unwrap().as_slice(),
+                    )
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        drop(db);
+        let error = match Engine::open(&f.path) {
+            Ok(_) => panic!("accepted corrupt index prefix metadata: {corruption}"),
+            Err(error) => error,
+        };
+        let expected = if corruption == "version" {
+            "index prefix requires storage format v76"
+        } else {
+            "invalid persisted secondary index options"
+        };
+        assert!(error.message.contains(expected), "{corruption}: {error:?}");
+    }
+}
+
+#[test]
 fn text_division_reuses_double_conversion_nulls_and_atomic_writes() {
     let f = Fixture::new();
     let mut s = f.session();
@@ -182,9 +611,12 @@ fn text_division_reuses_double_conversion_nulls_and_atomic_writes() {
             .rows,
         vec![vec![Cell::Float(4.0), Cell::Int(4)]]
     );
+    assert_eq!(
+        sql(&mut s, "SELECT '3'/1.2").rows,
+        vec![vec![Cell::Float(2.5)]]
+    );
     for q in [
         "SELECT '3'/TRUE",
-        "SELECT '3'/1.2",
         "CREATE VIEW forbidden AS SELECT s/2 FROM division_values",
     ] {
         assert!(s.execute(q, &[], false).is_err(), "{q}");

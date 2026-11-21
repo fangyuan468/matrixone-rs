@@ -119,7 +119,7 @@ fn time_bounds_and_failed_or_noop_ddl() {
         let format = tx
             .open_table(TableDefinition::<&str, u64>::new("format"))
             .unwrap();
-        assert_eq!(format.get("version").unwrap().unwrap().value(), 1);
+        assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
     }
     let engine = Engine::open(&fixture.path).unwrap();
     let mut session = engine.session();
@@ -172,7 +172,7 @@ fn time_column_format_gate() {
                 .unwrap();
             assert_eq!(
                 format.get("version").unwrap().unwrap().value(),
-                60,
+                67,
                 "{statement}"
             );
         }

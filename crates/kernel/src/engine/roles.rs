@@ -24,6 +24,10 @@ const VALIDATION_ROLES: TableDefinition<u64, u64> =
 const VALIDATION_USERS: TableDefinition<u64, u64> =
     TableDefinition::new("role_validation_users_tmp");
 pub(super) const PUBLIC_ROLE_ID: u64 = u64::MAX;
+// Ordinary principal IDs start at 1. Reserve 0 for the single initial admin
+// of a non-system tenant; the external catalog still exposes that admin as 2.
+pub(super) const ACCOUNT_ADMIN_MEMBERSHIP_ID: u64 = 0;
+pub(super) const ACCOUNT_ADMIN_MEMBERSHIP_FORMAT: u64 = 77;
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -570,6 +574,24 @@ fn upgrade_memberships(tx: &WriteTransaction) -> Result<()> {
 
 fn membership_key(tenant: u64, user: u64, role: u64) -> String {
     tenant_key(tenant, &format!("{user:016x}/{role:016x}"))
+}
+
+pub(super) fn account_admin_exists(
+    admins: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenant: u64,
+) -> Result<bool> {
+    if tenant == 0 {
+        return Ok(false);
+    }
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    Ok(admins
+        .range(start.as_str()..end.as_str())
+        .map_err(storage)?
+        .next()
+        .transpose()
+        .map_err(storage)?
+        .is_some())
 }
 
 fn membership_value(
@@ -1307,12 +1329,12 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn set_scoped_privilege(
+    pub(super) fn set_scoped_privileges(
         self: &Arc<Self>,
         tenant: u64,
         scope: &str,
         names: &[String],
-        privilege: crate::database_privileges::Privilege,
+        privileges: &[crate::database_privileges::Privilege],
         granted: bool,
         if_exists: bool,
         with_option: bool,
@@ -1338,28 +1360,35 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         if actor.is_some() {
             if !granted
-                || !matches!(
-                    privilege,
-                    crate::database_privileges::Privilege::CreateTable
-                        | crate::database_privileges::Privilege::DropDatabase
-                        | crate::database_privileges::Privilege::DropTable
-                        | crate::database_privileges::Privilege::CreateView
-                        | crate::database_privileges::Privilege::DropView
-                        | crate::database_privileges::Privilege::AlterView
-                        | crate::database_privileges::Privilege::AlterTable
-                        | crate::database_privileges::Privilege::Connect
-                        | crate::database_privileges::Privilege::ShowDatabases
-                        | crate::database_privileges::Privilege::AccountAll
-                        | crate::database_privileges::Privilege::DatabaseAll
-                        | crate::database_privileges::Privilege::ShowTables
-                )
+                || privileges.iter().any(|privilege| {
+                    !matches!(
+                        *privilege,
+                        crate::database_privileges::Privilege::CreateTable
+                            | crate::database_privileges::Privilege::DropDatabase
+                            | crate::database_privileges::Privilege::DropTable
+                            | crate::database_privileges::Privilege::CreateView
+                            | crate::database_privileges::Privilege::DropView
+                            | crate::database_privileges::Privilege::AlterView
+                            | crate::database_privileges::Privilege::AlterTable
+                            | crate::database_privileges::Privilege::Connect
+                            | crate::database_privileges::Privilege::ShowDatabases
+                            | crate::database_privileges::Privilege::AccountAll
+                            | crate::database_privileges::Privilege::DatabaseAll
+                            | crate::database_privileges::Privilege::ShowTables
+                    )
+                })
             {
                 return Err(denied());
             }
-            check_scoped_privilege_grant(&tx, tenant, actor, scope, privilege)?;
+            for &privilege in privileges {
+                check_scoped_privilege_grant(&tx, tenant, actor, scope, privilege)?;
+            }
         }
         initialize(&tx, tenant)?;
-        if !privilege.is_account() && scope != "*" && scope != "*.*" {
+        if privileges.iter().any(|privilege| !privilege.is_account())
+            && scope != "*"
+            && scope != "*.*"
+        {
             match View::Write(&tx, tenant, None).database_exists(scope) {
                 Ok(()) => (),
                 Err(error) if error.code == 1049 => return Err(denied()),
@@ -1385,87 +1414,91 @@ impl Engine {
             return Ok(());
         }
         inheritance::initialize(&tx)?;
-        if privilege == crate::database_privileges::Privilege::CreateTable {
-            crate::database_privileges::initialize(&tx)?;
-        } else {
-            crate::database_privileges::initialize_display(&tx)?;
-        }
-        if privilege.is_extended() {
-            prepare_account_options_format(&tx)?;
-            super::user_locks::initialize(&tx)?;
-            crate::database_privileges::initialize_view(&tx)?;
-            if privilege == crate::database_privileges::Privilege::AlterTable {
-                prepare_view_objects_format(&tx)?;
-                super::login_control::initialize(&tx)?;
-                super::password_history::initialize(&tx)?;
+        for &privilege in privileges {
+            if privilege == crate::database_privileges::Privilege::CreateTable {
+                crate::database_privileges::initialize(&tx)?;
+            } else {
+                crate::database_privileges::initialize_display(&tx)?;
+            }
+            if privilege.is_extended() {
+                prepare_account_options_format(&tx)?;
+                super::user_locks::initialize(&tx)?;
+                crate::database_privileges::initialize_view(&tx)?;
+                if privilege == crate::database_privileges::Privilege::AlterTable {
+                    prepare_view_objects_format(&tx)?;
+                    super::login_control::initialize(&tx)?;
+                    super::password_history::initialize(&tx)?;
+                    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                    let version = format
+                        .get("version")
+                        .map_err(storage)?
+                        .map_or(1, |v| v.value());
+                    format.insert("version", version.max(40)).map_err(storage)?;
+                }
+            } else if matches!(
+                privilege,
+                crate::database_privileges::Privilege::AccountAll
+                    | crate::database_privileges::Privilege::DatabaseAll
+            ) {
+                prepare_privilege_cache_format(&tx)?;
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
                 let version = format
                     .get("version")
                     .map_err(storage)?
                     .map_or(1, |v| v.value());
-                format.insert("version", version.max(40)).map_err(storage)?;
+                let minimum = if privilege == crate::database_privileges::Privilege::DatabaseAll {
+                    27
+                } else {
+                    26
+                };
+                format
+                    .insert("version", version.max(minimum))
+                    .map_err(storage)?;
+            } else if privilege.is_drop() {
+                grant_options::initialize(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(22)).map_err(storage)?;
+            } else if with_option {
+                crate::database_privileges::initialize_display(&tx)?;
+                super::bootstrap::prepare_v18(&tx)?;
+                crate::table_privileges::initialize(&tx)?;
+                crate::account_privileges::initialize(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(20)).map_err(storage)?;
             }
-        } else if matches!(
-            privilege,
-            crate::database_privileges::Privilege::AccountAll
-                | crate::database_privileges::Privilege::DatabaseAll
-        ) {
-            prepare_privilege_cache_format(&tx)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            let minimum = if privilege == crate::database_privileges::Privilege::DatabaseAll {
-                27
-            } else {
-                26
-            };
-            format
-                .insert("version", version.max(minimum))
-                .map_err(storage)?;
-        } else if privilege.is_drop() {
-            grant_options::initialize(&tx)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format.insert("version", version.max(22)).map_err(storage)?;
-        } else if with_option {
-            crate::database_privileges::initialize_display(&tx)?;
-            super::bootstrap::prepare_v18(&tx)?;
-            crate::table_privileges::initialize(&tx)?;
-            crate::account_privileges::initialize(&tx)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format.insert("version", version.max(20)).map_err(storage)?;
-        }
-        if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
-            super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
-            let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            let version = format
-                .get("version")
-                .map_err(storage)?
-                .map_or(1, |v| v.value());
-            format.insert("version", version.max(73)).map_err(storage)?;
+            if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
+                super::initialize_format(&tx, crate::storage::FormatFeature::Creator)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(73)).map_err(storage)?;
+            }
         }
         for id in role_ids {
-            check_cancel(cancel)?;
-            crate::database_privileges::set(
-                &tx,
-                tenant,
-                scope,
-                id,
-                privilege,
-                granted,
-                with_option,
-            )?;
-            #[cfg(test)]
-            lifecycle_checkpoint("database_grant_record")?;
+            for &privilege in privileges {
+                check_cancel(cancel)?;
+                crate::database_privileges::set(
+                    &tx,
+                    tenant,
+                    scope,
+                    id,
+                    privilege,
+                    granted,
+                    with_option,
+                )?;
+                #[cfg(test)]
+                lifecycle_checkpoint("database_grant_record")?;
+            }
         }
         check_cancel(cancel)?;
         #[cfg(test)]
@@ -2109,6 +2142,8 @@ impl Engine {
                     ));
                 } else if let Some(value) = users.get(key.as_str()).map_err(storage)? {
                     targets.push(Target::User(decode::<User>(value.value())?.id));
+                } else if tenant != 0 && admins.get(key.as_str()).map_err(storage)?.is_some() {
+                    targets.push(Target::User(ACCOUNT_ADMIN_MEMBERSHIP_ID));
                 } else if if_exists {
                     if reserved_role(name)
                         || admins.get(key.as_str()).map_err(storage)?.is_some()
@@ -2155,6 +2190,20 @@ impl Engine {
             return Ok(());
         }
         upgrade_memberships(&tx)?;
+        if targets
+            .iter()
+            .any(|target| matches!(target, Target::User(ACCOUNT_ADMIN_MEMBERSHIP_ID)))
+        {
+            super::initialize_format(&tx, crate::storage::FormatFeature::TableMetadata)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |value| value.value());
+            format
+                .insert("version", version.max(ACCOUNT_ADMIN_MEMBERSHIP_FORMAT))
+                .map_err(storage)?;
+        }
         let has_role_targets = targets
             .iter()
             .any(|target| matches!(target, Target::Role(..)));
@@ -3120,7 +3169,12 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         for entry in memberships.iter().map_err(storage)? {
             let (key, _) = entry.map_err(storage)?;
             let (tenant, user, role) = parse_membership_key(key.value())?;
-            if user_ids.get(user).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+            let valid_user = if user == ACCOUNT_ADMIN_MEMBERSHIP_ID {
+                version >= ACCOUNT_ADMIN_MEMBERSHIP_FORMAT && account_admin_exists(&admins, tenant)?
+            } else {
+                user_ids.get(user).map_err(storage)?.map(|v| v.value()) == Some(tenant)
+            };
+            if !valid_user
                 || role_ids.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
             {
                 return Err(storage("invalid role membership metadata"));
@@ -3154,7 +3208,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
             &tenants,
         )?;
     }
-    super::role_rules::validate(tx, version, &role_ids, &user_ids)?;
+    super::role_rules::validate(tx, version, &role_ids, &user_ids, &admins)?;
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);
@@ -3182,7 +3236,10 @@ pub(super) fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
     }
     let user = u64::from_str_radix(&ids[..16], 16).map_err(storage)?;
     let role = u64::from_str_radix(&ids[17..], 16).map_err(storage)?;
-    if user == 0 || role == 0 || format!("{user:016x}/{role:016x}") != ids {
+    if (user == ACCOUNT_ADMIN_MEMBERSHIP_ID && tenant == 0)
+        || role == 0
+        || format!("{user:016x}/{role:016x}") != ids
+    {
         return Err(storage("invalid role membership key"));
     }
     Ok((tenant, user, role))

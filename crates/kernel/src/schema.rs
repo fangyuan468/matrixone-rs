@@ -289,6 +289,7 @@ pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOpt
         || !extracted.algorithm.is_empty()
         || extracted.lists.is_some()
         || !extracted.op_type.is_empty()
+        || !extracted.prefix_lengths.is_empty()
     {
         return Err(Error::unsupported(
             "FULLTEXT index options are not implemented",
@@ -646,6 +647,25 @@ pub(crate) fn schema(
             "AUTO_INCREMENT start requires an auto column",
         ));
     }
+    let comment = match &create.comment {
+        Some(CommentDef::WithEq(comment) | CommentDef::WithoutEq(comment)) => comment.clone(),
+        Some(CommentDef::AfterColumnDefsWithoutEq(_)) => {
+            return Err(Error::unsupported(
+                "table comment placement is not implemented",
+            ));
+        }
+        None => String::new(),
+    };
+    if comment.chars().count() > 2048 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: comment for field '{}' is too long",
+                create.name
+            ),
+        ));
+    }
     Ok(Schema {
         fields,
         id: None,
@@ -656,6 +676,7 @@ pub(crate) fn schema(
         foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
+        comment,
         view: false,
     })
 }
@@ -689,6 +710,7 @@ pub(crate) fn create_like_schema(mut schema: Schema, source: &str) -> Result<Sch
 }
 
 pub(crate) fn ctas_schema(mut schema: Schema) -> Result<Schema> {
+    schema.comment.clear();
     if schema.fields.is_empty() || schema.fields.len() > 64 {
         return Err(Error::unsupported("table requires 1..64 columns"));
     }
@@ -784,6 +806,16 @@ pub(crate) fn duplicate_ivfflat(indexes: &[Index], candidate: &Index) -> bool {
             .any(|existing| existing.is_ivfflat() && existing.columns == candidate.columns)
 }
 
+pub(crate) fn valid_index_prefix(field: &Field, length: u32) -> bool {
+    let length = length as usize;
+    length > 0
+        && match &field.kind {
+            Kind::Char(width) | Kind::Varchar(width) => length <= *width,
+            Kind::FixedBinary(width) | Kind::Varbinary(width) => length <= *width,
+            _ => false,
+        }
+}
+
 pub(crate) fn index_definitions(
     fields: &[Field],
     primary: &[usize],
@@ -816,8 +848,16 @@ pub(crate) fn index_definitions(
         if columns.is_empty() || columns.len() > 16 {
             return Err(Error::unsupported("index requires 1..16 columns"));
         }
+        if !options.prefix_lengths.is_empty() && options.prefix_lengths.len() != columns.len() {
+            return Err(bad("index prefix binding does not match index columns"));
+        }
         let fulltext = options.algorithm == "fulltext";
         let ivfflat = options.algorithm == "ivfflat";
+        if ivfflat && !options.prefix_lengths.is_empty() {
+            return Err(Error::unsupported(
+                "IVFFLAT index prefixes are not implemented",
+            ));
+        }
         if ivfflat && columns.len() != 1 {
             return Err(Error::unsupported(
                 "don't support multi column  IVF vector index",
@@ -836,7 +876,7 @@ pub(crate) fn index_definitions(
             ));
         }
         let mut indices = Vec::new();
-        for column in &columns {
+        for (position, column) in columns.iter().enumerate() {
             let name = ident(column)?;
             let index = fields.iter().position(|f| f.name == name).ok_or_else(|| {
                 Error::new(
@@ -845,6 +885,15 @@ pub(crate) fn index_definitions(
                     format!("invalid input: column '{column}' is not exist"),
                 )
             })?;
+            if let Some(length) = options.prefix_lengths.get(position).copied().flatten()
+                && !valid_index_prefix(&fields[index], length)
+            {
+                return Err(Error::new(
+                    1089,
+                    "HY000",
+                    format!("incorrect prefix key for column '{column}'"),
+                ));
+            }
             if indices.contains(&index) {
                 return Err(Error::unsupported(
                     "repeated index columns are not implemented",
@@ -898,6 +947,7 @@ pub(crate) fn index_definitions(
             id: None,
             name: chosen,
             columns: indices,
+            prefix_lengths: options.prefix_lengths,
             unique,
             algorithm: options.algorithm,
             comment: options.comment,
@@ -1160,9 +1210,7 @@ fn literal_default(
         let value = if matches!(field.kind, Kind::Decimal(..) | Kind::Time(_)) {
             Cell::Decimal(number)
         } else if (field.kind.is_text() || field.kind.is_binary()) && !number.contains(['e', 'E']) {
-            crate::string_functions::expansion_value(expr, &|_| {
-                Err(Error::unsupported("nonliteral string default"))
-            })?
+            Cell::Text(number.clone())
         } else if number.contains(['.', 'e', 'E']) {
             let value: f64 = number.parse().map_err(|_| bad("invalid default number"))?;
             if !value.is_finite() {

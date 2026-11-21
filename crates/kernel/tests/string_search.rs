@@ -143,9 +143,12 @@ fn string_search_common_calendar_and_numeric_dependencies_are_checked() {
         sql(&mut s, "SELECT ABS(1.2)").rows,
         vec![vec![Cell::Decimal("1.2".into())]]
     );
+    assert_eq!(
+        sql(&mut s, "SELECT DATE_FORMAT('2024-02-29','%V')").rows,
+        vec![vec![text("08")]]
+    );
     for query in [
         "SELECT ABS(-9223372036854775808)",
-        "SELECT DATE_FORMAT('2024-02-29','%V')",
         "SELECT DATE_FORMAT('bad','%Y')",
         "SELECT 18446744073709551615 % CAST(-1 AS INT)",
         "SELECT 18446744073709551615 / CAST(1 AS SIGNED)",

@@ -11,7 +11,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
 
-const commandWireBudget = 128 * 1024
+const commandWireBudget = 4 * 1024 * 1024
 const maxPreparedStatements = 32
 
 // boundedConn guards uncompressed MySQL frames before go-mysql allocates their
@@ -78,8 +78,8 @@ func (c *boundedConn) accountCommand(length int) error {
 	if _, ok := c.longData[c.commandID]; !ok && len(c.longData) >= maxPreparedStatements {
 		return errors.New("too many prepared statements with long data")
 	}
-	if amount > kernel.MaxRequestBytes-c.longData[c.commandID] {
-		return errors.New("prepared long data exceeds 64 KiB statement budget")
+	if amount > kernel.MaxPreparedLongDataBytes-c.longData[c.commandID] {
+		return errors.New("prepared long data exceeds 4 MiB statement budget")
 	}
 	c.longData[c.commandID] += amount
 	return nil
@@ -94,14 +94,14 @@ func (c *boundedConn) Read(p []byte) (int, error) {
 	}
 	if !c.active {
 		if c.remaining < len(c.header) {
-			return 0, errors.New("command exceeds 128 KiB wire budget")
+			return 0, errors.New("command exceeds 4 MiB wire budget")
 		}
 		if _, err := io.ReadFull(c.reader, c.header[:]); err != nil {
 			return 0, err
 		}
 		length := int(c.header[0]) | int(c.header[1])<<8 | int(c.header[2])<<16
 		if length > c.remaining-len(c.header) {
-			return 0, errors.New("packet exceeds 128 KiB wire budget")
+			return 0, errors.New("packet exceeds 4 MiB wire budget")
 		}
 		c.prefixLen, c.prefixPos = 0, 0
 		if c.command {

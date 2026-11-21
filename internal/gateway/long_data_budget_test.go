@@ -68,13 +68,11 @@ func prepareLongData(t *testing.T, c *client.Conn) *client.Stmt {
 func TestLongDataBudgetRejectsAccumulation(t *testing.T) {
 	c := longDataClient(t, longDataServer(t))
 	stmt := prepareLongData(t, c)
-	for _, size := range []int{32 * 1024, 32 * 1024} {
-		if err := sendLongData(c, stmt.ID, size); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Ping(); err != nil {
-			t.Fatalf("within-budget long data: %v", err)
-		}
+	if err := sendLongDataTotal(c, stmt.ID, kernel.MaxPreparedLongDataBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ping(); err != nil {
+		t.Fatalf("within-budget long data: %v", err)
 	}
 	err := sendLongData(c, stmt.ID, 1)
 	if err == nil {
@@ -104,7 +102,7 @@ func TestLongDataBudgetReleasesAfterSuccess(t *testing.T) {
 	if err != nil || got != strings.Repeat("x", 32*1024) {
 		t.Fatalf("fragmented value length=%d err=%v", len(got), err)
 	}
-	if err := sendLongData(c, first.ID, 40*1024); err != nil {
+	if err := sendLongDataTotal(c, first.ID, kernel.MaxPreparedLongDataBytes); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Ping(); err != nil {
@@ -114,12 +112,18 @@ func TestLongDataBudgetReleasesAfterSuccess(t *testing.T) {
 
 func TestLongDataBudgetRetainsFailedExecution(t *testing.T) {
 	c := longDataClient(t, longDataServer(t))
-	first := prepareLongData(t, c)
-	if err := sendLongData(c, first.ID, 64*1024); err != nil {
+	if _, err := c.Execute("CREATE TABLE long_data_overflow (v VARCHAR(1))"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Prepare("INSERT INTO long_data_overflow VALUES (?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendLongDataTotal(c, first.ID, kernel.MaxPreparedLongDataBytes); err != nil {
 		t.Fatal(err)
 	}
 	if packet, err := executeLongData(c, first.ID); err != nil || len(packet) == 0 || packet[0] != mysql.ERR_HEADER {
-		t.Fatalf("oversized native request should fail: packet=%x err=%v", packet, err)
+		t.Fatalf("column assignment should fail: packet=%x err=%v", packet, err)
 	}
 	if err := sendLongData(c, first.ID, 1); err == nil {
 		if err = c.Ping(); err == nil {
@@ -142,13 +146,13 @@ func TestLongDataBudgetReleasesOnlyResetStatement(t *testing.T) {
 	if packet, err := statementCommand(c, mysql.COM_STMT_RESET, first.ID); err != nil || len(packet) == 0 || packet[0] != mysql.OK_HEADER {
 		t.Fatalf("reset: packet=%x err=%v", packet, err)
 	}
-	if err := sendLongData(c, first.ID, 40*1024); err != nil {
+	if err := sendLongDataTotal(c, first.ID, kernel.MaxPreparedLongDataBytes); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Ping(); err != nil {
 		t.Fatalf("reset did not release its budget: %v", err)
 	}
-	if err := sendLongData(c, second.ID, 33*1024); err == nil {
+	if err := sendLongDataTotal(c, second.ID, kernel.MaxPreparedLongDataBytes); err == nil {
 		if err = c.Ping(); err == nil {
 			t.Fatal("reset released another statement's data")
 		}
@@ -200,6 +204,17 @@ func statementCommand(c *client.Conn, command byte, id uint32) ([]byte, error) {
 		return nil, fmt.Errorf("unexpected command %x", command)
 	}
 	return c.ReadPacket()
+}
+
+func sendLongDataTotal(c *client.Conn, statement uint32, total int) error {
+	for total > 0 {
+		size := min(total, 64*1024)
+		if err := sendLongData(c, statement, size); err != nil {
+			return err
+		}
+		total -= size
+	}
+	return nil
 }
 
 func sendLongData(c *client.Conn, statement uint32, size int) error {

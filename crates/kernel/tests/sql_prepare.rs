@@ -434,3 +434,80 @@ fn account_prepare_binds_values_without_executing_or_reparsing_them() {
         0
     );
 }
+
+#[test]
+fn leading_comments_preserve_account_ddl_dispatch_and_binding() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "/* cloud_nonuser */ CREATE ACCOUNT `literal_account` ADMIN_NAME 'u_ucinteg' IDENTIFIED BY 'synthetic'",
+    );
+    assert!(
+        engine
+            .internal_account_admin("literal_account", "u_ucinteg")
+            .unwrap()
+            .is_some()
+    );
+
+    let binary = "/* cloud_nonuser */ CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?";
+    assert_eq!(session.execute(binary, &[], true).unwrap().parameters, 3);
+    let values = vec![
+        Cell::Text("binary_account".into()),
+        Cell::Text("binary_admin".into()),
+        Cell::Text("synthetic".into()),
+    ];
+    session.execute(binary, &values, false).unwrap();
+    assert!(
+        engine
+            .internal_account_admin("binary_account", "binary_admin")
+            .unwrap()
+            .is_some()
+    );
+
+    sql(
+        &mut session,
+        "PREPARE account_ddl FROM '/* cloud_nonuser */ CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?'",
+    );
+    sql(
+        &mut session,
+        "SET @account='sql_account',@admin='sql_admin',@password='synthetic'",
+    );
+    sql(
+        &mut session,
+        "EXECUTE account_ddl USING @account,@admin,@password",
+    );
+    assert!(
+        engine
+            .internal_account_admin("sql_account", "sql_admin")
+            .unwrap()
+            .is_some()
+    );
+
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    assert!(
+        tenant
+            .execute(
+                "/* cloud_nonuser */ CREATE ACCOUNT denied ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        engine
+            .internal_account_admin("denied", "admin")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        session
+            .execute(
+                "CREATE /* hidden */ ACCOUNT hidden ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+}

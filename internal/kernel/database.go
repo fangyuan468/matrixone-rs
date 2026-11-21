@@ -18,8 +18,14 @@ import (
 	"unsafe"
 )
 
-// MaxRequestBytes is the current native ABI request limit, including JSON framing.
-const MaxRequestBytes = 64 * 1024
+// MaxNativeRequestBytes includes JSON framing around SQL and parameters.
+const MaxNativeRequestBytes = 8 * 1024 * 1024
+
+// MaxPreparedLongDataBytes is the raw long-data budget for one prepared statement.
+const MaxPreparedLongDataBytes = 4 * 1024 * 1024
+
+// MaxResultBytes is the serialized native and encoded wire result budget.
+const MaxResultBytes = 8 * 1024 * 1024
 
 type Error struct {
 	Code    uint16 `json:"code"`
@@ -55,8 +61,8 @@ func call(request any, out any) error {
 	if err != nil {
 		return err
 	}
-	if len(input) > MaxRequestBytes {
-		return &Error{1037, "HY001", "native request exceeds 64 KiB"}
+	if len(input) > MaxNativeRequestBytes {
+		return &Error{1037, "HY001", "native request exceeds 8 MiB"}
 	}
 	buffer := C.mors_call((*C.uint8_t)(unsafe.Pointer(&input[0])), C.uint64_t(len(input)))
 	runtime.KeepAlive(input)
@@ -64,7 +70,7 @@ func call(request any, out any) error {
 		return errors.New("native response allocation failed")
 	}
 	defer C.mors_buffer_free(buffer.token)
-	if buffer.struct_size != C.sizeof_MorsBuffer || buffer.len > 4*1024*1024 || buffer.data == nil {
+	if buffer.struct_size != C.sizeof_MorsBuffer || buffer.len > MaxResultBytes || buffer.data == nil {
 		return errors.New("invalid native response layout or size")
 	}
 	data := C.GoBytes(unsafe.Pointer(buffer.data), C.int(buffer.len))

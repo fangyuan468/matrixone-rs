@@ -1,4 +1,4 @@
-//! Column metadata and minimum reader version share the existing DDL transaction.
+//! Column/table metadata and minimum reader version share the DDL transaction.
 use crate::engine::{Cell, Engine, Session};
 use redb::ReadableDatabase;
 use std::{
@@ -23,10 +23,11 @@ fn comment_storage_fault_child() {
     if transaction {
         sql(&mut s, "BEGIN");
     }
-    let statement = if std::env::var("MORS_TEST_COMMENT_OP").unwrap() == "create" {
-        "CREATE TABLE c(v TEXT DEFAULT 'default' COMMENT '姓名')"
-    } else {
-        "ALTER TABLE c ADD COLUMN v TEXT DEFAULT 'default' COMMENT '姓名'"
+    let statement = match std::env::var("MORS_TEST_COMMENT_OP").unwrap().as_str() {
+        "create" => "CREATE TABLE c(v TEXT DEFAULT 'default' COMMENT '姓名')",
+        "table" => "CREATE TABLE c(v TEXT DEFAULT 'default') COMMENT='表注释'",
+        "prefix" => "CREATE TABLE c(id INT PRIMARY KEY,v VARCHAR(512),UNIQUE KEY uk(v(255)))",
+        _ => "ALTER TABLE c ADD COLUMN v TEXT DEFAULT 'default' COMMENT '姓名'",
     };
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
         .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
@@ -50,7 +51,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
         std::process::id()
     ));
     fs::create_dir_all(&root).unwrap();
-    for op in ["create", "add"] {
+    for op in ["create", "table", "prefix", "add"] {
         for transaction in [false, true] {
             let stages: &[&str] = match (op, transaction) {
                 ("create", false) => &[
@@ -60,6 +61,26 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                 ],
                 ("create", true) => &[
                     "column_comment_catalog_written",
+                    "transaction_before_commit",
+                    "transaction_after_commit",
+                ],
+                ("table", false) => &[
+                    "table_comment_catalog_written",
+                    "index_create_before_commit",
+                    "index_create_after_commit",
+                ],
+                ("table", true) => &[
+                    "table_comment_catalog_written",
+                    "transaction_before_commit",
+                    "transaction_after_commit",
+                ],
+                ("prefix", false) => &[
+                    "index_catalog_written",
+                    "index_create_before_commit",
+                    "index_create_after_commit",
+                ],
+                ("prefix", true) => &[
+                    "index_catalog_written",
                     "transaction_before_commit",
                     "transaction_after_commit",
                 ],
@@ -137,16 +158,66 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                     let committed = stage.ends_with("after_commit");
                     let engine = Engine::open(&path).unwrap();
                     let mut s = engine.session();
-                    if op == "create" && !committed {
+                    if matches!(op, "create" | "table" | "prefix") && !committed {
                         assert!(s.execute("SHOW COLUMNS FROM c", &[], false).is_err());
                     } else {
                         let columns = s.execute("SHOW COLUMNS FROM c", &[], false).unwrap().rows;
-                        assert_eq!(columns.len(), if op == "add" && committed { 2 } else { 1 });
+                        assert_eq!(
+                            columns.len(),
+                            if (op == "add" && committed) || op == "prefix" {
+                                2
+                            } else {
+                                1
+                            }
+                        );
                         if committed {
                             assert_eq!(
                                 columns.last().unwrap().last(),
-                                Some(&Cell::Text("姓名".into()))
+                                Some(&Cell::Text(
+                                    if matches!(op, "table" | "prefix") {
+                                        ""
+                                    } else {
+                                        "姓名"
+                                    }
+                                    .into()
+                                ))
                             );
+                            if op == "table" {
+                                assert_eq!(
+                                    s.execute(
+                                        "SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_NAME='c'",
+                                        &[],
+                                        false,
+                                    )
+                                    .unwrap()
+                                    .rows,
+                                    vec![vec![Cell::Text("表注释".into())]]
+                                );
+                            }
+                            if op == "prefix" {
+                                assert_eq!(
+                                    s.execute(
+                                        "SELECT SUB_PART FROM information_schema.STATISTICS WHERE TABLE_NAME='c' AND INDEX_NAME='uk'",
+                                        &[],
+                                        false,
+                                    )
+                                    .unwrap()
+                                    .rows,
+                                    vec![vec![Cell::Int(255)]]
+                                );
+                                let prefix = "共".repeat(255);
+                                sql(&mut s, &format!("INSERT INTO c VALUES(1,'{prefix}甲')"));
+                                assert_eq!(
+                                    s.execute(
+                                        &format!("INSERT INTO c VALUES(2,'{prefix}乙')"),
+                                        &[],
+                                        false,
+                                    )
+                                    .unwrap_err()
+                                    .code,
+                                    1062
+                                );
+                            }
                         }
                         if op == "add" {
                             assert_eq!(
@@ -169,7 +240,13 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                             .unwrap()
                             .unwrap()
                             .value(),
-                        if op == "create" && !committed { 1 } else { 67 }
+                        if matches!(op, "create" | "table" | "prefix") && !committed {
+                            1
+                        } else if matches!(op, "table" | "prefix") && committed {
+                            76
+                        } else {
+                            67
+                        }
                     );
                 }
             }

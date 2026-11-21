@@ -10,6 +10,7 @@ import (
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/client"
 	"github.com/go-mysql-org/go-mysql/mysql"
+	driver "github.com/go-sql-driver/mysql"
 )
 
 func TestBinaryMetadataAndRawTextResults(t *testing.T) {
@@ -127,6 +128,24 @@ func TestBinaryColumnsTextPreparedAndRestart(t *testing.T) {
 	check()
 }
 
+func TestGoDriverInterpolatedBinaryRoundTrip(t *testing.T) {
+	interpolate := func(config *driver.Config) error {
+		config.InterpolateParams = true
+		return nil
+	}
+	db, stop := startTestServer(t, t.TempDir(), interpolate)
+	defer stop()
+	execSQL(t, db, "CREATE TABLE interpolated_binary(id INT PRIMARY KEY,content BLOB)")
+	initial := []byte{1, 2}
+	execSQL(t, db, "INSERT INTO interpolated_binary VALUES(?,?)", 1, initial)
+	want := append([]byte{0, 1, 2, 0xff, 0x80, '\'', '\\', '\n', '\r', 0x1a, '"'}, "客户🚀"...)
+	execSQL(t, db, "UPDATE interpolated_binary SET content=? WHERE id=?", want, 1)
+	var got []byte
+	if err := db.QueryRow("SELECT content FROM interpolated_binary WHERE id=?", 1).Scan(&got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("interpolated binary roundtrip: got %x, want %x, error %v", got, want, err)
+	}
+}
+
 func TestBlobWireParametersPreserveEmptyAndNonUTF8(t *testing.T) {
 	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
 	if err != nil {
@@ -178,5 +197,44 @@ func TestBlobWireParametersPreserveEmptyAndNonUTF8(t *testing.T) {
 		if err != nil || nullErr != nil || got != want || isNull {
 			t.Fatalf("row %d: %x %v %v", i, got, err, nullErr)
 		}
+	}
+}
+
+func TestGoDriverBatchLongDataPersistsSkillPackages(t *testing.T) {
+	clientPacket := func(config *driver.Config) error {
+		config.MaxAllowedPacket = 64 * 1024
+		return nil
+	}
+	db, stop := startTestServer(t, t.TempDir(), clientPacket)
+	defer stop()
+	execSQL(t, db, "CREATE TABLE batch_skill_files(workspace_id VARCHAR(64),skill_id VARCHAR(64),skill_version INT,file_path_hash VARCHAR(64),file_path TEXT,file_kind VARCHAR(32),media_type VARCHAR(64),sha256 VARCHAR(64),size_bytes BIGINT,content MEDIUMBLOB,created_at TIMESTAMP(6))")
+	sizes := []int{8847, 10729, 3211, 4819, 3293, 6528, 10909, 5543, 12752, 35290, 1419}
+	var query bytes.Buffer
+	query.WriteString("INSERT INTO batch_skill_files VALUES ")
+	args := make([]any, 0, len(sizes)*11)
+	total := 0
+	for row, size := range sizes {
+		if row > 0 {
+			query.WriteByte(',')
+		}
+		query.WriteString("(?,?,?,?,?,?,?,?,?,?,?)")
+		content := bytes.Repeat([]byte{'x'}, size)
+		args = append(args, "system", "skill", 1, "hash", "path", "script", "text/plain", "digest", size, content, "2026-11-20 12:00:00")
+		total += size
+	}
+	stmt, err := db.Prepare(query.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	if _, err := stmt.Exec(args...); err != nil {
+		t.Fatal(err)
+	}
+	var rows, stored, bytesStored int
+	if err := db.QueryRow("SELECT COUNT(*),SUM(size_bytes),SUM(LENGTH(content)) FROM batch_skill_files").Scan(&rows, &stored, &bytesStored); err != nil {
+		t.Fatal(err)
+	}
+	if rows != len(sizes) || stored != total || bytesStored != total {
+		t.Fatalf("rows=%d stored=%d bytes=%d, want %d/%d", rows, stored, bytesStored, len(sizes), total)
 	}
 }

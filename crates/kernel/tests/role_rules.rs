@@ -181,6 +181,7 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
     for statement in [
         "CREATE DATABASE d1",
         "CREATE TABLE d1.t1(a INT,age INT)",
+        "CREATE INDEX idx_age ON d1.t1(age)",
         "INSERT INTO d1.t1 VALUES(1,1),(2,2),(100,30)",
         "CREATE DATABASE d2",
         "CREATE TABLE d2.t2(a INT,age INT)",
@@ -208,6 +209,10 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
         3
     );
     sql(&mut app, "SET enable_remap_hint=1");
+    assert!(
+        app.execute("SELECT a FROM d1.t1 USE INDEX(idx_age)", &[], false,)
+            .is_err()
+    );
     assert_eq!(
         sql(&mut app, "SELECT x.a,x.age FROM d1.t1 AS x ORDER BY x.a").rows,
         vec![vec![int(100), int(30)]]

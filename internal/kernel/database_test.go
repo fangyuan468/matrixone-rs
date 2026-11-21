@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -198,5 +199,45 @@ func TestBinaryParameterContract(t *testing.T) {
 	}
 	if string(got.Rows[0][0].Value) != "[0,255,128]" || string(got.Rows[0][1].Value) != "[]" || got.Rows[0][2].Type != "null" {
 		t.Fatalf("binary ABI: %+v", got)
+	}
+}
+
+func TestNativeRequestBudgetIsIndependentFromSQLText(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx := context.Background()
+	largeParameter := strings.Repeat("x", 64*1024)
+	reply, err := session.Execute(ctx, "SELECT ?", largeParameter)
+	if err != nil || len(reply.Rows) != 1 {
+		t.Fatalf("parameter above the former 64 KiB request limit: %v", err)
+	}
+	var got string
+	if err := json.Unmarshal(reply.Rows[0][0].Value, &got); err != nil || got != largeParameter {
+		t.Fatalf("large parameter round trip length=%d err=%v", len(got), err)
+	}
+	largeText := strings.Repeat("x", 64*1024)
+	reply, err = session.Execute(ctx, "SELECT '"+largeText+"'")
+	if err != nil || len(reply.Rows) != 1 {
+		t.Fatalf("SQL text above the former 64 KiB limit: %v", err)
+	}
+	if err := json.Unmarshal(reply.Rows[0][0].Value, &got); err != nil || got != largeText {
+		t.Fatalf("large SQL literal round trip length=%d err=%v", len(got), err)
+	}
+	_, err = session.Execute(ctx, "SELECT '"+strings.Repeat("x", 4*1024*1024)+"'")
+	var native *Error
+	if !errors.As(err, &native) || native.Code != 1037 || !strings.Contains(native.Message, "SQL exceeds 4 MiB") {
+		t.Fatalf("SQL text limit changed with native transport budget: %v", err)
+	}
+	_, err = session.Execute(ctx, "SELECT ?", strings.Repeat("x", 8*1024*1024))
+	if !errors.As(err, &native) || native.Code != 1037 || !strings.Contains(native.Message, "native request exceeds 8 MiB") {
+		t.Fatalf("native request above 8 MiB was not rejected: %v", err)
 	}
 }

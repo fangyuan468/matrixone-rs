@@ -247,6 +247,7 @@ fn information_table_row(
     view: bool,
     created_time: Option<&str>,
     auto_increment: Option<u64>,
+    comment: &str,
 ) -> Row {
     let time = created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into()));
     let system_view = view && matches!(database, "mo_catalog" | "information_schema");
@@ -288,7 +289,7 @@ fn information_table_row(
         } else {
             Cell::Text(String::new())
         },
-        Cell::Text(String::new()),
+        Cell::Text(comment.into()),
     ]
 }
 
@@ -382,6 +383,7 @@ fn information_relation_rows(
                         schema.view,
                         schema.created_time.as_deref(),
                         auto_increment,
+                        &schema.comment,
                     ),
                 )?;
             }
@@ -442,6 +444,7 @@ fn information_relation_rows(
                 schema.view,
                 schema.created_time.as_deref(),
                 auto_increment,
+                &schema.comment,
             ),
         )
     })?;
@@ -484,7 +487,7 @@ fn information_relation_rows(
             budget.charge(database.len() + table.len() + 512)?;
             budget.push(
                 &mut rows,
-                information_table_row(database, &table, view, None, None),
+                information_table_row(database, &table, view, None, None, ""),
             )?;
         }
     }
@@ -537,6 +540,7 @@ fn catalog_table_row(
     view: bool,
     tenant: u64,
     created_time: Option<&str>,
+    comment: &str,
     create_sql: Option<String>,
     creator: Option<u64>,
 ) -> Result<Row> {
@@ -547,7 +551,7 @@ fn catalog_table_row(
         database_id,
         Cell::Text(String::new()),
         Cell::Text(if view { "v" } else { "r" }.into()),
-        Cell::Null,
+        Cell::Text(comment.into()),
         create_sql.map_or(Cell::Null, Cell::Text),
         created_time.map_or(Cell::Null, |value| Cell::Timestamp(value.into())),
         Cell::Null,
@@ -583,6 +587,7 @@ fn push_system_table(
             view,
             tenant,
             None,
+            "",
             None,
             None,
         )?,
@@ -645,6 +650,7 @@ fn table_rows(
                 schema.view,
                 tenant,
                 schema.created_time.as_deref(),
+                &schema.comment,
                 create_sql,
                 creators.get(&(tenant, name.to_owned())).copied(),
             )?,
@@ -673,6 +679,7 @@ fn table_rows(
                 schema.view,
                 tenant,
                 schema.created_time.as_deref(),
+                &schema.comment,
                 create_sql,
                 None,
             )?,
@@ -731,6 +738,7 @@ struct IndexColumn<'a> {
     column: &'a str,
     column_index: usize,
     position: usize,
+    prefix: Option<u32>,
     nullable: bool,
     alias: bool,
 }
@@ -757,6 +765,7 @@ fn visit_index_columns(
                 column: &field.name,
                 column_index: column,
                 position,
+                prefix: None,
                 nullable: field.nullable,
                 alias: false,
             })?;
@@ -799,6 +808,7 @@ fn visit_index_columns(
                     column: &field.name,
                     column_index: index.columns[0],
                     position: 0,
+                    prefix: None,
                     nullable: field.nullable,
                     alias: false,
                 })?;
@@ -821,6 +831,7 @@ fn visit_index_columns(
                 column: &field.name,
                 column_index: column,
                 position,
+                prefix: index.prefix_lengths.get(position).copied().flatten(),
                 nullable: field.nullable,
                 alias: false,
             })?;
@@ -843,6 +854,7 @@ fn visit_index_columns(
                 column: &alias,
                 column_index: usize::MAX,
                 position: index.columns.len(),
+                prefix: None,
                 nullable: true,
                 alias: true,
             })?;
@@ -1569,7 +1581,9 @@ fn push_statistics_row(
             Cell::Text(column),
             Cell::Text("A".into()),
             Cell::Int(0),
-            Cell::Null,
+            index
+                .prefix
+                .map_or(Cell::Null, |length| Cell::Int(length.into())),
             Cell::Null,
             Cell::Text(if index.nullable { "YES" } else { "" }.into()),
             Cell::Text(index.algorithm.into()),

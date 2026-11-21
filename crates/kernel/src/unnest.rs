@@ -54,6 +54,7 @@ fn schema() -> Schema {
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     }
 }

@@ -40,6 +40,103 @@ fn assert_read_only(session: &mut Session, statement: &str) {
 }
 
 #[test]
+fn leading_comments_preserve_publication_subscription_dispatch() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    create_account(&mut sys, "publisher");
+    create_account(&mut sys, "subscriber");
+    let mut publisher = admin(engine, "publisher");
+    let mut subscriber = admin(engine, "subscriber");
+    sql(&mut publisher, "CREATE DATABASE source");
+    sql(
+        &mut publisher,
+        "/* cloud_nonuser */ CREATE PUBLICATION shared_items DATABASE source ACCOUNT subscriber",
+    );
+    assert_eq!(
+        sql(&mut publisher, "/* cloud_nonuser */ SHOW PUBLICATIONS")
+            .rows
+            .len(),
+        1
+    );
+    assert_eq!(
+        sql(
+            &mut subscriber,
+            "/* cloud_nonuser */ SHOW SUBSCRIPTIONS ALL"
+        )
+        .rows
+        .len(),
+        1
+    );
+    sql(
+        &mut subscriber,
+        "/* cloud_nonuser */ CREATE DATABASE shared FROM publisher PUBLICATION shared_items",
+    );
+    assert_eq!(
+        sql(
+            &mut subscriber,
+            "/* cloud_nonuser */ SHOW CREATE DATABASE shared"
+        )
+        .rows[0][1],
+        Cell::Text("create database shared from publisher publication shared_items".into())
+    );
+    sql(
+        &mut publisher,
+        "/* cloud_nonuser */ ALTER PUBLICATION shared_items COMMENT 'shared'",
+    );
+    assert_eq!(
+        text(
+            &sql(
+                &mut publisher,
+                "/* cloud_nonuser */ SHOW CREATE PUBLICATION shared_items"
+            )
+            .rows[0][0]
+        ),
+        "shared_items"
+    );
+    sql(
+        &mut publisher,
+        "/* cloud_nonuser */ DROP PUBLICATION shared_items",
+    );
+    assert_eq!(
+        sql(&mut publisher, "/* cloud_nonuser */ SHOW PUBLICATIONS")
+            .rows
+            .len(),
+        0
+    );
+    let error = publisher
+        .execute(
+            "/* cloud_nonuser */ SHOW /* interior */ PUBLICATIONS",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+}
+
+#[test]
+fn leading_comments_pass_non_publication_sql_to_general_parser() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    sql(
+        &mut sys,
+        "/* cloud_nonuser */ CREATE TABLE ordinary_items(\
+         id INT PRIMARY KEY,\
+         semantic_profile TEXT COMMENT 'normalized profile', -- provenance\n\
+         input_ui_schema TEXT COMMENT 'input schema')",
+    );
+    sql(
+        &mut sys,
+        "INSERT INTO ordinary_items VALUES (1,'profile','schema')",
+    );
+    assert_eq!(
+        sql(&mut sys, "SELECT id FROM ordinary_items").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn live_subscription_and_matrixflow_catalogs_survive_restart() {
     let mut fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();
@@ -260,6 +357,7 @@ fn subscription_is_read_only_and_supports_composition_and_clone() {
     for statement in [
         "INSERT INTO shared.items VALUES (3,'three')",
         "UPDATE shared.items SET code='changed' WHERE id=1",
+        "UPDATE shared.items AS s JOIN local.copy AS l ON s.id=l.id SET s.code=l.code",
         "DELETE FROM shared.items WHERE id=1",
         "CREATE TABLE shared.bad(id INT)",
         "CREATE TABLE shared.bad_clone CLONE shared.items",

@@ -244,6 +244,7 @@ pub(super) fn materialize(
             let expr = expr.filter(|expr| matches!(
                 crate::bind::unparenthesized(expr),
                 sqlparser::ast::Expr::Value(sqlparser::ast::Value::HexStringLiteral(_) | sqlparser::ast::Value::SingleQuotedByteStringLiteral(_))
+                    | sqlparser::ast::Expr::IntroducedString { .. }
             )).ok_or_else(|| {
                 Error::unsupported("INSERT SELECT binary-to-number conversion requires a direct literal in an explicit projection")
             })?;

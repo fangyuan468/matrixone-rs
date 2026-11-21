@@ -130,6 +130,11 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 	if user == a.user {
 		return a.bootstrapCredential()
 	}
+	// Match MO's DSN userinfo boundary: QueryEscape uses uppercase %3A, and
+	// an explicit account separator takes precedence over percent decoding.
+	if !strings.ContainsAny(user, ":#") {
+		user = strings.ReplaceAll(user, "%3A", ":")
+	}
 	// MatrixOne interprets a bare username as a user of the system account.
 	// Route it through the same role, password and lock checks as sys:user.
 	if !strings.ContainsAny(user, ":#") {
@@ -229,10 +234,14 @@ type handler struct {
 func protocolError(err error) error {
 	var native *kernel.Error
 	if errors.As(err, &native) {
+		if strings.HasPrefix(native.Message, "storage failure:") {
+			log.Printf("native %s", native.Message)
+		}
 		return &mysql.MyError{Code: native.Code, State: native.State, Message: native.Message}
 	}
 	return mysql.NewError(1105, err.Error())
 }
+
 func unsupported() error {
 	return &mysql.MyError{Code: 1235, State: "0A000", Message: "protocol operation is not implemented"}
 }
@@ -266,6 +275,10 @@ func (h *handler) updateStatus(reply kernel.Reply) {
 	}
 }
 func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Result, error) {
+	query, err := normalizeBinaryQuery(query)
+	if err != nil {
+		return nil, protocolError(err)
+	}
 	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
 	defer cancel()
 	reply, err := h.session.Execute(ctx, query, args...)
@@ -284,6 +297,10 @@ func (h *handler) HandleFieldList(string, string) ([]*mysql.Field, error) { retu
 func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	if h.prepared >= maxPreparedStatements {
 		return 0, 0, nil, mysql.NewError(1461, "maximum 32 prepared statements per connection")
+	}
+	query, err := normalizeBinaryQuery(query)
+	if err != nil {
+		return 0, 0, nil, protocolError(err)
 	}
 	reply, err := h.session.Prepare(h.ctx, query)
 	if err != nil {

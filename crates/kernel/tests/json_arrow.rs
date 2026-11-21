@@ -420,3 +420,79 @@ fn wildcard_json_paths_collect_matches_and_preserve_unquote_semantics() {
         assert!(prepared.is_err(), "{invalid}: {prepared:?}");
     }
 }
+
+#[test]
+fn json_columns_compare_with_text_using_matrixone_cast_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE docs(id INT PRIMARY KEY,doc JSON)",
+    );
+    sql(
+        &mut session,
+        r#"INSERT INTO docs VALUES(1,NULL),(2,'""'),(3,'{"a":1}'),(4,'"x"'),(5,'0'),(6,'null'),(7,'[1,2]'),(8,'true'),(9,'false')"#,
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT doc='',doc<>'',doc IS NOT NULL FROM docs WHERE id=1",
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Null, Cell::Int(0)]]
+    );
+    for (text, matching, not_matching) in [
+        ("", vec![2], vec![3, 4, 5, 6, 7, 8, 9]),
+        ("x", vec![4], vec![2, 3, 5, 6, 7, 8, 9]),
+        ("0", vec![5], vec![2, 3, 4, 6, 7, 8, 9]),
+        ("null", vec![6], vec![2, 3, 4, 5, 7, 8, 9]),
+        ("true", vec![8], vec![2, 3, 4, 5, 6, 7, 9]),
+        ("false", vec![9], vec![2, 3, 4, 5, 6, 7, 8]),
+        ("{\"a\": 1}", vec![3], vec![2, 4, 5, 6, 7, 8, 9]),
+        ("{\"a\":1}", vec![], vec![2, 3, 4, 5, 6, 7, 8, 9]),
+        ("[1, 2]", vec![7], vec![2, 3, 4, 5, 6, 8, 9]),
+        ("[1,2]", vec![], vec![2, 3, 4, 5, 6, 7, 8, 9]),
+    ] {
+        let mut rows = |operator: &str| {
+            sql(
+                &mut session,
+                &format!("SELECT id FROM docs WHERE doc {operator} '{text}' ORDER BY id"),
+            )
+            .rows
+            .into_iter()
+            .map(|row| match row[0] {
+                Cell::Int(id) => id,
+                ref value => panic!("unexpected id: {value:?}"),
+            })
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(rows("="), matching, "doc = '{text}'");
+        assert_eq!(rows("<>"), not_matching, "doc <> '{text}'");
+        let extracted = sql(
+            &mut session,
+            &format!("SELECT id FROM docs WHERE doc -> '$' = '{text}' ORDER BY id"),
+        );
+        assert_eq!(
+            extracted
+                .rows
+                .into_iter()
+                .map(|row| match row[0] {
+                    Cell::Int(id) => id,
+                    ref value => panic!("unexpected id: {value:?}"),
+                })
+                .collect::<Vec<_>>(),
+            matching,
+            "doc -> '$' = '{text}'"
+        );
+    }
+    assert!(
+        session
+            .execute("SELECT id FROM docs WHERE doc > ''", &[], false)
+            .is_err()
+    );
+    assert!(
+        session
+            .execute("SELECT id FROM docs WHERE doc > ''", &[], true)
+            .is_err()
+    );
+}

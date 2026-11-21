@@ -188,6 +188,21 @@ fn reject_subscription_target(command: &Command, view: &View<'_>, database: &str
     if matches!(command, Command::DropDatabase(..)) {
         return Ok(());
     }
+    if let Command::Update(statement, ..) = command
+        && crate::sql::projected_update(command)
+    {
+        for target in super::multi_update::authorization_commands(statement, view, database)? {
+            if !matches!(target, Command::Update(..)) {
+                continue;
+            }
+            let Some((name, _)) = crate::table_privileges::target(&target, database)? else {
+                continue;
+            };
+            let database = name.split('.').next().unwrap_or_default();
+            publication::reject_write(view, view.tenant(), database)?;
+        }
+        return Ok(());
+    }
     let mut names = Vec::new();
     match command {
         Command::Create(create, ..) => {

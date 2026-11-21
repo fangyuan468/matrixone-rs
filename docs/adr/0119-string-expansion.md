@@ -1,5 +1,19 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## 数值 TEXT/BINARY 默认值精确保留（2026-11-21）
+
+固定 MO `base_binder.go::bindNumVal` 在 `DefaultBinder` 已提供目标类型时，对 `P_decimal` 调用 `makePlan2StringConstExprWithType(astExpr.String())` 后追加目标 CAST；这条路径不经过未绑定字面量的 DECIMAL64/128 类型选择。独立空数据固定 MO 实例验证：39 位小数的 TEXT DEFAULT 插入后为原 41 字节文本，66 位整数保留全部 66 字节，`1e999` 在 parser 阶段拒绝。
+
+Rust schema 默认值绑定对非科学计数法的 TEXT/BINARY 数值字面量直接生成文本 Cell，再由原有 `string_cast::assignment` 校验目标宽度并转换二进制类型。该改动只移除默认值路径中多余的 DECIMAL65 中间转换，普通表达式、科学计数法、字符串函数及其他目标类型不变；SQL/wire 请求和列宽预算保持原边界，不改变存储格式、ABI 或依赖。`string_assignments` 集中目标 7/7 通过，失败门禁、参考 SQL/原始输出和实例关闭证据保留在 `target/stage101-verification/final/`。最终 SHA256 `91a46b46f37a50323cece0d3f01ceeffaa9af1d0a9313615a984d15023765f7d` 的同一冻结候选完成完整 `make check`、focused fresh MOI 和 47 份官方文件串行回放；官方整组仍保留失败，`selected_official_files_accepted=false`。详见[最终机器审计](../../compatibility/results/2026-11-21-fresh-moi-final-audit-macos-arm64.json)。
+
+## Connector/J 初始化与结果字符集会话状态（2026-11-21）
+
+固定 MO `variables.go::SystemVariableStringType.Convert` 将字符串系统变量的 `nil` 转换为空字符串，`SetSessionSysVar` 保存到会话目录。只读 MySQL 协议代理捕获到 Connector/J 8.0.15 建连发送 `SET character_set_results = NULL`；通用 `SET` 分派此前返回 1235，官方 tester 因而没有开始用例。
+
+Rust `Session` 现保存 `character_set_results`，经现有 `EvalContext` 供 `SELECT @@...` 回读。`NULL` 归一为空字符串，`DEFAULT`、`SET NAMES` 和显式 `utf8mb4` 恢复该值；支持 `SET [SESSION]` 与 `@@session` 两种作用域。结果字节继续使用已有 UTF-8 wire 路径，GLOBAL、参数化、数字值及其他转码字符集显式拒绝，不扩张 `character_set_client/connection` 写入或完整 MySQL 转码能力。无新增存储格式、ABI、依赖或资源预算。
+
+新增 Rust 回归先在原实现返回 1235，修复后覆盖 NULL 回读、恢复、作用域及拒绝项；真实 Go MySQL 驱动覆盖 SQL 执行、回读和 Unicode 往返，官方同版 Connector/J 精确 JDBC 参数建连成功。原始协议与真实退出码保留在 `target/stage101-verification/final/jdbc-init/`。最终 SHA256 `91a46b46f37a50323cece0d3f01ceeffaa9af1d0a9313615a984d15023765f7d` 的同一冻结候选完成完整 `make check`、focused fresh MOI 和 47 份官方文件串行回放；官方整组仍保留失败，`selected_official_files_accepted=false`。详见[最终机器审计](../../compatibility/results/2026-11-21-fresh-moi-final-audit-macos-arm64.json)。
+
 ## UTF8MB4 声明与 charset errors 原文件（2026-11-14）
 
 表级 `CHARACTER SET <名>` 和无等号 `COLLATE <名>` 在 token 边界规范化到 sqlparser 已有 AST，`supported()` 显式保留 `default_charset` 与 `collation`，避免兼容语法绕过形状校验。schema 只接受 `utf8mb4`、`utf8mb4_bin`、`utf8mb4_general_ci`；查询 `Expr::Collate` 在 bind/eval 使用同一白名单并限定文本表达式。当前 UTF-8 存储与字节比较符合固定 MO 本文件结果，因此无需新增持久排序规则字段。其他名称、列级声明和含新 COLLATE 的持久视图继续明确拒绝。
@@ -303,6 +317,8 @@ REPLACE、分隔符及集合匹配、前后缀保留原始字节，大小写敏�
 
 接入相加时的 70 段链测试实际触发调试测试进程栈溢出：parser 的递归上限不限制左结合 AST。SQL owner 因此在 infix 克隆左操作数前及完整 AST 进入绑定前检查表达式深度，上限为 24；宽而浅的表达式仍由 4 MiB 结果预算约束。超过深度会显式返回解析错误；这也限制其他 SQL 及旧持久定义中的过深表达式，是登记的资源兼容差异，不等同 MO 的资源模型。
 
+2026-11-20 接续：Matrixflow `WorkflowRepository.UpsertWorkItemMetadataBatch` 固定每批读取 100 个身份，每项三个等值条件以 AND 组合、项间以 OR 组合，原 24 上限会拒绝真实 worker 注册。完整 statement 的 AST 绝对深度上限调整为 128，sqlparser recursion limit 24 保持不变；129 项生产形状仍返回 1064。只提高上限会在既有 8 MiB 测试栈的执行阶段溢出，因此连续同一运算符的 AND/OR 左结合链改为有界迭代求值。展开时剥离 Nested，只合并与根节点相同的运算符，保持从左到右、双侧求值及 SQL 三值逻辑；混合嵌套和其他表达式仍走原递归路径。该变化不提高 64 列、16 MiB 扫描/写集、4 MiB 表达式结果或其他资源预算。
+
 同块补齐 MO binder 的字符串两侧 `+` → CONCAT 规则，复用现有追加预算和 NULL 规则；不改变数值相加。持久视图按绑定后的类型拒绝字符串相加，已有数值和向量运算视图维持既有契约。现有参数替换把 DECIMAL 值变成字符串，且通用 DECIMAL CAST 不支持；本块不改变该独立参数契约，预处理验证使用 DECIMAL 列，不能将其声明为完整的类型化参数支持。
 
 ## 参考与取舍
@@ -360,6 +376,8 @@ Go 仅处理二进制参数和结果报文，Rust 实现转换与存储。仍属
 固定 `func_cast.go::strToStr` 和官方 `dtype/binary.result` 确认普通字符来源按 rune 数校验，之后仅按字节补零，所以“时”可写 BINARY(2) 并保留三个字节；不能按声明宽度截断该赋值。数字和时间来源按渲染字节检查，BOOL 沿源码只补零。宽度零的字符串来源跳过长度检查，数字/时间来源仍受检查。错误码/文案、完整混合比较及字符集还没有全部对齐。
 
 普通字符串函数的字符串参数也共用既有类型化展示：FLOAT、DOUBLE、精确 DECIMAL、日期和各精度的时间类型；SUBSTRING 的位置、长度仍沿用原整数转换，不能将整个函数都按字符串处理。直接 DECIMAL 字面量保留原文本，纯 DECIMAL 中间表达式依旧拒绝。验证只在绑定结果为数值时应用该拒绝，避免把 `LENGTH(SPACE(2.5))` 的字符串结果误当作 DECIMAL 中间计算。逻辑文本结果中的 binary 值可以继续连接与进入条件函数；文本列赋值仍拒绝非 UTF-8。
+
+2026-11-15 的精确 DECIMAL 算术共同计划已使 `(0.1+0.2)*float_column` 等字符串计数表达式可执行，取代本节更早的纯 DECIMAL 中间表达式拒绝边界；2026-11-20 集中回归据此修正遗留断言，并继续检查精确结果和 NULL 传播。
 
 ## 二进制表达式及无符号长度共同接入
 

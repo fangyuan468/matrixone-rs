@@ -27,6 +27,18 @@ pub(super) fn initialize_empty_directory(tx: &WriteTransaction) -> Result<()> {
 pub(super) struct Account {
     pub(super) tenant: u64,
     admin: String,
+    #[serde(default)]
+    pub(super) created_time: Option<String>,
+}
+
+fn creation_time() -> Result<String> {
+    let now = crate::temporal_conversion::utc_timestamp(std::time::SystemTime::now(), 0)?;
+    let Cell::Timestamp(value) =
+        crate::timestamp::assignment(now, 0, &crate::time_zone::TimeZone::utc())?
+    else {
+        unreachable!()
+    };
+    Ok(value)
 }
 
 /// For trusted in-process authentication code only. Never log the verifier.
@@ -65,7 +77,9 @@ impl Engine {
                 "invalid internal account identity",
             ));
         }
-        let result = self.create_internal_account_inner(name, admin, &verifier, if_not_exists);
+        let created_time = creation_time()?;
+        let result =
+            self.create_internal_account_inner(name, admin, &verifier, if_not_exists, created_time);
         if result.as_ref().is_err_and(|error| error.fatal) {
             self.stopped.store(true, Ordering::Release);
         }
@@ -78,9 +92,10 @@ impl Engine {
         admin: &str,
         verifier: &[u8; 20],
         if_not_exists: bool,
+        created_time: String,
     ) -> Result<u64> {
         let (tx, _permit) = self.write()?;
-        let mut accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+        let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
         if let Some(existing) = accounts.get(name).map_err(storage)? {
             if if_not_exists {
                 return Ok(decode_account(existing.value())?.tenant);
@@ -88,8 +103,10 @@ impl Engine {
             return Err(Error::new(1007, "HY000", "internal account already exists"));
         }
 
+        drop(accounts);
         let id;
         {
+            super::initialize_format(&tx, crate::storage::FormatFeature::TableMetadata)?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let mut tenants = tx.open_table(TENANTS).map_err(storage)?;
             let mut next = format
@@ -113,7 +130,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|value| value.value())
                 .unwrap_or(1);
-            format.insert("version", version.max(8)).map_err(storage)?;
+            format.insert("version", version.max(76)).map_err(storage)?;
         }
         crate::object_ids::create_database(&tx, &tenant_key(id, "default"))?;
         #[cfg(test)]
@@ -122,10 +139,13 @@ impl Engine {
         let record = serde_json::to_vec(&Account {
             tenant: id,
             admin: admin.to_owned(),
+            created_time: Some(created_time),
         })
         .map_err(storage)?;
-        accounts.insert(name, record.as_slice()).map_err(storage)?;
-        drop(accounts);
+        tx.open_table(ACCOUNTS)
+            .map_err(storage)?
+            .insert(name, record.as_slice())
+            .map_err(storage)?;
         #[cfg(test)]
         checkpoint("account")?;
         tx.open_table(ADMINS)
@@ -365,6 +385,10 @@ pub(super) fn validate_directory(tx: &WriteTransaction, version: u64) -> Result<
             || !valid_admin(&account.admin)
             || account.tenant == 0
             || account.tenant > high_water
+            || account
+                .created_time
+                .as_ref()
+                .is_some_and(|time| crate::timestamp::primary(time).is_err())
             || ids.insert(account.tenant, ()).map_err(storage)?.is_some()
             || tenants
                 .get(account.tenant)

@@ -31,7 +31,12 @@ pub(crate) fn target(
         Command::Load(load) => (&load.table, INSERT),
         Command::Insert(insert, _) => (&insert.table_name, INSERT),
         Command::Truncate(name) => (name, TRUNCATE),
-        Command::Update(Statement::Update { table, .. }, _, _, _) => (relation(table)?, UPDATE),
+        Command::Update(statement, _, _, _) => {
+            let Statement::Update { table, .. } = statement.as_ref() else {
+                unreachable!()
+            };
+            (relation(table)?, UPDATE)
+        }
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {
                 return Ok(None);

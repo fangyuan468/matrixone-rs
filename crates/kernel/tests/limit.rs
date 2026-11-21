@@ -233,10 +233,23 @@ fn insert_select_write_set_is_not_a_client_result() {
         sql(&mut s, "SELECT count(*) FROM t").rows,
         vec![vec![Cell::Int(1500)]]
     );
+    let above_former_budget = sql(&mut s, "SELECT b FROM t ORDER BY a LIMIT 400");
+    assert_eq!(above_former_budget.rows.len(), 400);
+    assert!(
+        above_former_budget
+            .rows
+            .iter()
+            .map(|row| match &row[0] {
+                Cell::Text(value) => value.len(),
+                other => panic!("unexpected result cell: {other:?}"),
+            })
+            .sum::<usize>()
+            > 4 * 1024 * 1024
+    );
     let result = s.execute("SELECT b FROM t", &[], false).unwrap_err();
     assert_eq!(result.code, 1037);
     assert_eq!(
         result.message,
-        "result/sort exceeds 4 MiB; reduce projection or data"
+        "result/sort exceeds 8 MiB; reduce projection or data"
     );
 }

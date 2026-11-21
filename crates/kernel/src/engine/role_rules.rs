@@ -676,6 +676,7 @@ pub(super) fn validate(
     version: u64,
     role_ids: &impl ReadableTable<u64, u64>,
     user_ids: &impl ReadableTable<u64, u64>,
+    admins: &impl ReadableTable<&'static str, &'static [u8]>,
 ) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
@@ -731,7 +732,11 @@ pub(super) fn validate(
     for entry in times.iter().map_err(storage)? {
         let (key, _) = entry.map_err(storage)?;
         let (tenant, grantee, role) = roles::parse_membership_key(key.value())?;
-        let user_grant = user_ids.get(grantee).map_err(storage)?.map(|v| v.value()) == Some(tenant)
+        let account_admin_grant = version >= roles::ACCOUNT_ADMIN_MEMBERSHIP_FORMAT
+            && grantee == roles::ACCOUNT_ADMIN_MEMBERSHIP_ID
+            && roles::account_admin_exists(admins, tenant)?;
+        let user_grant = (account_admin_grant
+            || user_ids.get(grantee).map_err(storage)?.map(|v| v.value()) == Some(tenant))
             && memberships
                 .get(key.value())
                 .map_err(storage)?

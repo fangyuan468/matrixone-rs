@@ -1,4 +1,4 @@
-use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session, roles};
+use super::{Cell, Error, MAX_SQL_REQUEST, Reply, Result, Session, roles};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
 use sqlparser::{
@@ -53,6 +53,18 @@ fn strip_user_hosts(tokens: &mut Vec<Token>, start: usize) -> Vec<(usize, String
     hosts
 }
 
+fn is_user_ddl(tokens: &[Token]) -> bool {
+    let mut significant = tokens
+        .iter()
+        .filter(|token| !matches!(token, Token::Whitespace(_)));
+    let verb = significant.next();
+    let object = significant.next();
+    ["create", "alter", "drop"]
+        .iter()
+        .any(|candidate| keyword(verb, candidate))
+        && keyword(object, "user")
+}
+
 // Only these account-admin statements are implemented. Unsupported grants do
 // not create a partial privilege record or turn a regular user into an admin.
 pub(super) fn execute(
@@ -61,41 +73,45 @@ pub(super) fn execute(
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    let first = sql
-        .trim_start()
+    let leading = sql.trim_start();
+    let first = leading
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("");
     if !["create", "drop", "grant", "revoke", "alter", "show"]
         .iter()
         .any(|s| first.eq_ignore_ascii_case(s))
+        && !leading.starts_with("/*")
+        && !leading.starts_with("--")
+        && !leading.starts_with('#')
     {
         return Ok(None);
     }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
-    let mut words = sql.split_whitespace();
-    let user_ddl = words.next().is_some_and(|w| {
-        ["create", "alter", "drop"]
-            .iter()
-            .any(|verb| w.eq_ignore_ascii_case(verb))
-    }) && words.next().is_some_and(|w| w.eq_ignore_ascii_case("user"));
-    let dialect: &dyn Dialect = if user_ddl {
-        &UserDialect
-    } else {
-        &MySqlDialect {}
+    let raw = match Tokenizer::new(&MySqlDialect {}, sql).tokenize() {
+        Ok(raw) if !is_user_ddl(&raw) => raw,
+        _ => {
+            let Ok(raw) = Tokenizer::new(&UserDialect, sql).tokenize() else {
+                return Ok(None);
+            };
+            if !is_user_ddl(&raw) {
+                return Ok(None);
+            }
+            raw
+        }
     };
-    let Ok(raw) = Tokenizer::new(dialect, sql).tokenize() else {
-        return Ok(None);
-    };
-    let comments = raw.iter().any(|t| {
-        matches!(
-            t,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
+    let mut statement_started = false;
+    let comments = raw.iter().any(|token| match token {
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        ) => statement_started,
+        Token::Whitespace(_) => false,
+        _ => {
+            statement_started = true;
+            false
+        }
     });
     let mut tokens = raw
         .into_iter()
@@ -152,18 +168,21 @@ pub(super) fn execute(
         return session.show_role_rules_statement(&role, prepare).map(Some);
     }
     let scoped_grant = grant
-        && keyword(tokens.get(3), "on")
-        && (((keyword(tokens.get(1), "create")
-            || keyword(tokens.get(1), "drop")
-            || keyword(tokens.get(1), "alter"))
-            && (keyword(tokens.get(2), "table") || keyword(tokens.get(2), "view"))
-            && keyword(tokens.get(4), "database"))
-            || (keyword(tokens.get(1), "show")
-                && keyword(tokens.get(2), "tables")
-                && keyword(tokens.get(4), "database"))
-            || (keyword(tokens.get(1), "drop")
-                && keyword(tokens.get(2), "database")
-                && keyword(tokens.get(4), "account")));
+        && ((keyword(tokens.get(1), "drop")
+            && keyword(tokens.get(2), "database")
+            && keyword(tokens.get(3), "on")
+            && keyword(tokens.get(4), "account"))
+            || tokens
+                .iter()
+                .position(|token| keyword(Some(token), "on"))
+                .is_some_and(|on| {
+                    keyword(tokens.get(on + 1), "database")
+                        && (((keyword(tokens.get(1), "create")
+                            || keyword(tokens.get(1), "drop")
+                            || keyword(tokens.get(1), "alter"))
+                            && (keyword(tokens.get(2), "table") || keyword(tokens.get(2), "view")))
+                            || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
+                }));
     let role_grant = grant
         && tokens.iter().any(|token| keyword(Some(token), "to"))
         && !tokens.iter().any(|token| keyword(Some(token), "on"));
@@ -631,11 +650,11 @@ pub(super) fn execute(
             ));
         }
         let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
-        session.engine.set_scoped_privilege(
+        session.engine.set_scoped_privileges(
             session.tenant,
             &scope,
             &roles,
-            privilege,
+            std::slice::from_ref(&privilege),
             grant,
             if_exists,
             with_option,
@@ -870,26 +889,59 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && (((keyword(tokens.get(1), "create")
-            || keyword(tokens.get(1), "drop")
-            || keyword(tokens.get(1), "alter"))
-            && keyword(tokens.get(2), "table"))
-            || ((keyword(tokens.get(1), "create")
-                || keyword(tokens.get(1), "drop")
-                || keyword(tokens.get(1), "alter"))
-                && keyword(tokens.get(2), "view"))
-            || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
-        && keyword(tokens.get(3), "on")
-        && keyword(tokens.get(4), "database")
+        && tokens
+            .iter()
+            .position(|token| keyword(Some(token), "on"))
+            .is_some_and(|on| {
+                keyword(tokens.get(on + 1), "database")
+                    && (((keyword(tokens.get(1), "create")
+                        || keyword(tokens.get(1), "drop")
+                        || keyword(tokens.get(1), "alter"))
+                        && (keyword(tokens.get(2), "table") || keyword(tokens.get(2), "view")))
+                        || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
+            })
     {
-        let (scope, separator) = if tokens.get(5) == Some(&Token::Mul) {
-            if tokens.get(6) == Some(&Token::Period) && tokens.get(7) == Some(&Token::Mul) {
-                ("*.*".to_owned(), 8)
+        let on = tokens
+            .iter()
+            .position(|token| keyword(Some(token), "on"))
+            .unwrap();
+        let mut privileges = Vec::new();
+        for item in tokens[1..on].split(|token| *token == Token::Comma) {
+            if item.len() != 2 {
+                return Err(Error::unsupported(
+                    "database privilege list is not implemented",
+                ));
+            }
+            let privilege = if keyword(item.first(), "create") && keyword(item.get(1), "table") {
+                crate::database_privileges::Privilege::CreateTable
+            } else if keyword(item.first(), "drop") && keyword(item.get(1), "table") {
+                crate::database_privileges::Privilege::DropTable
+            } else if keyword(item.first(), "alter") && keyword(item.get(1), "table") {
+                crate::database_privileges::Privilege::AlterTable
+            } else if keyword(item.first(), "create") && keyword(item.get(1), "view") {
+                crate::database_privileges::Privilege::CreateView
+            } else if keyword(item.first(), "drop") && keyword(item.get(1), "view") {
+                crate::database_privileges::Privilege::DropView
+            } else if keyword(item.first(), "alter") && keyword(item.get(1), "view") {
+                crate::database_privileges::Privilege::AlterView
+            } else if keyword(item.first(), "show") && keyword(item.get(1), "tables") {
+                crate::database_privileges::Privilege::ShowTables
             } else {
-                ("*".to_owned(), 6)
+                return Err(Error::unsupported(
+                    "database privilege list is not implemented",
+                ));
+            };
+            privileges.push(privilege);
+        }
+        let (scope, separator) = if tokens.get(on + 2) == Some(&Token::Mul) {
+            if tokens.get(on + 3) == Some(&Token::Period) && tokens.get(on + 4) == Some(&Token::Mul)
+            {
+                ("*.*".to_owned(), on + 5)
+            } else {
+                ("*".to_owned(), on + 3)
             }
         } else {
-            (crate::schema::ident(&name(tokens.get(5))?)?, 6)
+            (crate::schema::ident(&name(tokens.get(on + 2))?)?, on + 3)
         };
         if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
             return Err(Error::unsupported(
@@ -897,26 +949,11 @@ pub(super) fn execute(
             ));
         }
         let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
-        let privilege = if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "create") {
-            crate::database_privileges::Privilege::CreateView
-        } else if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "drop") {
-            crate::database_privileges::Privilege::DropView
-        } else if keyword(tokens.get(2), "view") {
-            crate::database_privileges::Privilege::AlterView
-        } else if keyword(tokens.get(1), "alter") {
-            crate::database_privileges::Privilege::AlterTable
-        } else if keyword(tokens.get(1), "create") {
-            crate::database_privileges::Privilege::CreateTable
-        } else if keyword(tokens.get(1), "drop") {
-            crate::database_privileges::Privilege::DropTable
-        } else {
-            crate::database_privileges::Privilege::ShowTables
-        };
-        session.engine.set_scoped_privilege(
+        session.engine.set_scoped_privileges(
             session.tenant,
             &scope,
             &roles,
-            privilege,
+            &privileges,
             grant,
             if_exists,
             with_option,
@@ -961,11 +998,11 @@ pub(super) fn execute(
         if with_option && privilege != crate::database_privileges::Privilege::DropDatabase {
             return Err(Error::unsupported("grant option is not implemented"));
         }
-        session.engine.set_scoped_privilege(
+        session.engine.set_scoped_privileges(
             session.tenant,
             "*",
             &roles,
-            privilege,
+            std::slice::from_ref(&privilege),
             grant,
             if_exists,
             with_option,

@@ -22,7 +22,7 @@ use std::{
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("query_result_format");
 const RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("query_result_records_v1");
 const SETTINGS: TableDefinition<u64, &[u8]> = TableDefinition::new("query_result_settings_v1");
-const MAX_RECORD: usize = MAX_RESULT * 2 + MAX_REQUEST;
+const MAX_RECORD: usize = MAX_RESULT * 2 + MAX_SQL_REQUEST;
 const HISTORY: usize = 11;
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -149,7 +149,7 @@ fn validate_record(key_value: &str, value: &[u8], live: &BTreeMap<u64, bool>) ->
     if !canonical_uuid(&record.query_id)
         || key_value != key(record.account_id, &record.query_id)
         || !live.contains_key(&record.account_id)
-        || record.statement.len() > MAX_REQUEST
+        || record.statement.len() > MAX_SQL_REQUEST
         || record.database.len() > MAX_REQUEST
         || record.schema.fields.len() > 4096
         || record.rows.len() > 100_000
@@ -513,6 +513,7 @@ fn empty_schema(fields: Vec<(&str, Kind)>) -> Schema {
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     }
 }
@@ -1010,19 +1011,28 @@ pub(super) fn execute(
     if !prefix
         .get(..3)
         .is_some_and(|value| value.eq_ignore_ascii_case("set"))
+        && !prefix.starts_with("/*")
+        && !prefix.starts_with("--")
+        && !prefix.starts_with('#')
     {
         return Ok(None);
+    }
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
         return Ok(None);
     };
-    let comments = raw.iter().any(|token| {
-        matches!(
-            token,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
+    let mut statement_started = false;
+    let comments = raw.iter().any(|token| match token {
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        ) => statement_started,
+        Token::Whitespace(_) => false,
+        _ => {
+            statement_started = true;
+            false
+        }
     });
     let mut tokens: Vec<_> = raw
         .into_iter()

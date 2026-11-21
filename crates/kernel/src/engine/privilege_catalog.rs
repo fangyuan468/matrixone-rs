@@ -1307,6 +1307,24 @@ macro_rules! user_grant_snapshot {
                 budget.charge(key.value().len())?;
                 push_user_grant(&mut rows, &mut budget, 2, 2, true)?;
                 push_user_grant(&mut rows, &mut budget, 1, 2, true)?;
+                if version >= roles::ACCOUNT_ADMIN_MEMBERSHIP_FORMAT
+                    && let Some(explicit) = by_user.get(&roles::ACCOUNT_ADMIN_MEMBERSHIP_ID)
+                {
+                    for &(role, granted) in explicit {
+                        if granted && let Some(projection) = roles.get(&role) {
+                            push_user_grant(
+                                &mut rows,
+                                &mut budget,
+                                projection.external_id,
+                                2,
+                                options
+                                    .get(&(roles::ACCOUNT_ADMIN_MEMBERSHIP_ID, role))
+                                    .copied()
+                                    .unwrap_or(false),
+                            )?;
+                        }
+                    }
+                }
             }
         }
         for (&user_id, user) in &users {

@@ -306,6 +306,34 @@ fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
 }
 
 #[test]
+fn alter_add_unnamed_fulltext_commits_generated_index() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE posts(post_id INT AUTO_INCREMENT PRIMARY KEY,title VARCHAR(255),content TEXT)",
+    );
+    sql(&mut s, "ALTER TABLE posts ADD FULLTEXT(content)");
+    sql(
+        &mut s,
+        "INSERT INTO posts(title,content) VALUES('MO search','full text search')",
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT post_id FROM posts WHERE MATCH(content) AGAINST('search')"
+        )),
+        vec![1]
+    );
+    let create = sql(&mut s, "SHOW CREATE TABLE posts");
+    let Cell::Text(ddl) = &create.rows[0][1] else {
+        panic!("missing DDL")
+    };
+    assert!(ddl.contains(" FULLTEXT (`content`)"), "{ddl}");
+    sql(&mut s, "DROP TABLE posts");
+}
+
+#[test]
 fn bm25_is_session_scoped_and_changes_relevancy() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

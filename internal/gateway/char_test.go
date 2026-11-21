@@ -57,7 +57,7 @@ func TestCharMySQLTextPreparedAndRestart(t *testing.T) {
 	db, stop := startTestServer(t, path)
 	defer func() { stop() }()
 	execSQL(t, db, "CREATE TABLE c(id INT PRIMARY KEY,a CHAR(3),z CHAR(0))")
-	execSQL(t, db, "INSERT INTO c VALUES(1,'a  ',''),(2,'中🙂文',' '),(3,NULL,NULL),(4,'abc  ','')")
+	execSQL(t, db, "INSERT INTO c VALUES(1,'a  ',''),(2,'中🙂文',' '),(3,NULL,NULL),(4,'abc','')")
 	check := func(prepared bool) {
 		t.Helper()
 		query := "SELECT a,z FROM c WHERE id=1"
@@ -94,10 +94,14 @@ func TestCharMySQLTextPreparedAndRestart(t *testing.T) {
 	}
 	var trimmed string
 	if err := db.QueryRow("SELECT a FROM c WHERE id=4").Scan(&trimmed); err != nil || trimmed != "abc" {
-		t.Fatalf("trimmed value: %q %v", trimmed, err)
+		t.Fatalf("exact-width value: %q %v", trimmed, err)
 	}
-	_, err := db.Exec("UPDATE c SET a=? WHERE id=1", "abcd")
 	var sqlError *driver.MySQLError
+	_, err := db.Exec("INSERT INTO c VALUES(5,'abc  ','')")
+	if !errors.As(err, &sqlError) || sqlError.Number != 20101 {
+		t.Fatalf("padded overflow error: %v", err)
+	}
+	_, err = db.Exec("UPDATE c SET a=? WHERE id=1", "abcd")
 	if !errors.As(err, &sqlError) || sqlError.Number != 1406 || string(sqlError.SQLState[:]) != "22001" {
 		t.Fatalf("overflow error: %v", err)
 	}

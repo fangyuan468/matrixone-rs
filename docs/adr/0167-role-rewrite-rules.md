@@ -23,7 +23,7 @@
 
 同表规则按角色顺序处理。输出列名称和表达式均兼容、没有 DISTINCT/GROUP BY/HAVING/ORDER BY/LIMIT、通配投影、聚合、窗口或子查询等不可合并形状时，使用 `UNION DISTINCT` 合并；其余情况由后一条角色规则生效。表名别名保留，外层排序、分页和过滤继续作用于改写后的派生查询。
 
-实现只改写 `Statement::Query` 中的普通 `TableFactor::Table`，在 Bind 前替换为规则派生表；新引入的规则子查询不再次递归 remap。带 table hints、partitions、table arguments、version、ordinality 或 JSON path 的表源保持原状，DML/DDL 不由本块扩张。目录 `mo_role_rule` 动态投影当前租户、当前事务快照中的真实规则，不使用静态空表或第二份规则副本。
+实现只改写 `Statement::Query` 中的普通 `TableFactor::Table`，在 Bind 前替换为规则派生表；新引入的规则子查询不再次递归 remap。带 partitions、table arguments、version、ordinality 或 JSON path 的表源保持原状，DML/DDL 不由本块扩张。第 101 块新增 MySQL index hint 后，启用 remap 的表源若带 hint 会在 AST 规范化后显式返回不支持错误，避免把目录提示静默带进规则派生表或绕过既有改写边界；其他 partition 等形状仍沿用第 98 块原行为。目录 `mo_role_rule` 动态投影当前租户、当前事务快照中的真实规则，不使用静态空表或第二份规则副本。
 
 ## 验证要求
 

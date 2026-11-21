@@ -1,7 +1,10 @@
 use crate::context::EvalContext;
 use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
-pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Result};
+pub use crate::types::{
+    Cell, Column, Error, MAX_NATIVE_REQUEST, MAX_REQUEST, MAX_RESPONSE, MAX_RESULT,
+    MAX_SQL_REQUEST, Reply, Result,
+};
 use crate::types::{Kind, check_cancel, storage};
 use redb::{
     Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
@@ -142,6 +145,7 @@ pub struct Session {
     autocommit: bool,
     isolation: TransactionIsolation,
     sql_mode: String,
+    character_set_results: String,
     auto_increment_offset: u64,
     lock_wait_timeout: u64,
     pub cancel: Arc<AtomicBool>,
@@ -176,7 +180,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=75) {
+            if !matches!(version, 1..=77) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -267,6 +271,7 @@ impl Engine {
             autocommit: true,
             isolation: self.default_isolation,
             sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
+            character_set_results: "utf8mb4".into(),
             auto_increment_offset: 1,
             lock_wait_timeout: DEFAULT_LOCK_WAIT_TIMEOUT,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -637,7 +642,12 @@ fn view_creator(
 // New persisted schema types and creators advance the same reader gate as
 // identity and view metadata. Prepare every earlier prerequisite in this transaction.
 fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeature) -> Result<()> {
-    let creator = matches!(feature, crate::storage::FormatFeature::Creator);
+    use crate::storage::FormatFeature;
+
+    let creator = matches!(
+        feature,
+        FormatFeature::Creator | FormatFeature::TableMetadata
+    );
     roles::prepare_view_objects_format(tx)?;
     login_control::initialize(tx)?;
     password_history::initialize(tx)?;
@@ -647,6 +657,11 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
         crate::indexes::initialize(tx)?;
         crate::ivfflat::initialize(tx)?;
         protected_databases::initialize(tx)?;
+    }
+    if matches!(feature, FormatFeature::TableMetadata) {
+        // Backfill v74 grant times before the caller advances FORMAT past v76.
+        role_rules::initialize(tx)?;
+        publication::initialize(tx)?;
     }
     Ok(())
 }
@@ -784,6 +799,8 @@ impl Session {
                 crate::sql::Command::Begin(_)
                     | crate::sql::Command::Commit
                     | crate::sql::Command::Rollback
+                    | crate::sql::Command::Savepoint
+                    | crate::sql::Command::ReleaseSavepoint
                     | crate::sql::Command::SetAutocommit(_)
             )
             && self.transaction.is_none()
@@ -881,6 +898,7 @@ impl Session {
             autocommit: self.autocommit,
             transaction_isolation: self.isolation.name(),
             sql_mode: &self.sql_mode,
+            character_set_results: &self.character_set_results,
             auto_increment_offset: self.auto_increment_offset,
             lock_wait_timeout: self.lock_wait_timeout,
             privilege_cache_enabled: self.privilege_cache_enabled,
@@ -943,6 +961,16 @@ impl Session {
                     ));
                 }
                 self.finish_transaction(matches!(command, crate::sql::Command::Commit))?;
+                Ok(Reply::default())
+            }
+            crate::sql::Command::Savepoint | crate::sql::Command::ReleaseSavepoint => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                // Match the fixed MO frontend: these commands do not create
+                // restorable savepoints. ROLLBACK TO SAVEPOINT stays rejected.
                 Ok(Reply::default())
             }
             crate::sql::Command::Use(name) => {

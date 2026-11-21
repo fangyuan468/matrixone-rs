@@ -137,21 +137,42 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
             names
                 .into_iter()
                 .map(|(name, _)| {
-                    let id = if name == "sys" {
-                        0
-                    } else {
-                        let value = catalog
-                            .as_ref()
-                            .ok_or_else(|| storage("missing persistent account catalog"))?
-                            .get(name.as_str())
-                            .map_err(storage)?
-                            .ok_or_else(|| storage("missing persistent account identity"))?;
-                        let account = accounts::decode_account(value.value())?;
-                        i64::from(i32::try_from(account.tenant).map_err(|_| {
-                            Error::unsupported("account ID cannot be represented in the catalog")
-                        })?)
-                    };
-                    Ok((String::new(), vec![Cell::Int(id), Cell::Text(name)]))
+                    if name == "sys" {
+                        return Ok((
+                            String::new(),
+                            vec![
+                                Cell::Int(0),
+                                Cell::Text(name),
+                                Cell::Text("open".into()),
+                                Cell::Null,
+                                Cell::Null,
+                            ],
+                        ));
+                    }
+                    let value = catalog
+                        .as_ref()
+                        .ok_or_else(|| storage("missing persistent account catalog"))?
+                        .get(name.as_str())
+                        .map_err(storage)?
+                        .ok_or_else(|| storage("missing persistent account identity"))?;
+                    let account = accounts::decode_account(value.value())?;
+                    let id = i64::from(i32::try_from(account.tenant).map_err(|_| {
+                        Error::unsupported("account ID cannot be represented in the catalog")
+                    })?);
+                    let created_time = account
+                        .created_time
+                        .map(Cell::Timestamp)
+                        .unwrap_or(Cell::Null);
+                    Ok((
+                        String::new(),
+                        vec![
+                            Cell::Int(id),
+                            Cell::Text(name),
+                            Cell::Text("open".into()),
+                            created_time,
+                            Cell::Null,
+                        ],
+                    ))
                 })
                 .collect()
         }};
@@ -262,12 +283,17 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 } else {
                     None
                 };
-                let id = if bootstrap {
-                    0
+                let (id, default_role) = if bootstrap {
+                    (0, 0)
                 } else if let Some(user) = &persistent {
-                    roles::catalog_id(user.id)?
+                    let default_role = if user.role_id == roles::PUBLIC_ROLE_ID {
+                        1
+                    } else {
+                        roles::catalog_id(user.role_id)?
+                    };
+                    (roles::catalog_id(user.id)?, default_role)
                 } else if tenant != 0 {
-                    2
+                    (2, 2)
                 } else {
                     return Err(storage("missing persistent user identity"));
                 };
@@ -295,6 +321,7 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                         ),
                         Cell::Int(state.attempts as i64),
                         Cell::Text(host),
+                        Cell::Int(default_role),
                     ],
                 ));
             }

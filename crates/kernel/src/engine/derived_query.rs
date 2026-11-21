@@ -264,11 +264,17 @@ pub(super) fn execute(
         let branch = |body: &SetExpr| crate::sql::bare_query(body.clone());
         let left_query = branch(left);
         let right_query = branch(right);
+        // UNION distinct, ordering, and offsets need branch values even when
+        // the enclosing EXISTS only tests whether the final rows are empty.
+        let branch_context = EvalContext {
+            exists_only: false,
+            ..context
+        };
         let (left, mut schema) = execute(
             session,
             &left_query,
             view,
-            context,
+            branch_context,
             prepare,
             charge_result,
             None,
@@ -278,7 +284,7 @@ pub(super) fn execute(
             session,
             &right_query,
             view,
-            context,
+            branch_context,
             prepare,
             charge_result,
             None,

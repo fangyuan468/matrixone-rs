@@ -75,7 +75,23 @@ fn key_parts(
     let values = index
         .columns
         .iter()
-        .map(|&i| row.get(i).ok_or_else(|| storage("invalid index column")))
+        .enumerate()
+        .map(|(position, &i)| {
+            let value = row.get(i).ok_or_else(|| storage("invalid index column"))?;
+            match index.prefix_lengths.get(position).copied().flatten() {
+                Some(length) => match value {
+                    Cell::Text(value) => {
+                        Ok(Cell::Text(value.chars().take(length as usize).collect()))
+                    }
+                    Cell::Binary(value) => Ok(Cell::Binary(
+                        value.iter().take(length as usize).copied().collect(),
+                    )),
+                    Cell::Null => Ok(Cell::Null),
+                    _ => Err(storage("invalid index prefix value")),
+                },
+                None => Ok(value.clone()),
+            }
+        })
         .collect::<Result<Vec<_>>>()?;
     let bytes = serde_json::to_vec(&values).map_err(storage)?;
     let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
@@ -105,7 +121,7 @@ fn key_parts(
         })
     };
     let values = values
-        .into_iter()
+        .iter()
         .zip(&index.columns)
         .map(|(value, &column)| display(value, &schema.fields[column]))
         .collect::<Result<Vec<_>>>()?;

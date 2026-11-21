@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"strings"
@@ -17,12 +18,16 @@ import (
 )
 
 // All credentials and rows in this file are synthetic fixtures.
-func startTestServer(t *testing.T, path string) (*sql.DB, func()) {
-	return startTestServerWithLimit(t, path, DefaultMaxConnections)
+func startTestServer(t *testing.T, path string, options ...driver.Option) (*sql.DB, func()) {
+	return startTestServerWithLimit(t, path, DefaultMaxConnections, options...)
 }
 
-func startTestServerWithLimit(t *testing.T, path string, limit int) (*sql.DB, func()) {
+func startTestServerWithLimit(t *testing.T, path string, limit int, options ...driver.Option) (*sql.DB, func()) {
 	t.Helper()
+	config := driver.NewConfig()
+	if err := config.Apply(options...); err != nil {
+		t.Fatal(err)
+	}
 	engine, err := kernel.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +40,6 @@ func startTestServerWithLimit(t *testing.T, path string, limit int) (*sql.DB, fu
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", limit) }()
-	config := driver.NewConfig()
 	config.User, config.Passwd = "fixture", "fixture-only"
 	config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), "default"
 	config.Timeout = 2 * time.Second
@@ -161,6 +165,37 @@ func TestMySQLClientTransactionsVectorsAndRestart(t *testing.T) {
 	}
 }
 
+func TestGoDriverUTF8MB4CharsetInitialization(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir(), driver.Charset("utf8mb4", ""))
+	defer stop()
+	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	var client, connection, results, collation string
+	if err := db.QueryRow("SELECT @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection").Scan(&client, &connection, &results, &collation); err != nil {
+		t.Fatal(err)
+	}
+	if client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || collation != "utf8mb4_bin" {
+		t.Fatalf("charset variables: %q %q %q %q", client, connection, results, collation)
+	}
+	execSQL(t, db, "SET character_set_results = NULL")
+	var resultCharset sql.NullString
+	if err := db.QueryRow("SELECT @@character_set_results").Scan(&resultCharset); err != nil || !resultCharset.Valid || resultCharset.String != "" {
+		t.Fatalf("NULL result charset: %+v %v", resultCharset, err)
+	}
+	execSQL(t, db, "SET character_set_results = DEFAULT")
+	if err := db.QueryRow("SELECT @@character_set_results").Scan(&results); err != nil || results != "utf8mb4" {
+		t.Fatalf("restored result charset: %q %v", results, err)
+	}
+	execSQL(t, db, "CREATE TABLE unicode_roundtrip(id INT PRIMARY KEY, value TEXT)")
+	want := "客户🚀"
+	execSQL(t, db, "INSERT INTO unicode_roundtrip VALUES (?,?)", 1, want)
+	var got string
+	if err := db.QueryRow("SELECT value FROM unicode_roundtrip WHERE id=?", 1).Scan(&got); err != nil || got != want {
+		t.Fatalf("Unicode roundtrip: got %q, want %q, error %v", got, want, err)
+	}
+}
+
 func TestAuthenticationAndIdleShutdown(t *testing.T) {
 	engine, err := kernel.Open(t.TempDir())
 	if err != nil {
@@ -257,6 +292,77 @@ func TestPreparedStringsRemainData(t *testing.T) {
 	}
 }
 
+func TestGoDriverLargeMetadataBatchAndSavepoints(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir(), func(config *driver.Config) error {
+		config.InterpolateParams = true
+		return nil
+	})
+	defer stop()
+	execSQL(t, db, "CREATE TABLE metadata(id INT PRIMARY KEY, payload TEXT)")
+
+	single := strings.Repeat(`{"name":"value"}`, 12000)
+	if len(single) <= 128*1024 {
+		t.Fatal("single metadata row does not exercise the former wire budget")
+	}
+	execSQL(t, db, "INSERT INTO metadata VALUES(1,'"+single+"')")
+
+	const batchRows = 80
+	payload := strings.Repeat(`{"name":"value"}`, 2500)
+	var batch strings.Builder
+	batch.WriteString("INSERT INTO metadata VALUES")
+	for index := 0; index < batchRows; index++ {
+		if index > 0 {
+			batch.WriteByte(',')
+		}
+		fmt.Fprintf(&batch, "(%d,'%s')", index+2, payload)
+	}
+	if batch.Len() <= 3*1024*1024 || batch.Len() >= 4*1024*1024 {
+		t.Fatalf("unexpected metadata batch size: %d", batch.Len())
+	}
+	execSQL(t, db, batch.String())
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, tx, "SAVEPOINT sp_batch")
+	execSQL(t, tx, "INSERT INTO metadata VALUES(82,'committed')")
+	execSQL(t, tx, "RELEASE SAVEPOINT sp_batch")
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for id := batchRows + 3; id <= batchRows+23; id++ {
+		execSQL(t, db, "INSERT INTO metadata VALUES(?,?)", id, payload)
+	}
+	var count, length int
+	if err := db.QueryRow("SELECT COUNT(*),LENGTH(payload) FROM metadata WHERE id=1 GROUP BY LENGTH(payload)").Scan(&count, &length); err != nil || count != 1 || length != len(single) {
+		t.Fatalf("large metadata readback count=%d length=%d err=%v", count, length, err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM metadata").Scan(&count); err != nil || count != batchRows+23 {
+		t.Fatalf("metadata batch count=%d err=%v", count, err)
+	}
+	rows, err := db.Query("SELECT payload FROM metadata ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	resultRows, resultBytes := 0, 0
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		resultRows++
+		resultBytes += len(value)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if resultRows != batchRows+23 || resultBytes <= 4*1024*1024 {
+		t.Fatalf("production-sized result rows=%d bytes=%d", resultRows, resultBytes)
+	}
+}
+
 func TestVector64TextBinaryPrecisionAndOutputBudget(t *testing.T) {
 	db, stop := startTestServer(t, t.TempDir())
 	defer stop()
@@ -295,7 +401,7 @@ func TestVector64TextBinaryPrecisionAndOutputBudget(t *testing.T) {
 	// respect the budget even when the native response is much smaller.
 	execSQL(t, db, "CREATE TABLE large(v VECF64(4096))")
 	long := "[" + strings.Repeat("1e-300,", 4095) + "1e-300]"
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		execSQL(t, db, "INSERT INTO large VALUES(?)", long)
 	}
 	err := db.QueryRow("SELECT v FROM large").Scan(&vector)

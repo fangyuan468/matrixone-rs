@@ -5,6 +5,116 @@ use redb::ReadableDatabase;
 use std::sync::atomic::Ordering;
 
 #[test]
+fn matrixflow_chunked_identity_lookup_uses_bounded_or_chain() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE identity_metadata(\
+         node_id VARCHAR(255),version VARCHAR(255),user_id VARCHAR(255),deleted_at TIMESTAMP NULL)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO identity_metadata VALUES ('moi:stage101.depth.099','v1','worker',NULL)",
+    );
+    let predicates = |count| {
+        (0..count)
+            .map(|index| {
+                format!(
+                    "(node_id='moi:stage101.depth.{index:03}' AND version='v1' AND user_id='worker')"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+    let result = sql(
+        &mut session,
+        &format!(
+            "SELECT node_id FROM identity_metadata WHERE deleted_at IS NULL AND ({})",
+            predicates(100)
+        ),
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![Cell::Text("moi:stage101.depth.099".into())]]
+    );
+    let result = sql(
+        &mut session,
+        &format!(
+            "SELECT node_id FROM identity_metadata WHERE deleted_at IS NULL AND ({})",
+            predicates(256)
+        ),
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![Cell::Text("moi:stage101.depth.099".into())]]
+    );
+    let error = session
+        .execute(
+            &format!(
+                "SELECT node_id FROM identity_metadata WHERE deleted_at IS NULL AND ({})",
+                predicates(513)
+            ),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1064);
+    assert!(error.message.contains("boolean chain exceeds 512 operands"));
+}
+
+#[test]
+fn matrixflow_receiver_lease_renewal_uses_bounded_boolean_chains() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE managed_receiver_shard_leases(\
+         provider VARCHAR(32),shard_id INT,owner_id VARCHAR(64),fence BIGINT,\
+         lease_until TIMESTAMP(6),updated_at TIMESTAMP(6),\
+         PRIMARY KEY(provider,shard_id))",
+    );
+    let values = (0..256)
+        .map(|shard| {
+            format!("('wecom',{shard},'',0,'2026-11-20 15:20:21.341','2026-11-20 15:20:21.341')")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO managed_receiver_shard_leases VALUES {values}"),
+    );
+    let predicates = (0..256)
+        .map(|shard| {
+            format!(
+                "(shard_id={shard} AND owner_id='' AND fence=0 \
+                 AND lease_until='2026-11-20 15:20:21.341')"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let result = sql(
+        &mut session,
+        &format!(
+            "UPDATE managed_receiver_shard_leases \
+             SET lease_until='2026-11-20 15:30:02.366',updated_at='2026-11-20 15:11:32.366' \
+             WHERE provider='wecom' AND lease_until>'2026-11-20 15:11:32.366' \
+             AND ({predicates})"
+        ),
+    );
+    assert_eq!(result.affected, 256);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM managed_receiver_shard_leases \
+             WHERE lease_until='2026-11-20 15:30:02.366'",
+        )
+        .rows,
+        vec![vec![Cell::Int(256)]]
+    );
+}
+
+#[test]
 fn transactions_vectors_statement_atomicity_and_restart() {
     let mut f = Fixture::new();
     let mut a = f.session();
@@ -158,7 +268,6 @@ fn rejected_features_nulls_and_exact_integer_parameters() {
         vec![vec![Cell::Int(0), Cell::Int(1), Cell::Null]]
     );
     for text in [
-        "CREATE TABLE x(id BIGINT PRIMARY KEY) ENGINE=InnoDB",
         "CREATE TABLE x(id TEXT PRIMARY KEY)",
         "SELECT id FROM t GROUP BY id WITH ROLLUP",
         "SELECT unknown_function(id) FROM t",
@@ -252,14 +361,81 @@ fn jdbc_system_variables_are_typed() {
         &mut s,
         "SELECT @@session.auto_increment_increment, @@max_allowed_packet",
     );
-    assert_eq!(reply.rows, vec![vec![Cell::Int(1), Cell::Int(65536)]]);
+    assert_eq!(
+        reply.rows,
+        vec![vec![Cell::Int(1), Cell::Int(4 * 1024 * 1024)]]
+    );
     assert_eq!(
         sql(&mut s, "SELECT @@character_set_results, @@sql_mode").rows,
         vec![vec![
-            Cell::Null,
+            Cell::Text("utf8mb4".into()),
             Cell::Text("ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES".into())
         ]]
     );
+    for statement in [
+        "SET NAMES utf8mb4",
+        "SET NAMES 'utf8mb4';",
+        "SET NAMES utf8mb4 COLLATE utf8mb4_bin",
+        "SET NAMES DEFAULT",
+    ] {
+        sql(&mut s, statement);
+    }
+    for statement in [
+        "SET character_set_results = NULL",
+        "SET SESSION character_set_results = NULL",
+        "SET @@session.character_set_results = NULL",
+    ] {
+        sql(&mut s, statement);
+        assert_eq!(
+            sql(&mut s, "SELECT @@character_set_results").rows,
+            vec![vec![Cell::Text(String::new())]]
+        );
+    }
+    sql(&mut s, "SET NAMES utf8mb4");
+    assert_eq!(
+        sql(&mut s, "SELECT @@character_set_results").rows,
+        vec![vec![Cell::Text("utf8mb4".into())]]
+    );
+    sql(&mut s, "SET character_set_results = NULL");
+    sql(&mut s, "SET character_set_results = DEFAULT");
+    assert_eq!(
+        sql(&mut s, "SELECT @@character_set_results").rows,
+        vec![vec![Cell::Text("utf8mb4".into())]]
+    );
+    for statement in [
+        "SET GLOBAL character_set_results = NULL",
+        "SET character_set_results = latin1",
+        "SET character_set_results = 1",
+    ] {
+        assert_eq!(
+            s.execute(statement, &[], false).unwrap_err().code,
+            1235,
+            "silently accepted {statement}"
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("utf8mb4".into()),
+            Cell::Text("utf8mb4".into()),
+            Cell::Text("utf8mb4".into()),
+            Cell::Text("utf8mb4_bin".into()),
+        ]]
+    );
+    for statement in [
+        "SET NAMES utf8",
+        "SET NAMES utf8mb4 COLLATE utf8mb4_general_ci",
+    ] {
+        assert_eq!(
+            s.execute(statement, &[], false).unwrap_err().code,
+            1235,
+            "silently accepted {statement}"
+        );
+    }
     assert_eq!(
         s.execute("SELECT @@unknown_variable", &[], false)
             .unwrap_err()

@@ -669,6 +669,7 @@ pub(crate) fn schema(
         foreign_keys: Vec::new(),
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: true,
     })
 }

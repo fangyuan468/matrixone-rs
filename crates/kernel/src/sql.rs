@@ -23,7 +23,11 @@ struct MoDialect {
     canonical: bool,
 }
 
-const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
+const MAX_EXPRESSION_DEPTH: usize = 128;
+const MAX_BOOLEAN_CHAIN_OPERANDS: usize = 512;
+const BOOLEAN_CHAIN_REBALANCE_THRESHOLD: usize = 16;
+const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 128";
+const BOOLEAN_CHAIN_ERROR: &str = "SQL boolean chain exceeds 512 operands";
 const UPDATE_LIMIT_MARKER: &str = "__mors_update_limit";
 const UPDATE_ORDER_MARKER: &str = "__mors_update_order";
 const UPDATE_ORDER_ASC_MARKER: &str = "__mors_update_order_asc";
@@ -31,22 +35,163 @@ const UPDATE_ORDER_DESC_MARKER: &str = "__mors_update_order_desc";
 const UPDATE_ORDER_NULLS_FIRST_SUFFIX: &str = "_nulls_first";
 const UPDATE_ORDER_NULLS_LAST_SUFFIX: &str = "_nulls_last";
 const PARENTHESIZED_IN_SET_MARKER: &str = "__mors_parenthesized_in_set";
+const INDEX_HINT_MARKER_PREFIX: &str = "__mors_mysql_index_hint_";
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
 // parse_infix clones its left operand, and again before binding/displaying ASTs.
-struct ExpressionDepth(usize);
-impl Visitor for ExpressionDepth {
-    type Break = ();
-    fn pre_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
-        self.0 += 1;
-        if self.0 > 24 {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
+#[derive(Clone, Copy, PartialEq)]
+enum BooleanChain {
+    And,
+    Or,
+}
+impl BooleanChain {
+    fn new(operator: &BinaryOperator) -> Option<Self> {
+        match operator {
+            BinaryOperator::And => Some(Self::And),
+            BinaryOperator::Or => Some(Self::Or),
+            _ => None,
         }
     }
-    fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
-        self.0 -= 1;
+    fn matches(self, operator: &BinaryOperator) -> bool {
+        Self::new(operator) == Some(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ExpressionDepthError {
+    Depth,
+    BooleanWidth,
+}
+impl ExpressionDepthError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Depth => EXPRESSION_DEPTH_ERROR,
+            Self::BooleanWidth => BOOLEAN_CHAIN_ERROR,
+        }
+    }
+}
+
+fn boolean_chain_operands(root: &Expr, chain: BooleanChain) -> usize {
+    let mut pending = vec![root];
+    let mut operands = 0;
+    while let Some(expr) = pending.pop() {
+        let mut expr = expr;
+        while let Expr::Nested(inner) = expr {
+            expr = inner;
+        }
+        if let Expr::BinaryOp { left, op, right } = expr
+            && chain.matches(op)
+        {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            operands += 1;
+            if operands > MAX_BOOLEAN_CHAIN_OPERANDS {
+                break;
+            }
+        }
+    }
+    operands
+}
+
+fn boolean_chain_too_wide(root: &Expr, chain: BooleanChain) -> bool {
+    boolean_chain_operands(root, chain) > MAX_BOOLEAN_CHAIN_OPERANDS
+}
+
+// Clone operands instead of a left-deep chain, then keep every later visitor
+// and Drop on a logarithmic-depth tree. Leaf order remains left to right.
+fn cloned_boolean_operands(root: &Expr, chain: BooleanChain) -> Vec<Expr> {
+    let mut pending = vec![root];
+    let mut operands = Vec::new();
+    while let Some(expr) = pending.pop() {
+        let mut expr = expr;
+        while let Expr::Nested(inner) = expr {
+            expr = inner;
+        }
+        if let Expr::BinaryOp { left, op, right } = expr
+            && chain.matches(op)
+        {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            operands.push(expr.clone());
+        }
+    }
+    operands
+}
+
+fn balanced_boolean_chain(mut operands: Vec<Expr>, chain: BooleanChain) -> Expr {
+    let op = match chain {
+        BooleanChain::And => BinaryOperator::And,
+        BooleanChain::Or => BinaryOperator::Or,
+    };
+    while operands.len() > 1 {
+        let mut combined = Vec::with_capacity(operands.len().div_ceil(2));
+        let mut current = operands.into_iter();
+        while let Some(left) = current.next() {
+            if let Some(right) = current.next() {
+                combined.push(Expr::BinaryOp {
+                    left: Box::new(left),
+                    op: op.clone(),
+                    right: Box::new(right),
+                });
+            } else {
+                combined.push(left);
+            }
+        }
+        operands = combined;
+    }
+    operands.pop().expect("boolean chain has operands")
+}
+
+struct ExpressionDepth {
+    depth: usize,
+    frames: Vec<(bool, Option<BooleanChain>)>,
+}
+impl ExpressionDepth {
+    fn new() -> Self {
+        Self {
+            depth: 0,
+            frames: Vec::new(),
+        }
+    }
+}
+impl Visitor for ExpressionDepth {
+    type Break = ExpressionDepthError;
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<ExpressionDepthError> {
+        let parent = self.frames.last().and_then(|frame| frame.1);
+        let (increment, chain) = match expr {
+            Expr::Nested(_) if parent.is_some() => (false, parent),
+            Expr::BinaryOp { op, .. } => {
+                if let Some(chain) = BooleanChain::new(op) {
+                    let continuation = parent == Some(chain);
+                    if !continuation && boolean_chain_too_wide(expr, chain) {
+                        return ControlFlow::Break(ExpressionDepthError::BooleanWidth);
+                    }
+                    (!continuation, Some(chain))
+                } else {
+                    (true, None)
+                }
+            }
+            _ => (true, None),
+        };
+        if increment {
+            self.depth += 1;
+        }
+        if self.depth > MAX_EXPRESSION_DEPTH {
+            return ControlFlow::Break(ExpressionDepthError::Depth);
+        }
+        self.frames.push((increment, chain));
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<ExpressionDepthError> {
+        if let Some((increment, _)) = self.frames.pop()
+            && increment
+        {
+            self.depth -= 1;
+        }
         ControlFlow::Continue(())
     }
 }
@@ -665,7 +810,9 @@ impl Dialect for MoDialect {
         MySqlDialect {}.is_identifier_part(ch)
     }
     fn is_delimited_identifier_start(&self, ch: char) -> bool {
-        MySqlDialect {}.is_delimited_identifier_start(ch)
+        // Live MySQL syntax cannot manufacture our bracket-quoted hint marker.
+        // Canonical shape checks must nevertheless round-trip that internal AST.
+        (self.canonical && ch == '[') || MySqlDialect {}.is_delimited_identifier_start(ch)
     }
     fn identifier_quote_style(&self, identifier: &str) -> Option<char> {
         MySqlDialect {}.identifier_quote_style(identifier)
@@ -880,8 +1027,27 @@ impl Dialect for MoDialect {
         expr: &Expr,
         precedence: u8,
     ) -> Option<std::result::Result<Expr, ParserError>> {
-        if expr.visit(&mut ExpressionDepth(0)).is_break() {
-            return Some(Err(ParserError::ParserError(EXPRESSION_DEPTH_ERROR.into())));
+        if let ControlFlow::Break(error) = expr.visit(&mut ExpressionDepth::new()) {
+            return Some(Err(ParserError::ParserError(error.message().into())));
+        }
+        let boolean_chain = match &parser.peek_token().token {
+            Token::Word(word) if word.keyword == Keyword::AND => Some(BooleanChain::And),
+            Token::Word(word) if word.keyword == Keyword::OR => Some(BooleanChain::Or),
+            _ => None,
+        };
+        if let Some(chain) = boolean_chain {
+            let operands = boolean_chain_operands(expr, chain);
+            if operands >= MAX_BOOLEAN_CHAIN_OPERANDS {
+                return Some(Err(ParserError::ParserError(BOOLEAN_CHAIN_ERROR.into())));
+            }
+            if operands >= BOOLEAN_CHAIN_REBALANCE_THRESHOLD {
+                parser.next_token();
+                return Some(parser.parse_subexpr(precedence).map(|right| {
+                    let mut operands = cloned_boolean_operands(expr, chain);
+                    operands.push(right);
+                    balanced_boolean_chain(operands, chain)
+                }));
+            }
         }
         let op = if parser.parse_keyword(Keyword::DIV) {
             BinaryOperator::MyIntegerDivide
@@ -925,6 +1091,8 @@ pub(crate) enum Command {
     Begin(TransactionAccessMode),
     Commit,
     Rollback,
+    Savepoint,
+    ReleaseSavepoint,
     SetAutocommit(bool),
     Use(String),
     Show(bool, Option<String>, Option<ShowStatementFilter>),
@@ -935,7 +1103,7 @@ pub(crate) enum Command {
     ShowIndex(ObjectName),
     // Wide AUTO_INCREMENT starts cannot fit sqlparser's u32 option field.
     Create(
-        CreateTable,
+        Box<CreateTable>,
         Vec<IndexOptions>,
         Option<Schema>,
         Option<u64>,
@@ -953,7 +1121,7 @@ pub(crate) enum Command {
     Truncate(ObjectName),
     Load(crate::load::LoadData),
     Insert(Insert, usize),
-    Update(Statement, Option<Box<Expr>>, Vec<OrderByExpr>, usize),
+    Update(Box<Statement>, Option<Box<Expr>>, Vec<OrderByExpr>, usize),
     Delete(Delete, usize),
     Select(Query, usize),
 }
@@ -1035,6 +1203,7 @@ fn parse_details_with_dialect(
         wide_auto_increment_start = normalize_wide_auto_increment_start(&mut tokens);
         normalize_key_ddl_tokens(&mut tokens);
         extracted_index_options = normalize_index_option_tokens(&mut tokens);
+        normalize_index_hint_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         normalize_parenthesized_in_set_tokens(&mut tokens);
         duplicate_key_ignore = normalize_duplicate_key_ignore_tokens(&mut tokens);
@@ -1088,8 +1257,8 @@ fn parse_details_with_dialect(
     if !legacy {
         restore_float_declarations(&mut statement);
     }
-    if statement.visit(&mut ExpressionDepth(0)).is_break() {
-        return Err(bad(EXPRESSION_DEPTH_ERROR));
+    if let ControlFlow::Break(error) = statement.visit(&mut ExpressionDepth::new()) {
+        return Err(bad(error.message()));
     }
     Ok((
         statement,
@@ -1112,7 +1281,10 @@ fn syntax_error(
         return bad(error.to_string());
     };
     // Our dialect uses this variant for its AST budget, not a grammar error.
-    if message == EXPRESSION_DEPTH_ERROR {
+    if matches!(
+        message.as_str(),
+        EXPRESSION_DEPTH_ERROR | BOOLEAN_CHAIN_ERROR
+    ) {
         return bad(message);
     }
     let location = message
@@ -1580,6 +1752,147 @@ fn normalize_key_ddl_tokens(tokens: &mut Vec<TokenWithSpan>) {
     }
 }
 
+struct ParsedIndexHint {
+    end: usize,
+    marker: String,
+    indexes: Vec<TokenWithSpan>,
+}
+
+fn next_index_hint_token(tokens: &[TokenWithSpan], mut index: usize) -> usize {
+    while index < tokens.len() && matches!(tokens[index].token, Token::Whitespace(_)) {
+        index += 1;
+    }
+    index
+}
+
+fn index_hint_word(tokens: &[TokenWithSpan], index: usize, expected: &str) -> bool {
+    matches!(tokens.get(index).map(|token| &token.token), Some(Token::Word(word))
+        if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+}
+
+fn parse_index_hint(tokens: &[TokenWithSpan], start: usize) -> Option<ParsedIndexHint> {
+    let action = ["use", "ignore", "force"]
+        .into_iter()
+        .find(|action| index_hint_word(tokens, start, action))?;
+    let kind = next_index_hint_token(tokens, start + 1);
+    if !index_hint_word(tokens, kind, "index") && !index_hint_word(tokens, kind, "key") {
+        return None;
+    }
+    let mut cursor = next_index_hint_token(tokens, kind + 1);
+    let mut scope = "";
+    if index_hint_word(tokens, cursor, "for") {
+        let subject = next_index_hint_token(tokens, cursor + 1);
+        if index_hint_word(tokens, subject, "join") {
+            scope = "_join";
+            cursor = next_index_hint_token(tokens, subject + 1);
+        } else {
+            let by = next_index_hint_token(tokens, subject + 1);
+            if !index_hint_word(tokens, by, "by") {
+                return None;
+            }
+            if index_hint_word(tokens, subject, "order") {
+                scope = "_order_by";
+            } else if index_hint_word(tokens, subject, "group") {
+                scope = "_group_by";
+            } else {
+                return None;
+            }
+            cursor = next_index_hint_token(tokens, by + 1);
+        }
+    }
+    if !matches!(
+        tokens.get(cursor).map(|token| &token.token),
+        Some(Token::LParen)
+    ) {
+        return None;
+    }
+    cursor = next_index_hint_token(tokens, cursor + 1);
+    let mut indexes = Vec::new();
+    let mut after_comma = false;
+    let end = loop {
+        if matches!(
+            tokens.get(cursor).map(|token| &token.token),
+            Some(Token::RParen)
+        ) {
+            if after_comma {
+                return None;
+            }
+            break cursor + 1;
+        }
+        if !matches!(
+            tokens.get(cursor).map(|token| &token.token),
+            Some(Token::Word(_))
+        ) {
+            return None;
+        }
+        indexes.push(tokens[cursor].clone());
+        cursor = next_index_hint_token(tokens, cursor + 1);
+        match tokens.get(cursor).map(|token| &token.token) {
+            Some(Token::Comma) => {
+                after_comma = true;
+                cursor = next_index_hint_token(tokens, cursor + 1);
+            }
+            Some(Token::RParen) => break cursor + 1,
+            _ => return None,
+        }
+    };
+    Some(ParsedIndexHint {
+        end,
+        marker: format!("{INDEX_HINT_MARKER_PREFIX}{action}{scope}"),
+        indexes,
+    })
+}
+
+// sqlparser 0.53 exposes only MSSQL WITH (...) hints. Normalize MySQL's full
+// index-hint grammar into bracket-quoted internal functions in that AST field;
+// live MySQL tokenization cannot produce those markers itself.
+fn normalize_index_hint_tokens(tokens: &mut Vec<TokenWithSpan>) {
+    let mut output = Vec::with_capacity(tokens.len());
+    let mut cursor = 0;
+    while cursor < tokens.len() {
+        let Some(first) = parse_index_hint(tokens, cursor) else {
+            output.push(tokens[cursor].clone());
+            cursor += 1;
+            continue;
+        };
+        let span = tokens[cursor].span;
+        let mut hints = vec![first];
+        let mut end = hints[0].end;
+        loop {
+            let next = next_index_hint_token(tokens, end);
+            let Some(hint) = parse_index_hint(tokens, next) else {
+                break;
+            };
+            end = hint.end;
+            hints.push(hint);
+        }
+        macro_rules! push_token {
+            ($token:expr) => {
+                output.push(TokenWithSpan::new($token, span))
+            };
+        }
+        push_token!(Token::make_keyword("WITH"));
+        push_token!(Token::LParen);
+        for (position, hint) in hints.into_iter().enumerate() {
+            if position != 0 {
+                push_token!(Token::Comma);
+            }
+            push_token!(Token::make_word(&hint.marker, Some('[')));
+            push_token!(Token::LParen);
+            for (index, name) in hint.indexes.into_iter().enumerate() {
+                if index != 0 {
+                    push_token!(Token::Comma);
+                }
+                output.push(name);
+            }
+            push_token!(Token::RParen);
+        }
+        push_token!(Token::RParen);
+        cursor = end;
+    }
+    *tokens = output;
+}
+
 fn index_comment_literal(token: &Token) -> Option<String> {
     match token {
         Token::Word(Word {
@@ -1591,6 +1904,46 @@ fn index_comment_literal(token: &Token) -> Option<String> {
         | Token::DoubleQuotedString(value)
         | Token::UnicodeStringLiteral(value) => Some(value.clone()),
         _ => None,
+    }
+}
+
+// sqlparser 0.53 has no key-prefix storage in its index columns. Remove only
+// decimal prefix lengths from key parts and retain them for the schema binder.
+fn scan_index_prefixes(
+    tokens: &[TokenWithSpan],
+    positions: &[usize],
+    depths: &[usize],
+    open: usize,
+    close: usize,
+    removals: &mut Vec<usize>,
+) -> Vec<Option<u32>> {
+    let content_depth = depths[open] + 1;
+    let mut prefixes = Vec::new();
+    let mut start = open + 1;
+    for cursor in open + 1..=close {
+        let boundary = cursor == close
+            || (depths[cursor] == content_depth
+                && matches!(tokens[positions[cursor]].token, Token::Comma));
+        if !boundary {
+            continue;
+        }
+        let mut prefix = None;
+        if start + 3 < cursor
+            && matches!(tokens[positions[start + 1]].token, Token::LParen)
+            && matches!(tokens[positions[start + 3]].token, Token::RParen)
+            && let Token::Number(number, _) = &tokens[positions[start + 2]].token
+            && let Ok(length) = number.parse::<u32>()
+        {
+            prefix = Some(length);
+            removals.extend((1..=3).map(|offset| positions[start + offset]));
+        }
+        prefixes.push(prefix);
+        start = cursor + 1;
+    }
+    if prefixes.iter().all(Option::is_none) {
+        Vec::new()
+    } else {
+        prefixes
     }
 }
 
@@ -1724,6 +2077,7 @@ fn table_constraint_options(
         fulltext: word(first, "fulltext"),
         ..IndexOptions::default()
     };
+    options.prefix_lengths = scan_index_prefixes(tokens, positions, depths, open, close, removals);
     if open >= first + 2 && word(open - 2, "using") {
         let algorithm = positions[open - 1];
         if let Token::Word(algorithm) = &tokens[algorithm].token
@@ -1830,6 +2184,8 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
             }) && let Some(close) =
                 matching_index_rparen(tokens, &positions, &depths, open, positions.len())
             {
+                index_options.prefix_lengths =
+                    scan_index_prefixes(tokens, &positions, &depths, open, close, &mut removals);
                 let end = (close + 1..positions.len())
                     .find(|&cursor| matches!(tokens[positions[cursor]].token, Token::SemiColon))
                     .unwrap_or(positions.len());
@@ -1844,58 +2200,62 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
             }
             options.push(index_options);
         }
-    } else if word(0, "alter") && word(1, "table") {
-        if let Some(add) =
+    } else if word(0, "alter")
+        && word(1, "table")
+        && let Some(add) =
             (2..positions.len()).find(|&cursor| depths[cursor] == 0 && word(cursor, "add"))
-            && let Some(open) = (add + 1..positions.len()).find(|&cursor| {
-                depths[cursor] == 0 && matches!(tokens[positions[cursor]].token, Token::LParen)
-            })
+        && let Some(open) = (add + 1..positions.len()).find(|&cursor| {
+            depths[cursor] == 0 && matches!(tokens[positions[cursor]].token, Token::LParen)
+        })
+    {
+        let mut first = add + 1;
+        if word(first, "constraint") {
+            first += 2;
+        }
+        if (word(first, "unique")
+            || word(first, "index")
+            || word(first, "key")
+            || word(first, "fulltext"))
+            && let Some(close) =
+                matching_index_rparen(tokens, &positions, &depths, open, positions.len())
         {
-            let mut first = add + 1;
-            if word(first, "constraint") {
-                first += 2;
-            }
-            if (word(first, "unique")
-                || word(first, "index")
-                || word(first, "key")
-                || word(first, "fulltext"))
-                && let Some(close) =
-                    matching_index_rparen(tokens, &positions, &depths, open, positions.len())
-            {
-                let end = (close + 1..positions.len())
-                    .find(|&cursor| {
-                        depths[cursor] == 0
-                            && matches!(
-                                tokens[positions[cursor]].token,
-                                Token::Comma | Token::SemiColon
-                            )
-                    })
-                    .unwrap_or(positions.len());
-                let mut index_options = IndexOptions {
-                    fulltext: word(first, "fulltext"),
-                    ..IndexOptions::default()
-                };
-                if open >= first + 2 && word(open - 2, "using") {
-                    let algorithm = positions[open - 1];
-                    if let Token::Word(algorithm) = &tokens[algorithm].token
-                        && algorithm.quote_style.is_none()
-                    {
-                        index_options.algorithm.clone_from(&algorithm.value);
-                        removals.extend([positions[open - 2], positions[open - 1]]);
-                    }
+            let end = (close + 1..positions.len())
+                .find(|&cursor| {
+                    depths[cursor] == 0
+                        && matches!(
+                            tokens[positions[cursor]].token,
+                            Token::Comma | Token::SemiColon
+                        )
+                })
+                .unwrap_or(positions.len());
+            let mut index_options = IndexOptions {
+                fulltext: word(first, "fulltext"),
+                ..IndexOptions::default()
+            };
+            index_options.prefix_lengths =
+                scan_index_prefixes(tokens, &positions, &depths, open, close, &mut removals);
+            if open >= first + 2 && word(open - 2, "using") {
+                let algorithm = positions[open - 1];
+                if let Token::Word(algorithm) = &tokens[algorithm].token
+                    && algorithm.quote_style.is_none()
+                {
+                    index_options.algorithm.clone_from(&algorithm.value);
+                    removals.extend([positions[open - 2], positions[open - 1]]);
                 }
-                scan_index_tail(
-                    tokens,
-                    &positions,
-                    close + 1,
-                    end,
-                    &mut index_options,
-                    &mut removals,
-                );
-                options.push(index_options);
             }
+            scan_index_tail(
+                tokens,
+                &positions,
+                close + 1,
+                end,
+                &mut index_options,
+                &mut removals,
+            );
+            options.push(index_options);
         }
     }
+    removals.sort_unstable();
+    removals.dedup();
     for index in removals.into_iter().rev() {
         tokens.remove(index);
     }
@@ -2163,25 +2523,109 @@ fn autocommit_value(expr: &Expr) -> Result<bool> {
         )),
     }
 }
-pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
-    match &table.relation {
-        TableFactor::Table { name, alias, .. }
-            if alias.as_ref().is_none_or(|alias| alias.columns.is_empty())
-                && table.to_string()
-                    == format!(
-                        "{name}{}",
-                        alias
-                            .as_ref()
-                            .map(|alias| format!(" AS {alias}"))
-                            .unwrap_or_default()
-                    ) =>
-        {
-            Ok(name)
-        }
-        _ => Err(Error::unsupported(
-            "joins, table aliases and table functions are not implemented",
-        )),
+fn index_hint_names(expr: &Expr) -> Result<Vec<&Ident>> {
+    let unsupported = || Error::unsupported("table hint is not implemented");
+    let Expr::Function(function) = expr else {
+        return Err(unsupported());
+    };
+    let [name] = function.name.0.as_slice() else {
+        return Err(unsupported());
+    };
+    let valid_marker = name.quote_style == Some('[')
+        && name
+            .value
+            .strip_prefix(INDEX_HINT_MARKER_PREFIX)
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "use"
+                        | "use_join"
+                        | "use_order_by"
+                        | "use_group_by"
+                        | "ignore"
+                        | "ignore_join"
+                        | "ignore_order_by"
+                        | "ignore_group_by"
+                        | "force"
+                        | "force_join"
+                        | "force_order_by"
+                        | "force_group_by"
+                )
+            });
+    if !valid_marker {
+        return Err(unsupported());
     }
+    crate::bind::args(function)?
+        .into_iter()
+        .map(|expr| match expr {
+            Expr::Identifier(name) => Ok(name),
+            _ => Err(unsupported()),
+        })
+        .collect()
+}
+
+pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
+    let unsupported =
+        || Error::unsupported("joins, table aliases and table functions are not implemented");
+    let TableFactor::Table {
+        name,
+        alias,
+        args: None,
+        with_hints,
+        version: None,
+        with_ordinality: false,
+        partitions,
+        json_path: None,
+    } = &table.relation
+    else {
+        return Err(unsupported());
+    };
+    if !table.joins.is_empty()
+        || !partitions.is_empty()
+        || alias
+            .as_ref()
+            .is_some_and(|alias| !alias.columns.is_empty())
+    {
+        return Err(unsupported());
+    }
+    for hint in with_hints {
+        index_hint_names(hint)?;
+    }
+    Ok(name)
+}
+
+// Hints currently validate the chosen catalog names; row-source selection keeps
+// using the existing executor. Authorization has already succeeded at both call
+// sites, so an unknown index cannot disclose metadata for an inaccessible table.
+pub(crate) fn validate_index_hints(table: &TableWithJoins, schema: &Schema) -> Result<()> {
+    let name = relation(table)?;
+    let TableFactor::Table { with_hints, .. } = &table.relation else {
+        unreachable!()
+    };
+    for hint in with_hints {
+        for index in index_hint_names(hint)? {
+            let exists = if crate::schema::name_eq(&index.value, "PRIMARY") {
+                !schema.primary.is_empty()
+            } else {
+                schema
+                    .indexes
+                    .iter()
+                    .any(|candidate| crate::schema::name_eq(&candidate.name, &index.value))
+            };
+            if !exists {
+                return Err(Error::new(
+                    1176,
+                    "42000",
+                    format!(
+                        "Key '{}' doesn't exist in table '{}'",
+                        index.value,
+                        name.0.last().expect("table name").value
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 const MAX_JOIN_SOURCES: usize = 8;
@@ -2487,6 +2931,12 @@ fn normalize_dual(statement: &mut Statement) -> Result<()> {
             }
             // Never erase a hint, table function, alias column list or other
             // unimplemented clause while reducing the source to one empty row.
+            if matches!(&select.from[0].relation, TableFactor::Table { with_hints, .. } if !with_hints.is_empty())
+            {
+                return ControlFlow::Break(Error::unsupported(
+                    "DUAL index hints are not implemented",
+                ));
+            }
             if let Err(error) = relation(&select.from[0]) {
                 return ControlFlow::Break(error);
             }
@@ -2785,7 +3235,12 @@ fn apply_rewrites(
             else {
                 return ControlFlow::Continue(());
             };
-            if !with_hints.is_empty() || !partitions.is_empty() {
+            if !with_hints.is_empty() {
+                return ControlFlow::Break(Error::unsupported(
+                    "index hints with relation rewrites are not implemented",
+                ));
+            }
+            if !partitions.is_empty() {
                 return ControlFlow::Continue(());
             }
             let qualified = match crate::schema::table_name(name, self.database) {
@@ -2845,8 +3300,8 @@ fn compile_with_legacy_strings(
     legacy: bool,
     rewrites: Option<(&str, &BTreeMap<String, Query>)>,
 ) -> Result<Command> {
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
     }
     if crate::load::has_statement_prefix(sql) {
         let tokens = tokenize(sql, legacy).map_err(|_| bad("invalid LOAD DATA statement"))?;
@@ -2871,6 +3326,23 @@ fn compile_with_legacy_strings(
     validate_select_locks(&statement)?;
     if !legacy {
         lower_update_with(&mut statement)?;
+    }
+    if !matches!(statement, Statement::Query(_)) {
+        struct IndexHints;
+        impl Visitor for IndexHints {
+            type Break = Error;
+            fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Error> {
+                if matches!(factor, TableFactor::Table { with_hints, .. } if !with_hints.is_empty())
+                {
+                    ControlFlow::Break(Error::unsupported("index hints require a SELECT statement"))
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+        }
+        if let ControlFlow::Break(error) = statement.visit(&mut IndexHints) {
+            return Err(error);
+        }
     }
     if let Some((database, rules)) = rewrites {
         apply_rewrites(&mut statement, database, rules)?;
@@ -3463,6 +3935,14 @@ fn classify_with_index_options(
             chain: false,
             savepoint: None,
         } => Ok(Command::Rollback),
+        Statement::Rollback {
+            chain: false,
+            savepoint: Some(_),
+        } => Err(Error::unsupported(
+            "ROLLBACK TO SAVEPOINT is not implemented",
+        )),
+        Statement::Savepoint { .. } => Ok(Command::Savepoint),
+        Statement::ReleaseSavepoint { .. } => Ok(Command::ReleaseSavepoint),
         Statement::Use(_) => {
             let name = statement.to_string();
             Ok(Command::Use(ident(
@@ -3569,6 +4049,11 @@ fn classify_with_index_options(
             ))
         }
         Statement::CreateTable(create) => {
+            if create.engine.as_ref().is_some_and(|engine| {
+                !engine.name.eq_ignore_ascii_case("innodb") || engine.parameters.is_some()
+            }) {
+                return Err(Error::unsupported("only ENGINE=InnoDB is implemented"));
+            }
             if count != 0 && create.query.is_none() {
                 return Err(Error::unsupported(
                     "parameters in CREATE TABLE are not implemented",
@@ -3608,6 +4093,14 @@ fn classify_with_index_options(
             // clause-shape comparison. AST Display is not a lossless MySQL
             // string serializer (notably for a backslash before a quote).
             let mut shape = create.clone();
+            shape.engine = None;
+            shape.comment = shape.comment.as_ref().map(|comment| match comment {
+                CommentDef::WithEq(_) => CommentDef::WithEq(String::new()),
+                CommentDef::WithoutEq(_) => CommentDef::WithoutEq(String::new()),
+                CommentDef::AfterColumnDefsWithoutEq(_) => {
+                    CommentDef::AfterColumnDefsWithoutEq(String::new())
+                }
+            });
             for column in &mut shape.columns {
                 clear_comment_values(column);
             }
@@ -3626,7 +4119,7 @@ fn classify_with_index_options(
             supported(
                 &Statement::CreateTable(shape),
                 format!(
-                    "CREATE {}TABLE {}{}{}{}{}{}{}{}{}",
+                    "CREATE {}TABLE {}{}{}{}{}{}{}{}{}{}",
                     if create.temporary { "TEMPORARY " } else { "" },
                     if create.if_not_exists {
                         "IF NOT EXISTS "
@@ -3659,6 +4152,16 @@ fn classify_with_index_options(
                         .as_ref()
                         .map(|v| format!(" COLLATE={v}"))
                         .unwrap_or_default(),
+                    create
+                        .comment
+                        .as_ref()
+                        .map(|comment| match comment {
+                            CommentDef::WithEq(_) => " COMMENT = ''".to_string(),
+                            CommentDef::WithoutEq(_) | CommentDef::AfterColumnDefsWithoutEq(_) => {
+                                " COMMENT ''".to_string()
+                            }
+                        })
+                        .unwrap_or_default(),
                     source.unwrap_or_default()
                 ),
             )?;
@@ -3667,7 +4170,7 @@ fn classify_with_index_options(
                 crate::default_expr::bind_schema(create, &mut parsed)?;
             }
             Ok(Command::Create(
-                create.clone(),
+                Box::new(create.clone()),
                 extracted_index_options.to_vec(),
                 None,
                 wide_auto_increment_start,
@@ -4201,7 +4704,7 @@ fn classify_with_index_options(
                 unreachable!()
             };
             *returning = None;
-            Ok(Command::Update(statement, limit, order_by, count))
+            Ok(Command::Update(Box::new(statement), limit, order_by, count))
         }
         Statement::Delete(delete) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {

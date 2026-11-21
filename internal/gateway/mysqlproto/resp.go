@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
@@ -125,7 +127,34 @@ func (c *Conn) writeAuthMoreDataFastAuth() error {
 	return c.WritePacket(data)
 }
 
-func (c *Conn) writeResultset(r *mysql.Resultset) error {
+type bufferedResultConn struct {
+	net.Conn
+	writer *bufio.Writer
+}
+
+func (c *bufferedResultConn) Write(p []byte) (int, error) {
+	return c.writer.Write(p)
+}
+
+func (c *Conn) writeResultset(r *mysql.Resultset) (err error) {
+	if r.Streaming != mysql.StreamingNone {
+		return c.writeResultsetPackets(r)
+	}
+	// Match MO response batching so legacy borrowed-row readers can consume
+	// a small final row and its EOF before the next socket read.
+	socket := c.Conn.Conn
+	writer := bufio.NewWriterSize(socket, 16*1024)
+	c.Conn.Conn = &bufferedResultConn{Conn: socket, writer: writer}
+	defer func() {
+		c.Conn.Conn = socket
+		if flushErr := writer.Flush(); err == nil {
+			err = flushErr
+		}
+	}()
+	return c.writeResultsetPackets(r)
+}
+
+func (c *Conn) writeResultsetPackets(r *mysql.Resultset) error {
 	// for a streaming resultset, that handled rowdata separately in a callback
 	// of type SelectPerRowCallback, we can suffice by ending the stream with
 	// an EOF

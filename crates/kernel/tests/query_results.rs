@@ -434,6 +434,40 @@ fn current_role_is_rechecked_and_metadata_requires_the_saving_role() {
 }
 
 #[test]
+fn leading_comments_preserve_query_result_variable_dispatch() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "/* cloud_nonuser */ SET GLOBAL save_query_result = ON",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @@global.save_query_result").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let error = session
+        .execute(
+            "SET /* hidden */ GLOBAL save_query_result = OFF",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1235);
+    assert_eq!(
+        sql(&mut session, "SELECT @@global.save_query_result").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut session,
+        "/* cloud_nonuser */ SET GLOBAL save_query_result = OFF",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @@global.save_query_result").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn global_session_defaults_and_sql_prepare_follow_mo_shapes() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

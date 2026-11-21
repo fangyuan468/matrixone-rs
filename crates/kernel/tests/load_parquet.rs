@@ -228,6 +228,9 @@ impl S3Server {
                         }
                         Err(error) => panic!("S3 accept failed: {error}"),
                     };
+                    // The listener is nonblocking only for stop polling; macOS
+                    // can return an accepted stream before its request is readable.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .unwrap();

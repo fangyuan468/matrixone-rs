@@ -11,6 +11,27 @@ pub(crate) struct OuterColumn {
     pub index: usize,
 }
 
+pub(crate) struct ResolvedScope<'a> {
+    index: usize,
+    field: &'a crate::types::Field,
+}
+
+impl ResolvedScope<'_> {
+    pub(crate) fn name(&self) -> &str {
+        &self.field.name
+    }
+
+    pub(crate) fn kind(&self) -> Kind {
+        self.field.kind.clone()
+    }
+
+    pub(crate) fn value(&self, row: &[Cell]) -> Result<Cell> {
+        row.get(self.index)
+            .cloned()
+            .ok_or_else(|| bad("invalid row for column reference"))
+    }
+}
+
 pub(crate) struct OuterScope<'a> {
     pub schema: Option<&'a Schema>,
     pub columns: &'a [OuterColumn],
@@ -54,6 +75,78 @@ impl ResolvedOuter<'_> {
     }
 }
 
+fn find_column<'a>(
+    columns: &'a [OuterColumn],
+    qualifier: Option<&str>,
+    name: &str,
+) -> Result<Option<&'a OuterColumn>> {
+    let mut matches = columns.iter().filter(|column| {
+        qualifier.is_none_or(|qualifier| {
+            column
+                .qualifier
+                .as_deref()
+                .is_some_and(|candidate| crate::schema::name_eq(candidate, qualifier))
+        }) && crate::schema::name_eq(&column.name, name)
+    });
+    let column = matches.next();
+    if column.is_some() && matches.next().is_some() {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!("invalid input: ambiguous column reference to '{name}'"),
+        ));
+    }
+    Ok(column)
+}
+
+/// Resolve a qualified column in the current SELECT before trying outer scopes.
+pub(crate) fn resolve_scope<'a>(
+    schema: Option<&'a Schema>,
+    columns: Option<&[OuterColumn]>,
+    qualifier: &str,
+    name: &str,
+) -> Result<Option<ResolvedScope<'a>>> {
+    let Some(columns) = columns else {
+        return Ok(None);
+    };
+    let Some(schema_value) = schema else {
+        return Ok(None);
+    };
+    // A nested JOIN ON clause evaluates a subtree schema with the parent
+    // context. Sibling sources remain outside that clause's local scope.
+    if schema_value.fields.len() != columns.len() {
+        return Ok(None);
+    }
+    if !columns.iter().any(|column| {
+        column
+            .qualifier
+            .as_deref()
+            .is_some_and(|candidate| crate::schema::name_eq(candidate, qualifier))
+    }) {
+        return Ok(None);
+    }
+    let Some(column) = find_column(columns, Some(qualifier), name)? else {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!("invalid input: column '{name}' does not exist"),
+        ));
+    };
+    let field = schema_value
+        .fields
+        .get(column.index)
+        .ok_or_else(|| bad("invalid current query column"))?;
+    if field.name != column.storage_name {
+        return Err(Error::unsupported(
+            "column references at this query stage are not implemented",
+        ));
+    }
+    Ok(Some(ResolvedScope {
+        index: column.index,
+        field,
+    }))
+}
+
 /// Resolve through enclosing query scopes, marking every child query whose
 /// execution depends on the selected outer row. Local columns are handled first.
 pub(crate) fn resolve_outer<'a>(
@@ -63,22 +156,7 @@ pub(crate) fn resolve_outer<'a>(
 ) -> Result<Option<ResolvedOuter<'a>>> {
     while let Some(scope) = current {
         scope.correlated.set(true);
-        let mut matches = scope.columns.iter().filter(|column| {
-            qualifier.is_none_or(|qualifier| {
-                column
-                    .qualifier
-                    .as_deref()
-                    .is_some_and(|candidate| crate::schema::name_eq(candidate, qualifier))
-            }) && crate::schema::name_eq(&column.name, name)
-        });
-        if let Some(column) = matches.next() {
-            if matches.next().is_some() {
-                return Err(Error::new(
-                    20301,
-                    "HY000",
-                    format!("invalid input: ambiguous column reference to '{name}'"),
-                ));
-            }
+        if let Some(column) = find_column(scope.columns, qualifier, name)? {
             return Ok(Some(ResolvedOuter { scope, column }));
         }
         current = scope.parent;
@@ -177,6 +255,7 @@ pub(crate) struct EvalContext<'a> {
     pub autocommit: bool,
     pub transaction_isolation: &'a str,
     pub sql_mode: &'a str,
+    pub character_set_results: &'a str,
     pub auto_increment_offset: u64,
     pub lock_wait_timeout: u64,
     pub privilege_cache_enabled: bool,

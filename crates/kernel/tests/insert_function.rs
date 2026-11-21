@@ -115,13 +115,13 @@ fn fixed_float_metadata_assignment_views_and_format_gate() {
     assert_eq!(
         result.rows,
         vec![vec![
-            Cell::Float(f64::from(3.14_f32)),
-            Cell::Float(3.14),
+            Cell::Float(f64::from(314.0_f32 / 100.0)),
+            Cell::Float(314.0 / 100.0),
             Cell::Float(-90.0),
             Cell::Float(f64::from(-90.0_f32)),
             Cell::Float(f64::from(2.345_f32)),
             Cell::Float(f64::from(2.345_f32)),
-            Cell::Float(f64::from(3.14_f32)),
+            Cell::Float(f64::from(314.0_f32 / 100.0)),
         ]]
     );
     assert_eq!(
@@ -286,7 +286,10 @@ fn fixed_float_metadata_assignment_views_and_format_gate() {
     let mut s = fixture.session();
     assert_eq!(
         sql(&mut s, "SELECT f,d FROM floats WHERE id=2").rows,
-        vec![vec![Cell::Float(f64::from(3.14_f32)), Cell::Float(3.14),]]
+        vec![vec![
+            Cell::Float(f64::from(314.0_f32 / 100.0)),
+            Cell::Float(314.0 / 100.0),
+        ]]
     );
 }
 

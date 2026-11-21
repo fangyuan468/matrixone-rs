@@ -218,6 +218,7 @@ fn schema(fields: Vec<(&str, Kind)>) -> Schema {
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
+        comment: String::new(),
         view: false,
     }
 }

@@ -85,7 +85,12 @@ pub(super) fn authorize(
         | Command::Truncate(name) => name,
         Command::Load(load) => &load.table,
         Command::Insert(insert, _) => &insert.table_name,
-        Command::Update(Statement::Update { table, .. }, ..) => crate::sql::relation(table)?,
+        Command::Update(statement, ..) => {
+            let Statement::Update { table, .. } = statement.as_ref() else {
+                unreachable!()
+            };
+            crate::sql::relation(table)?
+        }
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {
                 return Ok(());
@@ -175,6 +180,17 @@ pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     Ok(())
 }
 
+fn validate_setting_change(current: &str, value: &str) -> Result<bool> {
+    if !current.is_empty() && value.is_empty() {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: protected_databases cannot be cleared directly",
+        ));
+    }
+    Ok(current != value)
+}
+
 impl Engine {
     pub(super) fn protected_databases_global(&self, tenant: u64) -> String {
         self.protected_databases_globals
@@ -186,22 +202,28 @@ impl Engine {
     }
 
     fn set_protected_databases_global(self: &Arc<Self>, tenant: u64, value: &str) -> Result<()> {
-        let mut globals = self
-            .protected_databases_globals
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        let current = globals.get(&tenant).map_or("", String::as_str);
-        if !current.is_empty() && value.is_empty() {
-            return Err(Error::new(
-                20101,
-                "HY000",
-                "internal error: protected_databases cannot be cleared directly",
-            ));
+        {
+            let globals = self
+                .protected_databases_globals
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            let current = globals.get(&tenant).map_or("", String::as_str);
+            if !validate_setting_change(current, value)? {
+                return Ok(());
+            }
         }
-        if current == value {
-            return Ok(());
-        }
+        // Cache locks must not be held while waiting for the database writer.
         let (tx, _permit) = self.write()?;
+        {
+            let globals = self
+                .protected_databases_globals
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            let current = globals.get(&tenant).map_or("", String::as_str);
+            if !validate_setting_change(current, value)? {
+                return Ok(());
+            }
+        }
         View::Write(&tx, tenant, None).check_tenant()?;
         initialize_format(&tx, crate::storage::FormatFeature::PersistedType)?;
         crate::indexes::initialize(&tx)?;
@@ -229,7 +251,11 @@ impl Engine {
         })?;
         #[cfg(test)]
         checkpoint("after_commit")?;
-        globals.insert(tenant, value.to_owned());
+        // Publish before releasing the writer permit to preserve commit order.
+        self.protected_databases_globals
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(tenant, value.to_owned());
         Ok(())
     }
 
@@ -248,13 +274,29 @@ pub(super) fn execute(
     prepare: bool,
 ) -> Result<Option<Reply>> {
     let prefix = sql.trim_start();
-    if prefix
+    if !prefix
         .get(..4)
         .is_some_and(|value| value.eq_ignore_ascii_case("show"))
+        && !prefix
+            .get(..3)
+            .is_some_and(|value| value.eq_ignore_ascii_case("set"))
+        && !prefix.starts_with("/*")
+        && !prefix.starts_with("--")
+        && !prefix.starts_with('#')
     {
-        if sql.len() > MAX_REQUEST {
-            return Err(Error::resource("SQL exceeds 64 KiB"));
-        }
+        return Ok(None);
+    }
+    if sql.len() > MAX_SQL_REQUEST {
+        return Err(Error::resource("SQL exceeds 4 MiB"));
+    }
+    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return Ok(None);
+    };
+    if word(
+        raw.iter()
+            .find(|token| !matches!(token, Token::Whitespace(_))),
+        "show",
+    ) {
         let Statement::ShowVariables {
             filter: Some(ShowStatementFilter::Like(pattern)),
             global,
@@ -290,25 +332,16 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
-    if !prefix
-        .get(..3)
-        .is_some_and(|value| value.eq_ignore_ascii_case("set"))
-    {
-        return Ok(None);
-    }
-    if sql.len() > MAX_REQUEST {
-        return Err(Error::resource("SQL exceeds 64 KiB"));
-    }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
-        return Ok(None);
-    };
-    let comments = raw.iter().any(|token| {
-        matches!(
-            token,
-            Token::Whitespace(
-                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
-            )
-        )
+    let mut statement_started = false;
+    let comments = raw.iter().any(|token| match token {
+        Token::Whitespace(
+            Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_),
+        ) => statement_started,
+        Token::Whitespace(_) => false,
+        _ => {
+            statement_started = true;
+            false
+        }
     });
     let mut tokens: Vec<_> = raw
         .into_iter()
@@ -417,6 +450,38 @@ mod tests {
         session
             .execute(text, &[], false)
             .unwrap_or_else(|error| panic!("{text}: {error:?}"))
+    }
+
+    #[test]
+    fn global_setting_releases_cache_lock_while_waiting_for_writer() {
+        let path = path("writer-wait-lock-order");
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut writer = engine.session();
+        sql(&mut writer, "CREATE TABLE t (id INT PRIMARY KEY)");
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "INSERT INTO t VALUES (1)");
+
+        let setter_engine = engine.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let setter = std::thread::spawn(move || {
+            let mut session = setter_engine.session();
+            ready_tx.send(()).unwrap();
+            session.execute("SET GLOBAL protected_databases = 'ordinary'", &[], false)
+        });
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let cache_lock_available = engine.protected_databases_globals.try_read().is_ok();
+
+        drop(writer);
+        assert!(setter.join().unwrap().is_ok());
+        assert_eq!(engine.protected_databases_global(0), "ordinary");
+        drop(engine);
+        fs::remove_dir_all(path).unwrap();
+        assert!(
+            cache_lock_available,
+            "SET GLOBAL held the cache write lock while waiting for the database writer"
+        );
     }
 
     #[test]
