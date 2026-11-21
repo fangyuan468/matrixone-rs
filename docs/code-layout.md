@@ -15,9 +15,12 @@
 ## 当前目录与责任
 
 ```text
-cmd/mors/main.go                 version / serve、配置与信号关闭
+cmd/mors/main.go                 version / ping / serve、配置与信号关闭
+deploy/Dockerfile                锁定工具链的多阶段 Linux 构建、非 root 运行时与认证健康检查
+deploy/docker-compose.yaml       独立容器、卷、网络及 127.0.0.1:16001 并排入口
+deploy/matrixflow-mo.override.yaml Matrixflow mo 服务切换、原端口/卷完整替换
 internal/gateway/
-  server.go                     MySQL 接入、认证后切库、会话生命周期、超时与准入
+  server.go                     MySQL 接入、显式非 loopback 选项、认证后切库、会话生命周期、超时与准入
   mysqlproto/                   go-mysql 服务端局部分支、摘要认证与安全随机挑战
   auth_native_test.go           摘要握手、畸形响应和认证切换验收
   account_login_test.go         初始管理员真实登录/显式角色、租户隔离及重启验收

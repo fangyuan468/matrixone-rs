@@ -24,6 +24,7 @@
 | [向量文本与错误](docs/adr/0012-vector-literal-errors.md) | 已验证的输入形式、错误契约和保留差异 |
 | [原生接口](docs/native-api.md) | 现有 ABI 与计划中的请求、授权、结果流、生命周期 |
 | [MO 替代能力矩阵](docs/compatibility.md) | 能力范围、证据、状态、替代验收 |
+| [容器替换入口](docs/container-replacement.md) | Linux 镜像、独立非 6001 Compose、健康检查与 Matrixflow override |
 | [MO 原始用例回归](docs/mo-regression.md) | 固定官方测试器、实际通过/失败/未执行、复现与缺口 |
 | [实施阶段与质量门禁](docs/roadmap.md) | 阶段产物、测试、迁移与切换条件 |
 | [架构决策](docs/adr/0001-go-application-rust-kernel.md) | 已确定方向、候选实现及待验证选择 |
@@ -79,7 +80,7 @@ SELECT id,l2_distance(embedding,'[0,0]') AS distance
 FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 ```
 
-这是 loopback-only 服务；支持启动身份改密、有限账号创建/删除、系统及非系统普通用户默认角色、部分角色继承、对象所有权和授权。启动用户名不能包含 `:` 或 `#`；启动管理员显式 `public` 角色登录尚未实现。完整角色/RBAC、TLS、账号生命周期、类型/系统表、ANN 索引和复杂查询仍有缺口。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见[兼容矩阵](docs/compatibility.md)。
+服务默认只监听 loopback；显式 `--allow-non-loopback` 仅开放地址限制，所有模式仍要求认证。Linux 镜像、独立非 6001 Compose、真实认证健康检查和 Matrixflow override 见[容器替换入口](docs/container-replacement.md)。当前支持启动身份改密、有限账号创建/删除、系统及非系统普通用户默认角色、部分角色继承、对象所有权和授权。启动用户名不能包含 `:` 或 `#`；启动管理员显式 `public` 角色登录尚未实现。完整角色/RBAC、TLS、账号生命周期、类型/系统表、ANN 索引和复杂查询仍有缺口。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见[兼容矩阵](docs/compatibility.md)。
 支持 VECF32/VECF64(1..4096)、向量 CAST、四则运算/比较、向量 abs/sqrt、subvector 切片、L2/L2²、维度、范数、负内积、余弦、求和和归一化的精确扫描子集；abs/sqrt 的标量重载、其他类型组合、余弦批处理与部分错误行为仍有差异。
 向量文本支持已验证的十进制及有限十六进制浮点写法，并区分元素/维度错误；MO 接受的 NaN/Inf 仍不支持，预处理执行的部分错误码也有差异。
 支持 INT/BIGINT AUTO_INCREMENT、空值/零值/省略生成、起始值及 LAST_INSERT_ID()；按 MO 返回最后生成值。

@@ -8,8 +8,8 @@
 |---|---:|
 | [api/native/experiments.h](../api/native/experiments.h) | 14 |
 | [api/native/mors.h](../api/native/mors.h) | 61 |
-| [cmd/mors/main.go](../cmd/mors/main.go) | 75 |
-| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 37 |
+| [cmd/mors/main.go](../cmd/mors/main.go) | 102 |
+| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 47 |
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 588 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
@@ -340,8 +340,8 @@
 | [internal/gateway/scalar_division_test.go](../internal/gateway/scalar_division_test.go) | 52 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 154 |
 | [internal/gateway/secondary_indexes_test.go](../internal/gateway/secondary_indexes_test.go) | 42 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 426 |
-| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 475 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 435 |
+| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 533 |
 | [internal/gateway/show_index_test.go](../internal/gateway/show_index_test.go) | 90 |
 | [internal/gateway/split_count_test.go](../internal/gateway/split_count_test.go) | 57 |
 | [internal/gateway/string_aes_test.go](../internal/gateway/string_aes_test.go) | 82 |
@@ -476,6 +476,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 469 个代码文件，151315 行。
+合计 469 个代码文件，151419 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

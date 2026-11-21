@@ -1,0 +1,34 @@
+# Apply after optools/matrixflow/docker-compose.yaml. This is switch-over
+# configuration; use deploy/docker-compose.yaml for side-by-side isolation.
+services:
+  mo:
+    image: ${MATRIXONE_IMAGE:-mors:local}
+    container_name: ${MO_CONTAINER_NAME:-mors-mo}
+    init: true
+    command:
+      - serve
+      - --data
+      - /var/lib/mors
+      - --listen
+      - 0.0.0.0:6001
+      - --allow-non-loopback
+      - --user
+      - ${MORS_USER:-root}
+      - --transaction-isolation
+      - ${MORS_TRANSACTION_ISOLATION:-READ-COMMITTED}
+    environment:
+      MORS_PASSWORD: ${MORS_PASSWORD:?MORS_PASSWORD is required}
+    ports: !override
+      - "${MO_HOST_BIND:-127.0.0.1}:${MO_HOST_PORT:-16001}:6001"
+    volumes: !override
+      - mors_data:/var/lib/mors
+    healthcheck:
+      test: ["CMD", "mors", "ping", "--listen", "127.0.0.1:6001", "--user", "${MORS_USER:-root}"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 12
+
+volumes:
+  mors_data:
+    name: ${MO_VOLUME_NAME:-mors-mo-data}

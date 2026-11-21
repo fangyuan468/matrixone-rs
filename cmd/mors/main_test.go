@@ -10,6 +10,16 @@ import (
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 )
 
+func TestNonLoopbackServeRequiresExplicitOptIn(t *testing.T) {
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"mors", "serve", "--data", t.TempDir(), "--listen", "0.0.0.0:0", "--user", "root"}
+	t.Setenv("MORS_PASSWORD", "synthetic")
+	if err := run(); err == nil || !strings.Contains(err.Error(), "--allow-non-loopback") {
+		t.Fatalf("non-loopback listen without opt-in: %v", err)
+	}
+}
+
 func TestBootstrapMismatchDoesNotAnnounceReadiness(t *testing.T) {
 	path := t.TempDir()
 	engine, err := kernel.Open(path)

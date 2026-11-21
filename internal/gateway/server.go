@@ -22,11 +22,20 @@ import (
 const MaxConnections = 64
 const DefaultMaxConnections = 32
 
-// Serve is deliberately local-only until TLS and multi-tenant authorization are implemented.
+type ServeOptions struct {
+	MaxConnections   int
+	AllowNonLoopback bool
+}
+
+// Serve preserves the local-only default used by existing hosts and tests.
 func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, user, password string, maxConnections int) error {
+	return ServeWithOptions(ctx, listener, engine, user, password, ServeOptions{MaxConnections: maxConnections})
+}
+
+func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel.Engine, user, password string, options ServeOptions) error {
 	addr, ok := listener.Addr().(*net.TCPAddr)
-	if !ok || !addr.IP.IsLoopback() {
-		return errors.New("local-alpha requires a loopback TCP listener")
+	if !ok || (!addr.IP.IsLoopback() && !options.AllowNonLoopback) {
+		return errors.New("non-loopback TCP listener requires explicit AllowNonLoopback")
 	}
 	if user == "" || password == "" {
 		return errors.New("user and password are required")
@@ -34,7 +43,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 	if strings.ContainsAny(user, ":#") {
 		return errors.New("bootstrap user cannot contain account separators")
 	}
-	if maxConnections < 1 || maxConnections > MaxConnections {
+	if options.MaxConnections < 1 || options.MaxConnections > MaxConnections {
 		return fmt.Errorf("max connections must be between 1 and %d", MaxConnections)
 	}
 	var verifier [20]byte
@@ -70,7 +79,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			return err
 		}
 		mu.Lock()
-		if len(conns) >= maxConnections || ctx.Err() != nil {
+		if len(conns) >= options.MaxConnections || ctx.Err() != nil {
 			mu.Unlock()
 			_ = conn.Close()
 			continue

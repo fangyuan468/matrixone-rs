@@ -52,6 +52,7 @@ flowchart TB
 初期一个 `mors` 进程：Go 主程序静态链接 Rust。查询与结果通过进程内 C ABI 批量交互。
 内核不反向调用 Go 的 SQL、存储或逐行权限回调。未来跨节点通信位于 Rust 内部，不将每个算子拆成 Go/Rust RPC。
 同进程可减少通信和复制，但无法隔离内核崩溃；需通过 Rust 安全边界、故障测试和进程监督处理。
+本地单进程也可封装为独立容器。默认 loopback 保持不变，容器监听必须显式开启并继续使用同一目录认证；独立非 6001 Compose、认证健康检查和空卷生命周期见 [ADR 0170](adr/0170-container-replacement-listener.md)。
 
 | 领域 | 唯一语义 owner | 边界 |
 |---|---|---|

@@ -13,6 +13,7 @@ import (
 
 	"github.com/fangyuan468/matrixone-rs/internal/gateway"
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/client"
 )
 
 func main() {
@@ -30,13 +31,17 @@ func run() error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(info)
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "ping" {
+		return runPing(os.Args[2:])
+	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		return errors.New("usage: mors version | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--max-connections 32] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
+		return errors.New("usage: mors version | mors ping [--listen 127.0.0.1:16001] [--user local] | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--allow-non-loopback] [--max-connections 32] [--transaction-isolation REPEATABLE-READ|READ-COMMITTED]; set MORS_PASSWORD")
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := flags.String("data", "", "required, independent data directory")
-	listen := flags.String("listen", "127.0.0.1:16001", "loopback TCP address")
+	listen := flags.String("listen", "127.0.0.1:16001", "TCP listen address")
 	user := flags.String("user", "local", "single local principal")
+	allowNonLoopback := flags.Bool("allow-non-loopback", false, "explicitly permit container or other non-loopback listeners")
 	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–64)")
 	transactionIsolation := flags.String("transaction-isolation", "REPEATABLE-READ", "default transaction isolation (REPEATABLE-READ or READ-COMMITTED)")
 	if err := flags.Parse(os.Args[2:]); err != nil {
@@ -56,8 +61,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if !addr.IP.IsLoopback() {
-		return errors.New("local-alpha listens on loopback only")
+	if !addr.IP.IsLoopback() && !*allowNonLoopback {
+		return errors.New("non-loopback listen requires --allow-non-loopback")
 	}
 	engine, err := kernel.OpenWithTransactionIsolation(*data, *transactionIsolation)
 	if err != nil {
@@ -71,5 +76,27 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return gateway.Serve(ctx, listener, engine, *user, password, *maxConnections)
+	return gateway.ServeWithOptions(ctx, listener, engine, *user, password, gateway.ServeOptions{
+		MaxConnections:   *maxConnections,
+		AllowNonLoopback: *allowNonLoopback,
+	})
+}
+
+func runPing(args []string) error {
+	flags := flag.NewFlagSet("ping", flag.ContinueOnError)
+	listen := flags.String("listen", "127.0.0.1:16001", "server TCP address")
+	user := flags.String("user", "local", "bootstrap principal")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	password := os.Getenv("MORS_PASSWORD")
+	if flags.NArg() != 0 || *listen == "" || *user == "" || password == "" {
+		return errors.New("ping requires --listen, --user and MORS_PASSWORD; positional arguments are not supported")
+	}
+	conn, err := client.Connect(*listen, *user, password, "")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Ping()
 }

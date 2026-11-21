@@ -76,6 +76,64 @@ func execSQL(t *testing.T, db interface {
 	}
 }
 
+func TestNonLoopbackListenerRequiresOptInAndAuthentication(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		_ = engine.Close()
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var done chan error
+	defer func() {
+		cancel()
+		_ = listener.Close()
+		if done != nil {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(6 * time.Second):
+				t.Error("server did not stop")
+			}
+		}
+		if err := engine.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections); err == nil {
+		t.Fatal("wildcard listener accepted without explicit opt-in")
+	}
+	if err := ServeWithOptions(ctx, listener, engine, "fixture", "", ServeOptions{
+		MaxConnections: DefaultMaxConnections, AllowNonLoopback: true,
+	}); err == nil {
+		t.Fatal("wildcard listener accepted without a password")
+	}
+	done = make(chan error, 1)
+	go func() {
+		done <- ServeWithOptions(ctx, listener, engine, "fixture", "fixture-only", ServeOptions{
+			MaxConnections: DefaultMaxConnections, AllowNonLoopback: true,
+		})
+	}()
+	address := fmt.Sprintf("127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
+	if conn, err := client.Connect(address, "fixture", "wrong-password", ""); err == nil {
+		_ = conn.Close()
+		t.Fatal("wildcard listener accepted invalid credentials")
+	}
+	conn, err := client.Connect(address, "fixture", "fixture-only", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+}
+
 func TestMySQLClientTransactionsVectorsAndRestart(t *testing.T) {
 	path := t.TempDir()
 	db, stop := startTestServer(t, path)

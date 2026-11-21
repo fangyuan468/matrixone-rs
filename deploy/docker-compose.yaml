@@ -1,0 +1,44 @@
+services:
+  mo:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        MORS_REVISION: ${MORS_REVISION:-local}
+    image: ${MATRIXONE_IMAGE:-mors:local}
+    container_name: ${MO_CONTAINER_NAME:-mors-mo}
+    init: true
+    command:
+      - serve
+      - --data
+      - /var/lib/mors
+      - --listen
+      - 0.0.0.0:6001
+      - --allow-non-loopback
+      - --user
+      - ${MORS_USER:-root}
+      - --transaction-isolation
+      - ${MORS_TRANSACTION_ISOLATION:-READ-COMMITTED}
+    environment:
+      MORS_PASSWORD: ${MORS_PASSWORD:?MORS_PASSWORD is required}
+    ports:
+      - "${MO_HOST_BIND:-127.0.0.1}:${MO_HOST_PORT:-16001}:6001"
+    volumes:
+      - mors_data:/var/lib/mors
+    healthcheck:
+      test: ["CMD", "mors", "ping", "--listen", "127.0.0.1:6001", "--user", "${MORS_USER:-root}"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 12
+    restart: on-failure
+    networks:
+      - moi
+
+volumes:
+  mors_data:
+    name: ${MO_VOLUME_NAME:-mors-mo-data}
+
+networks:
+  moi:
+    name: ${MO_NETWORK_NAME:-mors-moi}

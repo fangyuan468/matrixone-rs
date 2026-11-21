@@ -1,0 +1,13 @@
+.git
+.claude
+target
+bin
+data
+compatibility/results
+docs
+experiments
+scripts
+upstream
+**/__pycache__
+*.prof
+.DS_Store
