@@ -305,6 +305,13 @@ impl View<'_> {
         }
     }
 
+    pub(crate) fn with_tenant(&self, tenant: u64) -> View<'_> {
+        match self {
+            Self::Read(tx, _, _) => View::Read(tx, tenant, None),
+            Self::Write(tx, _, _) => View::Write(tx, tenant, None),
+        }
+    }
+
     pub(crate) fn temporary(&self, name: &str) -> Result<Option<View<'_>>> {
         let (tenant, temporary) = match self {
             Self::Read(_, tenant, temporary) | Self::Write(_, tenant, temporary) => {

@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 102 块已交付（`c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`）；第 103 块是下一执行块。
+状态：c3 已完成本轮冻结差异纠偏与相同负载复验，等待独立核验；功能对齐和真实性能门槛均未通过。`8420c98` 仅是历史比较基线，不是验收结论。
 
 ## 0. 基线、路径和证据边界
 
@@ -483,17 +483,21 @@
 - **官方验收**：部署行为没有直接 MO 官方 SQL 文件，直接覆盖保持**未知/待查**。同一宿主冻结候选串行回放第 101 块的 47 份未改官方文件，最终 **5765 success、2041 failed、30 ignored、0 abnormal**；相对原始基线新增成功 265，相对第 101 块新增成功 181。两组丢失成功、原始及无法配对新增错误行、错误迁移均为 0，共同错误块分别变化 144、86 处。7 份严格完整通过，40 份 runner exit 1，其中 39 份 tester exit 1；最终、原始基线及第 101 块各 423 个证据产物全部复核。逐语句结果见[机器报告](../../compatibility/results/2026-11-21-container-replacement-official-macos-arm64.json)。
 - **依赖**：第 101 块已交付；本块镜像内容对应上述产品提交和二进制哈希。第 103 块仍需独立完成同机同载评价。
 
-### 第 103 块：同机同负载能力与性能对比框架
+### 第 103 块：同机同负载能力与性能对比框架（c3 已复验，门槛未通过）
 
-- **范围**：对固定 MO 与 mo-rust 使用同一台机器、同一 schema/合成数据/查询清单/客户端参数，串行或交替执行并记录环境、版本、持久化配置、warm-up、重复次数、原始时延、吞吐、错误和资源上限；能力对比覆盖第 82–101 块，性能至少包含 MOI 代表 SQL 与固定 TPCH 小数据集，不预设性能结论。
-- **当前差距**：现有 `scripts/mo_regression.py` 只回放 mo-rust 官方用例，`scripts/mo_regression_report.py` 负责完整性与逐文件报告；未发现 MO/mo-rust 同负载对比或性能框架。
-- **可复用 MO 机制**：无新内核算法；复用 `test/distributed/cases/benchmark/tpch/01_DDL/01_create_table.sql`、`02_LOAD` 和 `03_QUERIES` 的公开工作负载，以及 mo-rust 现有冻结哈希/报告字段。官方结果文件用于正确性，不作为性能数据。
-- **官方验收**：`test/distributed/cases/benchmark/tpch/01_DDL/01_create_table.sql`、`test/distributed/cases/benchmark/tpch/02_LOAD/10_select_count.sql`、`test/distributed/cases/benchmark/tpch/03_QUERIES/q1.sql`、`test/distributed/cases/benchmark/tpch/03_QUERIES/q6.sql`；对比框架自身增加可重复性、输入一致性和原始结果 schema 测试。
-- **依赖**：第 102 块的并排容器和第 82–101 块全部能力。报告必须注明未覆盖场景和测量限制。
+- **历史基线**：产品提交 `8420c9836b694fdbd1959e288b9ee48d1bb5c981`；[ADR 0171](../adr/0171-same-host-comparison.md)与[冻结对比结果](../same-host-comparison.md#6-历史冻结基线8420c98未通过功能门槛)。最终镜像 `mors:stage103-8420c98` 的 Linux arm64 二进制 SHA256 为 `8829dd95b61ec7a4c184a587c3c2a943bb10a253e61647db68be16fa44a37f66`，实际比较器 SHA256 为 `8f0dedfc555563028ab17f86c8307e4788c30e9a78d7c5bc23d51f902e2564d8`。
+- **实际范围**：双方使用独立空容器/卷、动态 loopback 非 6001 端口、2 CPU、4 GiB memory、8 GiB memory-swap 和统一 READ COMMITTED 客户端。20 个能力场景覆盖第 82–101 块代表形状，14 份固定输入包含 16 行 MOI 数据、三行 Parquet 和官方 TPCH 小数据集。1071 组配对比较为 `match=1035`、`metadata_mismatch=25`、`row_mismatch=4`、`rust_error=2`、`different_errors=2`、`mo_error=2`、`same_error=1`；所有差异保留原始行值、元数据和错误。
+- **性能与资源**：五个查询均通过双方行值及列名 preflight，无跳过。`warmup=2`、`repeat=3`、每 worker 100 次、并发 1/4 形成 15000 次正式操作和 60 个批次，错误为 0、时延均为正。三个 MOI 小查询的 Rust 中位时延较低；TPCH q1/q6 的 Rust 中位时延为 MO 的 **43.01–63.51 倍**。最高 `memory.peak` 为 MO 1,127,612,416 bytes、Rust 28,536,832 bytes；在线存储和 CPU 采样口径及完整表格见对比说明。结果不支持通用 Rust 优势或独立 Go 性能归因。
+- **官方验收**：双方均回放未改完整 `benchmark/tpch` scope。MO 为 `1305/1305`、wrapper/tester exit 0/0，`01_create_table.sql`、`10_select_count.sql`、q1、q6 全严格通过；Rust 为 `917 success/388 failed`、exit 1/1，DDL `11/11` 和计数 `8/8` 通过，q1/q6 各 `0/2`。前置 snapshot/restore 未实现导致后续 `unknown database tpch`，独立比较器重载后 q1/q6 原始行值和列名一致；该性能资格不改变官方严格失败。
+- **保留边界**：MO quickstart checksum-free DISK-V2 与 Rust redb `Durability::Immediate` 不等价，镜像 commit 与固定 MO 源码完整对应关系为 **Unverified**。`selected_official_files_accepted_for_rust=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`、`general_rust_performance_advantage_demonstrated=false`、`equivalent_durability_demonstrated=false`。完整 Matrixflow 产品套件、1009、make experiments、真实断电、满盘、生产规模和分布式场景未验收；未修改官方 case/result/tester/comparator，既有 tester 补丁保持原样。详见[最终机器审计](../../compatibility/results/2026-11-21-same-host-comparison-final-audit-macos-arm64.json)。
+- **c3 差异复验**：镜像 `mors:stage103-correction-c3`、Linux arm64 `mors` SHA256 `36f291c30a85c3154f05a5a8a07dac2759a361cd93e9a77ab3fc01004c5f3be4`。统一重放 exit 0，28 项由基线转为 match，最终保留 `2 row_mismatch / 1 rust_error / 2 mo_error / 3 same_error`；1063 个 match 是语句配对数，不是独立能力数。详见[纠偏候选 c3](../same-host-comparison.md#8-纠偏候选-c3)。
+- **c3 官方复验**：MO `1305/1305`，Rust `1254/1305`、51 failed；四份选定文件双方严格通过，snapshot 前置 `162/162`、cleanup snapshot `73/73`。剩余失败按 17 个独立直接失败、17 个 query-cache 同形失败和 17 个结果读取连带失败登记，缺库/缺表连锁已消失。
+- **c3 现成负载**：MO 完成 mysqlslap smoke→tier3，Rust 在 smoke setup 的 `CREATE SCHEMA` 返回 1235，OLTP 不形成性能对照。SF0.05 TPC-H 仅 q1/q6 通过 preflight；q1 因一次 `query interrupted` 取消资格，q6 三次完全一致且 Rust 中位时延为 MO 的 430.87 倍。原始结果见 `target/stage103-correction/benchmark/benchmark-summary-c3.json`。
+- **当前边界**：本轮完整 `make check` 按安排取消，`make inventory` exit 0、478 个代码文件。快照专门 crash/fault-injection/format 测试未运行；功能门槛和通用性能门槛仍未通过，等待协调方独立核验，不据 `compare_exit=0` 或 match 数判定功能对齐。
 
-## 5. 总块数与执行顺序
+## 5. 执行顺序记录
 
-到达本文件完整达标线还剩 **1 块（103）**。第 102 块替换打包 gate 已交付，完整 Matrixflow 产品套件和开发替换达标线仍未完成；103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+以下保留历史实施顺序。完整 Matrixflow 产品套件、真实功能门槛和开发替换达标线仍未完成；保留差异和性能回退必须按原始结果验收。
 
 ```text
 82 LIKE Schema/索引
@@ -527,6 +531,6 @@
 - **未知/待查**：`protected_databases` 在固定 MO revision 中的版本来源和直接官方案例；第 93 块已用独立 4.2.6 实例确认参考语义并交付 Matrixflow 所需保护，不再把固定 MO 中不存在的 owner 写成事实。
 - **未知/待查**：参数化 MATCH、START TRANSACTION READ ONLY、三个目录函数、部署行为的单一官方直接案例；均需 mo-rust/MOI 原形状补测。
 - **未知/待查**：SQL editor 和通用 pipeline 的任意用户输入全集；本达标线不声称完整 MO SQL 替代。
-- **未知/待查**：性能目标与测量结果；第 103 块完成前不做性能结论。
+- **已测量但不可外推**：历史小数据 TPCH q1/q6 的 Rust 中位时延为 MO 的 43.01–63.51 倍；c3 SF0.05 q6 在三次结果完全一致时为 430.87 倍，q1 正式重复有错误而不具备性能资格。生产规模、长时、冷缓存、分布式和同持久性保证下的性能仍为 **Unverified**。
 - 当前没有生产证据支撑新增 HNSW、独立 STAGE、MO SNAPSHOT、SAVEPOINT、TLS 或实际多语句块。这里只记录本次检索边界，不把它们声明为永久不需要。
 - 任一中间块失败时保留未提交工作和真实失败报告，不丢弃成果、不降低验收；只有当前块验证、提交并推送成功后才进入下一块。

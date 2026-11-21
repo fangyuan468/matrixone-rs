@@ -594,7 +594,7 @@ impl Session {
                 },
                 Column {
                     name: "rule".into(),
-                    kind: "text".into(),
+                    kind: "varchar".into(),
                     dimension: None,
                     length: Some(0),
                     scale: None,

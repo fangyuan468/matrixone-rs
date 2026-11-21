@@ -299,7 +299,7 @@ fn object_statement_name(name: &ObjectName) -> Result<String> {
 
 fn missing(name: &str) -> Error {
     Error::new(
-        1105,
+        20400,
         "HY000",
         format!("invalid state prepared statement '{name}' does not exist"),
     )

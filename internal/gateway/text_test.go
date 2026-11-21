@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestTextNativeWidth(t *testing.T) {
 					t.Fatal(err)
 				}
 				field := got.Fields[0]
-				if field.Type != mysql.MYSQL_TYPE_VAR_STRING || field.Charset != 46 || field.ColumnLength != tc.want {
+				if field.Type != mysql.MYSQL_TYPE_BLOB || field.Charset != 46 || field.ColumnLength != tc.want {
 					t.Fatalf("binary=%v field: %+v", binary, field)
 				}
 			}
@@ -36,5 +37,22 @@ func TestTextNativeWidth(t *testing.T) {
 	reply := kernel.Reply{Columns: []kernel.Column{{Name: "t", Kind: "text", Length: &tooLong}}}
 	if _, err := result(reply, false); err == nil {
 		t.Fatal("invalid native TEXT length accepted")
+	}
+}
+
+func TestManualShowTextNativeType(t *testing.T) {
+	reply := kernel.Reply{
+		Columns: []kernel.Column{{Name: "pub_tables", Kind: "manual_text"}},
+		Rows:    [][]kernel.Cell{{{Type: "text", Value: json.RawMessage(`"items"`)}}},
+	}
+	for _, binary := range []bool{false, true} {
+		got, err := result(reply, binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := got.Fields[0]
+		if field.Type != 241 || field.Charset != 33 || field.ColumnLength != 0 {
+			t.Fatalf("binary=%v field: %+v", binary, field)
+		}
 	}
 }

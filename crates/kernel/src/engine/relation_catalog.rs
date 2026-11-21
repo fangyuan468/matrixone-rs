@@ -964,7 +964,14 @@ fn column_rows(
         let table_id = persistent_id(schema.id, "relation")?;
         let database_id = persistent_id(schema.database_id, "database")?;
         let hidden = hidden_primary_field(&schema);
-        for (position, field) in schema.fields.iter().chain(hidden.iter()).enumerate() {
+        let rowid = hidden_rowid_field(&schema);
+        for (position, field) in schema
+            .fields
+            .iter()
+            .chain(hidden.iter())
+            .chain(rowid.iter())
+            .enumerate()
+        {
             budget.charge(database.len() + table.len() + field.name.len() + 64)?;
             budget.push(
                 &mut rows,
@@ -991,7 +998,14 @@ fn column_rows(
         let table_id = persistent_id(schema.id, "relation")?;
         let database_id = database_identity(database_ids, &tenant_key(tenant, &database))?;
         let hidden = hidden_primary_field(&schema);
-        for (position, field) in schema.fields.iter().chain(hidden.iter()).enumerate() {
+        let rowid = hidden_rowid_field(&schema);
+        for (position, field) in schema
+            .fields
+            .iter()
+            .chain(hidden.iter())
+            .chain(rowid.iter())
+            .enumerate()
+        {
             budget.charge(database.len() + table.len() + field.name.len() + 64)?;
             budget.push(
                 &mut rows,
@@ -1246,6 +1260,23 @@ fn information_column_type(field: &Field) -> String {
         return format!("{name}({})", display.precision);
     }
     crate::catalog_query::type_name(field, false)
+}
+
+fn hidden_rowid_field(schema: &Schema) -> Option<Field> {
+    if schema.view {
+        return None;
+    }
+    Some(Field {
+        name: "__mo_rowid".into(),
+        kind: Kind::Uint64,
+        nullable: false,
+        auto_increment: false,
+        sequence_slot: None,
+        default: None,
+        on_update: None,
+        float_display: None,
+        comment: String::new(),
+    })
 }
 
 fn hidden_primary_field(schema: &Schema) -> Option<Field> {

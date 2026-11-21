@@ -71,8 +71,11 @@ pub(super) fn authorize(
 ) -> Result<()> {
     use crate::sql::Command;
     use sqlparser::ast::{FromTable, Statement};
-    if let Command::DropDatabase(name, _) = command {
-        return check(view, name);
+    match command {
+        Command::DropDatabase(name, _) | Command::RestoreDatabase { database: name, .. } => {
+            return check(view, name);
+        }
+        _ => {}
     }
     let name = match command {
         Command::Create(create, ..) if !create.temporary => &create.name,

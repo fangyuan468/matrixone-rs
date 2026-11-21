@@ -583,7 +583,9 @@ where
                     kind
                 };
                 let vector_predicate = vector_predicate(e, schema.as_ref(), context)?;
-                let variable = crate::variables::boolean_label(e)
+                let boolean_variable = crate::variables::boolean_label(e);
+                let variable = boolean_variable
+                    .clone()
                     .or_else(|| crate::variables::protected_databases_label(e));
                 let policy_variable = crate::variables::password_policy_label(e);
                 // MO's appendSelectList strips only the outer parentheses
@@ -640,7 +642,7 @@ where
                     }
                     _ => field.result_column(name),
                 };
-                if variable.is_some() {
+                if boolean_variable.is_some() {
                     column.kind = "system_bool".into();
                 } else if policy_variable.is_some() {
                     column.kind = "system_variable".into();

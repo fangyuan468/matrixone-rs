@@ -217,7 +217,7 @@ pub(crate) fn sqrt(cell: Cell) -> Result<Cell> {
     Ok(Cell::Vector64(values.into_iter().map(f64::sqrt).collect()))
 }
 
-// MO keeps VECF32 subtraction and accumulation in f32, then widens for square root.
+// MO keeps VECF32 subtraction, accumulation and the square root result in f32.
 pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool) -> f64 {
     if wide {
         let mut sum = 0.0;
@@ -252,8 +252,11 @@ pub(crate) fn l2_distance_values(a: &[f64], b: &[f64], wide: bool, squared: bool
             sum += d * d;
             i += 1;
         }
-        let sum = f64::from(sum);
-        if squared { sum } else { sum.sqrt() }
+        if squared {
+            f64::from(sum)
+        } else {
+            f64::from(sum.sqrt())
+        }
     }
 }
 

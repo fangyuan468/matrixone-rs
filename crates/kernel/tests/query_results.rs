@@ -512,21 +512,21 @@ fn global_session_defaults_and_sql_prepare_follow_mo_shapes() {
     sql(&mut session, "/* save_result */ SELECT 5 AS n");
     let id = query_id(&mut session, -1);
     sql(&mut session, &format!("SET @saved_id = '{id}'"));
-    assert!(
-        session
-            .execute(
-                "PREPARE bad FROM 'SELECT count(*) FROM result_scan(?)'",
-                &[],
-                false
-            )
-            .unwrap_err()
-            .message
-            .contains("invalid argument of result_scan")
-    );
-    assert!(
+    let error = session
+        .execute(
+            "PREPARE bad FROM 'SELECT count(*) FROM result_scan(?)'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert!(error.message.contains("invalid argument of result_scan"));
+    assert_eq!(
         session
             .execute("EXECUTE bad USING @saved_id", &[], false)
-            .is_err()
+            .unwrap_err()
+            .code,
+        20400
     );
     sql(
         &mut session,

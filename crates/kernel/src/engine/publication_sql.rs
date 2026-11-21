@@ -694,10 +694,20 @@ fn columns(definitions: &[(&str, Kind)]) -> Vec<Column> {
         .collect()
 }
 
+fn manual_show_columns(definitions: &[(&str, Kind)]) -> Vec<Column> {
+    let mut columns = columns(definitions);
+    for column in &mut columns {
+        if column.kind == "text" {
+            column.kind = "manual_text".into();
+        }
+    }
+    columns
+}
+
 fn show(session: &Session, statement: Statement) -> Result<Reply> {
     session.with_view(|view| match statement {
         Statement::ShowPublications => Ok(Reply {
-            columns: columns(&[
+            columns: manual_show_columns(&[
                 ("publication", Kind::Varchar(64)),
                 ("database", Kind::Varchar(5000)),
                 ("tables", Kind::Text),
@@ -723,7 +733,7 @@ fn show(session: &Session, statement: Statement) -> Result<Reply> {
                 rows.retain(|row| row.get(6) != Some(&Cell::Null));
             }
             Ok(Reply {
-                columns: columns(&[
+                columns: manual_show_columns(&[
                     ("pub_name", Kind::Varchar(64)),
                     ("pub_account", Kind::Varchar(300)),
                     ("pub_database", Kind::Varchar(5000)),

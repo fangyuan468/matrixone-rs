@@ -177,6 +177,12 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Charset = 33
 			field.ColumnLength = 0
 			field.Flag = 0
+		case "manual_text":
+			// MO's hand-built publication SHOW columns retain its private TEXT wire id.
+			field.Type = 241
+			field.Charset = 33
+			field.ColumnLength = 0
+			field.Flag = 0
 		case "text", "varchar", "catalog", "catalog_collation":
 			field.Type = mysql.MYSQL_TYPE_VAR_STRING
 			field.Charset = 46
@@ -186,6 +192,9 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				// MO returns utf8_general_ci and its VAR_STRING length falls back to MaxUint32.
 				field.Charset = 33
 				field.ColumnLength = math.MaxUint32
+			}
+			if col.Kind == "text" {
+				field.Type = mysql.MYSQL_TYPE_BLOB
 			}
 			if col.Kind == "text" && col.Length != nil {
 				if *col.Length > math.MaxUint32/3 {
@@ -257,7 +266,7 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 	var text []byte
 	switch cell.Type {
 	case "binary":
-		if kind != "binary" && kind != "blob" && kind != "text" && kind != "char" && kind != "varchar" {
+		if kind != "binary" && kind != "blob" && kind != "text" && kind != "manual_text" && kind != "char" && kind != "varchar" {
 			return nil, fmt.Errorf("binary/schema mismatch")
 		}
 		if err := json.Unmarshal(cell.Value, &text); err != nil {
@@ -355,7 +364,7 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 		}
 		text = strconv.AppendFloat(nil, n, 'f', -1, 64)
 	case "text":
-		if kind != "text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
+		if kind != "text" && kind != "manual_text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
 			return nil, fmt.Errorf("text/schema mismatch")
 		}
 		var value string

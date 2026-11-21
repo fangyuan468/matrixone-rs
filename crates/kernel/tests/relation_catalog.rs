@@ -1584,6 +1584,7 @@ fn hidden_columns_and_create_sql_support_moi_catalog_reads() {
         vec![
             vec![Cell::Text("id".into()), Cell::Int(1), Cell::Int(0)],
             vec![Cell::Text("__mo_fake_pk_col".into()), Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Text("__mo_rowid".into()), Cell::Int(3), Cell::Int(1)],
         ]
     );
     assert_eq!(
@@ -1596,7 +1597,28 @@ fn hidden_columns_and_create_sql_support_moi_catalog_reads() {
             vec![Cell::Text("a".into()), Cell::Int(0)],
             vec![Cell::Text("b".into()), Cell::Int(0)],
             vec![Cell::Text("__mo_cpkey_col".into()), Cell::Int(1)],
+            vec![Cell::Text("__mo_rowid".into()), Cell::Int(1)],
         ]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT attname,att_is_hidden FROM mo_catalog.mo_columns WHERE account_id=current_account_id() AND att_database='d' AND att_relname='t' ORDER BY attnum"
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("id".into()), Cell::Int(0)],
+            vec![Cell::Text("note".into()), Cell::Int(0)],
+            vec![Cell::Text("__mo_rowid".into()), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='d' AND table_name='t' ORDER BY ordinal_position"
+        )
+        .rows,
+        vec![vec![Cell::Text("id".into())], vec![Cell::Text("note".into())]]
     );
     let visible = sql(
         &mut sys,

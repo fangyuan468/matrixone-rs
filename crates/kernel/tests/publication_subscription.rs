@@ -158,6 +158,9 @@ fn live_subscription_and_matrixflow_catalogs_survive_restart() {
 
     let publications = sql(&mut publisher, "SHOW PUBLICATIONS");
     assert_eq!(publications.columns.len(), 8);
+    for index in [2, 3, 4, 7] {
+        assert_eq!(publications.columns[index].kind, "manual_text");
+    }
     assert_eq!(publications.rows.len(), 1);
     assert_eq!(text(&publications.rows[0][0]), "p_full");
     assert_eq!(text(&publications.rows[0][2]), "*");
@@ -172,6 +175,8 @@ fn live_subscription_and_matrixflow_catalogs_survive_restart() {
 
     let candidates = sql(&mut subscriber, "SHOW SUBSCRIPTIONS ALL");
     assert_eq!(candidates.columns.len(), 9);
+    assert_eq!(candidates.columns[3].kind, "manual_text");
+    assert_eq!(candidates.columns[4].kind, "manual_text");
     assert_eq!(candidates.rows.len(), 1);
     assert_eq!(candidates.rows[0][6], Cell::Null);
     sql(

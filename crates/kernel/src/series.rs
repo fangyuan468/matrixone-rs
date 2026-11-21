@@ -353,7 +353,7 @@ impl Source<'_> {
         }
         if prepare && matches!(self.args[0], Expr::Value(Value::Null)) {
             return Err(Error::new(
-                20101,
+                20301,
                 "HY000",
                 "invalid input: invalid argument of result_scan",
             ));
@@ -362,7 +362,7 @@ impl Source<'_> {
             Cell::Text(value) => value,
             _ => {
                 return Err(Error::new(
-                    20101,
+                    20301,
                     "HY000",
                     if metadata {
                         "invalid input: invalid argument of meta_scan"

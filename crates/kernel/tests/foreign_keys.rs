@@ -152,7 +152,7 @@ fn ddl_binds_type_families_key_subsets_and_dynamic_catalogs() {
         sql(&mut s, "SELECT a,b,c FROM child").rows,
         vec![vec![Cell::Int(2), text("two"), Cell::Null]],
     );
-    sql(&mut s, "DELETE FROM parent");
+    assert_eq!(sql(&mut s, "DELETE FROM parent").affected, 2);
     assert!(sql(&mut s, "SELECT * FROM child").rows.is_empty());
 }
 

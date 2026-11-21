@@ -9,7 +9,8 @@ fn explicit_ddl_shares_transaction_visibility_rollback_and_commit() {
     let mut fixture = Fixture::new();
     let mut a = fixture.session();
     let mut b = fixture.session();
-    sql(&mut a, "CREATE DATABASE d");
+    assert_eq!(sql(&mut a, "CREATE DATABASE d").affected, 1);
+    assert_eq!(sql(&mut a, "CREATE DATABASE IF NOT EXISTS d").affected, 0);
     for s in [&mut a, &mut b] {
         sql(s, "USE d");
     }

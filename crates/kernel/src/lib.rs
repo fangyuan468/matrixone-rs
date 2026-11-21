@@ -40,6 +40,7 @@ mod scalar_math;
 mod schema;
 mod sequences;
 mod series;
+mod snapshots;
 mod sort;
 mod sql;
 mod storage;

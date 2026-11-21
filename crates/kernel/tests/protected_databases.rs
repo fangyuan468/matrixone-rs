@@ -59,6 +59,11 @@ fn leading_comments_preserve_protected_database_dispatch() {
     );
     assert_eq!(text(&reply, 0, 0), "protected_databases");
     assert_eq!(text(&reply, 0, 1), "");
+    let variables = sql(
+        &mut session,
+        "SELECT @@global.protected_databases, @@session.protected_databases",
+    );
+    assert!(variables.columns.iter().all(|column| column.kind == "text"));
     sql(
         &mut session,
         "/* cloud_nonuser */ SET GLOBAL protected_databases = 'tenant_db'",

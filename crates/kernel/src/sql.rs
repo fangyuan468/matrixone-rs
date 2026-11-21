@@ -1087,6 +1087,12 @@ pub(crate) enum AlterOperation {
     RenameColumn(String, String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotScope {
+    Account,
+    Cluster,
+}
+
 pub(crate) enum Command {
     Begin(TransactionAccessMode),
     Commit,
@@ -1115,6 +1121,21 @@ pub(crate) enum Command {
     CreateView(ObjectName, Query, String),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
+    CreateSnapshot {
+        name: String,
+        account: String,
+        scope: SnapshotScope,
+        if_not_exists: bool,
+    },
+    DropSnapshot {
+        name: String,
+        if_exists: bool,
+    },
+    RestoreDatabase {
+        account: String,
+        database: String,
+        snapshot: String,
+    },
     Drop(ObjectName, bool),
     DropMany(Vec<ObjectName>, bool),
     DropView(ObjectName, bool),
@@ -1153,19 +1174,197 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     parse_with_dialect(sql, legacy, false)
 }
 
-fn parse_details(sql: &str, legacy: bool) -> Result<(Statement, Vec<IndexOptions>, Option<u64>)> {
+fn snapshot_literal(token: &Token) -> Option<String> {
+    match token {
+        Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => Some(value.clone()),
+        Token::Word(word) => Some(word.value.clone()),
+        _ => None,
+    }
+}
+
+/// Remove MO's relation suffix before sqlparser parses the statement. The AST
+/// visitor below attaches it back to the only admitted table factor.
+fn normalize_snapshot_tokens(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<String>> {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let mut found = None;
+    for n in 0..positions.len().saturating_sub(4) {
+        let indexes = &positions[n..n + 5];
+        if tokens[indexes[0]].token != Token::LBrace
+            || !matches!(&tokens[indexes[1]].token, Token::Word(word)
+                if word.quote_style.is_none() && word.value.eq_ignore_ascii_case("snapshot"))
+            || tokens[indexes[2]].token != Token::Eq
+            || tokens[indexes[4]].token != Token::RBrace
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::unsupported(
+                "multiple snapshot relations are not implemented",
+            ));
+        }
+        let name = snapshot_literal(&tokens[indexes[3]].token)
+            .ok_or_else(|| bad("snapshot name must be an identifier or string literal"))?;
+        found = Some((name, indexes[0], indexes[4]));
+    }
+    let Some((name, start, end)) = found else {
+        return Ok(None);
+    };
+    tokens.drain(start..=end);
+    Ok(Some(name))
+}
+
+fn attach_snapshot(statement: &mut Statement, name: String) -> Result<()> {
+    struct Attach(Option<String>);
+    impl VisitorMut for Attach {
+        type Break = Error;
+        fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<Error> {
+            let Some(name) = self.0.take() else {
+                return ControlFlow::Continue(());
+            };
+            let TableFactor::Table { version, .. } = factor else {
+                return ControlFlow::Break(Error::unsupported(
+                    "snapshot requires a persistent table source",
+                ));
+            };
+            if version.is_some() {
+                return ControlFlow::Break(Error::unsupported(
+                    "multiple table versions are not implemented",
+                ));
+            }
+            *version = Some(TableVersion::ForSystemTimeAsOf(Expr::Value(
+                Value::SingleQuotedString(name),
+            )));
+            ControlFlow::Continue(())
+        }
+    }
+    let mut attach = Attach(Some(name));
+    if let ControlFlow::Break(error) = statement.visit(&mut attach) {
+        return Err(error);
+    }
+    if attach.0.is_some() {
+        return Err(Error::unsupported(
+            "snapshot requires a persistent table source",
+        ));
+    }
+    Ok(())
+}
+
+fn select_relation(table: &TableWithJoins) -> Result<&ObjectName> {
+    let TableFactor::Table {
+        name,
+        version: Some(_),
+        ..
+    } = &table.relation
+    else {
+        return relation(table);
+    };
+    let mut shape = table.clone();
+    let TableFactor::Table { version, .. } = &mut shape.relation else {
+        unreachable!()
+    };
+    *version = None;
+    relation(&shape)?;
+    Ok(name)
+}
+
+fn validate_snapshot_query(statement: &Statement) -> Result<()> {
+    let Statement::Query(query) = statement else {
+        return Err(Error::unsupported(
+            "snapshot sources are only supported for single-table SELECT",
+        ));
+    };
+    if query.with.is_some() || select_for_update(query)? {
+        return Err(Error::unsupported(
+            "snapshot CTE and locking reads are not implemented",
+        ));
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(Error::unsupported(
+            "snapshot set operations are not implemented",
+        ));
+    };
+    let [table] = select.from.as_slice() else {
+        return Err(Error::unsupported(
+            "snapshot JOIN and multi-source queries are not implemented",
+        ));
+    };
+    select_relation(table)?;
+    struct Sources {
+        tables: usize,
+        queries: usize,
+    }
+    impl Visitor for Sources {
+        type Break = ();
+        fn pre_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+            self.queries += 1;
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_table_factor(&mut self, _factor: &TableFactor) -> ControlFlow<()> {
+            self.tables += 1;
+            ControlFlow::Continue(())
+        }
+    }
+    let mut sources = Sources {
+        tables: 0,
+        queries: 0,
+    };
+    let _ = statement.visit(&mut sources);
+    if sources.tables != 1 || sources.queries != 1 {
+        return Err(Error::unsupported(
+            "snapshot JOIN, subquery, derived and CTE sources are not implemented",
+        ));
+    }
+    Ok(())
+}
+
+fn reject_native_table_versions(statement: &Statement) -> Result<()> {
+    struct Versions;
+    impl Visitor for Versions {
+        type Break = Error;
+        fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<Error> {
+            if matches!(
+                factor,
+                TableFactor::Table {
+                    version: Some(_),
+                    ..
+                }
+            ) {
+                ControlFlow::Break(Error::unsupported(
+                    "native table time travel is not implemented",
+                ))
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    match statement.visit(&mut Versions) {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(error) => Err(error),
+    }
+}
+
+fn parse_details(
+    sql: &str,
+    legacy: bool,
+) -> Result<(Statement, Vec<IndexOptions>, Option<u64>, bool)> {
     parse_details_with_dialect(sql, legacy, false)
 }
 
 fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statement> {
-    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _, _)| statement)
+    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _, _, _)| statement)
 }
 
 fn parse_details_with_dialect(
     sql: &str,
     legacy: bool,
     canonical: bool,
-) -> Result<(Statement, Vec<IndexOptions>, Option<u64>)> {
+) -> Result<(Statement, Vec<IndexOptions>, Option<u64>, bool)> {
     let dialect: &dyn Dialect = if legacy {
         &MySqlDialect {}
     } else {
@@ -1181,7 +1380,9 @@ fn parse_details_with_dialect(
     let mut extracted_index_options = Vec::new();
     let mut wide_auto_increment_start = None;
     let mut duplicate_key_ignore = false;
+    let mut snapshot_name = None;
     if !legacy {
+        snapshot_name = normalize_snapshot_tokens(&mut tokens)?;
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
         // their existing paths; report this lexer failure at the numeric span.
@@ -1257,6 +1458,10 @@ fn parse_details_with_dialect(
     if !legacy {
         restore_float_declarations(&mut statement);
     }
+    if let Some(name) = snapshot_name.clone() {
+        attach_snapshot(&mut statement, name)?;
+        validate_snapshot_query(&statement)?;
+    }
     if let ControlFlow::Break(error) = statement.visit(&mut ExpressionDepth::new()) {
         return Err(bad(error.message()));
     }
@@ -1264,6 +1469,7 @@ fn parse_details_with_dialect(
         statement,
         extracted_index_options,
         wide_auto_increment_start,
+        snapshot_name.is_some(),
     ))
 }
 
@@ -2975,7 +3181,7 @@ fn legacy_dual_definitions_retain_their_original_relation() {
 #[cfg(test)]
 #[test]
 fn index_option_extraction_tracks_secondary_constraints() {
-    let (_, options, _) = parse_details(
+    let (_, options, _, _) = parse_details(
         "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, note VARCHAR(10), UNIQUE KEY u(value) COMMENT 'unique', KEY n(note) USING BTREE COMMENT 'ordinary')",
         false,
     )
@@ -2986,7 +3192,7 @@ fn index_option_extraction_tracks_secondary_constraints() {
     assert_eq!(options[1].comment, "ordinary");
     assert_eq!(options[1].algorithm, "BTREE");
 
-    let (_, options, _) = parse_details(
+    let (_, options, _, _) = parse_details(
         "CREATE INDEX i USING BTREE ON d.t(value) COMMENT 'created'",
         false,
     )
@@ -3193,6 +3399,129 @@ fn vector_parameter(value: String, name: &str, size: usize) -> Expr {
     }
 }
 
+fn snapshot_word(tokens: &[Token], index: usize, expected: &str) -> bool {
+    matches!(tokens.get(index), Some(Token::Word(word))
+        if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+}
+
+fn snapshot_expect_word(tokens: &[Token], index: &mut usize, expected: &str) -> Result<()> {
+    if !snapshot_word(tokens, *index, expected) {
+        return Err(bad(format!("expected {expected} in snapshot statement")));
+    }
+    *index += 1;
+    Ok(())
+}
+
+fn snapshot_expect_token(tokens: &[Token], index: &mut usize, expected: Token) -> Result<()> {
+    if tokens.get(*index) != Some(&expected) {
+        return Err(bad("invalid snapshot statement"));
+    }
+    *index += 1;
+    Ok(())
+}
+
+fn snapshot_identifier(tokens: &[Token], index: &mut usize, strings: bool) -> Result<String> {
+    let value = match tokens.get(*index) {
+        Some(Token::Word(word)) => word.value.clone(),
+        Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) if strings => {
+            value.clone()
+        }
+        _ => return Err(bad("expected snapshot identifier")),
+    };
+    *index += 1;
+    ident(&value)
+}
+
+fn snapshot_finish(tokens: &[Token], index: usize) -> Result<()> {
+    if index == tokens.len() {
+        Ok(())
+    } else {
+        Err(Error::unsupported(
+            "snapshot statement contains unsupported clauses",
+        ))
+    }
+}
+
+fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
+    let mut tokens = tokenize(sql, legacy)?
+        .into_iter()
+        .filter_map(|token| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(token.token)
+        })
+        .collect::<Vec<_>>();
+    if tokens.last() == Some(&Token::SemiColon) {
+        tokens.pop();
+    }
+    let recognized = snapshot_word(&tokens, 0, "create") && snapshot_word(&tokens, 1, "snapshot")
+        || snapshot_word(&tokens, 0, "drop") && snapshot_word(&tokens, 1, "snapshot")
+        || snapshot_word(&tokens, 0, "restore") && snapshot_word(&tokens, 1, "database");
+    if !recognized {
+        return Ok(None);
+    }
+    let mut index = 2;
+    let command = if snapshot_word(&tokens, 0, "create") {
+        let mut if_not_exists = false;
+        if snapshot_word(&tokens, index, "if") {
+            index += 1;
+            snapshot_expect_word(&tokens, &mut index, "not")?;
+            snapshot_expect_word(&tokens, &mut index, "exists")?;
+            if_not_exists = true;
+        }
+        let name = snapshot_identifier(&tokens, &mut index, false)?;
+        snapshot_expect_word(&tokens, &mut index, "for")?;
+        let (account, scope) = if snapshot_word(&tokens, index, "cluster") {
+            index += 1;
+            (String::new(), SnapshotScope::Cluster)
+        } else {
+            snapshot_expect_word(&tokens, &mut index, "account")?;
+            let account = if index == tokens.len() {
+                "sys".to_owned()
+            } else {
+                snapshot_identifier(&tokens, &mut index, false)?
+            };
+            (account, SnapshotScope::Account)
+        };
+        snapshot_finish(&tokens, index)?;
+        Command::CreateSnapshot {
+            name,
+            account,
+            scope,
+            if_not_exists,
+        }
+    } else if snapshot_word(&tokens, 0, "drop") {
+        let mut if_exists = false;
+        if snapshot_word(&tokens, index, "if") {
+            index += 1;
+            snapshot_expect_word(&tokens, &mut index, "exists")?;
+            if_exists = true;
+        }
+        let name = snapshot_identifier(&tokens, &mut index, false)?;
+        snapshot_finish(&tokens, index)?;
+        Command::DropSnapshot { name, if_exists }
+    } else {
+        let first = snapshot_identifier(&tokens, &mut index, false)?;
+        let (account, database) = if tokens.get(index) == Some(&Token::Period) {
+            index += 1;
+            let database = snapshot_identifier(&tokens, &mut index, false)?;
+            (first, database)
+        } else {
+            ("sys".to_owned(), first)
+        };
+        snapshot_expect_token(&tokens, &mut index, Token::LBrace)?;
+        snapshot_expect_word(&tokens, &mut index, "snapshot")?;
+        snapshot_expect_token(&tokens, &mut index, Token::Eq)?;
+        let snapshot = snapshot_identifier(&tokens, &mut index, true)?;
+        snapshot_expect_token(&tokens, &mut index, Token::RBrace)?;
+        snapshot_finish(&tokens, index)?;
+        Command::RestoreDatabase {
+            account,
+            database,
+            snapshot,
+        }
+    };
+    Ok(Some(command))
+}
+
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
     compile_with_legacy_strings(sql, params, prepare, false, None)
 }
@@ -3303,6 +3632,12 @@ fn compile_with_legacy_strings(
     if sql.len() > MAX_SQL_REQUEST {
         return Err(Error::resource("SQL exceeds 4 MiB"));
     }
+    if let Some(command) = parse_snapshot_statement(sql, legacy)? {
+        if !params.is_empty() {
+            return Err(bad("parameter count mismatch"));
+        }
+        return Ok(command);
+    }
     if crate::load::has_statement_prefix(sql) {
         let tokens = tokenize(sql, legacy).map_err(|_| bad("invalid LOAD DATA statement"))?;
         if !params.is_empty() {
@@ -3310,7 +3645,7 @@ fn compile_with_legacy_strings(
         }
         return crate::load::parse(tokens).map(Command::Load);
     }
-    let (mut statement, extracted_index_options, wide_auto_increment_start) =
+    let (mut statement, extracted_index_options, wide_auto_increment_start, snapshot_syntax) =
         match parse_details(sql, legacy) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -3323,6 +3658,9 @@ fn compile_with_legacy_strings(
                 return Err(error);
             }
         };
+    if !snapshot_syntax {
+        reject_native_table_versions(&statement)?;
+    }
     validate_select_locks(&statement)?;
     if !legacy {
         lower_update_with(&mut statement)?;
@@ -4769,9 +5107,15 @@ fn classify_with_index_options(
                         _ => return Err(Error::unsupported("derived query is not implemented")),
                     }
                 } else if crate::series::source(&select.from[0])?.is_none() {
-                    relation(&select.from[0])?;
+                    select_relation(&select.from[0])?;
                 }
-                canonical += &format!(" FROM {}", join(&select.from));
+                let mut canonical_from = select.from.clone();
+                for table in &mut canonical_from {
+                    if let TableFactor::Table { version, .. } = &mut table.relation {
+                        *version = None;
+                    }
+                }
+                canonical += &format!(" FROM {}", join(&canonical_from));
             }
             canonical += &where_clause(&select.selection);
             match &select.group_by {
@@ -4797,7 +5141,17 @@ fn classify_with_index_options(
             if for_update {
                 canonical += " FOR UPDATE";
             }
-            supported(&statement, canonical)?;
+            let mut supported_statement = statement.clone();
+            if let Statement::Query(supported_query) = &mut supported_statement
+                && let SetExpr::Select(supported_select) = supported_query.body.as_mut()
+            {
+                for table in &mut supported_select.from {
+                    if let TableFactor::Table { version, .. } = &mut table.relation {
+                        *version = None;
+                    }
+                }
+            }
+            supported(&supported_statement, canonical)?;
             Ok(Command::Select(*query.clone(), count))
         }
         Statement::ShowDatabases {

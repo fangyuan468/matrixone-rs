@@ -24,7 +24,7 @@ MO 源码复用与现有服务职责见 [专项评估](mo-reuse-and-topology-ass
 [`pkg/frontend/mysql_cmd_executor.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_cmd_executor.go)
 直接依赖 SQL 编译、解析、事务及引擎包。因此复用协议行为和测试，不直接搬运整个 Go 前端连同 Go 内核。
 
-**Unverified：** Rust 方案的实际内存、CPU 和延迟收益。需要在相同持久性、数据、查询语义和硬件条件下测量；不能用版本探测进程与完整 MO 服务比较。
+**Partially confirmed：** `8420c98` 的同机小数据测量见[历史冻结基线](same-host-comparison.md#6-历史冻结基线8420c98未通过功能门槛)，[c3 纠偏复验](same-host-comparison.md#8-纠偏候选-c3)保留 51 项官方 TPCH 失败及 mysqlslap setup 未支持项。双方持久性配置不等价，c3 SF0.05 q6 的 Rust 中位时延为 MO 的 430.87 倍；生产规模、分布式和同持久性保证下的内存、CPU 与延迟收益仍为 **Unverified**。
 
 ## 2. 部署形态与职责
 

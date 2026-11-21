@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-21 — 冻结差异、快照共同机制与同负载复验
+
+- Fixed：按 `8420c98` 双方原始结果登记 36 个非匹配项和 11 个共同机制。修复 VECF32 L2 最终 f32 舍入、`protected_databases` 回读类型、CREATE DATABASE 与级联 DELETE affected rows、`mo_columns` 隐藏 rowid、保存结果/PREPARE 错误码及手工 SHOW 文本 wire 类型。最终 c3 统一重放 exit 0、耗时 316 秒，28 项转为 match；保留 READ ONLY 两项真实语义差异、估计统计一项设置差异、三项双方同错及两项 MO 单侧 PREPARE 差异，未修改比较器或预期。
+- Added：按 ADR 0172 新增系统 account/cluster 快照、单表快照读取和系统数据库恢复，复用现有写事务、目录、行、索引和自增克隆。只支持 `moadmin` 与单表 SELECT；视图、外键、订阅库、JOIN、子查询和快照写入等显式拒绝。
+- Validation：c3 的 1071 组配对为 `1063 match / 2 row_mismatch / 1 rust_error / 2 mo_error / 3 same_error`，这些配对数不是独立能力数。官方完整 TPCH 为 MO `1305/1305`、Rust `1254/1305`（51 failed）；四份选定文件双方严格通过，snapshot 文件 `162/162`、cleanup snapshot `73/73`。Rust 的 51 项失败分解为 17 个独立查询直接失败、17 个 query-cache 同形失败和 17 个结果读取连带失败；缺库/缺表连锁已消失。角色与发布订阅窄测 12 通过、2 ignored，Go 文本协议 4 通过，快照两项集成测试通过，`make inventory` exit 0、478 个代码文件。
+- Validation：mysqlslap 原始 mixed 负载在 MO 完成 smoke/tier1/tier2/tier3（并发 1/1/4/8），Rust 在 smoke setup 0 的 `CREATE SCHEMA` 返回 1235，后续阶梯停止，没有 Rust OLTP 性能结论。SF0.05 TPC-H 共 432844 行，仅 q1/q6 通过双方行值、列名和列类型 preflight；q1 正式重复出现 1/3 `query interrupted`，不进入性能结论，q6 三次均一致且 Rust 中位时延为 MO 的 430.87 倍。原始命令、输入哈希、延迟、错误和资源数据见 `target/stage103-correction/benchmark/benchmark-summary-c3.json`。
+- Limitations：功能门槛和通用性能门槛均未通过。完整 `make check` 按安排取消，不能声明本候选通过全量检查。快照尚未运行专门 crash/fault-injection/format 测试，不扩大持久化验收声明；MO DISK-V2 与 redb `Durability::Immediate` 的持久性保证不可比。详见[纠偏候选 c3](docs/same-host-comparison.md#8-纠偏候选-c3)。
+
 ### 2026-11-21 — 同机同负载能力与性能对比框架
 
 - Added：新增 `cmd/mors-compare`、`internal/compare` 和 `compatibility/workloads/stage103.json`，以同一 Go MySQL 驱动、UTC、utf8mb4、READ COMMITTED 和会话时区执行固定 MO/mo-rust 输入。工作负载覆盖第 82–101 块各一个代表场景、16 行 MOI `workflow_app` 合成数据及索引、窗口查询和官方 TPCH 小数据集；官方 DDL、八份 INSERT、计数、q1/q6 直接只读加载固定 MO 源码并逐文件哈希。原始报告保留行值、NULL/空串、列名/类型、错误、逐操作纳秒时延、批次墙钟、吞吐、资源和存储；只有双方 preflight 成功且行值和列名一致的查询才可测量，预热/正式偏差和错误会取消性能资格。详见 [ADR 0171](docs/adr/0171-same-host-comparison.md)与[操作说明](docs/same-host-comparison.md)。
@@ -8,8 +16,8 @@
 - Fixed：首次双容器运行在 MO readiness 阶段因 go-sql-driver/mysql v1.10.1 默认禁用 `mysql_native_password` 而失败，未形成 SQL 或性能结果。统一客户端现显式启用并在原始报告记录 `allow_native_passwords`，缺失或禁用该参数会被拒绝；新增认证配置与报告完整性测试，失败目录保留原样。
 - Fixed：首次完成 SQL 的运行暴露逐操作 `duration_ns=0` 和平均容器 CPU 超过 2 上限两个框架错误，旧性能比率全部作废。执行结果改用命名返回值让 defer 写回真实纳秒时延；平均 CPU 改用资源快照实际采样窗口作为分母并明确包含采样开销。报告现拒绝零时延、非正采样窗口及与原始批次重算不一致的汇总，新增真实 driver 时延和 CPU 窗口测试。
 - Fixed：首次有效测量在官方 tester 结尾遇到能力场景遗留 publication 的双侧清库诊断。统一比较器新增 `-readiness-only`，先确认双方 SQL、认证和会话初始化可用；官方 TPCH 完整生命周期随后在空容器执行，再运行保留自定义状态的能力与性能负载。既有 tester/comparator 和四份文件严格判定不变。
-- Validation：Go 对比包及 CLI 的 race 测试通过；Python 对比与既有 regression 共 21 项测试及 py_compile 通过。真实工作负载只读校验为 20 个能力场景、14 份输入和 5 个性能查询。集中双容器测量、官方 TPCH 结果和完整门禁将在同一产品候选冻结后补记。
-- Limitations：当前条目尚未包含正式性能结果，不预设 Rust 更快或 Go 存在已测得的性能问题。MO quickstart DISK-V2 与 mo-rust redb `Durability::Immediate` 不等价，真实断电和满盘恢复未验证；能力场景不是完整功能矩阵，跨账号订阅重连、S3 网络 IO、完整 Matrixflow 产品套件和开发替换达标线未完成。未修改官方 case/result/tester/comparator，既有 `RSMetaData.java` 补丁保持原样。
+- Validation：Go 对比包及 CLI 的 race 测试通过；Python 对比与既有 regression 共 21 项测试及 py_compile 通过。真实工作负载只读校验为 20 个能力场景、14 份输入和 5 个性能查询。最终产品提交 `8420c9836b694fdbd1959e288b9ee48d1bb5c981`、镜像 `mors:stage103-8420c98` 和实际 runner SHA256 `8f0dedfc555563028ab17f86c8307e4788c30e9a78d7c5bc23d51f902e2564d8` 已完成双容器测量：2132 条普通正确性结果及 10 条 preflight 组成 1071 组完整配对，状态为 1035 match、25 metadata_mismatch、4 row_mismatch、2 rust_error、2 different_errors、2 mo_error、1 same_error。五条查询均满足双方成功、行值及列名一致的性能资格；15000 次正式测量、100 次预热和 60 个批次无错误或跳过，所有时延为正且行摘要匹配 preflight。三个 MOI 小查询本批 Rust 中位时延较低；TPCH q1/q6 的 Rust 中位时延为 MO 的 **43.01–63.51 倍**。最高容器 `memory.peak` 为 MO 1,127,612,416 bytes、Rust 28,536,832 bytes；CPU、在线非原子存储样本和逐查询数据见[冻结结果](docs/same-host-comparison.md#6-历史冻结基线8420c98未通过功能门槛)。官方完整 TPCH scope 为 MO 1305/1305、Rust 917/1305（388 failed）；MO 四份指定文件全部严格通过，Rust 的 DDL 11/11 和计数 8/8 通过，q1/q6 各 0/2。Rust q1/q6 因前置 snapshot/restore 未实现且已执行 DROP 而报 `unknown database tpch`；独立重载后的比较器 preflight 行值及列名一致，官方严格失败不变。详见[最终机器审计](compatibility/results/2026-11-21-same-host-comparison-final-audit-macos-arm64.json)。
+- Limitations：接受范围仅为本块固定输入、合格 SQL 批次和当次容器资源观察，`same_host_comparison_framework_accepted=true`、`all_five_performance_queries_eligible=true`，`selected_official_files_accepted_for_rust=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`、`general_rust_performance_advantage_demonstrated=false`。本批结果未通过 profiling 分离 Go 的贡献，`isolated_go_optimization_demonstrated=false`；FFI 微基准只支持批量边界设计。MO quickstart DISK-V2 与 mo-rust redb `Durability::Immediate` 不等价，真实断电和满盘恢复未验证；能力场景不是完整功能矩阵，跨账号订阅重连、S3 网络 IO、生产规模、长时和分布式结论未验证。未修改官方 case/result/tester/comparator，既有 `RSMetaData.java` 补丁保持原样；受保护容器前后逐字一致，本块容器和卷均已清理，未触碰宿主 6001、`matrixflow-mo` 或既有 MO 数据。
 
 ### 2026-11-21 — 可替换容器镜像与非 6001 Compose
 

@@ -1,8 +1,20 @@
 # MO 替代能力矩阵
 
-Partially confirmed（第 103 块同机同负载对比框架，正式测量待执行）：`cmd/mors-compare`、`internal/compare` 与 `scripts/mo_compare.py` 使用固定输入、统一 MySQL 客户端和独立双容器保存逐语句正确性、原始时延、吞吐、cgroup 资源和在线存储证据。第 82–101 块各有一个代表场景，性能清单包含 MOI 代表 SQL、窗口查询和固定 TPCH 小数据集。双方 preflight 成功且行值、列名一致是性能资格的必要条件；语义差异、错误和跳过单独保留。四份指定官方 TPCH 文件通过既有 tester 的完整 scope 结果独立判定，忽略和基础设施诊断不计通过。详见 [ADR 0171](adr/0171-same-host-comparison.md)与[操作说明](same-host-comparison.md)。
+**Partially confirmed（2026-11-21 纠偏候选 c3）：** 同一冻结镜像 `mors:stage103-correction-c3` 已完成统一重放，wrapper exit 0、耗时 316 秒。1071 组配对为 `1063 match / 2 row_mismatch / 1 rust_error / 2 mo_error / 3 same_error`，相对 `8420c98` 有 28 项转为 match、无新增非匹配项；配对数不是独立能力数，`compare_exit=0` 也不代表功能对齐。最终八项按五类机制保留：READ ONLY 写入及连带行差异、MO 默认估计统计、protected_databases 双方同错、saved-result 两项双方同错，以及 MO 对 PREPARE `meta_scan` 的两项单侧错误。原始双方结果和分类见 `target/stage103-correction/final-difference-ledger-c3.json`，`framework_or_comparison_issues=[]`。
 
-框架 Go race 测试和 Python 窄测试已通过；同一冻结候选的双容器正确性、性能数字及官方结果仍为 **Unverified**。MO 与 mo-rust 持久性配置不等价，本块不宣称完整 Matrixflow 产品套件或开发替换达标线完成。
+官方完整 TPCH 中，MO `1305/1305`，Rust `1254/1305`、51 failed；四份选定文件双方严格通过，snapshot 前置 `162/162`、cleanup snapshot `73/73`。Rust 剩余失败为 17 个独立查询直接失败、17 个 query-cache 同形失败和 17 个结果读取连带失败，直接机制包括 JOIN/扫描预算、`query interrupted` 和 q15 未支持形状；`query interrupted` 根因仍为 **Unverified**。未提高预算或逐语句修改预期，完整台账见 `target/stage103-correction/tpch-failure-ledger-c3.json`。
+
+现成负载复验已完成并保留原始命令、版本、输入哈希、吞吐、p50/p95/p99、错误率和 CPU/内存/IO。MO 完成 mysqlslap smoke→tier3；Rust 在 smoke setup 的 `CREATE SCHEMA` 返回 1235，未形成 OLTP 性能对照。SF0.05 TPC-H 仅 q1/q6 通过 preflight；q1 因一次 `query interrupted` 取消性能资格，q6 三次结果完全一致，Rust 中位时延为 MO 的 430.87 倍。详见[纠偏候选 c3](same-host-comparison.md#8-纠偏候选-c3)及 `target/stage103-correction/benchmark/benchmark-summary-c3.json`。
+
+本轮完整 `make check` 按安排取消，`make inventory` exit 0、库存 478 个代码文件。快照的专门 crash/fault-injection/format 测试未运行，不声明完整持久化验收；双方持久性配置不可比。`official_selected_accepted=true` 只覆盖四份选定文件，`feature_alignment_accepted=false`、`official_full_tpch_accepted=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`、`general_rust_performance_advantage_demonstrated=false`。
+
+Partially confirmed（历史小数据基线）（第 103 块同机同负载对比框架，`8420c9836b694fdbd1959e288b9ee48d1bb5c981`）：`cmd/mors-compare`、`internal/compare` 与 `scripts/mo_compare.py` 已在独立双容器完成固定输入、统一 MySQL 客户端、逐语句正确性、原始时延、吞吐、cgroup 资源和在线存储测量。20 个能力场景覆盖第 82–101 块的代表形状，五个性能查询全部通过双方行值及列名 preflight，没有跳过。详见 [ADR 0171](adr/0171-same-host-comparison.md)与[冻结结果](same-host-comparison.md#6-历史冻结基线8420c98未通过功能门槛)。
+
+1071 组配对比较保留 `match=1035`、`metadata_mismatch=25`、`row_mismatch=4`、`rust_error=2`、`different_errors=2`、`mo_error=2`、`same_error=1`，差异未计为通过。15000 次正式操作、100 次预热及 60 个批次错误均为 0。三个 MOI 小查询的 Rust 中位时延较低；TPCH q1/q6 的 Rust 中位时延为 MO 的 **43.01–63.51 倍**。最高容器 `memory.peak` 为 MO 1,127,612,416 bytes、Rust 28,536,832 bytes。持久性配置不等价，不能据此宣称通用 Rust 优势或量化解决 Go 性能问题。
+
+官方完整 TPCH scope 中，MO 为 `1305/1305`、wrapper/tester exit 0/0，四份指定文件全严格通过；Rust 为 `917 success/388 failed`、exit 1/1，DDL `11/11` 与计数 `8/8` 通过，q1/q6 各 `0/2`。Rust 的 snapshot/restore 未实现并在后续产生 `unknown database tpch`，该失败不属于已观测的 q1/q6 值不一致；比较器独立重载后的原始行值和列名一致，官方严格结果仍不通过。
+
+`same_host_comparison_framework_accepted=true`、`all_five_performance_queries_eligible=true` 仅接受本页固定范围。`selected_official_files_accepted_for_rust=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`、`general_rust_performance_advantage_demonstrated=false`、`equivalent_durability_demonstrated=false`。完整 MOI 产品、1009、make experiments、真实断电、满盘、生产规模和分布式场景未验收。未修改官方 case/result/tester/comparator，既有 `RSMetaData.java` 补丁保持原样。完整证据见[最终机器审计](../compatibility/results/2026-11-21-same-host-comparison-final-audit-macos-arm64.json)。
 
 Confirmed（第 102 块可替换容器与非 6001 Compose）：`deploy/Dockerfile` 固定 Go 1.25.7、Rust 1.97.1 多阶段构建，Debian 运行时以 UID/GID 10001 执行；镜像记录源码 revision 和二进制 SHA256。`mors ping` 使用真实 MySQL 连接和 Ping 做认证健康检查。`ServeWithOptions` 仅在显式 `--allow-non-loopback` 时接受非 loopback listener，所有模式强制非空用户及密码；原 `Serve` 和 CLI 默认继续保持 loopback。独立 Compose 默认容器 `mors-mo`、卷 `mors-mo-data`、网络 `mors-moi`、宿主 `127.0.0.1:16001` 和 READ COMMITTED；Matrixflow override 保留 `mo` 服务网络身份并替换数据卷和启动配置。详见 [ADR 0170](adr/0170-container-replacement-listener.md)与[操作说明](container-replacement.md)。
 

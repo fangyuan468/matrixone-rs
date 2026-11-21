@@ -733,6 +733,11 @@ pub(super) fn authorize(
                     name.split('.').next().unwrap().to_owned(),
                 ))
             }
+            crate::sql::Command::CreateSnapshot { .. }
+            | crate::sql::Command::DropSnapshot { .. }
+            | crate::sql::Command::RestoreDatabase { .. } => {
+                Some((Privilege::AccountAll, String::new()))
+            }
             crate::sql::Command::DropDatabase(..) => Some((Privilege::DropDatabase, String::new())),
             crate::sql::Command::Drop(name, _) => {
                 let table = crate::schema::table_name(name, database)?;

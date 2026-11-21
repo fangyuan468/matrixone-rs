@@ -55,9 +55,17 @@ fn scalar_metrics_preserve_input_precision_and_nulls() {
     assert_eq!(
         distance.rows[0],
         vec![
-            Cell::Float(0.5477225411817617),
+            Cell::Float(0.5477225184440613),
             Cell::Float(0.29999998211860657),
         ]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT l2_distance(CAST('[0,0]' AS VECF32(2)),'[0.5,0.5]')"
+        )
+        .rows,
+        vec![vec![Cell::Float(0.7071067690849304)]]
     );
     let null = sql(
         &mut s,

@@ -210,6 +210,7 @@ impl Engine {
         password_history::validate(&tx, version)?;
         protected_databases::validate(&tx, version)?;
         publication::validate(&tx, version)?;
+        crate::snapshots::initialize(&tx)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         let protected_databases_globals = protected_databases::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
@@ -701,6 +702,47 @@ fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn execute_persistent_write(
+    (command, selected_rows): (crate::sql::Command, Option<crate::write::WriteInput>),
+    (tx, source_view): (&WriteTransaction, &View<'_>),
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
+    creator: &crate::views::Creator,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+) -> Result<Reply> {
+    if matches!(
+        &command,
+        crate::sql::Command::CreateSnapshot { .. }
+            | crate::sql::Command::DropSnapshot { .. }
+            | crate::sql::Command::RestoreDatabase { .. }
+    ) {
+        if selected_rows.is_some() {
+            return Err(storage("unexpected snapshot write input"));
+        }
+        return crate::snapshots::execute(
+            command,
+            tx,
+            source_view,
+            context,
+            sequences,
+            creator,
+            initialize_format,
+            cancel,
+        );
+    }
+    crate::write::execute(
+        (command, selected_rows),
+        (tx, source_view),
+        context,
+        cancel,
+        sequences,
+        creator,
+        initialize_format,
+    )
+}
+
 impl Session {
     /// Start an authenticated client without an implicitly selected database.
     pub fn clear_current_database(&mut self) {
@@ -835,6 +877,9 @@ impl Session {
                 | crate::sql::Command::CreateView(..)
                 | crate::sql::Command::CreateDatabase(..)
                 | crate::sql::Command::DropDatabase(..)
+                | crate::sql::Command::CreateSnapshot { .. }
+                | crate::sql::Command::DropSnapshot { .. }
+                | crate::sql::Command::RestoreDatabase { .. }
                 | crate::sql::Command::Drop(..)
                 | crate::sql::Command::DropMany(..)
                 | crate::sql::Command::DropView(..)
@@ -927,10 +972,10 @@ impl Session {
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
-        let dropped_database = if let crate::sql::Command::DropDatabase(name, _) = &command {
-            Some(name.clone())
-        } else {
-            None
+        let dropped_database = match &command {
+            crate::sql::Command::DropDatabase(name, _)
+            | crate::sql::Command::RestoreDatabase { database: name, .. } => Some(name.clone()),
+            _ => None,
         };
         let mut result = match command {
             crate::sql::Command::Begin(access_mode) => {
@@ -1139,6 +1184,37 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        if let Some((source, snapshot)) =
+                            crate::snapshots::source(&query, &self.database)?
+                        {
+                            let authorized = crate::snapshots::rewrite(&query, None)?;
+                            let command = crate::sql::Command::Select(authorized, parameters);
+                            view.check_system_table_visibility(&source)?;
+                            if let Some(principal) = &self.principal {
+                                roles::authorize(
+                                    &view,
+                                    principal,
+                                    &command,
+                                    &self.database,
+                                    self.secondary_roles,
+                                    &self.cancel,
+                                )?;
+                            }
+                            let internal =
+                                crate::snapshots::bind(&view, self.tenant, &source, &snapshot)?;
+                            let query = crate::snapshots::rewrite(&query, Some(&internal))?;
+                            let snapshot_view = view.with_tenant(crate::snapshots::INTERNAL_TENANT);
+                            return crate::query::select_ordered(
+                                &query,
+                                &snapshot_view,
+                                context,
+                                &self.cancel,
+                                prepare,
+                                true,
+                                None,
+                            )
+                            .map(|(reply, _)| reply);
+                        }
                         let subqueries = subquery::Execution::new(self, &view, context);
                         let context = EvalContext {
                             subqueries: Some(&subqueries),
@@ -1412,7 +1488,7 @@ impl Session {
                     let (command, selected_rows) =
                         insert_select::materialize(self, command, &view, context, false)?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                    crate::write::execute(
+                    execute_persistent_write(
                         (command, selected_rows),
                         (tx, &view),
                         context,
@@ -1494,7 +1570,7 @@ impl Session {
                             | crate::sql::Command::Update(..)
                             | crate::sql::Command::Delete(..)
                     );
-                    let reply = crate::write::execute(
+                    let reply = execute_persistent_write(
                         (command, selected_rows),
                         (&tx, &view),
                         context,

@@ -2280,7 +2280,7 @@ fn apply_referential_writes(
     view: &View<'_>,
     roots: Vec<ReferentialRoot>,
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<u64> {
     let writes = prepare_referential_writes(view, roots, cancel)?;
     let mut prepared = Vec::with_capacity(writes.len());
     for write in writes {
@@ -2334,7 +2334,10 @@ fn apply_referential_writes(
         #[cfg(test)]
         crate::ownership::checkpoint("index_entries_written")?;
     }
-    Ok(())
+    Ok(prepared
+        .iter()
+        .map(|(_, changes, _)| changes.iter().filter(|(_, value)| value.is_none()).count() as u64)
+        .sum())
 }
 
 fn execute_multi_update(
@@ -2527,6 +2530,13 @@ pub(crate) fn execute(
         }
     };
     match command {
+        Command::CreateSnapshot { .. }
+        | Command::DropSnapshot { .. }
+        | Command::RestoreDatabase { .. } => {
+            return Err(storage(
+                "snapshot command bypassed persistent write dispatch",
+            ));
+        }
         Command::DropDatabase(name, if_exists) => {
             if name == "default" {
                 return Err(Error::unsupported(
@@ -2625,7 +2635,10 @@ pub(crate) fn execute(
             }
             crate::object_ids::create_database(tx, &key)?;
             crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
-            Ok(Reply::default())
+            Ok(Reply {
+                affected: 1,
+                ..Default::default()
+            })
         }
         Command::Create(
             mut create,
@@ -3621,7 +3634,7 @@ pub(crate) fn execute(
                 Command::Delete(_, _) => ReferentialOperation::Delete,
                 _ => unreachable!(),
             };
-            apply_referential_writes(
+            let referential_affected = apply_referential_writes(
                 tx,
                 &view,
                 vec![ReferentialRoot {
@@ -3633,6 +3646,11 @@ pub(crate) fn execute(
                 }],
                 cancel,
             )?;
+            let affected = if operation == ReferentialOperation::Delete {
+                referential_affected
+            } else {
+                affected
+            };
             Ok(Reply {
                 affected,
                 insert_id,

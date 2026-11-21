@@ -43,3 +43,21 @@ MO 使用本地 `matrixorigin/matrixone:4.2.8` quickstart DISK-V2 配置；mo-ru
 - Go 测试覆盖语句拆分、重复输入摘要、官方输入变化、NULL/空串、列名差异、原始 schema、重复/孤儿 measurement、明确跳过、cgroup 解析和汇总。
 - Python 测试覆盖非 6001 外部端点、双目标性能资格、错误保留和四份官方文件严格完整性。
 - 最终同一镜像候选运行双方正确性、预热、正式批次、资源/存储采样和官方 TPCH 回放；实际数字及未覆盖范围记录在兼容性报告，不由本 ADR 预设。
+
+### 冻结验收结果（2026-11-21）
+
+- 产品提交 `8420c9836b694fdbd1959e288b9ee48d1bb5c981`、镜像 `mors:stage103-8420c98` 和实际比较器 SHA256 `8f0dedfc555563028ab17f86c8307e4788c30e9a78d7c5bc23d51f902e2564d8` 已完成同一轮正式运行。共享 readiness、比较器和清理均成功，本次容器及卷已删除，受保护容器前后记录逐字一致。
+- 20 个能力场景和固定 TPCH 输入形成 1071 组配对比较：`match=1035`、`metadata_mismatch=25`、`row_mismatch=4`、`rust_error=2`、`different_errors=2`、`mo_error=2`、`same_error=1`。差异及单侧错误均保留原始结果，未转换为通过。
+- 五个性能查询全部具备资格，无跳过。`warmup=2`、`repeat=3`、每 worker 100 次、并发 1/4 共形成 15000 条正式测量和 60 个批次，错误为 0，所有时延为正且行摘要保持一致。独立审计重新计算了操作数、中位数、吞吐和 CPU 采样窗口。
+- 三个 MOI 小查询的 Rust 中位时延较低；TPCH q1/q6 的 Rust 中位时延为 MO 的 43.01–63.51 倍。最高容器 `memory.peak` 分别为 MO 1,127,612,416 bytes 和 Rust 28,536,832 bytes。持久性配置不等价，结果不构成同保证性能排名或通用语言结论。
+- 官方完整 TPCH scope：MO `1305/1305`、wrapper/tester exit 0/0，四份指定文件全严格通过；Rust `917 success/388 failed`、exit 1/1，DDL `11/11`、计数 `8/8` 通过，q1/q6 各 `0/2`。Rust 的 snapshot/restore 未实现导致后续 `unknown database tpch`，不能改写为 q1/q6 值不一致。独立比较器重载后的 q1/q6 原始行值和列名双方一致，官方严格失败保持不变。
+- 最终机器审计保存环境、版本、输入、逐语句状态、性能与官方计数、差异分类、原始产物哈希和压缩包校验。完整 `make check` 与 `make inventory` 的实际退出状态记录在审计中；完整表格和分析见[同机对比说明](../same-host-comparison.md#6-历史冻结基线8420c98未通过功能门槛)及[机器审计](../../compatibility/results/2026-11-21-same-host-comparison-final-audit-macos-arm64.json)。
+
+### 纠偏候选 c3 复验
+
+- c3 统一重放 exit 0、耗时 316 秒，1071 组配对为 `1063 match / 2 row_mismatch / 1 rust_error / 2 mo_error / 3 same_error`，28 项由基线转为 match，无新增非匹配项。剩余差异按 READ ONLY、估计统计、双方同错和 MO 单侧 PREPARE 能力边界分类，原始结果见 `target/stage103-correction/final-difference-ledger-c3.json`。
+- 官方完整 TPCH 为 MO `1305/1305`、Rust `1254/1305`（51 failed）；四份选定文件双方严格通过，snapshot 前置 `162/162`、cleanup snapshot `73/73`。51 项失败为 17 个独立直接失败、17 个 query-cache 同形失败和 17 个结果读取连带失败，未通过提高预算或修改预期消除。
+- mysqlslap 原始负载在 MO 完成 smoke/tier1/tier2/tier3；Rust 在 smoke setup 的 `CREATE SCHEMA` 返回 1235，未形成 OLTP 性能对照。SF0.05 TPC-H 的 q1 因正式重复一次 `query interrupted` 取消资格；q6 三次行值、列名、列类型均一致，Rust 中位时延为 MO 的 430.87 倍。
+- benchmark 的机器审计重新核对操作数、吞吐、最近秩百分位、最终内容摘要、逐次结果、错误率和资源窗口。原始证据及命令见 `target/stage103-correction/benchmark/benchmark-summary-c3.json`；编排 exit 0 不覆盖 SQL 层失败。
+
+本块接受的是对比框架及上述有界实测，不接受完整 MO SQL、完整 Matrixflow 产品套件或开发替换达标线。完整 `make check` 按安排取消。真实断电、满盘、生产规模和分布式场景仍未验证。

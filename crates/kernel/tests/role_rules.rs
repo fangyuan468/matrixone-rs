@@ -81,8 +81,18 @@ fn ddl_readback_variable_and_role_lifecycle_use_real_rule_storage() {
             .collect::<Vec<_>>(),
         ["role_id", "rule_name", "rule"]
     );
+    assert_eq!(probe.columns[2].kind, "text");
+    let shown = sql(&mut admin, "SHOW RULES ON ROLE r");
     assert_eq!(
-        sql(&mut admin, "SHOW RULES ON ROLE r").rows,
+        shown
+            .columns
+            .iter()
+            .map(|column| column.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["varchar", "varchar"]
+    );
+    assert_eq!(
+        shown.rows,
         vec![
             vec![text("d.projected"), text("SELECT id FROM d.other")],
             vec![text("d.t"), text("SELECT id,n FROM d.t WHERE n>1")],

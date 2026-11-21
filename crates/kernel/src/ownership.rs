@@ -442,7 +442,10 @@ pub(crate) fn authorize(
         | Command::Savepoint
         | Command::ReleaseSavepoint
         | Command::SetAutocommit(_)
-        | Command::CreateDatabase(..) => return Ok(()),
+        | Command::CreateDatabase(..)
+        | Command::CreateSnapshot { .. }
+        | Command::DropSnapshot { .. }
+        | Command::RestoreDatabase { .. } => return Ok(()),
         // MO checks CONNECT separately; database ownership alone does not authorize USE.
         Command::Use(_) => return Err(denied()),
         Command::DropDatabase(name, _) => name.clone(),
