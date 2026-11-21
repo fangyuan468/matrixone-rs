@@ -311,6 +311,13 @@ def run(args):
             ],
         }
         write_json(output / "targets.json", config)
+        readiness_command = [str(args.compare_binary.resolve()), "-workload", str(args.workload.resolve()),
+                             "-mo-source", str(args.mo_source.resolve()), "-config", str(output / "targets.json"),
+                             "-readiness-only"]
+        readiness_exit = run_logged(readiness_command, output / "readiness.log", env=env)
+        result["readiness_exit_code"] = readiness_exit
+        if readiness_exit != 0:
+            raise RuntimeError(f"target readiness failed with exit {readiness_exit}; see readiness.log")
         # Run the official lifecycle before workloads leave publications or other custom state.
         official = {}
         for kind in ["mo", "rust"]:

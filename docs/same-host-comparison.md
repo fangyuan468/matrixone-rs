@@ -53,7 +53,7 @@ python3 scripts/mo_compare.py \
 
 Colima 的 VM loopback 发布端口若在 macOS 宿主不可达，脚本使用 `colima ssh-config` 启动独立 SSH 转发。转发显式设置 `ControlMaster=no`、`ControlPath=none` 和 `ExitOnForwardFailure=yes`，只转发本次端口；结束时终止本次 SSH 进程。其他 Docker 运行时若端口不可达会明确失败。
 
-脚本先在空容器上完成官方 TPCH 生命周期，再运行会留下 publication 等自定义状态的能力与性能负载，避免 tester 的结尾清库受到后续场景干扰。脚本只清理由自己成功创建的容器和卷。官方 tester 返回 SQL 失败时保留结果和退出码，不将其改写成通过；runner、输入、资源采样或证据缺失等基础设施错误会使整个命令失败。
+脚本先通过同一比较器的 `-readiness-only` 入口确认双方 SQL、认证和会话初始化可用，在空容器上完成官方 TPCH 生命周期，再运行会留下 publication 等自定义状态的能力与性能负载，避免 tester 的结尾清库受到后续场景干扰。脚本只清理由自己成功创建的容器和卷。官方 tester 返回 SQL 失败时保留结果和退出码，不将其改写成通过；runner、输入、资源采样或证据缺失等基础设施错误会使整个命令失败。
 
 ## 3. 正确性和性能资格
 

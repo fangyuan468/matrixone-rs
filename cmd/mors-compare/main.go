@@ -26,8 +26,10 @@ func run() error {
 	configuration := flag.String("config", "", "two-target run configuration JSON")
 	output := flag.String("output", "", "new raw report JSON path")
 	validateOnly := flag.Bool("validate-only", false, "validate inputs and print the workload digest without connecting")
+	readinessOnly := flag.Bool("readiness-only", false, "wait for both configured targets without running the workload")
 	flag.Parse()
-	if *workload == "" || *moSource == "" || (!*validateOnly && (*configuration == "" || *output == "")) {
+	if *workload == "" || *moSource == "" || (*validateOnly && *readinessOnly) ||
+		(!*validateOnly && (*configuration == "" || (!*readinessOnly && *output == ""))) {
 		return errorsNewUsage()
 	}
 	plan, err := compare.LoadPlan(*workload, *moSource)
@@ -50,6 +52,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *readinessOnly {
+		return compare.WaitReady(ctx, config)
+	}
 	report, err := compare.Run(ctx, plan, config)
 	if err != nil {
 		return err
@@ -74,5 +79,5 @@ func run() error {
 }
 
 func errorsNewUsage() error {
-	return fmt.Errorf("usage: mors-compare -workload stage103.json -mo-source /path/to/matrixone -config targets.json -output new-report.json")
+	return fmt.Errorf("usage: mors-compare -workload stage103.json -mo-source /path/to/matrixone -config targets.json [-readiness-only | -output new-report.json]")
 }

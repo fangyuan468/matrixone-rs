@@ -40,6 +40,26 @@ type targetRunner struct {
 	client ClientConfiguration
 }
 
+func WaitReady(ctx context.Context, config Config) error {
+	if len(config.Targets) != 2 {
+		return errors.New("exactly two targets are required")
+	}
+	for _, target := range config.Targets {
+		runner, err := openTarget(target, config.Client, config.Parameters.Concurrency)
+		if err != nil {
+			return err
+		}
+		if err := runner.waitReady(ctx); err != nil {
+			_ = runner.db.Close()
+			return err
+		}
+		if err := runner.db.Close(); err != nil {
+			return fmt.Errorf("close ready target %s: %w", target.Name, err)
+		}
+	}
+	return nil
+}
+
 func Run(ctx context.Context, plan Plan, config Config) (Report, error) {
 	report := Report{
 		SchemaVersion: ReportSchemaVersion, Framework: "mo-rust-stage103",
