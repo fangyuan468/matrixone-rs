@@ -3,6 +3,8 @@ FROM golang:1.25.7-bookworm AS go_toolchain
 FROM rust:1.97.1-bookworm AS build
 COPY --from=go_toolchain /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}"
+# The pinned base already has rustc/cargo; avoid rustup syncing unused components.
+ENV RUSTUP_TOOLCHAIN=1.97.1
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml go.mod go.sum ./
 COPY crates ./crates
