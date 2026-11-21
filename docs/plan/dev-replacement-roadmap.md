@@ -465,12 +465,13 @@
 - **官方验收**：同一冻结候选串行回放五份未改官方文件，pub_sub、pub_sub2、pub_sub3、pub_sub4、publish_subscribe 分别从 **17/20/0/0、153/201/0/0、36/35/0/0、5/4/0/0、62/193/0/0** 变为 **36/1/0/0、256/98/0/0、59/12/0/0、8/1/0/0、191/64/0/0**；合计新增成功 **277**，丢失成功、原始/无法配对新增错误行和错误迁移均为 **0**，45+45 个证据产物已复核。五份 tester/runner exit 均为 **1**，`selected_official_files_accepted=false`；Matrixflow `data_share.go:573-584,698-725,755-794` 原 SHOW、DDL 和目录查询形状由 Rust 集中测试验收。
 - **依赖**：第 82–99 块均保持已交付。
 
-### 第 101 块：fresh schema、真实 MOI 启动与租户链路验收
+### 第 101 块：fresh schema、真实 MOI 启动与租户链路验收（已交付）
 
-- **范围**：用未修改 Matrixflow 代码和空数据执行 `BootstrapSchema`、fresh system seed、守护 DDL、系统资源初始化、账号/用户/默认角色创建、fresh tenant schema/seed；随后执行第 82–100 块对应的 MOI 原 SQL 链路。发现遗漏时先回到对应能力块修复并更新本文件证据，不用跳过启动步骤通过。
-- **当前差距**：当前没有覆盖整条 MOI fresh 链路的验收证据。静态代码清单不能替代真实启动。
+- **交付**：提交 `bc7f5088a610c0d686fe194f476d79866d7b1823`；[汇集回归与限制](../mo-regression.md#2026-11-21-fresh-moi-启动租户链路与第-82100-块汇集回放)；冻结 `bin/mors` SHA256 `91a46b46f37a50323cece0d3f01ceeffaa9af1d0a9313615a984d15023765f7d`。
+- **实际范围**：未修改 Matrixflow revision `86f6cd7fb2bc43a013d68dffa196378ca0309980` 的独立源码、生成资产和新编译测试二进制，在 READ COMMITTED、全新空数据和隔离端口 16101 上完成 focused `TestFeatureSuiteWorkspaceLifecycleUsesProductSDK`，覆盖 fresh system/tenant schema、seed、系统资源、账号/用户/默认角色及运行时停止。8 次重连及重启目录均为 3 accounts、1 user、2 roles、2 user grants、35 role privileges；未修改生产 work-item repository 的 100 条批量、207315 字节单条写入和读回通过。共同机制补齐协议分包、字符集初始化、权限列表、角色成员、目录字段、发布订阅分派、布尔链、ODKU、索引提示及 JSON 等值等缺口；完整 `make check` 和 `make inventory` 均 exit 0，库存为 469 个代码文件、151315 物理行。最高存储格式 v77，ABI 14、feature bits 31 和既有资源预算边界保持登记。
+- **保留边界**：接受范围仅为 focused SDK/workspace 生命周期；日志保留 `scope_full=false`、`native_complete=false`、`product_complete=false`、`native_run_passed=false`。`selected_official_files_accepted=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。最终官方结果保留 2221 failed、30 ignored、1 abnormal 和两处与基线一致的清理诊断；完整 Matrixflow 产品套件、1009、make experiments、真实断电和满盘恢复未运行。官方 case/result/resources/comparator 与 Matrixflow 源码未改，tester 仅保留既有 `RSMetaData.equals` null/列数防护，补丁与冻结 `tester-pj.patch` 逐字一致。完整限制见[最终机器审计](../../compatibility/results/2026-11-21-fresh-moi-final-audit-macos-arm64.json)。
 - **可复用 MO 机制**：本块是集成 gate，无新的 MO 执行算法；语义仍引用第 82–100 块 owner。Matrixflow 入口固定为 `moi/pkg/dao/upgrade/registry.go:331-364`、`moi/pkg/components/upgrade/bootstrap.go:40-70`。
-- **官方验收**：串行汇集第 82–100 块官方文件，重点包括 `test/distributed/cases/ddl/create_table_like.sql`、`test/distributed/cases/ddl/alter_table_modify_column.sql`、`test/distributed/cases/metadata/information_schema.sql`、`test/distributed/cases/query_result/query_result.sql`；MOI fresh 本身没有固定 MO 官方案例，使用现有 Matrixflow 启动/测试入口，不修改其源码。
+- **官方验收**：同一冻结候选串行回放第 82–100 块及 `comment/comment.sql` 共 **47 份**未改官方文件，成功从 **5500** 增至 **5584**，新增成功 **84**，丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，共同错误块变化 **95** 处。7 份严格完整通过，其余 40 份 runner exit 1；其中 `metadata/information_schema.sql` tester exit 0，清理权限诊断使 runner exit 1。423 个最终及 423 个有效基线证据产物全部复核，`metadata_compared=true`，逐语句结果见[机器报告](../../compatibility/results/2026-11-21-fresh-moi-official-macos-arm64.json)。
 - **依赖**：第 82–100 块全部交付。
 
 ### 第 102 块：可替换容器镜像与非 6001 Compose
@@ -491,7 +492,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **3 块（101–103）**。第 100 块 SQL/事务/目录能力已交付，101 是 fresh 集成 gate，102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **2 块（102–103）**。第 101 块 focused fresh 集成 gate 已交付，完整 Matrixflow 产品套件和开发替换达标线仍未完成；102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
