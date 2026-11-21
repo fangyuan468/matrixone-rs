@@ -214,13 +214,14 @@ func openTarget(config TargetConfig, client ClientConfiguration, concurrency []i
 	if !ok || password == "" {
 		return nil, fmt.Errorf("target %s password environment variable is missing", config.Name)
 	}
-	if client.Driver != "github.com/go-sql-driver/mysql" || client.Location != "UTC" ||
+	if client.Driver != "github.com/go-sql-driver/mysql" || !client.AllowNativePasswords || client.Location != "UTC" ||
 		client.Isolation != "READ-COMMITTED" || client.Timezone != "+00:00" {
-		return nil, errors.New("client must use go-sql-driver/mysql, UTC, READ-COMMITTED and +00:00")
+		return nil, errors.New("client must use go-sql-driver/mysql with native passwords, UTC, READ-COMMITTED and +00:00")
 	}
 	driver := mysql.Config{
 		User: config.User, Passwd: password, Net: "tcp", Addr: config.Address,
-		ParseTime: client.ParseTime, Loc: time.UTC, Timeout: time.Duration(client.TimeoutMS) * time.Millisecond,
+		AllowNativePasswords: client.AllowNativePasswords,
+		ParseTime:            client.ParseTime, Loc: time.UTC, Timeout: time.Duration(client.TimeoutMS) * time.Millisecond,
 		ReadTimeout:      time.Duration(client.ReadTimeoutMS) * time.Millisecond,
 		WriteTimeout:     time.Duration(client.WriteTimeoutMS) * time.Millisecond,
 		MaxAllowedPacket: client.MaxAllowedPacket,

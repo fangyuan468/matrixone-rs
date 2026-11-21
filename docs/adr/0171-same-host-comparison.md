@@ -14,7 +14,7 @@
 
 `compatibility/workloads/stage103.json` 为第 82–101 块各保留一个代表场景，性能侧使用固定 MOI `workflow_app` 查询形状、窗口查询及固定 TPCH 小数据集。DDL、八份 INSERT、计数、q1 和 q6 直接只读加载固定 MO revision 的官方文件，不在清单中复制这些 SQL。三行 Parquet 输入也按内容哈希固定，并以只读挂载提供给双方。
 
-`internal/compare` 对清单、官方文件和附加输入计算确定性 SHA-256。双方统一使用 `go-sql-driver/mysql v1.10.1`、UTC、`utf8mb4`、READ COMMITTED、相同时长和包大小参数；每条连接显式设置隔离级别和时区。认证值只从环境变量读取，报告只记录环境变量名。
+`internal/compare` 对清单、官方文件和附加输入计算确定性 SHA-256。双方统一使用 `go-sql-driver/mysql v1.10.1`、显式启用 `mysql_native_password`、UTC、`utf8mb4`、READ COMMITTED、相同时长和包大小参数；每条连接显式设置隔离级别和时区。认证值只从环境变量读取，报告只记录环境变量名及非秘密认证插件开关。
 
 ### 正确性先于性能
 

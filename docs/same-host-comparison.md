@@ -8,7 +8,7 @@
 - DDL、八份 INSERT、`10_select_count.sql`、`q1.sql`、`q6.sql` 直接读取 `upstream/matrixone.toml` 固定 revision 的 MO 源码，不复制官方 SQL。
 - `stage103.parquet` 是三行合成整数输入，以只读方式挂载到双方的 `/fixtures/stage103.parquet`。
 - 默认 MO 基线为本地 `matrixorigin/matrixone:4.2.8`。镜像内 `mo-service` 的 commit 与固定 MO 源码的完整对应关系必须单独记录，不能由版本标签推定。
-- 双方统一使用 `github.com/go-sql-driver/mysql v1.10.1`、UTC、`utf8mb4`、READ COMMITTED 和 `+00:00` 会话时区。
+- 双方统一使用 `github.com/go-sql-driver/mysql v1.10.1`、显式启用的 `mysql_native_password`、UTC、`utf8mb4`、READ COMMITTED 和 `+00:00` 会话时区。
 
 先编译 Go runner 并只读校验工作负载：
 

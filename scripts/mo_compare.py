@@ -276,7 +276,8 @@ def run(args):
         forwards = start_loopback_forwards(ports, output)
         config = {
             "run_id": label,
-            "client": {"driver": "github.com/go-sql-driver/mysql", "parse_time": True, "location": "UTC",
+            "client": {"driver": "github.com/go-sql-driver/mysql", "allow_native_passwords": True,
+                       "parse_time": True, "location": "UTC",
                        "charset": "utf8mb4", "timeout_ms": 10000, "read_timeout_ms": 60000,
                        "write_timeout_ms": 60000, "max_allowed_packet": 67108864,
                        "transaction_isolation": "READ-COMMITTED", "timezone": "+00:00"},

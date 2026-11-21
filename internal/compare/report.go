@@ -37,16 +37,17 @@ type Report struct {
 }
 
 type ClientConfiguration struct {
-	Driver           string `json:"driver"`
-	ParseTime        bool   `json:"parse_time"`
-	Location         string `json:"location"`
-	Charset          string `json:"charset"`
-	TimeoutMS        int64  `json:"timeout_ms"`
-	ReadTimeoutMS    int64  `json:"read_timeout_ms"`
-	WriteTimeoutMS   int64  `json:"write_timeout_ms"`
-	MaxAllowedPacket int    `json:"max_allowed_packet"`
-	Isolation        string `json:"transaction_isolation"`
-	Timezone         string `json:"timezone"`
+	Driver               string `json:"driver"`
+	AllowNativePasswords bool   `json:"allow_native_passwords"`
+	ParseTime            bool   `json:"parse_time"`
+	Location             string `json:"location"`
+	Charset              string `json:"charset"`
+	TimeoutMS            int64  `json:"timeout_ms"`
+	ReadTimeoutMS        int64  `json:"read_timeout_ms"`
+	WriteTimeoutMS       int64  `json:"write_timeout_ms"`
+	MaxAllowedPacket     int    `json:"max_allowed_packet"`
+	Isolation            string `json:"transaction_isolation"`
+	Timezone             string `json:"timezone"`
 }
 
 type Target struct {
@@ -340,8 +341,9 @@ func ValidateReport(report Report, plan Plan) error {
 		}
 		targets[target.Name] = true
 	}
-	if len(targets) != 2 || report.Client.Driver != "github.com/go-sql-driver/mysql" || report.Client.Isolation != "READ-COMMITTED" || report.Client.Timezone != "+00:00" {
-		return errors.New("report requires mo/rust and identical explicit client semantics")
+	if len(targets) != 2 || report.Client.Driver != "github.com/go-sql-driver/mysql" || !report.Client.AllowNativePasswords ||
+		report.Client.Isolation != "READ-COMMITTED" || report.Client.Timezone != "+00:00" {
+		return errors.New("report requires mo/rust and identical explicit client semantics including native-password authentication")
 	}
 	expected := append(append([]Statement{}, plan.TPCHSetup...), plan.TPCHCorrectness...)
 	for _, scenario := range plan.Capabilities {

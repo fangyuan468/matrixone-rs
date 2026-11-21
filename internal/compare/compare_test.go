@@ -177,6 +177,28 @@ func TestValidateReportRawSchemaAndParentage(t *testing.T) {
 	}
 }
 
+func TestNativePasswordAuthenticationIsExplicit(t *testing.T) {
+	t.Setenv("COMPARE_TEST_PASSWORD", "synthetic")
+	target := TargetConfig{Target: Target{Name: "mo", Address: "127.0.0.1:16021", User: "root", Container: "test"}, PasswordEnv: "COMPARE_TEST_PASSWORD"}
+	client := ClientConfiguration{Driver: "github.com/go-sql-driver/mysql", Location: "UTC", Isolation: "READ-COMMITTED", Timezone: "+00:00"}
+	if _, err := openTarget(target, client, []int{1}); err == nil {
+		t.Fatal("accepted a client with native-password authentication implicitly disabled")
+	}
+	client.AllowNativePasswords = true
+	runner, err := openTarget(target, client, []int{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	plan, report := validReport()
+	report.Client.AllowNativePasswords = false
+	if err := ValidateReport(report, plan); err == nil {
+		t.Fatal("report hid disabled native-password authentication")
+	}
+}
+
 func TestValidateReportRecordsSkippedQuery(t *testing.T) {
 	plan, report := validReport()
 	report.PerformanceBatches = nil
@@ -265,7 +287,7 @@ func validReport() (Plan, Report) {
 	plan := Plan{Digest: "digest", Inputs: []Input{{Path: "workload", SHA256: "input", Bytes: 3}}, Dataset: []Statement{dataset}, Performance: []Statement{performance}}
 	report := Report{SchemaVersion: 1, Framework: "mo-rust-stage103", RunID: "run", CreatedAt: time.Now().UTC(),
 		WorkloadSHA256: plan.Digest, Inputs: plan.Inputs,
-		Client:     ClientConfiguration{Driver: "github.com/go-sql-driver/mysql", Isolation: "READ-COMMITTED", Timezone: "+00:00"},
+		Client:     ClientConfiguration{Driver: "github.com/go-sql-driver/mysql", AllowNativePasswords: true, Isolation: "READ-COMMITTED", Timezone: "+00:00"},
 		Parameters: RunParameters{Warmup: 1, Repeat: 1, OperationsPerWorker: 2, Concurrency: []int{1, 2}},
 		DataScale:  map[string]uint64{"rows": 1}, IndexDefinitions: []string{"PRIMARY KEY(id)"}, Limitations: []string{"synthetic unit test"}}
 	for _, target := range []string{"mo", "rust"} {
