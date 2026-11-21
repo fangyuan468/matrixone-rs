@@ -34,7 +34,7 @@ MO 使用本地 `matrixorigin/matrixone:4.2.8` quickstart DISK-V2 配置；mo-ru
 
 ### 官方正确性与验收边界
 
-现有 `scripts/mo_regression.py` 复用同一 tester 和结果解析，增加显式 loopback 非 6001 外部端点。外部目标必须提供冻结镜像内二进制 SHA-256，原 host 启动方式保持可用。完整 TPCH scope 用于装载和回放，另提取 `01_create_table.sql`、`10_select_count.sql`、`q1.sql`、`q6.sql` 的严格完整结果；忽略、未执行、异常和基础设施诊断均不算通过。
+现有 `scripts/mo_regression.py` 复用同一 tester 和结果解析，增加显式 loopback 非 6001 外部端点。外部目标必须提供冻结镜像内二进制 SHA-256，原 host 启动方式保持可用。完整 TPCH scope 先在空容器完成装载、回放和清理，再执行会留下 publication 等状态的能力与性能负载，避免跨阶段清库干扰。另提取 `01_create_table.sql`、`10_select_count.sql`、`q1.sql`、`q6.sql` 的严格完整结果；忽略、未执行、异常和基础设施诊断均不算通过。
 
 原始报告禁止断言完整 Matrixflow 产品验收或开发替换达标线完成。本块没有新内核算法，不改变存储格式、ABI、wire、预算和持久化语义。
 

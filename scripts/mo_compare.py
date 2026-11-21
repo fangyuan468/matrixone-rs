@@ -311,15 +311,7 @@ def run(args):
             ],
         }
         write_json(output / "targets.json", config)
-        compare_command = [str(args.compare_binary.resolve()), "-workload", str(args.workload.resolve()),
-                           "-mo-source", str(args.mo_source.resolve()), "-config", str(output / "targets.json"),
-                           "-output", str(output / "report.json")]
-        compare_exit = run_logged(compare_command, output / "compare.log", env=env)
-        result["compare_exit_code"] = compare_exit
-        if compare_exit != 0:
-            raise RuntimeError(f"comparison runner failed with exit {compare_exit}; see compare.log")
-        report = json.loads((output / "report.json").read_text())
-        write_json(output / "derived-summary.json", summarize_report(report))
+        # Run the official lifecycle before workloads leave publications or other custom state.
         official = {}
         for kind in ["mo", "rust"]:
             evidence_label = f"{label}-{kind}-official"
@@ -340,6 +332,15 @@ def run(args):
             shutil.copytree(evidence, destination)
             official[kind] = {"tester_wrapper_exit_code": official_exit, **official_selection(destination)}
         write_json(output / "official-selected.json", official)
+        compare_command = [str(args.compare_binary.resolve()), "-workload", str(args.workload.resolve()),
+                           "-mo-source", str(args.mo_source.resolve()), "-config", str(output / "targets.json"),
+                           "-output", str(output / "report.json")]
+        compare_exit = run_logged(compare_command, output / "compare.log", env=env)
+        result["compare_exit_code"] = compare_exit
+        if compare_exit != 0:
+            raise RuntimeError(f"comparison runner failed with exit {compare_exit}; see compare.log")
+        report = json.loads((output / "report.json").read_text())
+        write_json(output / "derived-summary.json", summarize_report(report))
         for kind in ["mo", "rust"]:
             logs = subprocess.run(["docker", "logs", names[kind]], capture_output=True, text=True)
             (output / f"{kind}-container.log").write_text(logs.stdout + logs.stderr)
