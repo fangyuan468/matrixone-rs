@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-21 可替换容器与非 6001 Compose 汇集回放
+
+Confirmed（有界容器替换与并排运行，`c5dc2744…`）：最终镜像 `mors:stage102-c5dc274` 的 revision 为 `c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`，image ID 为 `sha256:59dd5516420317c5e36001a99eea8e6574549ecca3fe5db8b1f7141ab33984c7`，Linux arm64 二进制 SHA256 为 `8829dd95b61ec7a4c184a587c3c2a943bb10a253e61647db68be16fa44a37f66`。独立 Compose 使用容器 `mors-mo`、空卷 `mors-mo-data`、网络 `mors-moi` 和宿主 `127.0.0.1:16001`，容器监听 `0.0.0.0:6001` 必须显式传 `--allow-non-loopback`，默认事务隔离为 READ COMMITTED。真实认证健康检查、容器及宿主正确密码、两个错误密码预期失败、fresh DDL/DML、8 次重连、重启读回、独立卷挂载、UID 10001、ABI 14/feature bits 31 和二进制溯源等 18 项汇总断言通过。未修改 Matrixflow 源码的 focused `TestFeatureSuiteWorkspaceLifecycleUsesProductSDK` exit 0，覆盖容器内 fresh SDK/workspace 生命周期；日志保留 `scope_full=false`、`native_complete=false`、`product_complete=false`、`native_run_passed=false`。
+
+Matrixflow override 合并配置九项断言全部通过，确认镜像 revision、独立容器和卷、宿主非 6001 loopback、显式非 loopback opt-in、认证健康检查、READ COMMITTED 及 Matrixflow 网络身份；未启动或停止 Matrixflow 服务。`kb-single-file-regression-mo` 和 `mf-pr22011-cj-mo` 的 running/StartedAt 前后不变，Matrixflow tracked 源码未改。本块容器、卷、网络和独立 SSH 隧道均已移除，宿主 16001 无 listener，宿主 6001、`matrixflow-mo` 和既有 MO 数据未触碰。
+
+首次容器终验 exit 1：容器健康且容器内认证成功，Colima 0.10.3 将 `127.0.0.1:16001` 发布在 VM loopback，macOS 宿主正确密码连接返回 2003。最终验收使用独立 `ControlMaster=no`、`ControlPath=none` SSH loopback 隧道，driver exit 0；未重启或重配 Colima。首次 override 断言 exit 1 是自定义检查误查网络键，实际合并配置保留 service network key `moi`、顶层 `networks.moi.name=matrixflow_moi` 和固定地址 `172.22.0.11`；修正断言后的 rerun 全过，产品 Compose 配置未改。首次及最终证据均保留在 `target/stage102-verification/`。
+
+宿主冻结 `bin/mors` SHA256 为 `bdb0165bbed5f59ed7479548ce6bd6f9abff00992ed818d2c9beff61675ff93b`（size 43570546，mtime `2026-11-21 16:57:46 +0800`），与 `target/stage102-verification/final-host/candidate-mors-final` 字节一致。完整 `make check` exit 0，耗时 6892.57 秒；`make inventory` exit 0，库存为 **469 个代码文件、151419 物理行**。主库最高格式 v77、ABI 14、feature bits 31、64 列和 16 MiB 扫描/写集预算保持登记边界。
+
+以各文件原始冻结证据及第 101 块最终证据分别作基线，同一候选串行回放第 82–100 块及 `comment/comment.sql` 共 **47 份**未改官方文件。所有最终文件均为 REPEATABLE-READ、socket timeout 6000 ms，`case_result_sha256` 与对应基线一致且 `metadata_compared=true`。部署行为没有直接官方 SQL 案例，下表是功能回归守护，不能替代上述容器和 MOI 原路径验收。
+
+| 对照基线 | 基线成功 | 最终成功 | 新增成功 | 丢失成功 | 原始/无法配对新增错误行 | 错误迁移 | 共同错误块变化 | success/error 字节一致文件数 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 各文件原始基线 | 5500 | 5765 | 265 | 0 | 0 / 0 | 0 | 144 | 33 / 25 |
+| 第 101 块 | 5584 | 5765 | 181 | 0 | 0 / 0 | 0 | 86 | 46 / 41 |
+
+最终 47 份合计 **7836 total、5765 success、2041 failed、30 ignored、0 abnormal**。严格完整通过仍为 `metadata/information_schema_statistics.sql`、`vector/vector_ivfflat_committed_search.sql`、`vector/vector_ivfflat_inmem_search.sql`、`set/set_transaction.sql`、`function/func_json_valid.test`、`dml/show/show6.sql`、`zz_accesscontrol/role_rule.sql` 共 **7 份**。其余 **40 份** runner exit 1，其中 **39 份** tester exit 1；`metadata/information_schema.sql` tester exit 0，但 `drop database` 权限清理诊断使 runner exit 1。最终没有文件级超时、未执行、未报告、上游跳过、结果解析或全局基础设施诊断；保留上述一处文件级权限清理诊断。每份 9 类证据均已校验，最终、原始基线和第 101 块各 **423 个**产物。
+
+相对第 101 块，46 份 success 字节一致；`window/window.sql` 从 **557 success、509 failed、3 ignored、1 abnormal** 变为 **738/329/3/0**，新增成功 **181**、丢失成功 **0**。第 101 块该文件有活动写事务导致的清理诊断，本次没有该诊断；本块产品改动限于部署和监听，以上仅是回放观察，因果为 **Unverified**，不归因于容器提交，也不宣称窗口语义或完整窗口文件已修复。其余五份文件的计数不变而 error 字节因共同错误块内容变化未保持逐字一致，均保留完整前后块，未计为通过。逐语句、逐错误块和真实退出码见[逐文件机器结果](../compatibility/results/2026-11-21-container-replacement-official-macos-arm64.json)及[最终机器审计](../compatibility/results/2026-11-21-container-replacement-final-audit-macos-arm64.json)。
+
+官方 case/result/resources/comparator 与 Matrixflow 源码保持未改。tester revision 为 `309a0ca650e0c55e90292767fd61e4976818d66d`，仅保留既有 `RSMetaData.equals` null/列数防护，补丁 SHA256 `feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91`，与第 101 块冻结补丁逐字一致。初次回放后核对因 MO 仓库状态由空变为 `?? .worktrees/` 而 exit 1；该目录来源为 **Unverified**，完整保留且未清理。追加 tracked-only 只读核对 exit 0：MO revision 不变、tracked 工作树及索引无差异，tester revision/status/patch 不变，冻结候选、`bin/mors` 和官方回放哈希一致。
+
+`container_image_and_non_6001_compose_accepted=true`、`container_fresh_reconnect_restart_and_parallel_mo_preservation_accepted=true`、`matrixflow_override_config_accepted=true`、`focused_fresh_moi_lifecycle_in_container_accepted=true` 仅覆盖上述有界范围。`selected_official_files_accepted=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。完整 Matrixflow 产品套件、1009、make experiments、真实断电和满盘恢复未运行；第 103 块同机同载比较框架未执行，本块不作性能结论。未清理 target。
+
 ## 2026-11-21 fresh MOI 启动、租户链路与第 82–100 块汇集回放
 
 Confirmed（focused fresh MOI 生命周期，`91a46b46…`）：未修改 Matrixflow revision `86f6cd7fb2bc43a013d68dffa196378ca0309980` 的独立源码、生成资产和新编译测试二进制，在全新空数据目录及隔离端口 16101 上执行 `TestFeatureSuiteWorkspaceLifecycleUsesProductSDK`。fresh system schema、初始验证、系统资源、Java/Python/Go worker、fresh tenant schema/seed、账号/用户/默认角色及运行时停止均完成，测试进程 exit 0，隔离级别为 READ COMMITTED。日志同时保留 `scope_full=false`、`native_complete=false`、`product_complete=false`、`native_run_passed=false`，因此这里只接受该 focused SDK/workspace 生命周期，不接受完整 Matrixflow 产品套件。

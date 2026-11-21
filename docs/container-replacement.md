@@ -54,6 +54,22 @@ docker compose -f deploy/docker-compose.yaml ps
 mysql --ssl-mode=DISABLED -h 127.0.0.1 -P 16001 -u root -p default
 ```
 
+### Colima 的 loopback 端口转发
+
+在已验证的 Colima 0.10.3 环境中，绑定到 `127.0.0.1` 的 Compose 发布端口监听在虚拟机 loopback 上，macOS 宿主可能因此连接不到 16001。容器健康且 `docker compose ps` 已显示端口映射时，若宿主连接返回 2003，可用独立 SSH 进程转发同一 loopback 地址，无需开放其他网卡或重启 Colima：
+
+```sh
+colima ssh-config > /tmp/mors-colima-ssh-config
+chmod 600 /tmp/mors-colima-ssh-config
+colima_host=$(awk '/^Host / {print $2; exit}' /tmp/mors-colima-ssh-config)
+ssh -F /tmp/mors-colima-ssh-config -N -T \
+  -o BatchMode=yes -o ExitOnForwardFailure=yes \
+  -o ControlMaster=no -o ControlPath=none \
+  -L 127.0.0.1:16001:127.0.0.1:16001 "$colima_host"
+```
+
+保持该进程运行，再从另一个终端执行宿主机连接。验收结束后按 Ctrl-C 关闭隧道并删除 `/tmp/mors-colima-ssh-config`。`ControlMaster=no` 和 `ControlPath=none` 保证转发随该进程退出，不留在 Colima 的共享 SSH 复用进程中。其他 Docker 运行时应先核对实际宿主 listener 和连接结果，再决定是否需要同类转发。
+
 同一 Docker 网络内的客户端使用 `mo:6001`。健康检查也使用真实账号认证：
 
 ```sh

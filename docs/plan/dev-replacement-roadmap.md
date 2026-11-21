@@ -1,7 +1,7 @@
 # 空数据开发替换达标线与剩余能力块
 
 日期：2026-11-20
-状态：第 100 块已交付（`76b85831674708646e950da82f570f6803b7d616`）；第 101 块是下一执行块。
+状态：第 102 块已交付（`c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`）；第 103 块是下一执行块。
 
 ## 0. 基线、路径和证据边界
 
@@ -474,13 +474,14 @@
 - **官方验收**：同一冻结候选串行回放第 82–100 块及 `comment/comment.sql` 共 **47 份**未改官方文件，成功从 **5500** 增至 **5584**，新增成功 **84**，丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，共同错误块变化 **95** 处。7 份严格完整通过，其余 40 份 runner exit 1；其中 `metadata/information_schema.sql` tester exit 0，清理权限诊断使 runner exit 1。423 个最终及 423 个有效基线证据产物全部复核，`metadata_compared=true`，逐语句结果见[机器报告](../../compatibility/results/2026-11-21-fresh-moi-official-macos-arm64.json)。
 - **依赖**：第 82–100 块全部交付。
 
-### 第 102 块：可替换容器镜像与非 6001 Compose
+### 第 102 块：可替换容器镜像与非 6001 Compose（已交付）
 
-- **范围**：在 mo-rust 仓库提供可构建镜像、独立 Compose/override、健康检查和空卷初始化；默认使用独立容器名、数据卷、网络和非 6001 宿主端口（建议 16001），提供 Matrixflow 现有 `MATRIXONE_IMAGE/MO_CONTAINER_NAME/MO_HOST_PORT` 或显式连接配置的替换说明。测试配置只用占位凭证。
-- **当前差距**：仓库未发现现成 MOI 替换镜像/compose 入口；`internal/gateway/server.go:24-30` 与 `cmd/mors/main.go:59-60` 强制 loopback。块内必须增加显式 opt-in 的容器网络监听和认证校验，保持默认本机安全行为，不能只在宿主机 127.0.0.1 映射端口后宣称容器可替换。
-- **可复用 MO 机制**：部署块无 MO 内核算法；参考 `optools/matrixflow/docker-compose.yaml:16-20` 的覆盖入口，文件归 mo-rust 所有，不修改 Matrixflow compose、不启动或停止 `matrixflow-mo`。
-- **官方验收**：部署行为没有直接 MO 官方 SQL 文件，标记**未知/待查**；功能回归复用第 101 块集合，并在非 6001 容器上执行 fresh/重连/并行 MO 存活性检查。
-- **依赖**：第 101 块先在本地冻结候选上通过，再固化镜像；交付时记录镜像内容对应的 mo-rust commit 与二进制 SHA256。
+- **交付**：提交 `c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`；[ADR 0170](../adr/0170-container-replacement-listener.md)与[容器替换说明](../container-replacement.md)。最终镜像 `mors:stage102-c5dc274` 的 Linux arm64 二进制 SHA256 为 `8829dd95b61ec7a4c184a587c3c2a943bb10a253e61647db68be16fa44a37f66`；宿主冻结 `bin/mors` SHA256 为 `bdb0165bbed5f59ed7479548ce6bd6f9abff00992ed818d2c9beff61675ff93b`。
+- **实际范围**：固定 Go 1.25.7、Rust 1.97.1 多阶段镜像以 UID/GID 10001 运行；真实 `mors ping` 认证健康检查和显式 `--allow-non-loopback` 保留默认 loopback 安全边界并强制认证。独立 Compose 默认 `mors-mo`、`mors-mo-data`、`mors-moi`、`127.0.0.1:16001` 和 READ COMMITTED；Matrixflow override 复用 `mo` 网络身份。fresh 空卷、双向认证、错误密码拒绝、DDL/DML、8 次重连、重启读回、独立卷挂载、focused fresh MOI 和 override 九项断言均通过；完整 `make check`、`make inventory` exit 0，库存为 469 个代码文件、151419 物理行。两个并行 MO 容器 running/StartedAt 不变，本块合成资源及独立 Colima 隧道已清理。
+- **保留边界**：接受范围是容器打包、非 6001 并排运行、配置 override 和 focused MOI 生命周期。完整 Matrixflow 产品套件、1009、make experiments、真实断电、满盘恢复及第 103 块未运行；`selected_official_files_accepted=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。首次容器验收的 Colima 宿主 2003、首次 override 断言误查网络键及初次回放后未跟踪 `.worktrees/` 均保留真实 exit 1；最终容器与断言 rerun 通过，tracked-only 后续核对 exit 0，`.worktrees/` 来源为 Unverified 且现场保留。window 相对第 101 块新增 181 条成功的因果为 Unverified，不归因于部署提交。完整限制见[最终机器审计](../../compatibility/results/2026-11-21-container-replacement-final-audit-macos-arm64.json)。
+- **可复用 MO 机制**：部署块无 MO 内核算法；参考 `optools/matrixflow/docker-compose.yaml:16-20` 的覆盖入口，文件归 mo-rust 所有，Matrixflow compose 和 `matrixflow-mo` 未修改或启停。
+- **官方验收**：部署行为没有直接 MO 官方 SQL 文件，直接覆盖保持**未知/待查**。同一宿主冻结候选串行回放第 101 块的 47 份未改官方文件，最终 **5765 success、2041 failed、30 ignored、0 abnormal**；相对原始基线新增成功 265，相对第 101 块新增成功 181。两组丢失成功、原始及无法配对新增错误行、错误迁移均为 0，共同错误块分别变化 144、86 处。7 份严格完整通过，40 份 runner exit 1，其中 39 份 tester exit 1；最终、原始基线及第 101 块各 423 个证据产物全部复核。逐语句结果见[机器报告](../../compatibility/results/2026-11-21-container-replacement-official-macos-arm64.json)。
+- **依赖**：第 101 块已交付；本块镜像内容对应上述产品提交和二进制哈希。第 103 块仍需独立完成同机同载评价。
 
 ### 第 103 块：同机同负载能力与性能对比框架
 
@@ -492,7 +493,7 @@
 
 ## 5. 总块数与执行顺序
 
-到达本文件完整达标线还剩 **2 块（102–103）**。第 101 块 focused fresh 集成 gate 已交付，完整 Matrixflow 产品套件和开发替换达标线仍未完成；102 是替换打包 gate，103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
+到达本文件完整达标线还剩 **1 块（103）**。第 102 块替换打包 gate 已交付，完整 Matrixflow 产品套件和开发替换达标线仍未完成；103 是同机同负载评价 gate。唯一执行顺序如下；不得因某个后块看起来更小而后选或跳选。
 
 ```text
 82 LIKE Schema/索引
