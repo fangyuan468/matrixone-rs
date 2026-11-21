@@ -16,6 +16,7 @@
 
 ```text
 cmd/mors/main.go                 version / ping / serve、配置与信号关闭
+cmd/mors-compare/main.go         第 103 块工作负载校验、双目标执行与新原始报告入口
 deploy/Dockerfile                锁定工具链的多阶段 Linux 构建、非 root 运行时与认证健康检查
 deploy/docker-compose.yaml       独立容器、卷、网络及 127.0.0.1:16001 并排入口
 deploy/matrixflow-mo.override.yaml Matrixflow mo 服务切换、原端口/卷完整替换
@@ -40,6 +41,11 @@ internal/gateway/
   vector_unary_test.go          向量 abs/sqrt、NULL 与负零的真实驱动验收
   vector_slice_test.go          切片空向量、参数、字段和无效 native 值验收
   vector_literal_test.go        向量字面量、错误及预处理写入真实驱动验收
+internal/compare/
+  workload.go                   固定官方/合成输入、语句身份与确定性 SHA-256
+  runner.go                     统一 MySQL 会话、原始结果、交替批次与 cgroup/du 采样
+  report.go                     原始报告 schema、正确性比较、资格汇总与完整性校验
+  compare_test.go               输入一致性、NULL/空串、schema 与测量资格回归
 internal/kernel/
   native.go / native_test.go    ABI/版本协商
   database.go                   唯一 cgo 适配、句柄、请求、取消与释放
@@ -132,6 +138,8 @@ crates/kernel/tests/vector_slice.rs 切片组合、可变长度写入与读取�
 crates/kernel/tests/vector_literal.rs 文本精度、错误、失败语句及事务验收
 crates/kernel/tests/common/mod.rs 两组 SQL 集成测试共用的临时引擎/目录 Fixture
 scripts/code_inventory.py        行数与已有语言/模块边界检查
+scripts/mo_compare.py            独立双容器生命周期、环境证据、官方 TPCH 与派生对比摘要
+scripts/test_mo_compare.py       性能资格、错误保留与四份官方文件严格完整性测试
 scripts/mo_regression.py         单范围官方 case/result、临时 SQL 服务与完整性判定
 scripts/mo_regression_isolate.py 对领域异常文件续跑隔离服务/JVM、增量保存结果
 scripts/mo_regression_report.py  核对输入/二进制后合并领域与隔离报告

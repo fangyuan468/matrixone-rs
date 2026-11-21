@@ -178,9 +178,31 @@ def session_fixture_password(selection, fixture_user):
     return password
 
 
+def external_endpoint(value):
+    """Restrict external tester targets to an explicit non-6001 loopback endpoint."""
+    host, separator, raw_port = value.rpartition(":")
+    if host not in {"127.0.0.1", "localhost"} or not separator or not raw_port.isdigit():
+        raise ValueError("external address must be 127.0.0.1:port or localhost:port")
+    port = int(raw_port)
+    if not 1 <= port <= 65535 or port == 6001:
+        raise ValueError("external address must use a valid non-6001 port")
+    return host, port
+
+
 def run(args):
     source, tester = args.mo_source.resolve(), args.tester_source.resolve()
     binary = getattr(args, "binary", ROOT / "bin/mors").resolve()
+    external_address = getattr(args, "external_address", None)
+    external_password_env = getattr(args, "external_password_env", None)
+    external_binary_sha256 = getattr(args, "external_binary_sha256", None)
+    external_image_id = getattr(args, "external_image_id", None)
+    external = bool(external_address)
+    if external and (not external_password_env or not external_binary_sha256):
+        raise ValueError("external target requires password env and frozen binary SHA256")
+    if not external and (external_password_env or external_binary_sha256 or external_image_id):
+        raise ValueError("external target options require --external-address")
+    if external and not re.fullmatch(r"[0-9a-f]{64}", external_binary_sha256):
+        raise ValueError("external binary SHA256 must be 64 lowercase hexadecimal characters")
     expected = tomllib.loads((ROOT / "upstream/matrixone.toml").read_text())["commit"]
     if checked(["git", "rev-parse", "HEAD"], source) != expected:
         raise ValueError("MO source revision differs from upstream/matrixone.toml")
@@ -203,8 +225,13 @@ def run(args):
     if not files:
         raise ValueError("scope has no SQL/test cases")
     password_from_session = getattr(args, "fixture_password_from_session", False)
-    fixture_password = (session_fixture_password(selection, args.fixture_user) if password_from_session
-                        else "synthetic-regression-only")
+    if external:
+        fixture_password = os.environ.get(external_password_env, "")
+        if not fixture_password:
+            raise ValueError("external password environment variable is missing or empty")
+    else:
+        fixture_password = (session_fixture_password(selection, args.fixture_user) if password_from_session
+                            else "synthetic-regression-only")
     # The upstream runner can execute host shell tags. This suite has none; reject future additions.
     for path in files:
         if re.search(r"^\s*--\s*@system\b", path.read_text(), re.M):
@@ -219,10 +246,12 @@ def run(args):
     manifest = {"mo_revision": expected, "tester_revision": TESTER_REVISION,
                 "scope": args.scope, "case_files": len(files), "case_result_sha256": digest.hexdigest(),
                 "metadata_compared": True, "known_issue_blocks_ignored": True,
-                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "binary_sha256": external_binary_sha256 if external else hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "external_address": external_address if external else None,
+                "external_image_id": external_image_id if external else None,
                 "tester_builtin_databases": builtin_databases,
                 "java": "see java-version.txt", "fixture_user": args.fixture_user,
-                "fixture_password_source": "case-session" if password_from_session else "synthetic",
+                "fixture_password_source": "external-env" if external else ("case-session" if password_from_session else "synthetic"),
                 "transaction_isolation": args.transaction_isolation,
                 "driver_timezone": "UTC", "socket_timeout_ms": 6000}
     compiled = hashlib.sha256()
@@ -243,21 +272,29 @@ def run(args):
         copy_fixture_tree(source / "test/distributed/resources", workspace / "resources")
         (workspace / "log").mkdir()
         server_log = (output / "server.log").open("w")
-        server_command = [str(binary), "serve", "--data", str(workspace / "data"),
-                          "--listen", "127.0.0.1:0", "--user", args.fixture_user,
-                          "--transaction-isolation", args.transaction_isolation]
-        server = subprocess.Popen(server_command,
-                                  env=dict(os.environ, MORS_PASSWORD=fixture_password),
-                                  stdout=subprocess.DEVNULL, stderr=server_log, text=True,
-                                  start_new_session=True)
+        server = None
+        if external:
+            host, port = external_endpoint(external_address)
+            server_log.write(f"external target {host}:{port}; lifecycle owned by mo_compare.py\n")
+            server_log.flush()
+        else:
+            host = "127.0.0.1"
+            server_command = [str(binary), "serve", "--data", str(workspace / "data"),
+                              "--listen", "127.0.0.1:0", "--user", args.fixture_user,
+                              "--transaction-isolation", args.transaction_isolation]
+            server = subprocess.Popen(server_command,
+                                      env=dict(os.environ, MORS_PASSWORD=fixture_password),
+                                      stdout=subprocess.DEVNULL, stderr=server_log, text=True,
+                                      start_new_session=True)
         try:
             # Drain all server diagnostics into a file; a full unread stderr pipe
             # must not deadlock a large malformed-protocol regression.
-            port = wait_for_server(server, output / "server.log")
+            if server is not None:
+                port = wait_for_server(server, output / "server.log")
             (workspace / "mo.yml").write_text(f'''jdbc:
   driver: "com.mysql.cj.jdbc.Driver"
   server:
-    - addr: "127.0.0.1:{port}"
+    - addr: "{host}:{port}"
   database:
     default: ""
   paremeter:
@@ -275,7 +312,7 @@ user:
   sysuser: "{args.fixture_user}"
   syspass: {json.dumps(fixture_password)}
 debug:
-  serverIP: "127.0.0.1"
+  serverIP: "{host}"
   port: 0
 ''')
             (workspace / "run.yml").write_text('path: "cases/"\nmethod: "run"\nrate: 100\n'
@@ -328,7 +365,8 @@ debug:
                             unexecuted_files=[str(p.relative_to(case_root)) for p in files],
                             result_parser_diagnostics=[], infrastructure_errors=[])
         finally:
-            stop(server)
+            if server is not None:
+                stop(server)
             server_log.close()
     (output / "summary.json").write_text(json.dumps(manifest, indent=2) + "\n")
     compact = {k: v for k, v in manifest.items() if k not in
@@ -346,6 +384,10 @@ if __name__ == "__main__":
     parser.add_argument("--mo-source", type=Path, required=True)
     parser.add_argument("--tester-source", type=Path, default=ROOT / "target/mo-tester")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
+    parser.add_argument("--external-address", help="existing isolated loopback server on a non-6001 port")
+    parser.add_argument("--external-password-env", help="environment variable containing the external fixture password")
+    parser.add_argument("--external-binary-sha256", help="frozen Linux binary hash for an external container")
+    parser.add_argument("--external-image-id", help="frozen image ID for an external container")
     parser.add_argument("--scope", default=".")
     parser.add_argument("--fixture-user", choices=["fixture", "root", "dump"], default="fixture",
                         help="bootstrap identity in the disposable server")

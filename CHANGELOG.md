@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-21 — 同机同负载能力与性能对比框架
+
+- Added：新增 `cmd/mors-compare`、`internal/compare` 和 `compatibility/workloads/stage103.json`，以同一 Go MySQL 驱动、UTC、utf8mb4、READ COMMITTED 和会话时区执行固定 MO/mo-rust 输入。工作负载覆盖第 82–101 块各一个代表场景、16 行 MOI `workflow_app` 合成数据及索引、窗口查询和官方 TPCH 小数据集；官方 DDL、八份 INSERT、计数、q1/q6 直接只读加载固定 MO 源码并逐文件哈希。原始报告保留行值、NULL/空串、列名/类型、错误、逐操作纳秒时延、批次墙钟、吞吐、资源和存储；只有双方 preflight 成功且行值和列名一致的查询才可测量，预热/正式偏差和错误会取消性能资格。详见 [ADR 0171](docs/adr/0171-same-host-comparison.md)与[操作说明](docs/same-host-comparison.md)。
+- Added：`scripts/mo_compare.py` 为双方创建独立容器、空卷和动态 loopback 非 6001 端口，统一 2 CPU、4 GiB memory、8 GiB memory-swap，保存版本、镜像、二进制、输入、资源和受保护容器前后证据；Colima 端口不可达时使用本进程独立 SSH 转发。`scripts/mo_regression.py` 新增外部非 6001 端点入口，复用原 tester/comparator 回放完整 TPCH scope 并提取四份指定文件。主库格式、ABI、feature bits、预算和持久化语义不变，无新增产品依赖。
+- Validation：Go 对比包及 CLI 的 race 测试通过；Python 对比与既有 regression 共 21 项测试及 py_compile 通过。真实工作负载只读校验为 20 个能力场景、14 份输入和 5 个性能查询。集中双容器测量、官方 TPCH 结果和完整门禁将在同一产品候选冻结后补记。
+- Limitations：当前条目尚未包含正式性能结果，不预设 Rust 更快或 Go 存在已测得的性能问题。MO quickstart DISK-V2 与 mo-rust redb `Durability::Immediate` 不等价，真实断电和满盘恢复未验证；能力场景不是完整功能矩阵，跨账号订阅重连、S3 网络 IO、完整 Matrixflow 产品套件和开发替换达标线未完成。未修改官方 case/result/tester/comparator，既有 `RSMetaData.java` 补丁保持原样。
+
 ### 2026-11-21 — 可替换容器镜像与非 6001 Compose
 
 - Added：`deploy/Dockerfile` 使用 Go 1.25.7、Rust 1.97.1 多阶段构建和 Debian bookworm-slim 运行时，镜像以 UID/GID 10001 运行并记录源码 revision 与 Linux 二进制 SHA256。新增 `mors ping` 真实 MySQL 认证健康检查；`mors serve --allow-non-loopback` 通过 `ServeWithOptions` 显式开放容器监听，默认 loopback 行为保持不变，所有监听继续强制非空用户和密码。`deploy/docker-compose.yaml` 默认使用 `mors:local`、`mors-mo`、`mors-mo-data`、`mors-moi` 和宿主 `127.0.0.1:16001`，空卷由服务初始化，默认隔离级别为 READ COMMITTED。`deploy/matrixflow-mo.override.yaml` 复用 Matrixflow 的 `mo` 网络身份并替换镜像、命令、认证、端口和数据卷；替换方法及 Colima loopback 隧道见[容器替换说明](docs/container-replacement.md)，监听边界见 [ADR 0170](docs/adr/0170-container-replacement-listener.md)。主库最高格式 v77、ABI 14、feature bits 31、64 列和 16 MiB 扫描/写集预算不变，无新增依赖或 spill。

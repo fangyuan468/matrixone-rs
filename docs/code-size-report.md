@@ -8,6 +8,7 @@
 |---|---:|
 | [api/native/experiments.h](../api/native/experiments.h) | 14 |
 | [api/native/mors.h](../api/native/mors.h) | 61 |
+| [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 78 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 102 |
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 47 |
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 588 |
@@ -285,6 +286,10 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
+| [internal/compare/compare_test.go](../internal/compare/compare_test.go) | 316 |
+| [internal/compare/report.go](../internal/compare/report.go) | 497 |
+| [internal/compare/runner.go](../internal/compare/runner.go) | 637 |
+| [internal/compare/workload.go](../internal/compare/workload.go) | 393 |
 | [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 247 |
 | [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 161 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 163 |
@@ -455,7 +460,8 @@
 | [scripts/decimal_probe.py](../scripts/decimal_probe.py) | 52 |
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
 | [scripts/integer_32_probe.py](../scripts/integer_32_probe.py) | 59 |
-| [scripts/mo_regression.py](../scripts/mo_regression.py) | 358 |
+| [scripts/mo_compare.py](../scripts/mo_compare.py) | 394 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 400 |
 | [scripts/mo_regression_isolate.py](../scripts/mo_regression_isolate.py) | 121 |
 | [scripts/mo_regression_report.py](../scripts/mo_regression_report.py) | 194 |
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 137 |
@@ -465,6 +471,7 @@
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
 | [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
+| [scripts/test_mo_compare.py](../scripts/test_mo_compare.py) | 68 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 293 |
 | [scripts/timestamp_probe.py](../scripts/timestamp_probe.py) | 61 |
 | [scripts/user_name_case_lab.py](../scripts/user_name_case_lab.py) | 69 |
@@ -476,6 +483,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 469 个代码文件，151419 行。
+合计 476 个代码文件，153844 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

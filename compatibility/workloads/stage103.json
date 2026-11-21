@@ -1,0 +1,292 @@
+{
+  "schema_version": 1,
+  "name": "stage103_shared_workload",
+  "extra_inputs": ["stage103.parquet"],
+  "capabilities": [
+    {
+      "stage": 82,
+      "id": "s82_create_table_like",
+      "database": "s82_like",
+      "statements": [
+        "CREATE TABLE origin(id INT PRIMARY KEY, note VARCHAR(40), KEY note_index(note))",
+        "CREATE TABLE copied LIKE origin",
+        "INSERT INTO origin VALUES (1, 'source')",
+        "SELECT COUNT(*) AS copied_rows FROM copied",
+        "SELECT COUNT(*) AS source_rows FROM origin"
+      ]
+    },
+    {
+      "stage": 83,
+      "id": "s83_parameterized_fulltext",
+      "database": "s83_fulltext",
+      "statements": [
+        "CREATE TABLE documents(id INT PRIMARY KEY, content TEXT, FULLTEXT KEY content_index(content))",
+        "INSERT INTO documents VALUES (1, 'migration proof'), (2, 'other text')",
+        "PREPARE search_match FROM 'SELECT id FROM documents WHERE MATCH(content) AGAINST(?)'",
+        "SET @search = 'migration proof'",
+        "EXECUTE search_match USING @search",
+        "DEALLOCATE PREPARE search_match"
+      ]
+    },
+    {
+      "stage": 84,
+      "id": "s84_ivfflat",
+      "database": "s84_vector",
+      "statements": [
+        "CREATE TABLE vectors(id INT PRIMARY KEY, embedding VECF32(2), KEY embedding_ivf USING ivfflat(embedding) LISTS=1 OP_TYPE 'vector_l2_ops')",
+        "INSERT INTO vectors VALUES (1, '[0,0]'), (2, '[1,1]'), (3, '[4,4]')",
+        "SELECT id, l2_distance(embedding, '[0.5,0.5]') AS distance FROM vectors ORDER BY distance ASC, id ASC LIMIT 2"
+      ]
+    },
+    {
+      "stage": 85,
+      "id": "s85_transaction_access_mode",
+      "database": "s85_tx_mode",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "START TRANSACTION READ ONLY",
+        "SELECT COUNT(*) AS readable_rows FROM items",
+        "INSERT INTO items VALUES (1)",
+        "COMMIT",
+        "START TRANSACTION READ WRITE",
+        "INSERT INTO items VALUES (2)",
+        "COMMIT",
+        "SELECT id FROM items ORDER BY id"
+      ]
+    },
+    {
+      "stage": 86,
+      "id": "s86_table_clone",
+      "database": "s86_clone",
+      "statements": [
+        "CREATE TABLE origin(id INT PRIMARY KEY, note VARCHAR(20))",
+        "INSERT INTO origin VALUES (1, 'one'), (2, 'two')",
+        "CREATE TABLE copied CLONE origin",
+        "INSERT INTO origin VALUES (3, 'three')",
+        "SELECT id FROM copied ORDER BY id",
+        "SELECT COUNT(*) AS origin_rows FROM origin"
+      ]
+    },
+    {
+      "stage": 87,
+      "id": "s87_modify_column",
+      "database": "s87_modify",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(10))",
+        "INSERT INTO items VALUES (1, 'short')",
+        "ALTER TABLE items MODIFY COLUMN note VARCHAR(80) NOT NULL DEFAULT 'unknown'",
+        "INSERT INTO items VALUES (2, 'a considerably longer note')",
+        "SELECT id, note FROM items ORDER BY id"
+      ]
+    },
+    {
+      "stage": 88,
+      "id": "s88_foreign_key_actions",
+      "database": "s88_foreign",
+      "statements": [
+        "CREATE TABLE parent(id INT PRIMARY KEY)",
+        "CREATE TABLE child(id INT PRIMARY KEY, parent_id INT, CONSTRAINT child_parent FOREIGN KEY(parent_id) REFERENCES parent(id) ON DELETE CASCADE)",
+        "INSERT INTO parent VALUES (1), (2)",
+        "INSERT INTO child VALUES (10, 1), (20, 2)",
+        "DELETE FROM parent WHERE id = 1",
+        "SELECT id, parent_id FROM child ORDER BY id"
+      ]
+    },
+    {
+      "stage": 89,
+      "id": "s89_like_escape",
+      "database": "s89_escape",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(40))",
+        "INSERT INTO items VALUES (1, 'alpha_beta'), (2, 'alphaXbeta'), (3, 'alpha%beta')",
+        "SELECT id FROM items WHERE note LIKE 'alpha!_beta' ESCAPE '!' ORDER BY id",
+        "SELECT id FROM items WHERE note LIKE 'alpha!!beta' ESCAPE '!' ORDER BY id"
+      ]
+    },
+    {
+      "stage": 90,
+      "id": "s90_json_valid_wildcard",
+      "database": "s90_json",
+      "statements": [
+        "SELECT JSON_VALID('{\"a\":1}') AS valid_json, JSON_VALID('{bad}') AS invalid_json",
+        "SELECT JSON_EXTRACT('{\"items\":[{\"id\":1},{\"id\":2}]}', '$.items[*].id') AS ids",
+        "SELECT JSON_VALID(NULL) AS null_valid"
+      ]
+    },
+    {
+      "stage": 91,
+      "id": "s91_unnest",
+      "database": "s91_unnest",
+      "statements": [
+        "SELECT seq, path, `index` FROM UNNEST('[10,null]') AS u ORDER BY seq",
+        "SELECT `key`, value FROM UNNEST('{\"a\":1,\"b\":2}', '$', false) AS u ORDER BY `key`"
+      ]
+    },
+    {
+      "stage": 92,
+      "id": "s92_row_number",
+      "database": "s92_window",
+      "statements": [
+        "CREATE TABLE events(workspace_id VARCHAR(20), id INT, updated_at INT)",
+        "INSERT INTO events VALUES ('ws', 1, 10), ('ws', 2, 20), ('other', 3, 15)",
+        "SELECT workspace_id, id, ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY updated_at DESC) AS command_rank FROM events ORDER BY workspace_id, command_rank"
+      ]
+    },
+    {
+      "stage": 93,
+      "id": "s93_protected_databases",
+      "database": "s93_guard",
+      "statements": [
+        "SET GLOBAL protected_databases = 's93_guard'",
+        "SELECT @@global.protected_databases AS global_value, @@session.protected_databases AS session_value",
+        "SET GLOBAL protected_databases = ''"
+      ]
+    },
+    {
+      "stage": 94,
+      "id": "s94_saved_query_result",
+      "database": "s94_results",
+      "statements": [
+        "CREATE TABLE sales(region VARCHAR(20), amount INT)",
+        "INSERT INTO sales VALUES ('east', 10), ('west', 20), ('north', 30)",
+        "SET save_query_result = ON",
+        "/* save_result */ SELECT region AS region, amount AS amount FROM sales ORDER BY amount",
+        "SET @saved_id = last_query_id()",
+        "PREPARE saved_result FROM 'SELECT region, amount FROM result_scan(?) AS saved ORDER BY amount'",
+        "EXECUTE saved_result USING @saved_id",
+        "PREPARE saved_meta FROM 'SELECT savedRowCount, queryRowCount FROM meta_scan(?)'",
+        "EXECUTE saved_meta USING @saved_id",
+        "SET save_query_result = OFF"
+      ]
+    },
+    {
+      "stage": 95,
+      "id": "s95_identity_relation_stats",
+      "database": "s95_catalog",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(20))",
+        "INSERT INTO items VALUES (1, 'one'), (2, 'two')",
+        "SELECT current_account_id() AS account_id, mo_table_rows('s95_catalog', 'items') AS item_rows",
+        "SELECT attname, att_is_hidden FROM mo_catalog.mo_columns WHERE att_database = 's95_catalog' AND att_relname = 'items' ORDER BY attnum"
+      ]
+    },
+    {
+      "stage": 96,
+      "id": "s96_privilege_catalog",
+      "database": "s96_grants",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "CREATE ROLE s96_role",
+        "CREATE USER s96_user IDENTIFIED BY 'synthetic' DEFAULT ROLE s96_role",
+        "GRANT SELECT ON TABLE s96_grants.items TO s96_role WITH GRANT OPTION",
+        "SELECT privilege_id, obj_type, privilege_level, with_grant_option FROM mo_catalog.mo_role_privs WHERE role_name = 's96_role' ORDER BY privilege_id, privilege_level"
+      ]
+    },
+    {
+      "stage": 97,
+      "id": "s97_extended_grant_options",
+      "database": "s97_grants",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "CREATE ROLE s97_role",
+        "GRANT REFERENCE, INDEX ON TABLE s97_grants.items TO s97_role WITH GRANT OPTION",
+        "SELECT privilege_id, privilege_level, with_grant_option FROM mo_catalog.mo_role_privs WHERE role_name = 's97_role' AND privilege_id IN (35, 36) ORDER BY privilege_id"
+      ]
+    },
+    {
+      "stage": 98,
+      "id": "s98_role_rules",
+      "database": "s98_rules",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(20))",
+        "CREATE ROLE s98_role",
+        "ALTER ROLE s98_role ADD RULE \"SELECT id FROM s98_rules.items WHERE id > 0\" ON TABLE s98_rules.items",
+        "SHOW RULES ON ROLE s98_role",
+        "SET enable_remap_hint = 1",
+        "SELECT @@session.enable_remap_hint AS remap_enabled"
+      ]
+    },
+    {
+      "stage": 99,
+      "id": "s99_parquet_load",
+      "database": "s99_parquet",
+      "statements": [
+        "CREATE TABLE loaded(id BIGINT PRIMARY KEY)",
+        "LOAD DATA INFILE {'format'='parquet','filepath'='/fixtures/stage103.parquet'} INTO TABLE loaded PARALLEL 'TRUE'",
+        "SELECT id FROM loaded ORDER BY id"
+      ]
+    },
+    {
+      "stage": 100,
+      "id": "s100_publication_subscription",
+      "database": "s100_publication",
+      "statements": [
+        "CREATE TABLE items(id INT PRIMARY KEY, note VARCHAR(20))",
+        "INSERT INTO items VALUES (1, 'one')",
+        "CREATE PUBLICATION s100_pub DATABASE s100_publication ACCOUNT ALL",
+        "SELECT pub_name, database_name, all_table, account_list FROM mo_catalog.mo_pubs WHERE pub_name = 's100_pub'",
+        "SHOW SUBSCRIPTIONS ALL"
+      ]
+    },
+    {
+      "stage": 101,
+      "id": "s101_fresh_tenant_directory",
+      "database": "s101_tenant",
+      "statements": [
+        "CREATE ACCOUNT s101_account ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+        "SELECT account_name FROM mo_catalog.mo_account WHERE account_name = 's101_account'",
+        "CREATE ROLE s101_role",
+        "CREATE USER s101_user IDENTIFIED BY 'synthetic' DEFAULT ROLE s101_role",
+        "SELECT COUNT(*) AS matching_grants FROM mo_catalog.mo_user AS users JOIN mo_catalog.mo_role AS roles ON roles.role_id = users.default_role WHERE users.user_name = 's101_user' AND roles.role_name = 's101_role'"
+      ]
+    }
+  ],
+  "performance_setup": {
+    "stage": 0,
+    "id": "moi_workflow_dataset",
+    "database": "stage103_perf",
+    "statements": [
+      "CREATE TABLE workflow_app(id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL, candidate_id VARCHAR(64), status VARCHAR(20) NOT NULL, source_type INT NOT NULL, updated_at DATETIME NOT NULL, KEY workflow_candidate(workspace_id, candidate_id), KEY workflow_list(workspace_id, status, updated_at))",
+      "INSERT INTO workflow_app VALUES ('wf-01','ws-stage103','candidate-stage103','active',1,'2026-01-01 00:00:01'), ('wf-02','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:02'), ('wf-03','ws-stage103','candidate-other','draft',1,'2026-01-01 00:00:03'), ('wf-04','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:04'), ('wf-05','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:05'), ('wf-06','ws-stage103','candidate-other','draft',1,'2026-01-01 00:00:06'), ('wf-07','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:07'), ('wf-08','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:08'), ('wf-09','ws-other','candidate-stage103','active',1,'2026-01-01 00:00:09'), ('wf-10','ws-other','candidate-other','draft',1,'2026-01-01 00:00:10'), ('wf-11','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:11'), ('wf-12','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:12'), ('wf-13','ws-other','candidate-other','active',1,'2026-01-01 00:00:13'), ('wf-14','ws-stage103','candidate-other','draft',1,'2026-01-01 00:00:14'), ('wf-15','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:15'), ('wf-16','ws-stage103','candidate-other','active',1,'2026-01-01 00:00:16')"
+    ]
+  },
+  "dataset_queries": [
+    {
+      "id": "workflow_dataset_size",
+      "database": "stage103_perf",
+      "sql": "SELECT COUNT(*) AS workflow_apps, COUNT(DISTINCT workspace_id) AS workspaces FROM workflow_app"
+    },
+    {
+      "id": "workflow_candidate_size",
+      "database": "stage103_perf",
+      "sql": "SELECT workspace_id, candidate_id, COUNT(*) AS bindings FROM workflow_app WHERE candidate_id = 'candidate-stage103' GROUP BY workspace_id, candidate_id ORDER BY workspace_id"
+    }
+  ],
+  "performance_queries": [
+    {
+      "id": "moi_workflow_candidate_lookup",
+      "database": "stage103_perf",
+      "sql": "SELECT id, workspace_id, candidate_id, status FROM workflow_app WHERE workspace_id = 'ws-stage103' AND candidate_id = 'candidate-stage103'"
+    },
+    {
+      "id": "moi_workflow_active_list",
+      "database": "stage103_perf",
+      "sql": "SELECT id, candidate_id, updated_at FROM workflow_app WHERE workspace_id = 'ws-stage103' AND status = 'active' AND source_type <> 0 ORDER BY updated_at DESC, id LIMIT 5"
+    },
+    {
+      "id": "moi_workflow_row_number",
+      "database": "stage103_perf",
+      "sql": "SELECT workspace_id, id, ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY updated_at DESC, id) AS command_rank FROM workflow_app ORDER BY workspace_id, command_rank, id"
+    },
+    {
+      "id": "tpch_q1",
+      "database": "tpch",
+      "source": "benchmark/tpch/03_QUERIES/q1.sql"
+    },
+    {
+      "id": "tpch_q6",
+      "database": "tpch",
+      "source": "benchmark/tpch/03_QUERIES/q6.sql"
+    }
+  ]
+}

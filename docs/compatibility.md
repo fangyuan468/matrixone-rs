@@ -1,5 +1,9 @@
 # MO 替代能力矩阵
 
+Partially confirmed（第 103 块同机同负载对比框架，正式测量待执行）：`cmd/mors-compare`、`internal/compare` 与 `scripts/mo_compare.py` 使用固定输入、统一 MySQL 客户端和独立双容器保存逐语句正确性、原始时延、吞吐、cgroup 资源和在线存储证据。第 82–101 块各有一个代表场景，性能清单包含 MOI 代表 SQL、窗口查询和固定 TPCH 小数据集。双方 preflight 成功且行值、列名一致是性能资格的必要条件；语义差异、错误和跳过单独保留。四份指定官方 TPCH 文件通过既有 tester 的完整 scope 结果独立判定，忽略和基础设施诊断不计通过。详见 [ADR 0171](adr/0171-same-host-comparison.md)与[操作说明](same-host-comparison.md)。
+
+框架 Go race 测试和 Python 窄测试已通过；同一冻结候选的双容器正确性、性能数字及官方结果仍为 **Unverified**。MO 与 mo-rust 持久性配置不等价，本块不宣称完整 Matrixflow 产品套件或开发替换达标线完成。
+
 Confirmed（第 102 块可替换容器与非 6001 Compose）：`deploy/Dockerfile` 固定 Go 1.25.7、Rust 1.97.1 多阶段构建，Debian 运行时以 UID/GID 10001 执行；镜像记录源码 revision 和二进制 SHA256。`mors ping` 使用真实 MySQL 连接和 Ping 做认证健康检查。`ServeWithOptions` 仅在显式 `--allow-non-loopback` 时接受非 loopback listener，所有模式强制非空用户及密码；原 `Serve` 和 CLI 默认继续保持 loopback。独立 Compose 默认容器 `mors-mo`、卷 `mors-mo-data`、网络 `mors-moi`、宿主 `127.0.0.1:16001` 和 READ COMMITTED；Matrixflow override 保留 `mo` 服务网络身份并替换数据卷和启动配置。详见 [ADR 0170](adr/0170-container-replacement-listener.md)与[操作说明](container-replacement.md)。
 
 最终镜像 `mors:stage102-c5dc274` 对应提交 `c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`，Linux arm64 二进制 SHA256 为 `8829dd95b61ec7a4c184a587c3c2a943bb10a253e61647db68be16fa44a37f66`。容器 fresh 空卷、双向宿主/容器网络认证、错误密码拒绝、DDL/DML、8 次重连、重启读回、独立卷挂载及镜像溯源等 18 项断言通过；focused fresh MOI 生命周期 exit 0，Matrixflow override 九项配置断言通过。两个并行 MO 容器 running/StartedAt 不变，本块资源及独立 Colima SSH 隧道已清理。首次容器验收因 macOS 宿主无 16001 listener 返回 2003 并 exit 1，最终通过独立 loopback 隧道完成；首次 override 断言误查网络键的失败也完整保留。宿主冻结候选 SHA256 为 `bdb0165bbed5f59ed7479548ce6bd6f9abff00992ed818d2c9beff61675ff93b`，完整 `make check`、`make inventory` 均 exit 0，库存为 **469 个代码文件、151419 物理行**。
