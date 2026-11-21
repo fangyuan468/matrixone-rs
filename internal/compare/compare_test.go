@@ -1,8 +1,12 @@
 package compare
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,6 +114,53 @@ func TestCompareResultsDistinguishesNullEmptyAndMetadata(t *testing.T) {
 	}
 }
 
+func TestExecuteStatementReturnsElapsedDuration(t *testing.T) {
+	db := sql.OpenDB(delayConnector{})
+	defer db.Close()
+	connection, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	statement := Statement{Phase: "performance", Scope: "q", SQL: "SELECT 1", SHA256: TextSHA256("SELECT 1"), Queries: true}
+	result := executeStatement(context.Background(), connection, "mo", statement)
+	if result.Error != nil || result.DurationNS <= 0 {
+		t.Fatalf("successful execution lost its elapsed duration: %#v", result)
+	}
+}
+
+type delayConnector struct{}
+
+func (delayConnector) Connect(context.Context) (driver.Conn, error) { return delayConnection{}, nil }
+func (delayConnector) Driver() driver.Driver                        { return delayDriver{} }
+
+type delayDriver struct{}
+
+func (delayDriver) Open(string) (driver.Conn, error) { return delayConnection{}, nil }
+
+type delayConnection struct{}
+
+func (delayConnection) Prepare(string) (driver.Stmt, error) { return nil, fmt.Errorf("unsupported") }
+func (delayConnection) Close() error                        { return nil }
+func (delayConnection) Begin() (driver.Tx, error)           { return nil, fmt.Errorf("unsupported") }
+func (delayConnection) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	time.Sleep(time.Millisecond)
+	return &delayRows{}, nil
+}
+
+type delayRows struct{ returned bool }
+
+func (*delayRows) Columns() []string { return []string{"v"} }
+func (*delayRows) Close() error      { return nil }
+func (rows *delayRows) Next(destination []driver.Value) error {
+	if rows.returned {
+		return io.EOF
+	}
+	rows.returned = true
+	destination[0] = []byte("1")
+	return nil
+}
+
 func TestParseResourceSnapshot(t *testing.T) {
 	snapshot, err := parseResourceSnapshot("mo", []byte(`cpu_stat
 usage_usec 1234
@@ -175,6 +226,18 @@ func TestValidateReportRawSchemaAndParentage(t *testing.T) {
 	if err := ValidateReport(inconsistent, plan); err == nil {
 		t.Fatal("full-product acceptance assertion passed stage-103 validation")
 	}
+	inconsistent = report
+	inconsistent.PerformanceMeasurements = append([]Measurement(nil), report.PerformanceMeasurements...)
+	inconsistent.PerformanceMeasurements[0].DurationNS = 0
+	if err := ValidateReport(inconsistent, plan); err == nil {
+		t.Fatal("zero-duration raw measurement passed validation")
+	}
+	inconsistent = report
+	inconsistent.PerformanceSummaries = append([]Summary(nil), report.PerformanceSummaries...)
+	inconsistent.PerformanceSummaries[0].MeanContainerCPUs++
+	if err := ValidateReport(inconsistent, plan); err == nil {
+		t.Fatal("stale performance summary passed validation")
+	}
 }
 
 func TestNativePasswordAuthenticationIsExplicit(t *testing.T) {
@@ -227,9 +290,11 @@ func TestValidateReportRejectsInconsistentThroughput(t *testing.T) {
 }
 
 func TestSummarizeUsesSuccessfulRawLatenciesAndResourceDeltas(t *testing.T) {
+	observed := time.Now().UTC()
 	batch := PerformanceBatch{ID: "b", QueryID: "q", Target: "mo", Concurrency: 1,
 		WallDurationNS: 2_000_000_000, ThroughputPerSecond: 2, Successes: 4, CorrectnessEligible: true,
-		ResourcesBefore: ResourceSnapshot{CPUUsageUsec: 100}, ResourcesAfter: ResourceSnapshot{CPUUsageUsec: 1_000_100}}
+		ResourcesBefore: ResourceSnapshot{ObservedAt: observed, CPUUsageUsec: 100},
+		ResourcesAfter:  ResourceSnapshot{ObservedAt: observed.Add(4 * time.Second), CPUUsageUsec: 1_000_100}}
 	measurements := []Measurement{
 		{BatchID: "b", QueryID: "q", Target: "mo", Concurrency: 1, DurationNS: 40},
 		{BatchID: "b", QueryID: "q", Target: "mo", Concurrency: 1, DurationNS: 10},
@@ -239,7 +304,7 @@ func TestSummarizeUsesSuccessfulRawLatenciesAndResourceDeltas(t *testing.T) {
 	}
 	summaries := Summarize([]PerformanceBatch{batch}, measurements)
 	if len(summaries) != 1 || summaries[0].Operations != 5 || summaries[0].MinLatencyNS != 10 ||
-		summaries[0].MedianLatencyNS != 30 || summaries[0].P95LatencyNS != 40 || summaries[0].MeanContainerCPUs != 0.5 {
+		summaries[0].MedianLatencyNS != 30 || summaries[0].P95LatencyNS != 40 || summaries[0].MeanContainerCPUs != 0.25 {
 		t.Fatalf("unexpected summary: %#v", summaries)
 	}
 }
@@ -314,10 +379,12 @@ func validReport() (Plan, Report) {
 					Repetition: -1, Concurrency: concurrency, Worker: operation, Operation: 0, StartedAt: time.Now().UTC(), DurationNS: 10, RowsSHA256: "warm"})
 			}
 			batchID := "performance/perf/" + target + "/0/" + string(rune('0'+concurrency))
+			observed := time.Now().UTC()
 			batch := PerformanceBatch{ID: batchID, QueryID: "perf", Target: target, Concurrency: concurrency,
 				OperationsPerWorker: 2, WallDurationNS: 1_000_000_000, ThroughputPerSecond: float64(2 * concurrency),
 				Successes: 2 * concurrency, RowsSHA256: "batch", CorrectnessEligible: true,
-				ResourcesBefore: ResourceSnapshot{CPUUsageUsec: 1, MemoryPeak: 1}, ResourcesAfter: ResourceSnapshot{CPUUsageUsec: 2, MemoryPeak: 1}}
+				ResourcesBefore: ResourceSnapshot{ObservedAt: observed, CPUUsageUsec: 1, MemoryPeak: 1},
+				ResourcesAfter:  ResourceSnapshot{ObservedAt: observed.Add(time.Second), CPUUsageUsec: 2, MemoryPeak: 1}}
 			report.PerformanceBatches = append(report.PerformanceBatches, batch)
 			for worker := 0; worker < concurrency; worker++ {
 				for operation := 0; operation < 2; operation++ {

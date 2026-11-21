@@ -89,7 +89,7 @@ Colima 的 VM loopback 发布端口若在 macOS 宿主不可达，脚本使用 `
 | `protected-containers-*.json` | 既有容器前后状态 |
 | 日志与 inspect | runner、官方 tester、容器、端口转发及最终容器配置 |
 
-CPU 和 I/O 来自容器 cgroup v2 前后差值；`memory.peak` 是容器启动以来的峰值。存储来自在线 `du`，不是原子快照。采样在批次墙钟外进行。数据规模以官方计数查询和 dataset 查询核对，不能把清单中的预期行数当作执行成功证明。
+CPU 和 I/O 来自容器 cgroup v2 前后差值；平均容器 CPU 使用资源快照 `ObservedAt` 的实际采样窗口作为分母，包含采样命令开销，不使用更短的 SQL 批次墙钟。`memory.peak` 是容器启动以来的峰值。存储来自在线 `du`，不是原子快照。采样在批次墙钟外进行。数据规模以官方计数查询和 dataset 查询核对，不能把清单中的预期行数当作执行成功证明。
 
 MO quickstart 使用 checksum-free DISK-V2，mo-rust 使用 redb `Durability::Immediate`；二者持久性保证不等价，真实断电和满盘恢复未由此框架验收。小数据、短批次和单容器结果不能外推到生产规模、分布式部署或宿主机全局资源。
 

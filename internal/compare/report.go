@@ -259,7 +259,7 @@ func Summarize(batches []PerformanceBatch, measurements []Measurement) []Summary
 		summary := Summary{QueryID: item.query, Target: item.target, Concurrency: item.concurrency, CorrectnessEligible: true}
 		var latencies []int64
 		var throughputs []float64
-		var totalCPU, totalWall float64
+		var totalCPU, totalSampleWindow float64
 		for _, batch := range batches {
 			if batch.QueryID != item.query || batch.Target != item.target || batch.Concurrency != item.concurrency {
 				continue
@@ -269,9 +269,13 @@ func Summarize(batches []PerformanceBatch, measurements []Measurement) []Summary
 			summary.CorrectnessEligible = summary.CorrectnessEligible && batch.CorrectnessEligible
 			if batch.WallDurationNS > 0 {
 				throughputs = append(throughputs, batch.ThroughputPerSecond)
+			}
+			// The CPU delta covers the observation window, including sampler overhead.
+			sampleWindow := batch.ResourcesAfter.ObservedAt.Sub(batch.ResourcesBefore.ObservedAt)
+			if sampleWindow > 0 {
 				cpuDelta := batch.ResourcesAfter.CPUUsageUsec - batch.ResourcesBefore.CPUUsageUsec
 				totalCPU += float64(cpuDelta) / 1_000_000
-				totalWall += float64(batch.WallDurationNS) / 1_000_000_000
+				totalSampleWindow += sampleWindow.Seconds()
 			}
 			summary.MaxMemoryCurrentBytes = max(summary.MaxMemoryCurrentBytes, batch.ResourcesBefore.MemoryCurrent, batch.ResourcesAfter.MemoryCurrent)
 			summary.MaxMemoryPeakBytes = max(summary.MaxMemoryPeakBytes, batch.ResourcesBefore.MemoryPeak, batch.ResourcesAfter.MemoryPeak)
@@ -284,8 +288,8 @@ func Summarize(batches []PerformanceBatch, measurements []Measurement) []Summary
 				}
 			}
 		}
-		if totalWall > 0 {
-			summary.MeanContainerCPUs = totalCPU / totalWall
+		if totalSampleWindow > 0 {
+			summary.MeanContainerCPUs = totalCPU / totalSampleWindow
 		}
 		sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 		sort.Float64s(throughputs)
@@ -401,6 +405,7 @@ func ValidateReport(report Report, plan Plan) error {
 			batch.WallDurationNS <= 0 || batch.OperationsPerWorker != report.Parameters.OperationsPerWorker ||
 			batch.Successes+batch.Errors != batch.Concurrency*batch.OperationsPerWorker || batch.RowsSHA256 == "" ||
 			batch.ResourcesAfter.CPUUsageUsec < batch.ResourcesBefore.CPUUsageUsec ||
+			!batch.ResourcesAfter.ObservedAt.After(batch.ResourcesBefore.ObservedAt) ||
 			batch.ResourcesAfter.MemoryPeak < batch.ResourcesBefore.MemoryPeak || math.IsNaN(batch.ThroughputPerSecond) || math.IsInf(batch.ThroughputPerSecond, 0) ||
 			math.Abs(batch.ThroughputPerSecond-expectedThroughput) > 1e-9*math.Max(1, math.Abs(expectedThroughput)) {
 			return fmt.Errorf("invalid or duplicate performance batch %s", batch.ID)
@@ -431,6 +436,9 @@ func ValidateReport(report Report, plan Plan) error {
 	if len(report.PerformanceSummaries) != expectedBatches/report.Parameters.Repeat || len(report.Storage) != 4 {
 		return errors.New("performance summary or before/after storage snapshots are incomplete")
 	}
+	if !reflect.DeepEqual(report.PerformanceSummaries, Summarize(report.PerformanceBatches, report.PerformanceMeasurements)) {
+		return errors.New("performance summaries do not match the raw batches and measurements")
+	}
 	if report.DevelopmentReplacementDone || report.FullMatrixflowProductPassed {
 		return errors.New("stage-103 report cannot assert full replacement acceptance")
 	}
@@ -454,7 +462,7 @@ func validateStatementResults(results []StatementResult, statements []Statement,
 		key := resultKey(result.Phase, result.Scope, result.StatementIndex)
 		statement, ok := expected[key]
 		identity := result.Target + "/" + key
-		if !ok || seen[identity] || (result.Target != "mo" && result.Target != "rust") || result.DurationNS < 0 ||
+		if !ok || seen[identity] || (result.Target != "mo" && result.Target != "rust") || result.DurationNS <= 0 ||
 			result.StatementSHA256 != statement.SHA256 || result.SQL != statement.SQL || result.StatementSHA256 != TextSHA256(result.SQL) ||
 			result.StartedAt.IsZero() || (result.Error == nil && statement.Queries && result.RowsSHA256 == "") {
 			return fmt.Errorf("invalid or duplicate %s raw result %s", phase, identity)
@@ -477,7 +485,7 @@ func validateMeasurements(measurements []Measurement, batches map[string]Perform
 	for _, measurement := range measurements {
 		batch, ok := batches[measurement.BatchID]
 		key := fmt.Sprintf("%s/%d/%d", measurement.BatchID, measurement.Worker, measurement.Operation)
-		if !ok || seen[key] || measurement.DurationNS < 0 || measurement.StartedAt.IsZero() ||
+		if !ok || seen[key] || measurement.DurationNS <= 0 || measurement.StartedAt.IsZero() ||
 			(measurement.RowsSHA256 == "" && measurement.Error == nil) || measurement.QueryID != batch.QueryID ||
 			measurement.Target != batch.Target || measurement.Concurrency != batch.Concurrency || measurement.Repetition != batch.Repetition ||
 			measurement.Worker < 0 || measurement.Worker >= batch.Concurrency || measurement.Operation < 0 || measurement.Operation >= operations {

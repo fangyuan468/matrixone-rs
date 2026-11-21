@@ -340,8 +340,8 @@ func (runner *targetRunner) executeOne(ctx context.Context, statement Statement)
 	return results[0], nil
 }
 
-func executeStatement(ctx context.Context, connection *sql.Conn, target string, statement Statement) StatementResult {
-	result := StatementResult{
+func executeStatement(ctx context.Context, connection *sql.Conn, target string, statement Statement) (result StatementResult) {
+	result = StatementResult{
 		Target: target, Phase: statement.Phase, Scope: statement.Scope,
 		StatementIndex: statement.Index, StatementSHA256: statement.SHA256,
 		SQL: statement.SQL, StartedAt: time.Now().UTC(),

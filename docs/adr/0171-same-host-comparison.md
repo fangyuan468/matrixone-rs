@@ -28,7 +28,7 @@
 
 `scripts/mo_compare.py` 只创建本次命名的容器和卷，使用动态 loopback 非 6001 端口、空数据目录和相同的 2 CPU、4 GiB memory、8 GiB memory-swap 上限。既有业务容器、6001 和数据目录不属于运行输入。脚本在前后记录既有容器 ID、状态和 StartedAt，只清理由本次创建的资源。
 
-CPU、I/O 使用容器 cgroup v2 前后差值；内存记录 current 和自容器启动以来的 peak；存储记录 live `du` 前后值。采样在批次墙钟外进行，live 存储不是原子快照。这些指标描述单容器观测值，不推导宿主机全局能耗或分布式成本。
+CPU、I/O 使用容器 cgroup v2 前后差值；平均容器 CPU 的分母是资源快照 `ObservedAt` 的实际采样窗口，包含采样命令开销，不使用更短的 SQL 批次墙钟。内存记录 current 和自容器启动以来的 peak；存储记录 live `du` 前后值。采样在批次墙钟外进行，live 存储不是原子快照。这些指标描述单容器观测值，不推导宿主机全局能耗或分布式成本。
 
 MO 使用本地 `matrixorigin/matrixone:4.2.8` quickstart DISK-V2 配置；mo-rust 使用 redb `Durability::Immediate`。两者持久性配置和恢复边界分别记录，不宣称等价。镜像报告 commit `10d204b` 与固定 MO 源码 `f964de9b…` 的完整对应关系保持 Unverified。
 

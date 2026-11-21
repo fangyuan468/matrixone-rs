@@ -6,6 +6,7 @@
 - Added：`scripts/mo_compare.py` 为双方创建独立容器、空卷和动态 loopback 非 6001 端口，统一 2 CPU、4 GiB memory、8 GiB memory-swap，保存版本、镜像、二进制、输入、资源和受保护容器前后证据；Colima 端口不可达时使用本进程独立 SSH 转发。`scripts/mo_regression.py` 新增外部非 6001 端点入口，复用原 tester/comparator 回放完整 TPCH scope 并提取四份指定文件。主库格式、ABI、feature bits、预算和持久化语义不变，无新增产品依赖。
 - Fixed：冻结镜像构建显式选择基础镜像已安装的 Rust 1.97.1 rustc/cargo，避免 rustup 为构建未使用的 rustfmt/clippy 组件同步远端 channel 元数据；编译工具链版本和 Docker 运行时契约不变。
 - Fixed：首次双容器运行在 MO readiness 阶段因 go-sql-driver/mysql v1.10.1 默认禁用 `mysql_native_password` 而失败，未形成 SQL 或性能结果。统一客户端现显式启用并在原始报告记录 `allow_native_passwords`，缺失或禁用该参数会被拒绝；新增认证配置与报告完整性测试，失败目录保留原样。
+- Fixed：首次完成 SQL 的运行暴露逐操作 `duration_ns=0` 和平均容器 CPU 超过 2 上限两个框架错误，旧性能比率全部作废。执行结果改用命名返回值让 defer 写回真实纳秒时延；平均 CPU 改用资源快照实际采样窗口作为分母并明确包含采样开销。报告现拒绝零时延、非正采样窗口及与原始批次重算不一致的汇总，新增真实 driver 时延和 CPU 窗口测试。
 - Validation：Go 对比包及 CLI 的 race 测试通过；Python 对比与既有 regression 共 21 项测试及 py_compile 通过。真实工作负载只读校验为 20 个能力场景、14 份输入和 5 个性能查询。集中双容器测量、官方 TPCH 结果和完整门禁将在同一产品候选冻结后补记。
 - Limitations：当前条目尚未包含正式性能结果，不预设 Rust 更快或 Go 存在已测得的性能问题。MO quickstart DISK-V2 与 mo-rust redb `Durability::Immediate` 不等价，真实断电和满盘恢复未验证；能力场景不是完整功能矩阵，跨账号订阅重连、S3 网络 IO、完整 Matrixflow 产品套件和开发替换达标线未完成。未修改官方 case/result/tester/comparator，既有 `RSMetaData.java` 补丁保持原样。
 

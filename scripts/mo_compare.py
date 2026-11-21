@@ -294,7 +294,7 @@ def run(args):
             "limitations": ["fresh local image baseline; no existing business database was used",
                             "MO quickstart DISK-V2 is checksum-free; mo-rust uses redb Durability::Immediate; power-loss and full-disk recovery were not tested",
                             "MO image commit 10d204b and pinned source f964de9b have no verified complete source correspondence",
-                            "cgroup CPU and I/O are before/after deltas; memory.peak is since container start; storage samples are live and non-atomic",
+                            "cgroup CPU and I/O are before/after deltas; mean CPU uses the resource observation window including sampler overhead; memory.peak is since container start; storage samples are live and non-atomic",
                             "capability scenarios are representative SQL, not complete feature matrices; cross-account subscription, S3 network IO and the full MOI product suite are outside this run",
                             "only queries passing both-target row-value and column-name preflight have performance ratios"],
             "targets": [
