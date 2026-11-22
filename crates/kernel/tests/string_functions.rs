@@ -92,6 +92,46 @@ fn substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types(
 }
 
 #[test]
+fn compiled_scalar_in_lists_preserve_null_and_negation_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE compiled_in(id INT PRIMARY KEY,shipmode VARCHAR(10),amount DECIMAL(12,2))",
+        "INSERT INTO compiled_in VALUES(1,'FOB',12.50),(2,'TRUCK',20.00),(3,'MAIL',NULL),(4,NULL,30.00)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for (query, expected) in [
+        (
+            "SELECT id FROM compiled_in WHERE shipmode IN ('FOB','TRUCK') ORDER BY id",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+        ),
+        (
+            "SELECT id FROM compiled_in WHERE shipmode NOT IN ('FOB','TRUCK') ORDER BY id",
+            vec![vec![Cell::Int(3)]],
+        ),
+        (
+            "SELECT id FROM compiled_in WHERE shipmode IN ('FOB',NULL) ORDER BY id",
+            vec![vec![Cell::Int(1)]],
+        ),
+        (
+            "SELECT id FROM compiled_in WHERE shipmode NOT IN ('FOB',NULL) ORDER BY id",
+            vec![],
+        ),
+        (
+            "SELECT id FROM compiled_in WHERE amount IN (12.50,20.00) ORDER BY id",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+        ),
+        (
+            "SELECT id FROM compiled_in WHERE (id,amount) IN ((1,12.50)) ORDER BY id",
+            vec![vec![Cell::Int(1)]],
+        ),
+    ] {
+        assert_eq!(sql(&mut session, query).rows, expected, "{query}");
+    }
+}
+
+#[test]
 fn length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

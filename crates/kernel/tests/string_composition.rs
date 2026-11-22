@@ -71,6 +71,19 @@ fn exact_intermediates_compose_with_strings_casts_and_grouping() {
         .rows,
         vec![vec![Cell::Text("9007199254740993.50".into())]]
     );
+    let identity = sql(
+        &mut s,
+        "SELECT CAST('50.00' AS DECIMAL(15,2))*CAST('1.00' AS DECIMAL(15,2)),CAST('1.00' AS DECIMAL(15,2))*CAST('50.00' AS DECIMAL(15,2))",
+    );
+    assert_eq!(
+        identity.rows,
+        vec![vec![
+            Cell::Decimal("50.0000".into()),
+            Cell::Decimal("50.0000".into()),
+        ]]
+    );
+    assert_eq!(identity.columns[0].scale, Some(4));
+    assert_eq!(identity.columns[1].scale, Some(4));
     // MO Decimal128 multiplication rounds its reduced result scale half-up.
     assert_eq!(sql(&mut s,"SELECT CAST('0.9999999' AS DECIMAL(18,7))*CAST('0.9999999' AS DECIMAL(18,7)),CAST('-0.9999999' AS DECIMAL(18,7))*CAST('0.9999999' AS DECIMAL(18,7))").rows,vec![vec![Cell::Decimal("0.999999800000".into()),Cell::Decimal("-0.999999800000".into())]]);
 }

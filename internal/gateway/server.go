@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -283,13 +284,70 @@ func (h *handler) updateStatus(reply kernel.Reply) {
 		h.wire.UnsetStatus(mysql.SERVER_STATUS_IN_TRANS)
 	}
 }
+
+// watchQueryConnection peeks without consuming protocol bytes. EOF and COM_QUIT
+// cancel native execution; a pipelined command remains buffered for HandleCommand.
+func watchQueryConnection(conn net.Conn, cancel context.CancelFunc) func() {
+	syscallConn, ok := conn.(syscall.Conn)
+	if !ok {
+		return func() {}
+	}
+	raw, err := syscallConn.SyscallConn()
+	if err != nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		err := raw.Read(func(fd uintptr) bool {
+			var data [1]byte
+			n, _, receiveErr := syscall.Recvfrom(int(fd), data[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
+			if receiveErr == syscall.EAGAIN || receiveErr == syscall.EINTR {
+				return false
+			}
+			if receiveErr != nil || n == 0 || data[0] == mysql.COM_QUIT {
+				cancel()
+			}
+			return true
+		})
+		if err != nil {
+			select {
+			case <-done:
+			default:
+				cancel()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			select {
+			case <-stopped:
+				return
+			default:
+			}
+			close(done)
+			_ = conn.SetReadDeadline(time.Now())
+			<-stopped
+			_ = conn.SetReadDeadline(time.Time{})
+		})
+	}
+}
+
 func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Result, error) {
 	query, err := normalizeBinaryQuery(query)
 	if err != nil {
 		return nil, protocolError(err)
 	}
-	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+	// The command read deadline must not expire while the native session runs.
+	// Keep response writes bounded and let Session.Execute observe cancellation.
+	_ = h.bounded.SetDeadline(time.Time{})
+	defer func() { _ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second)) }()
+	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
+	stop := watchQueryConnection(h.bounded.Conn, cancel)
+	defer stop()
 	reply, err := h.session.Execute(ctx, query, args...)
 	if err != nil {
 		return nil, protocolError(err)

@@ -359,11 +359,16 @@ fn jdbc_system_variables_are_typed() {
     let mut s = f.session();
     let reply = sql(
         &mut s,
-        "SELECT @@session.auto_increment_increment, @@max_allowed_packet",
+        "SELECT @@session.auto_increment_increment, @@max_allowed_packet, @@performance_schema, @@global.performance_schema",
     );
     assert_eq!(
         reply.rows,
-        vec![vec![Cell::Int(1), Cell::Int(4 * 1024 * 1024)]]
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(4 * 1024 * 1024),
+            Cell::Int(0),
+            Cell::Int(0),
+        ]]
     );
     assert_eq!(
         sql(&mut s, "SELECT @@character_set_results, @@sql_mode").rows,

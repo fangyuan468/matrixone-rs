@@ -265,10 +265,17 @@ pub(crate) struct ArithmeticInput<'a> {
     pub(crate) value: Cell,
 }
 
-struct ArithmeticPlan {
+#[derive(Clone)]
+pub(crate) struct ArithmeticPlan {
     result: Kind,
     left: Option<ArithmeticOperand>,
     right: Option<ArithmeticOperand>,
+}
+
+impl ArithmeticPlan {
+    pub(crate) fn result(&self) -> &Kind {
+        &self.result
+    }
 }
 
 impl ArithmeticPlan {
@@ -294,7 +301,7 @@ fn decimal_precision(kind: &Kind) -> Option<usize> {
     }
 }
 
-fn arithmetic_plan(
+pub(crate) fn arithmetic_plan(
     op: &BinaryOperator,
     left: &Expr,
     l: &Kind,
@@ -500,6 +507,229 @@ fn check_coefficient(value: &BigDecimal, precision: usize) -> Result<()> {
     ))
 }
 
+fn fixed_decimal(value: &str) -> Option<(i128, usize)> {
+    let (negative, value) = value
+        .strip_prefix('-')
+        .map_or((false, value), |value| (true, value));
+    let (whole, fraction) = value
+        .split_once('.')
+        .map_or((value, ""), |(whole, fraction)| (whole, fraction));
+    if whole.is_empty() && fraction.is_empty()
+        || fraction.contains('.')
+        || value.contains(['e', 'E'])
+    {
+        return None;
+    }
+    let mut coefficient = 0i128;
+    for byte in whole.bytes().chain(fraction.bytes()) {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        coefficient = coefficient
+            .checked_mul(10)?
+            .checked_add(i128::from(byte - b'0'))?;
+    }
+    if negative {
+        coefficient = coefficient.checked_neg()?;
+    }
+    Some((coefficient, fraction.len()))
+}
+
+fn fixed_coefficient(value: &Cell) -> Option<(i128, usize)> {
+    match value {
+        Cell::Int(value) => Some((i128::from(*value), 0)),
+        Cell::UInt(value) => Some((i128::try_from(*value).ok()?, 0)),
+        Cell::Decimal(value) => fixed_decimal(value),
+        _ => None,
+    }
+}
+
+fn fixed_fits(value: i128, precision: usize) -> bool {
+    if precision <= 18 {
+        i64::try_from(value).is_ok()
+    } else {
+        precision <= 38
+    }
+}
+
+fn fixed_scale(
+    value: i128,
+    input_scale: usize,
+    target_scale: usize,
+    precision: usize,
+    round: bool,
+) -> Option<i128> {
+    let value = match target_scale.cmp(&input_scale) {
+        Ordering::Equal => value,
+        Ordering::Greater => value
+            .checked_mul(10i128.checked_pow(u32::try_from(target_scale - input_scale).ok()?)?)?,
+        Ordering::Less if round => {
+            let reduction = input_scale - target_scale;
+            // MO reduces longer products in separate 19-digit rounding steps.
+            if reduction > 19 {
+                return None;
+            }
+            let divisor = 10i128.checked_pow(u32::try_from(reduction).ok()?)?;
+            let mut quotient = value / divisor;
+            let remainder = value % divisor;
+            if remainder.unsigned_abs().checked_mul(2)? >= divisor.unsigned_abs() {
+                quotient = quotient.checked_add(if value < 0 { -1 } else { 1 })?;
+            }
+            quotient
+        }
+        Ordering::Less => return None,
+    };
+    fixed_fits(value, precision).then_some(value)
+}
+
+fn fixed_cell(value: i128, scale: usize) -> Cell {
+    let negative = value < 0;
+    let digits = value.unsigned_abs().to_string();
+    let mut output = String::new();
+    if negative {
+        output.push('-');
+    }
+    if scale == 0 {
+        output.push_str(&digits);
+    } else if digits.len() <= scale {
+        output.push_str("0.");
+        output.extend(std::iter::repeat_n('0', scale - digits.len()));
+        output.push_str(&digits);
+    } else {
+        let split = digits.len() - scale;
+        output.push_str(&digits[..split]);
+        output.push('.');
+        output.push_str(&digits[split..]);
+    }
+    Cell::Decimal(output)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FixedDecimal {
+    pub(crate) coefficient: i128,
+    pub(crate) scale: usize,
+}
+
+impl FixedDecimal {
+    pub(crate) fn from_cell(value: &Cell) -> Option<Self> {
+        if matches!(value, Cell::Text(_)) {
+            return None;
+        }
+        let (coefficient, scale) = fixed_coefficient(value)?;
+        Some(Self { coefficient, scale })
+    }
+
+    pub(crate) fn into_cell(self) -> Cell {
+        fixed_cell(self.coefficient, self.scale)
+    }
+}
+
+fn fixed_arithmetic_value(
+    op: &BinaryOperator,
+    left: FixedDecimal,
+    right: FixedDecimal,
+    left_target: ArithmeticOperand,
+    right_target: ArithmeticOperand,
+    result_precision: usize,
+    result_scale: usize,
+) -> Option<FixedDecimal> {
+    if result_precision > 38 {
+        return None;
+    }
+    let left_value = fixed_scale(
+        left.coefficient,
+        left.scale,
+        left_target.scale,
+        left_target.precision,
+        false,
+    )?;
+    let right_value = fixed_scale(
+        right.coefficient,
+        right.scale,
+        right_target.scale,
+        right_target.precision,
+        false,
+    )?;
+    let coefficient = match op {
+        BinaryOperator::Plus | BinaryOperator::Minus => {
+            let left = fixed_scale(
+                left_value,
+                left_target.scale,
+                result_scale,
+                left_target.precision,
+                false,
+            )?;
+            let right = fixed_scale(
+                right_value,
+                right_target.scale,
+                result_scale,
+                right_target.precision,
+                false,
+            )?;
+            let result = if *op == BinaryOperator::Plus {
+                left.checked_add(right)?
+            } else {
+                left.checked_sub(right)?
+            };
+            if !fixed_fits(result, result_precision) {
+                return None;
+            }
+            result
+        }
+        BinaryOperator::Multiply => {
+            let raw = left_value.checked_mul(right_value)?;
+            let raw_scale = left_target.scale.checked_add(right_target.scale)?;
+            fixed_scale(raw, raw_scale, result_scale, result_precision, true)?
+        }
+        _ => return None,
+    };
+    Some(FixedDecimal {
+        coefficient,
+        scale: result_scale,
+    })
+}
+
+pub(crate) fn fixed_compiled_arithmetic(
+    op: &BinaryOperator,
+    left: FixedDecimal,
+    right: FixedDecimal,
+    plan: &ArithmeticPlan,
+) -> Option<FixedDecimal> {
+    let Kind::Decimal(result_precision, result_scale) = &plan.result else {
+        return None;
+    };
+    fixed_arithmetic_value(
+        op,
+        left,
+        right,
+        plan.left?,
+        plan.right?,
+        *result_precision,
+        *result_scale,
+    )
+}
+
+fn fixed_arithmetic(
+    op: &BinaryOperator,
+    left: &Cell,
+    right: &Cell,
+    left_target: ArithmeticOperand,
+    right_target: ArithmeticOperand,
+    result_precision: usize,
+    result_scale: usize,
+) -> Option<Cell> {
+    fixed_arithmetic_value(
+        op,
+        FixedDecimal::from_cell(left)?,
+        FixedDecimal::from_cell(right)?,
+        left_target,
+        right_target,
+        result_precision,
+        result_scale,
+    )
+    .map(FixedDecimal::into_cell)
+}
+
 fn arithmetic_overflow(
     op: &BinaryOperator,
     precision: usize,
@@ -573,8 +803,13 @@ fn power_of_ten(exponent: i64) -> BigInt {
 fn multiply_scale(value: BigDecimal, target_scale: usize) -> BigDecimal {
     let (_, mut scale) = value.as_bigint_and_exponent();
     let target_scale = target_scale as i64;
-    debug_assert!(scale >= target_scale);
     let mut value = value;
+    // BigDecimal's multiply-by-one fast path returns the other operand without
+    // adding the operand scales. Restoring a larger SQL result scale is exact.
+    if scale < target_scale {
+        value = value.with_scale(target_scale);
+        scale = target_scale;
+    }
     // MO's Decimal128/256 kernels round each 19-digit reduction separately.
     // Keep the staged boundary because it is observable on exact half digits.
     while scale > target_scale {
@@ -636,6 +871,7 @@ pub(crate) fn arithmetic<F>(
     right: ArithmeticInput<'_>,
     kind: &Kind,
     zero_is_error: bool,
+    prepared: Option<&ArithmeticPlan>,
     float_divide: F,
 ) -> Result<Cell>
 where
@@ -646,8 +882,11 @@ where
     if left == Cell::Null || right == Cell::Null {
         return Ok(Cell::Null);
     }
-    let plan = arithmetic_plan(op, left_expr, left_kind, right_expr, right_kind)?
-        .ok_or_else(|| Error::unsupported("DECIMAL arithmetic plan is not implemented"))?;
+    let plan = match prepared {
+        Some(plan) => plan.clone(),
+        None => arithmetic_plan(op, left_expr, left_kind, right_expr, right_kind)?
+            .ok_or_else(|| Error::unsupported("DECIMAL arithmetic plan is not implemented"))?,
+    };
     debug_assert_eq!(kind, &plan.result);
     let (left_target, right_target) = match (plan.left, plan.right) {
         (Some(left), Some(right)) => (left, right),
@@ -660,6 +899,19 @@ where
             ));
         }
     };
+    if let Kind::Decimal(result_precision, result_scale) = plan.result
+        && let Some(result) = fixed_arithmetic(
+            op,
+            &left,
+            &right,
+            left_target,
+            right_target,
+            result_precision,
+            result_scale,
+        )
+    {
+        return Ok(result);
+    }
     let left = arithmetic_operand(left, left_target)?;
     let right = arithmetic_operand(right, right_target)?;
     let zero = || {
@@ -978,6 +1230,17 @@ pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell
 }
 
 pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
+    if let (Some((left, left_scale)), Some((right, right_scale))) =
+        (fixed_coefficient(a), fixed_coefficient(b))
+    {
+        let scale = left_scale.max(right_scale);
+        let align = |value: i128, input_scale: usize| {
+            value.checked_mul(10i128.checked_pow(u32::try_from(scale - input_scale).ok()?)?)
+        };
+        if let (Some(left), Some(right)) = (align(left, left_scale), align(right, right_scale)) {
+            return Ok(left.cmp(&right));
+        }
+    }
     fn number(value: &Cell) -> Result<BigDecimal> {
         match value {
             Cell::Int(value) => Ok(BigDecimal::from(*value)),
@@ -991,6 +1254,279 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     Ok(number(a)?.cmp(&number(b)?))
 }
 
+struct WideDecimalPrefix {
+    sum: BigInt,
+    minimum: BigInt,
+    maximum: BigInt,
+}
+
+// A partial group can exceed the result width even when its prefixes are valid
+// after adding the preceding groups. Keep that segment in a wider coefficient.
+pub(crate) struct DecimalPrefix {
+    scale: usize,
+    sum: i128,
+    minimum: i128,
+    maximum: i128,
+    wide: Option<WideDecimalPrefix>,
+}
+
+enum DecimalCoefficient {
+    Fixed(i128),
+    Wide(BigInt),
+}
+
+fn fixed_aggregate_coefficient(value: &str, scale: usize) -> Option<i128> {
+    let (coefficient, input_scale) = fixed_decimal(value)?;
+    let shift = scale.checked_sub(input_scale)?;
+    coefficient.checked_mul(10i128.checked_pow(u32::try_from(shift).ok()?)?)
+}
+
+fn aggregate_coefficient(value: &str, scale: usize, message: &str) -> Result<DecimalCoefficient> {
+    if let Some(coefficient) = fixed_aggregate_coefficient(value, scale) {
+        return Ok(DecimalCoefficient::Fixed(coefficient));
+    }
+    let number = parse(value)?.ok_or_else(|| bad(message))?;
+    let number = number.with_scale_round(scale as i64, RoundingMode::HalfUp);
+    let (coefficient, actual_scale) = number.as_bigint_and_exponent();
+    if actual_scale != scale as i64 {
+        return Err(bad(message));
+    }
+    Ok(DecimalCoefficient::Wide(coefficient))
+}
+
+impl DecimalPrefix {
+    pub(crate) fn new(value: &str, scale: usize) -> Result<Self> {
+        Ok(
+            match aggregate_coefficient(value, scale, "invalid DECIMAL aggregate input")? {
+                DecimalCoefficient::Fixed(value) => Self {
+                    scale,
+                    sum: value,
+                    minimum: value,
+                    maximum: value,
+                    wide: None,
+                },
+                DecimalCoefficient::Wide(value) => Self {
+                    scale,
+                    sum: 0,
+                    minimum: 0,
+                    maximum: 0,
+                    wide: Some(WideDecimalPrefix {
+                        sum: value.clone(),
+                        minimum: value.clone(),
+                        maximum: value,
+                    }),
+                },
+            },
+        )
+    }
+
+    fn add_wide(&mut self, value: BigInt) {
+        if self.wide.is_none() {
+            self.wide = Some(WideDecimalPrefix {
+                sum: BigInt::from(self.sum),
+                minimum: BigInt::from(self.minimum),
+                maximum: BigInt::from(self.maximum),
+            });
+        }
+        let wide = self.wide.as_mut().unwrap();
+        wide.sum += value;
+        if wide.sum < wide.minimum {
+            wide.minimum = wide.sum.clone();
+        }
+        if wide.sum > wide.maximum {
+            wide.maximum = wide.sum.clone();
+        }
+    }
+
+    pub(crate) fn new_fixed(value: FixedDecimal, scale: usize) -> Result<Self> {
+        if value.scale == scale {
+            return Ok(Self {
+                scale,
+                sum: value.coefficient,
+                minimum: value.coefficient,
+                maximum: value.coefficient,
+                wide: None,
+            });
+        }
+        let Cell::Decimal(value) = value.into_cell() else {
+            unreachable!()
+        };
+        Self::new(&value, scale)
+    }
+
+    fn add_fixed_coefficient(&mut self, value: i128) {
+        if self.wide.is_none()
+            && let Some(sum) = self.sum.checked_add(value)
+        {
+            self.sum = sum;
+            self.minimum = self.minimum.min(sum);
+            self.maximum = self.maximum.max(sum);
+            return;
+        }
+        self.add_wide(BigInt::from(value));
+    }
+
+    pub(crate) fn add_fixed(&mut self, value: FixedDecimal) -> Result<()> {
+        if value.scale == self.scale {
+            self.add_fixed_coefficient(value.coefficient);
+            return Ok(());
+        }
+        let Cell::Decimal(value) = value.into_cell() else {
+            unreachable!()
+        };
+        self.add(&value)
+    }
+
+    pub(crate) fn add(&mut self, value: &str) -> Result<()> {
+        match aggregate_coefficient(value, self.scale, "invalid DECIMAL aggregate input")? {
+            DecimalCoefficient::Fixed(value) => self.add_fixed_coefficient(value),
+            DecimalCoefficient::Wide(value) => self.add_wide(value),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cells(&self) -> (Cell, Cell, Cell) {
+        if let Some(wide) = &self.wide {
+            let cell =
+                |value: &BigInt| decimal_cell(BigDecimal::new(value.clone(), self.scale as i64));
+            (cell(&wide.sum), cell(&wide.minimum), cell(&wide.maximum))
+        } else {
+            (
+                fixed_cell(self.sum, self.scale),
+                fixed_cell(self.minimum, self.scale),
+                fixed_cell(self.maximum, self.scale),
+            )
+        }
+    }
+
+    pub(crate) fn payload(&self) -> usize {
+        self.wide.as_ref().map_or(0, |wide| {
+            [&wide.sum, &wide.minimum, &wide.maximum]
+                .into_iter()
+                .map(|value| value.to_str_radix(10).len())
+                .sum()
+        })
+    }
+}
+
+pub(crate) fn aggregate_merge(
+    base: &str,
+    sum: &str,
+    minimum: &str,
+    maximum: &str,
+    precision: usize,
+    scale: usize,
+) -> Result<Cell> {
+    if precision <= 38
+        && let Some(base) = fixed_aggregate_coefficient(base, scale)
+        && let Some(sum) = fixed_aggregate_coefficient(sum, scale)
+        && let Some(minimum) = fixed_aggregate_coefficient(minimum, scale)
+        && let Some(maximum) = fixed_aggregate_coefficient(maximum, scale)
+    {
+        if minimum > maximum {
+            return Err(bad("invalid DECIMAL aggregate prefix"));
+        }
+        let merged = (|| {
+            let lower = base.checked_add(minimum)?;
+            let upper = base.checked_add(maximum)?;
+            let result = base.checked_add(sum)?;
+            let bound = 10i128.checked_pow(precision as u32)? as u128;
+            if [lower, upper, result]
+                .into_iter()
+                .any(|value| value.unsigned_abs() >= bound)
+            {
+                return None;
+            }
+            Some(fixed_cell(result, scale))
+        })();
+        if let Some(result) = merged {
+            return Ok(result);
+        }
+    }
+    let state =
+        |value| match aggregate_coefficient(value, scale, "invalid DECIMAL aggregate state")? {
+            DecimalCoefficient::Fixed(value) => Ok(BigInt::from(value)),
+            DecimalCoefficient::Wide(value) => Ok(value),
+        };
+    let base = state(base)?;
+    let sum = state(sum)?;
+    let minimum = state(minimum)?;
+    let maximum = state(maximum)?;
+    if minimum > maximum {
+        return Err(bad("invalid DECIMAL aggregate prefix"));
+    }
+    let mut result = Cell::Null;
+    for coefficient in [&base + &minimum, &base + &maximum, &base + &sum] {
+        result = coerce(
+            decimal_cell(BigDecimal::new(coefficient, scale as i64)),
+            precision,
+            scale,
+        )?;
+    }
+    Ok(result)
+}
+
+// Combine two ordered partial prefixes without replaying the already-valid left
+// segment. The right segment is relative to the final left sum.
+pub(crate) fn aggregate_partial_merge(
+    left_sum: &str,
+    left_minimum: &str,
+    left_maximum: &str,
+    right_sum: &str,
+    right_minimum: &str,
+    right_maximum: &str,
+    precision: usize,
+    scale: usize,
+) -> Result<Option<(Cell, Cell, Cell)>> {
+    if precision > 38 {
+        return Ok(None);
+    }
+    let fixed = |value| fixed_aggregate_coefficient(value, scale);
+    let (
+        Some(left_sum),
+        Some(left_minimum),
+        Some(left_maximum),
+        Some(right_sum),
+        Some(right_minimum),
+        Some(right_maximum),
+    ) = (
+        fixed(left_sum),
+        fixed(left_minimum),
+        fixed(left_maximum),
+        fixed(right_sum),
+        fixed(right_minimum),
+        fixed(right_maximum),
+    )
+    else {
+        return Ok(None);
+    };
+    if left_minimum > left_maximum || right_minimum > right_maximum {
+        return Err(bad("invalid DECIMAL aggregate prefix"));
+    }
+    let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
+    let bound = 10i128.checked_pow(precision as u32).ok_or_else(overflow)? as u128;
+    if [left_sum, left_minimum, left_maximum]
+        .into_iter()
+        .any(|value| value.unsigned_abs() >= bound)
+    {
+        return Err(overflow());
+    }
+    let lower = left_sum.checked_add(right_minimum).ok_or_else(overflow)?;
+    let upper = left_sum.checked_add(right_maximum).ok_or_else(overflow)?;
+    let result = left_sum.checked_add(right_sum).ok_or_else(overflow)?;
+    if [lower, upper, result]
+        .into_iter()
+        .any(|value| value.unsigned_abs() >= bound)
+    {
+        return Err(overflow());
+    }
+    Ok(Some((
+        fixed_cell(result, scale),
+        fixed_cell(left_minimum.min(lower), scale),
+        fixed_cell(left_maximum.max(upper), scale),
+    )))
+}
+
 // Aggregate state always has the input scale and a bounded 38/65 digit width.
 pub(crate) fn aggregate_add(
     left: &str,
@@ -998,6 +1534,20 @@ pub(crate) fn aggregate_add(
     precision: usize,
     scale: usize,
 ) -> Result<Cell> {
+    if precision <= 38
+        && let Some((left_coefficient, left_scale)) = fixed_decimal(left)
+        && let Some((right_coefficient, right_scale)) = fixed_decimal(right)
+        && let Some(left_coefficient) =
+            fixed_scale(left_coefficient, left_scale, scale, precision, false)
+        && let Some(right_coefficient) =
+            fixed_scale(right_coefficient, right_scale, scale, precision, false)
+        && let Some(result) = left_coefficient.checked_add(right_coefficient)
+        && 10i128
+            .checked_pow(precision as u32)
+            .is_some_and(|bound| result.unsigned_abs() < bound as u128)
+    {
+        return Ok(fixed_cell(result, scale));
+    }
     let left = parse(left)?.ok_or_else(|| bad("invalid DECIMAL aggregate state"))?;
     let right = parse(right)?.ok_or_else(|| bad("invalid DECIMAL aggregate input"))?;
     coerce(Cell::Decimal((left + right).to_string()), precision, scale)

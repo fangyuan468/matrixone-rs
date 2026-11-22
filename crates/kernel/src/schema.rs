@@ -57,6 +57,9 @@ pub(crate) fn fold_name(name: &str) -> String {
 }
 
 pub(crate) fn name_eq(left: &str, right: &str) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        return left.eq_ignore_ascii_case(right);
+    }
     left.chars()
         .map(lower_name_char)
         .eq(right.chars().map(lower_name_char))

@@ -17,7 +17,12 @@ use sqlparser::{
     ast::{Ident, ObjectName},
     tokenizer::{Token, TokenWithSpan, Whitespace},
 };
-use std::{collections::HashMap, io::Read, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 
 const MAX_ROWS: usize = 100_000;
 const MAX_SCHEMA_DEPTH: usize = 32;
@@ -32,7 +37,19 @@ pub(crate) struct LoadData {
 
 pub(crate) enum LoadSource {
     File(String),
+    Text(TextSource),
     S3(S3Options),
+}
+
+pub(crate) struct TextSource {
+    path: String,
+    field_terminator: u8,
+    line_terminator: u8,
+}
+
+pub(crate) struct TextInput {
+    pub source: TextSource,
+    pub columns: Vec<usize>,
 }
 
 pub(crate) struct S3Options {
@@ -223,23 +240,76 @@ impl LoadParser {
         }
     }
 
-    fn finish(&mut self) -> Result<()> {
-        if self.word_at("PARALLEL") {
-            self.next();
-            let parallel = self.string()?;
-            if !parallel.eq_ignore_ascii_case("true") && !parallel.eq_ignore_ascii_case("false") {
-                return Err(unsupported("LOAD DATA PARALLEL requires TRUE or FALSE"));
+    fn finish(&mut self, source: &mut LoadSource) -> Result<()> {
+        let mut fields = false;
+        let mut lines = false;
+        let mut parallel = false;
+        loop {
+            if matches!(source, LoadSource::Text(_)) && self.consume_word("FIELDS") {
+                if fields {
+                    return Err(unsupported("duplicate LOAD DATA FIELDS clause"));
+                }
+                fields = true;
+                self.expect_word("TERMINATED")?;
+                self.expect_word("BY")?;
+                let LoadSource::Text(source) = source else {
+                    unreachable!()
+                };
+                source.field_terminator = text_terminator(&self.string()?)?;
+            } else if matches!(source, LoadSource::Text(_)) && self.consume_word("LINES") {
+                if lines {
+                    return Err(unsupported("duplicate LOAD DATA LINES clause"));
+                }
+                lines = true;
+                self.expect_word("TERMINATED")?;
+                self.expect_word("BY")?;
+                let LoadSource::Text(source) = source else {
+                    unreachable!()
+                };
+                source.line_terminator = text_terminator(&self.string()?)?;
+            } else if self.consume_word("PARALLEL") {
+                if parallel {
+                    return Err(unsupported("duplicate LOAD DATA PARALLEL clause"));
+                }
+                parallel = true;
+                let value = self.string()?;
+                if !value.eq_ignore_ascii_case("true") && !value.eq_ignore_ascii_case("false") {
+                    return Err(unsupported("LOAD DATA PARALLEL requires TRUE or FALSE"));
+                }
+            } else {
+                break;
             }
         }
         self.consume(&Token::SemiColon);
         if matches!(self.peek(), Token::EOF) {
             Ok(())
         } else {
-            Err(unsupported(
-                "LOAD DATA clause is not implemented for Parquet",
-            ))
+            Err(unsupported("LOAD DATA clause is not implemented"))
         }
     }
+}
+
+fn text_terminator(value: &str) -> Result<u8> {
+    let mut chars = value.chars();
+    let decoded = match chars.next() {
+        Some('\\') => match chars.next() {
+            Some('0') => 0,
+            Some('b') => 8,
+            Some('t') => b'\t',
+            Some('n') => b'\n',
+            Some('r') => b'\r',
+            Some('Z') => 26,
+            Some('\\') => b'\\',
+            Some(other) if other.is_ascii() => other as u8,
+            _ => return Err(unsupported("LOAD DATA text terminator is invalid")),
+        },
+        Some(value) if value.is_ascii() => value as u8,
+        _ => return Err(unsupported("LOAD DATA text terminator is invalid")),
+    };
+    if chars.next().is_some() {
+        return Err(unsupported("LOAD DATA text terminators must be one byte"));
+    }
+    Ok(decoded)
 }
 
 fn required<'a>(options: &'a HashMap<String, String>, key: &str) -> Result<&'a str> {
@@ -374,13 +444,17 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
             "LOAD DATA LOCAL is not implemented for Parquet",
         ));
     }
-    let source = if parser.consume_word("INFILE") {
+    let mut source = if parser.consume_word("INFILE") {
         if matches!(parser.peek(), Token::LBrace) {
             local_source(parser.options()?)?
         } else {
-            return Err(unsupported(
-                "LOAD DATA INFILE requires a Parquet option map",
-            ));
+            let path = parser.string()?;
+            validate_path(&path)?;
+            LoadSource::Text(TextSource {
+                path,
+                field_terminator: b'\t',
+                line_terminator: b'\n',
+            })
         }
     } else if parser.consume_word("URL") {
         parser.expect_word("S3OPTION")?;
@@ -392,7 +466,7 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
     parser.consume_word("TABLE");
     let table = parser.object_name()?;
     let columns = parser.columns()?;
-    parser.finish()?;
+    parser.finish(&mut source)?;
     Ok(LoadData {
         table,
         columns,
@@ -694,15 +768,161 @@ fn parquet_rows(
     Ok(rows)
 }
 
+fn invalid_text() -> Error {
+    Error::new(20301, "HY000", "invalid input: invalid text input")
+}
+
+fn text_cell(bytes: &[u8]) -> Result<Cell> {
+    if bytes == b"\\N" {
+        return Ok(Cell::Null);
+    }
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut offset = 0;
+    while offset < bytes.len() {
+        if bytes[offset] != b'\\' {
+            decoded.push(bytes[offset]);
+            offset += 1;
+            continue;
+        }
+        offset += 1;
+        let Some(escaped) = bytes.get(offset) else {
+            return Err(invalid_text());
+        };
+        decoded.push(match escaped {
+            b'0' => 0,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b'Z' => 26,
+            other => *other,
+        });
+        offset += 1;
+    }
+    String::from_utf8(decoded)
+        .map(Cell::Text)
+        .map_err(|_| invalid_text())
+}
+
+fn text_row(line: &[u8], field_terminator: u8, expected: usize, row: usize) -> Result<Row> {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, byte) in line.iter().copied().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == field_terminator {
+            fields.push(&line[start..index]);
+            start = index + 1;
+        }
+    }
+    fields.push(&line[start..]);
+    if fields.len() == expected + 1 && fields.last().is_some_and(|field| field.is_empty()) {
+        fields.pop();
+    }
+    if fields.len() != expected {
+        return Err(Error::new(
+            1136,
+            "21S01",
+            format!("Column count doesn't match value count at row {row}"),
+        ));
+    }
+    fields.into_iter().map(text_cell).collect()
+}
+
+fn read_text<R: BufRead>(
+    mut reader: R,
+    source: &TextSource,
+    columns: usize,
+    row_limit: Option<usize>,
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Vec<Row>) -> Result<()>,
+) -> Result<()> {
+    let mut rows = Vec::with_capacity(1024);
+    let mut line = Vec::new();
+    let mut row = 0usize;
+    loop {
+        check_cancel(cancel)?;
+        line.clear();
+        let read = reader
+            .by_ref()
+            .take(MAX_SCAN as u64 + 1)
+            .read_until(source.line_terminator, &mut line)
+            .map_err(|_| object_failure())?;
+        if read == 0 {
+            break;
+        }
+        if read > MAX_SCAN {
+            return Err(Error::resource("LOAD DATA text row exceeds 16 MiB"));
+        }
+        if line.last() == Some(&source.line_terminator) {
+            line.pop();
+        }
+        row += 1;
+        if row_limit.is_some_and(|limit| row > limit) {
+            return Err(Error::resource("LOAD DATA row count exceeds 100000"));
+        }
+        rows.push(text_row(&line, source.field_terminator, columns, row)?);
+        if rows.len() == 1024 {
+            sink(std::mem::take(&mut rows))?;
+            rows = Vec::with_capacity(1024);
+        }
+    }
+    if !rows.is_empty() {
+        sink(rows)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn stream_text(
+    input: &TextInput,
+    cancel: &AtomicBool,
+    sink: impl FnMut(Vec<Row>) -> Result<()>,
+) -> Result<()> {
+    check_cancel(cancel)?;
+    let file = std::fs::File::open(&input.source.path).map_err(|_| object_failure())?;
+    read_text(
+        BufReader::new(file),
+        &input.source,
+        input.columns.len(),
+        None,
+        cancel,
+        sink,
+    )
+}
+
 pub(crate) fn rows(
     source: &LoadSource,
     schema: &Schema,
     columns: &[usize],
     cancel: &AtomicBool,
 ) -> Result<Vec<Row>> {
-    let bytes = match source {
-        LoadSource::File(path) => bounded_local_read(path, cancel)?,
-        LoadSource::S3(options) => bounded_s3_read(options, cancel)?,
-    };
-    parquet_rows(bytes, schema, columns, cancel)
+    match source {
+        LoadSource::Text(source) => {
+            let bytes = bounded_local_read(&source.path, cancel)?;
+            let mut rows = Vec::new();
+            read_text(
+                BufReader::new(bytes.as_ref()),
+                source,
+                columns.len(),
+                Some(MAX_ROWS),
+                cancel,
+                |batch| {
+                    rows.extend(batch);
+                    Ok(())
+                },
+            )?;
+            Ok(rows)
+        }
+        LoadSource::File(path) => {
+            let bytes = bounded_local_read(path, cancel)?;
+            parquet_rows(bytes, schema, columns, cancel)
+        }
+        LoadSource::S3(options) => {
+            let bytes = bounded_s3_read(options, cancel)?;
+            parquet_rows(bytes, schema, columns, cancel)
+        }
+    }
 }

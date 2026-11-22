@@ -202,6 +202,7 @@ pub(super) fn evaluate(
 ) -> Result<UserVariable> {
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
+    let evaluation_cache = crate::context::EvaluationCache::default();
     let protected_databases_global = session.engine.protected_databases_global(session.tenant);
     let query_results = super::query_result::Reader {
         engine: &session.engine,
@@ -252,6 +253,8 @@ pub(super) fn evaluate(
         outer: None,
         scope_columns: None,
         exists_only: false,
+        evaluation_cache: Some(&evaluation_cache),
+        spill_budget: None,
     };
     let bound = crate::bind::validate_expr_in(expression, None, context)?;
     let kind = if crate::conditional::boolean_expr(expression) {

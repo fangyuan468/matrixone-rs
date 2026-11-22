@@ -172,7 +172,7 @@ pub(crate) fn select_ordered(
     )
 }
 
-fn has_subquery(query: &Query) -> bool {
+pub(crate) fn has_subquery(query: &Query) -> bool {
     struct Find;
     impl Visitor for Find {
         type Break = ();
@@ -189,6 +189,111 @@ fn has_subquery(query: &Query) -> bool {
         }
     }
     query.visit(&mut Find).is_break()
+}
+
+fn single_source_correlation_filter(
+    query: &Query,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Option<Rc<Query>>> {
+    fn conjuncts<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                conjuncts(left, output);
+                conjuncts(right, output);
+            }
+            expr => output.push(expr),
+        }
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Ok(None);
+    };
+    if select.from.len() != 1
+        || !select.from[0].joins.is_empty()
+        || !matches!(
+            select.from[0].relation,
+            TableFactor::Table { args: None, .. }
+        )
+    {
+        return Ok(None);
+    }
+    let Some(selection) = &select.selection else {
+        return Ok(None);
+    };
+    let mut predicates = Vec::new();
+    conjuncts(selection, &mut predicates);
+    let mut necessary = None;
+    for predicate in predicates {
+        if crate::context::independently_evaluable(predicate, schema, context) {
+            let right = Box::new(predicate.clone());
+            necessary = Some(match necessary.take() {
+                Some(left) => Box::new(Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::And,
+                    right,
+                }),
+                None => right,
+            });
+        }
+    }
+    let Some(selection) = necessary else {
+        return Ok(None);
+    };
+    // Only necessary conjuncts are copied. The original outer predicate still
+    // decides which rows probe the grouped cache and owns all NULL semantics.
+    let mut filtered = crate::sql::empty_select();
+    filtered.projection = vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())];
+    filtered.from = select.from.clone();
+    filtered.selection = Some(*selection);
+    Ok(Some(Rc::new(crate::sql::bare_query(SetExpr::Select(
+        Box::new(filtered),
+    )))))
+}
+
+fn scan_projection(query: &Query, schema: &Schema) -> Option<Vec<bool>> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    if select.projection.iter().any(|item| {
+        matches!(
+            item,
+            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _)
+        )
+    }) {
+        return None;
+    }
+    // Visit nested scopes as well. A same-named inner column can only retain an
+    // extra outer column; every possible reference into this row stays covered.
+    struct Used<'a> {
+        schema: &'a Schema,
+        columns: Vec<bool>,
+    }
+    impl Visitor for Used<'_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            let name = match expr {
+                Expr::Identifier(name) => Some(&name.value),
+                Expr::CompoundIdentifier(parts) => parts.last().map(|part| &part.value),
+                _ => None,
+            };
+            if let Some(name) = name
+                && let Ok(index) = crate::schema::field_index(self.schema, name)
+            {
+                self.columns[index] = true;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut used = Used {
+        schema,
+        columns: vec![false; schema.fields.len()],
+    };
+    let _ = query.visit(&mut used);
+    Some(used.columns)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,12 +341,31 @@ where
     {
         table.check_complete_column_support()?;
     }
-    let scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
+    let mut scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
     let fulltext = crate::fulltext::Statement::new(view, name.clone(), schema.as_ref());
+    let evaluation_cache = crate::context::EvaluationCache::default();
+    let correlation_filter = if let Some(schema) = &schema {
+        let current = EvalContext {
+            scope_columns: Some(&scope_columns),
+            fulltext: Some(&fulltext),
+            fulltext_filter: false,
+            evaluation_cache: Some(&evaluation_cache),
+            ..context
+        };
+        single_source_correlation_filter(query, schema, current)?
+    } else {
+        None
+    };
+    if let Some(filter) = correlation_filter {
+        for column in &mut scope_columns {
+            column.correlation_filter = Some(filter.clone());
+        }
+    }
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
         fulltext: Some(&fulltext),
         fulltext_filter: false,
+        evaluation_cache: Some(&evaluation_cache),
         ..context
     };
     let ivfflat = if prepare {
@@ -257,14 +381,64 @@ where
         )?
     };
     let input_schema = schema.clone();
+    let scan_projection = input_schema
+        .as_ref()
+        .and_then(|schema| scan_projection(query, schema));
+    let storage_prefilter = if prepare {
+        None
+    } else {
+        input_schema.as_ref().and_then(|schema| {
+            select.selection.as_ref().and_then(|selection| {
+                crate::expr::CompiledFilter::independent_in_prefilter(
+                    selection,
+                    schema,
+                    context,
+                    matches!(view, View::Read(..)).then(|| {
+                        scan_projection
+                            .as_ref()
+                            .map_or(schema.fields.len(), |projection| {
+                                projection.iter().filter(|&&selected| selected).count()
+                            })
+                    }),
+                )
+            })
+        })
+    }
+    .filter(|(_, prefilter, _)| {
+        let output_columns = scan_projection
+            .as_ref()
+            .map_or(prefilter.len(), |projection| {
+                projection.iter().filter(|&&selected| selected).count()
+            });
+        prefilter.iter().filter(|&&selected| selected).count() < output_columns
+    });
     // redb write transactions permit one open rows table at a time. Finish the
     // outer scan before fulltext statistics or a subquery reads the same view.
     let materialize_nested_read =
         matches!(view, View::Write(..)) && (crate::fulltext::needed(query) || has_subquery(query));
+    let ordered_storage = ordered_source
+        && !prepare
+        && ivfflat.is_none()
+        && !materialize_nested_read
+        && if let (Some(name), Some(_)) = (&name, &schema) {
+            view.temporary(name)?.is_none()
+        } else {
+            false
+        };
     let input = move |order: Option<bool>,
                       materialize: bool,
                       emit: &mut RowVisitor<'_>,
                       precheck: &RowPrecheck<'_>| {
+        // Binding and aggregate finalization still own validation and the
+        // single empty-group row; a literal-false filter has no source rows.
+        if select.selection.as_ref().is_some_and(|selection| {
+            matches!(
+                crate::bind::unparenthesized(selection),
+                Expr::Value(Value::Boolean(false))
+            )
+        }) {
+            return Ok(());
+        }
         let mut batches = |rows: Vec<(String, Row)>| {
             precheck(&rows)?;
             for row in rows {
@@ -288,17 +462,76 @@ where
                             context,
                         ),
                     )?),
-                    None => view.for_each_row(
-                        name,
-                        cancel,
-                        crate::expr::primary_key(
+                    None => {
+                        let schema = input_schema.as_ref().unwrap();
+                        let primary = crate::expr::primary_key_prefix(
                             select.selection.as_ref(),
-                            input_schema.as_ref().unwrap(),
+                            schema,
                             context,
-                        ),
-                        order,
-                        emit,
-                    ),
+                        );
+                        if let Some(values) = primary
+                            && view.temporary(name)?.is_none()
+                        {
+                            view.for_each_primary_prefix(
+                                name,
+                                schema,
+                                &values,
+                                cancel,
+                                scan_projection.as_deref(),
+                                emit,
+                            )
+                        } else if let Some((prefilter, prefilter_projection, cache_key)) =
+                            &storage_prefilter
+                        {
+                            let mut candidate = |row: &[Cell]| {
+                                Ok(truth(prefilter.eval_with_prefilter(
+                                    Some(schema),
+                                    row,
+                                    context,
+                                )?)? != Some(false))
+                            };
+                            let reuse = if has_subquery(query) {
+                                cache_key.as_ref().and_then(|key| {
+                                    context
+                                        .subqueries
+                                        .map(|subqueries| crate::storage::ScanReuse {
+                                            cache: subqueries.scan_cache(),
+                                            key,
+                                        })
+                                })
+                            } else {
+                                None
+                            };
+                            view.for_each_row_prefiltered(
+                                name,
+                                cancel,
+                                crate::expr::primary_key(
+                                    select.selection.as_ref(),
+                                    schema,
+                                    context,
+                                ),
+                                order,
+                                prefilter_projection,
+                                &mut candidate,
+                                scan_projection.as_deref(),
+                                reuse,
+                                emit,
+                            )
+                        } else {
+                            view.for_each_row(
+                                name,
+                                cancel,
+                                crate::expr::primary_key(
+                                    select.selection.as_ref(),
+                                    schema,
+                                    context,
+                                ),
+                                order,
+                                scan_projection.as_deref(),
+                                emit,
+                            )
+                        }
+                    }
                 },
             }
         } else {
@@ -324,6 +557,10 @@ where
         };
         let (rewritten, output, plan) =
             crate::aggregate::plan(query, schema.as_ref(), context, &labels)?;
+        let ordered_groups = ordered_storage
+            && schema
+                .as_ref()
+                .is_some_and(|schema| plan.groups_follow_primary(schema));
         return json_result_metadata(
             query,
             schema.as_ref(),
@@ -337,6 +574,20 @@ where
                 charge_result,
                 sink,
                 |_, _, emit, precheck| {
+                    if ordered_groups {
+                        return plan.for_each_with(
+                            |source| input(Some(true), false, source, &|_| Ok(())),
+                            schema.as_ref(),
+                            select.selection.as_ref(),
+                            context,
+                            cancel,
+                            true,
+                            &mut |row| {
+                                precheck(std::slice::from_ref(&row))?;
+                                emit(row)
+                            },
+                        );
+                    }
                     let rows = plan.execute_with(
                         |source| input(None, false, source, &|_| Ok(())),
                         schema.as_ref(),
@@ -799,6 +1050,10 @@ where
             output,
         ));
     }
+    let compiled_selection = select
+        .selection
+        .as_ref()
+        .map(|selection| crate::expr::CompiledFilter::compile(selection, schema.as_ref(), context));
     // DISTINCT computes its keys; ordinal ordering also retains projection evaluation.
     let output_needed = !context.exists_only
         || distinct
@@ -883,12 +1138,14 @@ where
         split_possible,
         &mut |(_, input)| {
             check_cancel(cancel)?;
-            if let Some(selection) = &select.selection {
+            if let Some(selection) = &compiled_selection {
                 let predicate = EvalContext {
                     fulltext_filter: true,
                     ..context
                 };
-                if truth(eval(selection, schema.as_ref(), &input, predicate)?)? != Some(true) {
+                if truth(selection.eval_with_prefilter(schema.as_ref(), &input, predicate)?)?
+                    != Some(true)
+                {
                     return Ok(true);
                 }
             }

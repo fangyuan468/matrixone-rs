@@ -596,6 +596,26 @@ fn validate_expr_with(
     schema: Option<&Schema>,
     validation: Option<EvalContext<'_>>,
 ) -> Result<Kind> {
+    if let Some(context) = validation
+        && let Some(cache) = context.evaluation_cache
+        && let Some(kind) = cache.kind(expr, schema, context)
+    {
+        return Ok(kind);
+    }
+    let result = validate_expr_uncached(expr, schema, validation);
+    if let (Some(context), Ok(kind)) = (validation, &result)
+        && let Some(cache) = context.evaluation_cache
+    {
+        cache.insert_kind(expr, schema, context, kind.clone());
+    }
+    result
+}
+
+fn validate_expr_uncached(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    validation: Option<EvalContext<'_>>,
+) -> Result<Kind> {
     if let Some(name) = crate::variables::user_name(expr) {
         name?;
         // Fixed MO baseBindVar exposes TEXT independently of the stored value.

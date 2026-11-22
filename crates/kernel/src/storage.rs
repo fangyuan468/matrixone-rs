@@ -1,6 +1,171 @@
 use crate::types::*;
 use redb::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
-use std::sync::atomic::AtomicBool;
+use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use std::{fmt::Write as _, rc::Rc, sync::atomic::AtomicBool};
+
+fn decode_row(
+    bytes: &[u8],
+    projection: Option<&[bool]>,
+) -> std::result::Result<Row, serde_json::Error> {
+    let Some(projection) = projection else {
+        return serde_json::from_slice(bytes);
+    };
+    struct CellSeed(bool);
+    impl<'de> DeserializeSeed<'de> for CellSeed {
+        type Value = Cell;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Cell, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            if self.0 {
+                Cell::deserialize(deserializer)
+            } else {
+                IgnoredAny::deserialize(deserializer).map(|_| Cell::Null)
+            }
+        }
+    }
+    struct DecodeRow<'a>(&'a [bool]);
+    impl<'de, 'a> DeserializeSeed<'de> for DecodeRow<'a> {
+        type Value = Row;
+        fn deserialize<D>(self, deserializer: D) -> std::result::Result<Row, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            struct RowVisitor<'a>(&'a [bool]);
+            impl<'de> Visitor<'de> for RowVisitor<'_> {
+                type Value = Row;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("a persisted row")
+                }
+                fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Row, A::Error>
+                where
+                    A: SeqAccess<'de>,
+                {
+                    let mut index = 0;
+                    let mut row = Vec::with_capacity(self.0.len());
+                    while let Some(value) = sequence
+                        .next_element_seed(CellSeed(self.0.get(index).copied().unwrap_or(true)))?
+                    {
+                        row.push(value);
+                        index += 1;
+                    }
+                    Ok(row)
+                }
+            }
+            deserializer.deserialize_seq(RowVisitor(self.0))
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let row = DecodeRow(projection).deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(row)
+}
+
+struct ScanPrefilter<'a> {
+    projection: &'a [bool],
+    filter: &'a mut dyn FnMut(&[Cell]) -> Result<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ScanCacheKey {
+    columns: Vec<usize>,
+    keys: Vec<Vec<crate::aggregate::Key>>,
+}
+
+impl ScanCacheKey {
+    pub(crate) fn from_rows(
+        columns: Vec<usize>,
+        nullable: bool,
+        rows: &[Row],
+        kinds: &[Kind],
+    ) -> Option<Self> {
+        let keys = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| crate::aggregate::key(cell).ok())
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Self::from_keys(columns, nullable, keys, kinds)
+    }
+
+    pub(crate) fn from_keys(
+        columns: Vec<usize>,
+        nullable: bool,
+        mut keys: Vec<Vec<crate::aggregate::Key>>,
+        kinds: &[Kind],
+    ) -> Option<Self> {
+        let signed_integer = |kind: &Kind| {
+            matches!(
+                kind,
+                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
+            )
+        };
+        if columns.len() != kinds.len()
+            || !kinds.iter().all(signed_integer)
+            || (!keys.is_empty() && nullable)
+            || keys
+                .iter()
+                .flatten()
+                .any(|key| !matches!(key, crate::aggregate::Key::Int(_)))
+            || keys.iter().any(|key| key.len() != columns.len())
+        {
+            return None;
+        }
+        keys.sort();
+        keys.dedup();
+        Some(Self { columns, keys })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(
+                self.columns
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>()),
+            )
+            .saturating_add(self.keys.iter().fold(0usize, |bytes, key| {
+                bytes
+                    .saturating_add(std::mem::size_of::<Vec<crate::aggregate::Key>>())
+                    .saturating_add(
+                        key.len()
+                            .saturating_mul(std::mem::size_of::<crate::aggregate::Key>()),
+                    )
+            }))
+    }
+}
+
+pub(crate) type CachedRows = Vec<(String, Vec<u8>)>;
+
+/// Statement-local candidate rows shared by equivalent read-view prefilters.
+/// Implementations own the memory account and may decline an optional cache.
+pub(crate) trait StatementScanCache {
+    fn get(&self, table: &str, key: &ScanCacheKey) -> Option<Rc<CachedRows>>;
+    fn remaining(&self) -> usize;
+    fn insert(&self, table: &str, key: ScanCacheKey, rows: CachedRows) -> Rc<CachedRows>;
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScanReuse<'a> {
+    pub cache: &'a dyn StatementScanCache,
+    pub key: &'a ScanCacheKey,
+}
+
+fn decode_candidate(
+    bytes: &[u8],
+    projection: Option<&[bool]>,
+    prefilter: &mut Option<ScanPrefilter<'_>>,
+) -> Result<Option<Row>> {
+    if let Some(prefilter) = prefilter {
+        let row = decode_row(bytes, Some(prefilter.projection)).map_err(storage)?;
+        if !(prefilter.filter)(&row)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(decode_row(bytes, projection).map_err(storage)?))
+}
 
 pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
 pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
@@ -36,6 +201,7 @@ pub(crate) enum FormatFeature {
     PersistedType,
     Creator,
     TableMetadata,
+    SnapshotMetadata,
 }
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
@@ -229,6 +395,10 @@ pub(crate) enum View<'a> {
     Read(&'a ReadTransaction, u64, Option<&'a ReadTransaction>),
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
+
+// Join ordering needs a bounded heuristic. Large relations remain incomplete
+// instead of paying for a full statistics scan before the actual query scan.
+pub(crate) const STATS_SCAN_ROWS: usize = 1024;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScanStats {
@@ -646,10 +816,54 @@ impl View<'_> {
         cancel: &AtomicBool,
         point: Option<i64>,
         ascending: Option<bool>,
+        projection: Option<&[bool]>,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        self.for_each_row_impl(name, cancel, point, ascending, projection, None, None, emit)
+    }
+
+    pub(crate) fn for_each_row_prefiltered(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        point: Option<i64>,
+        ascending: Option<bool>,
+        prefilter_projection: &[bool],
+        prefilter: &mut dyn FnMut(&[Cell]) -> Result<bool>,
+        projection: Option<&[bool]>,
+        reuse: Option<ScanReuse<'_>>,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        self.for_each_row_impl(
+            name,
+            cancel,
+            point,
+            ascending,
+            projection,
+            Some(ScanPrefilter {
+                projection: prefilter_projection,
+                filter: prefilter,
+            }),
+            reuse,
+            emit,
+        )
+    }
+
+    fn for_each_row_impl(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        point: Option<i64>,
+        ascending: Option<bool>,
+        projection: Option<&[bool]>,
+        prefilter: Option<ScanPrefilter<'_>>,
+        reuse: Option<ScanReuse<'_>>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
         if let Some(temporary) = self.temporary(name)? {
-            return temporary.for_each_row(name, cancel, point, ascending, emit);
+            return temporary.for_each_row_impl(
+                name, cancel, point, ascending, projection, prefilter, None, emit,
+            );
         }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -657,33 +871,82 @@ impl View<'_> {
             cancel: &AtomicBool,
             point: Option<i64>,
             ascending: Option<bool>,
+            projection: Option<&[bool]>,
+            mut prefilter: Option<ScanPrefilter<'_>>,
+            reuse: Option<ScanReuse<'_>>,
             emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
         ) -> Result<()> {
             if let Some(id) = point {
                 check_cancel(cancel)?;
                 let key = row_key(name, id);
-                if let Some(value) = table.get(key.as_str()).map_err(storage)? {
-                    emit((key, serde_json::from_slice(value.value()).map_err(storage)?))?;
+                if let Some(value) = table.get(key.as_str()).map_err(storage)?
+                    && let Some(row) = decode_candidate(value.value(), projection, &mut prefilter)?
+                {
+                    emit((key, row))?;
                 }
                 return Ok(());
             }
+            let capture_limit = reuse.map_or(0, |reuse| reuse.cache.remaining());
+            let mut captured = reuse.map(|_| (CachedRows::new(), 0usize));
+            let mut complete = true;
             let start = format!("{name}/");
             let end = format!("{name}0");
             let range = table.range(start.as_str()..end.as_str()).map_err(storage)?;
             if ascending == Some(false) {
                 for entry in range.rev() {
-                    if !visit(entry, cancel, emit)? {
+                    if !visit(
+                        entry,
+                        cancel,
+                        projection,
+                        &mut prefilter,
+                        &mut captured,
+                        capture_limit,
+                        emit,
+                    )? {
+                        complete = false;
                         break;
                     }
                 }
             } else {
                 for entry in range {
-                    if !visit(entry, cancel, emit)? {
+                    if !visit(
+                        entry,
+                        cancel,
+                        projection,
+                        &mut prefilter,
+                        &mut captured,
+                        capture_limit,
+                        emit,
+                    )? {
+                        complete = false;
                         break;
                     }
                 }
             }
+            if complete && let (Some(reuse), Some((rows, _))) = (reuse, captured) {
+                let rows = reuse.cache.insert(name, reuse.key.clone(), rows);
+                emit_rows(&rows, cancel, projection, &mut prefilter, emit)?;
+            }
             return Ok(());
+
+            fn emit_rows(
+                rows: &CachedRows,
+                cancel: &AtomicBool,
+                projection: Option<&[bool]>,
+                prefilter: &mut Option<ScanPrefilter<'_>>,
+                emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+            ) -> Result<bool> {
+                for (key, bytes) in rows {
+                    check_cancel(cancel)?;
+                    let Some(row) = decode_candidate(bytes, projection, prefilter)? else {
+                        continue;
+                    };
+                    if !emit((key.clone(), row))? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
 
             fn visit(
                 entry: std::result::Result<
@@ -691,17 +954,65 @@ impl View<'_> {
                     redb::StorageError,
                 >,
                 cancel: &AtomicBool,
+                projection: Option<&[bool]>,
+                prefilter: &mut Option<ScanPrefilter<'_>>,
+                captured: &mut Option<(CachedRows, usize)>,
+                capture_limit: usize,
                 emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
             ) -> Result<bool> {
                 check_cancel(cancel)?;
                 let (key, value) = entry.map_err(storage)?;
-                emit((
-                    key.value().into(),
-                    serde_json::from_slice(value.value()).map_err(storage)?,
-                ))
+                if captured.is_some() {
+                    let candidate_projection =
+                        prefilter.as_ref().map(|prefilter| prefilter.projection);
+                    if decode_candidate(value.value(), candidate_projection, prefilter)?.is_none() {
+                        return Ok(true);
+                    }
+                    let charge = std::mem::size_of::<(String, Vec<u8>)>()
+                        .saturating_add(key.value().len())
+                        .saturating_add(value.value().len());
+                    let fits = if let Some((rows, bytes)) = captured {
+                        if bytes.saturating_add(charge) <= capture_limit {
+                            *bytes = bytes.saturating_add(charge);
+                            rows.push((key.value().into(), value.value().into()));
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        unreachable!()
+                    };
+                    if fits {
+                        return Ok(true);
+                    }
+                    let (rows, _) = captured.take().unwrap();
+                    if !emit_rows(&rows, cancel, projection, prefilter, emit)? {
+                        return Ok(false);
+                    }
+                }
+                let Some(row) = decode_candidate(value.value(), projection, prefilter)? else {
+                    return Ok(true);
+                };
+                emit((key.value().into(), row))
             }
         }
         let name = self.read_key(name)?;
+        let reuse = reuse.filter(|_| point.is_none() && ascending != Some(false));
+        if let Some(reuse) = reuse
+            && let Some(rows) = reuse.cache.get(&name, reuse.key)
+        {
+            let mut prefilter = prefilter;
+            for (key, bytes) in rows.iter() {
+                check_cancel(cancel)?;
+                let Some(row) = decode_candidate(bytes, projection, &mut prefilter)? else {
+                    continue;
+                };
+                if !emit((key.clone(), row))? {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         match self {
             Self::Read(tx, _, _) => scan(
                 &tx.open_table(ROWS).map_err(storage)?,
@@ -709,6 +1020,9 @@ impl View<'_> {
                 cancel,
                 point,
                 ascending,
+                projection,
+                prefilter,
+                reuse,
                 emit,
             ),
             Self::Write(tx, _, _) => scan(
@@ -717,6 +1031,82 @@ impl View<'_> {
                 cancel,
                 point,
                 ascending,
+                projection,
+                prefilter,
+                reuse,
+                emit,
+            ),
+        }
+    }
+
+    /// Visit rows whose persisted primary key starts with `values`.
+    /// The original join predicate remains responsible for the full equality check.
+    pub(crate) fn for_each_primary_prefix(
+        &self,
+        name: &str,
+        schema: &Schema,
+        values: &[Cell],
+        cancel: &AtomicBool,
+        projection: Option<&[bool]>,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        fn scan(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            name: &str,
+            schema: &Schema,
+            values: &[Cell],
+            cancel: &AtomicBool,
+            projection: Option<&[bool]>,
+            emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+        ) -> Result<()> {
+            let start = primary_key_prefix(name, schema, values)?;
+            if values.len() == schema.primary.len() {
+                check_cancel(cancel)?;
+                if let Some(value) = table.get(start.as_str()).map_err(storage)? {
+                    emit((
+                        start,
+                        decode_row(value.value(), projection).map_err(storage)?,
+                    ))?;
+                }
+                return Ok(());
+            }
+            let end = format!("{name}0");
+            for entry in table.range(start.as_str()..end.as_str()).map_err(storage)? {
+                check_cancel(cancel)?;
+                let (key, value) = entry.map_err(storage)?;
+                if !key.value().starts_with(&start) {
+                    break;
+                }
+                if !emit((
+                    key.value().into(),
+                    decode_row(value.value(), projection).map_err(storage)?,
+                ))? {
+                    break;
+                }
+            }
+            Ok(())
+        }
+        if self.temporary(name)?.is_some() {
+            return Err(bad("temporary primary prefix scan is unavailable"));
+        }
+        let name = self.read_key(name)?;
+        match self {
+            Self::Read(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                schema,
+                values,
+                cancel,
+                projection,
+                emit,
+            ),
+            Self::Write(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                schema,
+                values,
+                cancel,
+                projection,
                 emit,
             ),
         }
@@ -944,6 +1334,113 @@ pub(crate) fn row_key(table: &str, key: i64) -> String {
     format!("{table}/{:016x}", (key as u64) ^ (1 << 63))
 }
 
+fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
+    match value {
+        Cell::Int(id) => Ok(*id),
+        Cell::UInt(id) if field.kind == Kind::Uint64 => Ok((id ^ (1 << 63)) as i64),
+        Cell::Date(value) => crate::date::primary(value),
+        Cell::DateTime(value) => crate::datetime::primary(value),
+        Cell::Timestamp(value) => crate::timestamp::primary(value),
+        Cell::Time(value) => Ok(*value),
+        _ => Err(bad("invalid primary key")),
+    }
+}
+
+fn encoded_primary_row_key<'a>(
+    table: &str,
+    values: impl IntoIterator<Item = &'a Cell>,
+) -> Result<String> {
+    fn variable(bytes: &mut Vec<u8>, tag: u8, value: &[u8]) -> Result<()> {
+        bytes.push(tag);
+        bytes.extend_from_slice(&u64::try_from(value.len()).map_err(storage)?.to_be_bytes());
+        bytes.extend_from_slice(value);
+        Ok(())
+    }
+
+    let mut bytes = Vec::new();
+    for value in values {
+        match value {
+            Cell::Int(value) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::UInt(value) => {
+                bytes.push(2);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::Float(value) if value.is_finite() => {
+                bytes.push(3);
+                let value = if *value == 0.0 { 0.0 } else { *value };
+                bytes.extend_from_slice(&value.to_bits().to_be_bytes());
+            }
+            Cell::Decimal(value) => variable(&mut bytes, 4, value.as_bytes())?,
+            Cell::Date(value) => variable(&mut bytes, 5, value.as_bytes())?,
+            Cell::DateTime(value) => variable(&mut bytes, 6, value.as_bytes())?,
+            Cell::Timestamp(value) => variable(&mut bytes, 7, value.as_bytes())?,
+            Cell::Text(value) => variable(&mut bytes, 8, value.as_bytes())?,
+            Cell::Time(value) => {
+                bytes.push(9);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::Binary(value) => variable(&mut bytes, 10, value)?,
+            _ => return Err(bad("invalid primary key")),
+        }
+        if bytes.len() > MAX_SCAN / 2 {
+            return Err(Error::resource(
+                "primary key exceeds local-alpha write budget",
+            ));
+        }
+    }
+    let mut encoded = String::with_capacity(bytes.len() * 2 + 1);
+    encoded.push('k');
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
+    }
+    Ok(format!("{table}/{encoded}"))
+}
+
+pub(crate) fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
+    if !schema.extended_primary_format()
+        && let Some(primary) = schema.single_primary()
+    {
+        return Ok(row_key(
+            table,
+            primary_id(&row[primary], &schema.fields[primary])?,
+        ));
+    }
+    if schema.primary.is_empty() {
+        return Err(storage("missing primary key"));
+    }
+    let values = schema
+        .primary
+        .iter()
+        .map(|&column| {
+            row.get(column)
+                .ok_or_else(|| storage("invalid primary column"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    encoded_primary_row_key(table, values)
+}
+
+pub(crate) fn primary_key_prefix(table: &str, schema: &Schema, values: &[Cell]) -> Result<String> {
+    if values.is_empty() || values.len() > schema.primary.len() {
+        return Err(bad("invalid primary key prefix"));
+    }
+    if !schema.extended_primary_format() {
+        let primary = schema
+            .single_primary()
+            .ok_or_else(|| bad("invalid legacy primary key prefix"))?;
+        if values.len() != 1 {
+            return Err(bad("invalid legacy primary key prefix"));
+        }
+        return Ok(row_key(
+            table,
+            primary_id(&values[0], &schema.fields[primary])?,
+        ));
+    }
+    encoded_primary_row_key(table, values)
+}
+
 const BULK_BATCH_MIN_ROWS: usize = 4096;
 const BULK_ROW_ID_START: i64 = 1 << 62;
 
@@ -999,5 +1496,147 @@ pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -
             lane.advance(last)
         }
         None => Ok(first),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_decode_preserves_source_positions_and_trailing_columns() {
+        let row = vec![
+            Cell::Int(7),
+            Cell::Text("unused long text".into()),
+            Cell::Decimal("12.30".into()),
+            Cell::Date("1998-08-11".into()),
+        ];
+        let bytes = serde_json::to_vec(&row).unwrap();
+        assert_eq!(
+            decode_row(&bytes, Some(&[true, false, true])).unwrap(),
+            vec![
+                Cell::Int(7),
+                Cell::Null,
+                Cell::Decimal("12.30".into()),
+                Cell::Date("1998-08-11".into()),
+            ]
+        );
+        assert_eq!(decode_row(&bytes, None).unwrap(), row);
+    }
+
+    #[test]
+    fn candidate_decode_filters_before_output_projection() {
+        let row = vec![
+            Cell::Int(7),
+            Cell::Text("unused long text".into()),
+            Cell::Decimal("12.30".into()),
+            Cell::Date("1998-08-11".into()),
+        ];
+        let bytes = serde_json::to_vec(&row).unwrap();
+        let prefilter_projection = [true, false, false, false];
+        let output_projection = [false, false, true, false];
+        let keep = std::cell::Cell::new(false);
+        let mut visits = 0;
+        let mut filter = |row: &[Cell]| {
+            visits += 1;
+            assert_eq!(row, [Cell::Int(7), Cell::Null, Cell::Null, Cell::Null]);
+            Ok(keep.get())
+        };
+        let mut prefilter = Some(ScanPrefilter {
+            projection: &prefilter_projection,
+            filter: &mut filter,
+        });
+        assert_eq!(
+            decode_candidate(&bytes, Some(&output_projection), &mut prefilter).unwrap(),
+            None
+        );
+        keep.set(true);
+        assert_eq!(
+            decode_candidate(&bytes, Some(&output_projection), &mut prefilter).unwrap(),
+            Some(vec![
+                Cell::Null,
+                Cell::Null,
+                Cell::Decimal("12.30".into()),
+                Cell::Null,
+            ])
+        );
+        assert_eq!(visits, 2);
+    }
+
+    #[test]
+    fn scan_cache_keys_require_equivalent_non_null_membership() {
+        let rows = vec![vec![Cell::Int(2)], vec![Cell::Int(1)], vec![Cell::Int(2)]];
+        let key = ScanCacheKey::from_rows(vec![3], false, &rows, &[Kind::Int]).unwrap();
+        let reordered = ScanCacheKey::from_keys(
+            vec![3],
+            false,
+            vec![
+                vec![crate::aggregate::Key::Int(1)],
+                vec![crate::aggregate::Key::Int(2)],
+            ],
+            &[Kind::Int],
+        )
+        .unwrap();
+        assert!(key == reordered);
+        assert!(key != ScanCacheKey::from_rows(vec![4], false, &rows, &[Kind::Int]).unwrap());
+        assert!(ScanCacheKey::from_rows(vec![3], true, &rows, &[Kind::Int]).is_none());
+        assert!(
+            ScanCacheKey::from_rows(
+                vec![3],
+                false,
+                &[vec![Cell::Int(1)], vec![Cell::Null]],
+                &[Kind::Int],
+            )
+            .is_none()
+        );
+        assert!(ScanCacheKey::from_rows(vec![3], true, &[], &[Kind::Int]).is_some());
+        assert!(ScanCacheKey::from_rows(vec![3], false, &rows, &[Kind::Uint64]).is_none());
+        assert!(
+            ScanCacheKey::from_rows(
+                vec![3],
+                false,
+                &[vec![Cell::Decimal("1.0".into())]],
+                &[Kind::Decimal(10, 1)],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn projected_decode_supports_every_persisted_cell_type() {
+        let row = vec![
+            Cell::Null,
+            Cell::Int(-7),
+            Cell::UInt(u64::MAX),
+            Cell::Float(1.25),
+            Cell::Decimal("12.30".into()),
+            Cell::Date("1998-08-11".into()),
+            Cell::DateTime("1998-08-11 01:02:03.000004".into()),
+            Cell::Timestamp("1998-08-11 01:02:03.000004".into()),
+            Cell::Time(-1234),
+            Cell::Json("{\"a\":1}".into()),
+            Cell::Text("text".into()),
+            Cell::Binary(vec![0, 1, 255]),
+            Cell::Vector(vec![1.25, -2.5]),
+            Cell::Vector64(vec![1.25, -2.5]),
+        ];
+        let bytes = serde_json::to_vec(&row).unwrap();
+        assert_eq!(
+            decode_row(&bytes, Some(&vec![true; row.len()])).unwrap(),
+            row
+        );
+        let projection = (0..row.len())
+            .map(|index| index % 2 == 0)
+            .collect::<Vec<_>>();
+        let expected = row
+            .iter()
+            .zip(&projection)
+            .map(
+                |(cell, selected)| {
+                    if *selected { cell.clone() } else { Cell::Null }
+                },
+            )
+            .collect::<Vec<_>>();
+        assert_eq!(decode_row(&bytes, Some(&projection)).unwrap(), expected);
     }
 }

@@ -10,7 +10,6 @@ use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fmt::Write,
     ops::ControlFlow,
     sync::atomic::AtomicBool,
 };
@@ -421,6 +420,7 @@ fn insert_value_columns(schema: &Schema) -> Vec<OuterColumn> {
             name: field.name.clone(),
             storage_name: field.name.clone(),
             index,
+            correlation_filter: None,
         })
         .collect()
 }
@@ -862,84 +862,8 @@ pub(crate) fn value_count(row: usize) -> Error {
     )
 }
 
-fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
-    match value {
-        Cell::Int(id) => Ok(*id),
-        Cell::UInt(id) if field.kind == Kind::Uint64 => Ok((id ^ (1 << 63)) as i64),
-        Cell::Date(value) => crate::date::primary(value),
-        Cell::DateTime(value) => crate::datetime::primary(value),
-        Cell::Timestamp(value) => crate::timestamp::primary(value),
-        Cell::Time(value) => Ok(*value),
-        _ => Err(bad("invalid primary key")),
-    }
-}
-
-fn encoded_primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
-    fn variable(bytes: &mut Vec<u8>, tag: u8, value: &[u8]) -> Result<()> {
-        bytes.push(tag);
-        bytes.extend_from_slice(&u64::try_from(value.len()).map_err(storage)?.to_be_bytes());
-        bytes.extend_from_slice(value);
-        Ok(())
-    }
-
-    let mut bytes = Vec::new();
-    for &column in &schema.primary {
-        let value = row
-            .get(column)
-            .ok_or_else(|| storage("invalid primary column"))?;
-        match value {
-            Cell::Int(value) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&value.to_be_bytes());
-            }
-            Cell::UInt(value) => {
-                bytes.push(2);
-                bytes.extend_from_slice(&value.to_be_bytes());
-            }
-            Cell::Float(value) if value.is_finite() => {
-                bytes.push(3);
-                let value = if *value == 0.0 { 0.0 } else { *value };
-                bytes.extend_from_slice(&value.to_bits().to_be_bytes());
-            }
-            Cell::Decimal(value) => variable(&mut bytes, 4, value.as_bytes())?,
-            Cell::Date(value) => variable(&mut bytes, 5, value.as_bytes())?,
-            Cell::DateTime(value) => variable(&mut bytes, 6, value.as_bytes())?,
-            Cell::Timestamp(value) => variable(&mut bytes, 7, value.as_bytes())?,
-            Cell::Text(value) => variable(&mut bytes, 8, value.as_bytes())?,
-            Cell::Time(value) => {
-                bytes.push(9);
-                bytes.extend_from_slice(&value.to_be_bytes());
-            }
-            Cell::Binary(value) => variable(&mut bytes, 10, value)?,
-            _ => return Err(bad("invalid primary key")),
-        }
-        if bytes.len() > MAX_SCAN / 2 {
-            return Err(Error::resource(
-                "primary key exceeds local-alpha write budget",
-            ));
-        }
-    }
-    let mut encoded = String::with_capacity(bytes.len() * 2 + 1);
-    encoded.push('k');
-    for byte in bytes {
-        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
-    }
-    Ok(format!("{table}/{encoded}"))
-}
-
 fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
-    if !schema.extended_primary_format()
-        && let Some(primary) = schema.single_primary()
-    {
-        return Ok(row_key(
-            table,
-            primary_id(&row[primary], &schema.fields[primary])?,
-        ));
-    }
-    if schema.primary.is_empty() {
-        return Err(storage("missing primary key"));
-    }
-    encoded_primary_row_key(table, schema, row)
+    crate::storage::primary_row_key(table, schema, row)
 }
 
 fn primary_value(value: &Cell, field: &Field) -> Result<String> {
@@ -1873,6 +1797,7 @@ pub(crate) struct CloneInput {
 pub(crate) enum WriteInput {
     Rows(Vec<Row>),
     Load(Vec<Row>),
+    TextLoad(crate::load::TextInput),
     Update(Box<MaterializedUpdate>),
     Clone(Box<CloneInput>),
 }
@@ -2512,6 +2437,48 @@ pub(crate) fn execute(
         };
         return execute_multi_update(*update, tx, context, cancel, sequences);
     }
+    let selected_rows = match selected_rows {
+        Some(WriteInput::TextLoad(input)) => {
+            let Command::Insert(insert, parameters) = &command else {
+                return Err(storage("unexpected text LOAD write command"));
+            };
+            let mut reply = Reply::default();
+            let mut batches = 0usize;
+            crate::load::stream_text(&input, cancel, |rows| {
+                batches += 1;
+                let batch = execute(
+                    (
+                        Command::Insert(insert.clone(), *parameters),
+                        Some(WriteInput::Load(rows)),
+                    ),
+                    (tx, source_view),
+                    context,
+                    cancel,
+                    sequences,
+                    creator,
+                    initialize_format,
+                )?;
+                reply.affected = reply.affected.saturating_add(batch.affected);
+                if batch.insert_id != 0 {
+                    reply.insert_id = batch.insert_id;
+                }
+                Ok(())
+            })?;
+            if batches == 0 {
+                return execute(
+                    (command, Some(WriteInput::Load(Vec::new()))),
+                    (tx, source_view),
+                    context,
+                    cancel,
+                    sequences,
+                    creator,
+                    initialize_format,
+                );
+            }
+            return Ok(reply);
+        }
+        selected_rows => selected_rows,
+    };
     let mut clone_input = None;
     let mut load_input = false;
     let selected_rows = match selected_rows {
@@ -2525,6 +2492,9 @@ pub(crate) fn execute(
             None
         }
         None => None,
+        Some(WriteInput::TextLoad(_)) => {
+            return Err(storage("text LOAD input bypassed streaming dispatch"));
+        }
         Some(WriteInput::Update(_)) => {
             return Err(storage("unexpected multi-table UPDATE write input"));
         }
@@ -2532,7 +2502,9 @@ pub(crate) fn execute(
     match command {
         Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
-        | Command::RestoreDatabase { .. } => {
+        | Command::RestoreDatabase { .. }
+        | Command::RestoreTable { .. }
+        | Command::RestoreCluster { .. } => {
             return Err(storage(
                 "snapshot command bypassed persistent write dispatch",
             ));

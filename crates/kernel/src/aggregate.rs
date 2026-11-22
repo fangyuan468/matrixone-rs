@@ -1,4 +1,6 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
+pub(crate) mod external;
+
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
@@ -136,6 +138,7 @@ enum Operation {
 struct Aggregate {
     expression: Expr,
     argument: Option<Expr>,
+    compiled: Option<crate::expr::CompiledExpr>,
     argument_kind: Option<Kind>,
     constant: Option<Cell>,
     operation: Operation,
@@ -511,11 +514,19 @@ impl VisitorMut for Binder<'_, '_> {
                 concat,
                 separator,
             )) => {
+                let compiled = if constant.is_none() {
+                    argument.as_ref().and_then(|argument| {
+                        crate::expr::CompiledExpr::compile(argument, self.source, self.context)
+                    })
+                } else {
+                    None
+                };
                 self.plan.aggregates.push(Aggregate {
                     expression: expr.clone(),
                     concat,
                     separator,
                     argument,
+                    compiled,
                     argument_kind,
                     constant,
                     operation,
@@ -698,7 +709,7 @@ pub(crate) fn plan(
 
 // A typed equality key avoids string conversion collisions and groups both zeros.
 // Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
-#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Key {
     Null,
     Int(i64),
@@ -830,11 +841,135 @@ fn finish_avg(kind: &Kind, value: &Cell, count: i64) -> Result<Cell> {
     })
 }
 
+enum PartialPrefix {
+    Signed {
+        sum: i128,
+        minimum: i128,
+        maximum: i128,
+    },
+    Decimal(crate::decimal::DecimalPrefix),
+}
+
+impl PartialPrefix {
+    fn new(kind: &Kind, value: &crate::expr::CompiledValue) -> Result<Self> {
+        use crate::expr::CompiledValue;
+        match (kind, value) {
+            (
+                Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32,
+                CompiledValue::Cell(Cell::Int(value)),
+            ) => {
+                let value = i128::from(*value);
+                Ok(Self::Signed {
+                    sum: value,
+                    minimum: value,
+                    maximum: value,
+                })
+            }
+            (Kind::Decimal(_, scale), CompiledValue::Decimal(value)) => Ok(Self::Decimal(
+                crate::decimal::DecimalPrefix::new_fixed(*value, *scale)?,
+            )),
+            (Kind::Decimal(_, scale), CompiledValue::Cell(Cell::Decimal(value))) => Ok(
+                Self::Decimal(crate::decimal::DecimalPrefix::new(value, *scale)?),
+            ),
+            _ => Err(bad("invalid partial aggregate input")),
+        }
+    }
+
+    fn add(&mut self, value: &crate::expr::CompiledValue) -> Result<()> {
+        use crate::expr::CompiledValue;
+        match (self, value) {
+            (
+                Self::Signed {
+                    sum,
+                    minimum,
+                    maximum,
+                },
+                CompiledValue::Cell(Cell::Int(value)),
+            ) => {
+                *sum = sum
+                    .checked_add(i128::from(*value))
+                    .ok_or_else(|| Error::new(1264, "22003", "numeric aggregate overflow"))?;
+                *minimum = (*minimum).min(*sum);
+                *maximum = (*maximum).max(*sum);
+                Ok(())
+            }
+            (Self::Decimal(prefix), CompiledValue::Decimal(value)) => prefix.add_fixed(*value),
+            (Self::Decimal(prefix), CompiledValue::Cell(Cell::Decimal(value))) => prefix.add(value),
+            _ => Err(bad("invalid partial aggregate input")),
+        }
+    }
+
+    fn cells(&self) -> (Cell, Cell, Cell) {
+        match self {
+            Self::Signed {
+                sum,
+                minimum,
+                maximum,
+            } => (
+                Cell::Decimal(sum.to_string()),
+                Cell::Decimal(minimum.to_string()),
+                Cell::Decimal(maximum.to_string()),
+            ),
+            Self::Decimal(prefix) => prefix.cells(),
+        }
+    }
+
+    fn payload(&self) -> usize {
+        match self {
+            Self::Signed { .. } => 0,
+            Self::Decimal(prefix) => prefix.payload(),
+        }
+    }
+}
+
+fn signed_partial_state(value: &Cell) -> Result<i128> {
+    match value {
+        Cell::Int(value) => Ok(i128::from(*value)),
+        Cell::Decimal(value) => value
+            .parse()
+            .map_err(|_| bad("invalid signed external aggregate state")),
+        _ => Err(bad("invalid signed external aggregate state")),
+    }
+}
+
+fn merge_signed_partial(base: &Cell, sum: &Cell, minimum: &Cell, maximum: &Cell) -> Result<Cell> {
+    let base = if *base == Cell::Null {
+        0
+    } else {
+        signed_partial_state(base)?
+    };
+    let sum = signed_partial_state(sum)?;
+    let minimum = signed_partial_state(minimum)?;
+    let maximum = signed_partial_state(maximum)?;
+    if minimum > maximum {
+        return Err(bad("invalid signed external aggregate prefix"));
+    }
+    let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
+    let lower = base.checked_add(minimum).ok_or_else(overflow)?;
+    let upper = base.checked_add(maximum).ok_or_else(overflow)?;
+    let result = base.checked_add(sum).ok_or_else(overflow)?;
+    if [lower, upper, result]
+        .into_iter()
+        .any(|value| value < i128::from(i64::MIN) || value > i128::from(i64::MAX))
+    {
+        return Err(overflow());
+    }
+    Ok(Cell::Int(result as i64))
+}
+
+fn decimal_partial_state(value: &Cell) -> Result<&str> {
+    match value {
+        Cell::Decimal(value) => Ok(value),
+        _ => Err(bad("invalid DECIMAL external aggregate state")),
+    }
+}
+
 struct Group {
     keys: Row,
     values: Row,
     counts: Vec<i64>,
     seen: Vec<BTreeSet<Vec<Key>>>,
+    prefixes: Option<Vec<Option<PartialPrefix>>>,
 }
 impl Plan {
     fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
@@ -860,8 +995,1013 @@ impl Plan {
                 .collect(),
             counts: vec![0; self.aggregates.len()],
             seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
+            prefixes: None,
         })
     }
+    fn group_partial(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
+        let mut group = self.group(keys, bytes)?;
+        group.prefixes = Some(
+            std::iter::repeat_with(|| None)
+                .take(self.aggregates.len())
+                .collect(),
+        );
+        Ok(group)
+    }
+    fn add_row(
+        &self,
+        group: &mut Group,
+        row: &Row,
+        source: Option<&Schema>,
+        context: EvalContext<'_>,
+        bytes: &mut usize,
+    ) -> Result<()> {
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            if matches!(aggregate.operation, Operation::Concat) {
+                let values = aggregate
+                    .concat
+                    .iter()
+                    .map(|(expr, _, constant)| {
+                        constant
+                            .clone()
+                            .map_or_else(|| eval(expr, source, row, context), Ok)
+                    })
+                    .collect::<Result<Row>>()?;
+                if values.contains(&Cell::Null) {
+                    continue;
+                }
+                if aggregate.distinct {
+                    let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                    if group.seen[index].contains(&keys) {
+                        continue;
+                    }
+                    charge(
+                        bytes,
+                        128 + values.iter().map(|v| 64 + payload(v)).sum::<usize>(),
+                    )?;
+                    group.seen[index].insert(keys);
+                }
+                let mut unit = Vec::new();
+                for (value, (_, kind, _)) in values.into_iter().zip(&aggregate.concat) {
+                    let text =
+                        crate::string_functions::expansion_bytes(value, kind, context.time_zone)?
+                            .unwrap();
+                    crate::string_functions::append_bytes(&mut unit, &text)?;
+                }
+                if unit.len() > u16::MAX as usize {
+                    return Err(bad("GROUP_CONCAT row exceeds 65535 bytes"));
+                }
+                let slot = &mut group.values[index];
+                let additional = unit.len()
+                    + if *slot == Cell::Null {
+                        0
+                    } else {
+                        aggregate.separator.len()
+                    };
+                charge(bytes, additional)?;
+                let mut result = match std::mem::replace(slot, Cell::Null) {
+                    Cell::Null => Vec::new(),
+                    Cell::Text(value) => value.into_bytes(),
+                    Cell::Binary(value) => value,
+                    _ => unreachable!(),
+                };
+                if group.counts[index] != 0 {
+                    crate::string_functions::append_bytes(
+                        &mut result,
+                        aggregate.separator.as_bytes(),
+                    )?;
+                }
+                crate::string_functions::append_bytes(&mut result, &unit)?;
+                *slot = crate::string_functions::byte_cell(result);
+                group.counts[index] = 1;
+                continue;
+            }
+            let value = if let Some(value) = &aggregate.constant {
+                value.clone().into()
+            } else if let Some(compiled) = &aggregate.compiled {
+                compiled.eval_value(row, context)?
+            } else {
+                aggregate
+                    .argument
+                    .as_ref()
+                    .map(|a| eval(a, source, row, context))
+                    .transpose()?
+                    .unwrap_or(Cell::Int(1))
+                    .into()
+            };
+            self.add_value(group, index, value, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn add_value(
+        &self,
+        group: &mut Group,
+        index: usize,
+        value: crate::expr::CompiledValue,
+        bytes: &mut usize,
+    ) -> Result<()> {
+        let aggregate = &self.aggregates[index];
+        if matches!(&value, crate::expr::CompiledValue::Cell(Cell::Null)) {
+            return Ok(());
+        }
+        if !aggregate.distinct
+            && let Some(prefixes) = &mut group.prefixes
+            && matches!(aggregate.operation, Operation::Sum | Operation::Avg)
+        {
+            let kind = aggregate.argument_kind.as_ref().unwrap();
+            if matches!(
+                kind,
+                Kind::Int
+                    | Kind::Int8
+                    | Kind::Int16
+                    | Kind::Int24
+                    | Kind::Int32
+                    | Kind::Decimal(..)
+            ) {
+                let previous = prefixes[index].as_ref().map_or(0, PartialPrefix::payload);
+                if let Some(prefix) = &mut prefixes[index] {
+                    prefix.add(&value)?;
+                } else {
+                    prefixes[index] = Some(PartialPrefix::new(kind, &value)?);
+                }
+                charge(
+                    bytes,
+                    prefixes[index]
+                        .as_ref()
+                        .map_or(0, PartialPrefix::payload)
+                        .saturating_sub(previous),
+                )?;
+                if matches!(aggregate.operation, Operation::Avg) {
+                    group.counts[index] = group.counts[index]
+                        .checked_add(1)
+                        .ok_or_else(|| bad("AVG count overflow"))?;
+                }
+                return Ok(());
+            }
+        }
+        let value = value.into_cell();
+        if aggregate.distinct {
+            let key = vec![key(&value)?];
+            if group.seen[index].contains(&key) {
+                return Ok(());
+            }
+            charge(bytes, 128 + payload(&value))?;
+            group.seen[index].insert(key);
+        }
+        let slot = &mut group.values[index];
+        match aggregate.operation {
+            Operation::Concat => unreachable!(),
+            Operation::Any => {
+                if *slot == Cell::Null {
+                    charge(bytes, payload(&value))?;
+                    *slot = value;
+                }
+            }
+            Operation::Count => {
+                let Cell::Int(count) = slot else {
+                    unreachable!()
+                };
+                *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
+            }
+            Operation::Min | Operation::Max => {
+                if *slot == Cell::Null
+                    || match aggregate.operation {
+                        Operation::Min => compare(&value, slot)?.is_lt(),
+                        Operation::Max => compare(&value, slot)?.is_gt(),
+                        _ => unreachable!(),
+                    }
+                {
+                    charge(bytes, payload(&value).saturating_sub(payload(slot)))?;
+                    *slot = value;
+                }
+            }
+            Operation::Sum | Operation::Avg => {
+                let kind = aggregate.argument_kind.as_ref().unwrap();
+                let next = numeric_add(kind, slot, &value)?;
+                charge(bytes, payload(&next).saturating_sub(payload(slot)))?;
+                *slot = next;
+                if matches!(aggregate.operation, Operation::Avg) {
+                    group.counts[index] = group.counts[index]
+                        .checked_add(1)
+                        .ok_or_else(|| bad("AVG count overflow"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_external_row(
+        &self,
+        group: &mut Group,
+        row: &Row,
+        arguments: &[Option<usize>],
+        bytes: &mut usize,
+    ) -> Result<()> {
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            let value = if let Some(value) = &aggregate.constant {
+                value.clone().into()
+            } else if let Some(argument) = arguments[index] {
+                row[argument].clone().into()
+            } else {
+                Cell::Int(1).into()
+            };
+            self.add_value(group, index, value, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn finish_group(&self, mut group: Group) -> Result<(String, Row)> {
+        if let Some(prefixes) = group.prefixes.take() {
+            for (index, prefix) in prefixes.into_iter().enumerate() {
+                let Some(prefix) = prefix else {
+                    continue;
+                };
+                let (sum, minimum, maximum) = prefix.cells();
+                group.values[index] = match prefix {
+                    PartialPrefix::Signed { .. } => {
+                        merge_signed_partial(&Cell::Null, &sum, &minimum, &maximum)?
+                    }
+                    PartialPrefix::Decimal(_) => {
+                        let Kind::Decimal(precision, scale) =
+                            self.aggregates[index].argument_kind.as_ref().unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        crate::decimal::aggregate_merge(
+                            "0",
+                            decimal_partial_state(&sum)?,
+                            decimal_partial_state(&minimum)?,
+                            decimal_partial_state(&maximum)?,
+                            if *precision <= 38 { 38 } else { 65 },
+                            *scale,
+                        )?
+                    }
+                };
+            }
+        }
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            if matches!(aggregate.operation, Operation::Avg) {
+                group.values[index] = finish_avg(
+                    aggregate.argument_kind.as_ref().unwrap(),
+                    &group.values[index],
+                    group.counts[index],
+                )?;
+            }
+        }
+        group.keys.append(&mut group.values);
+        Ok((String::new(), group.keys))
+    }
+
+    pub(crate) fn groups_follow_primary(&self, schema: &Schema) -> bool {
+        !self.groups.is_empty()
+            && self.groups.len() <= schema.primary.len()
+            && self
+                .groups
+                .iter()
+                .zip(&schema.primary)
+                .all(
+                    |(expr, &primary)| match crate::bind::unparenthesized(expr) {
+                        Expr::Identifier(name) => {
+                            crate::schema::name_eq(&name.value, &schema.fields[primary].name)
+                        }
+                        _ => false,
+                    },
+                )
+    }
+
+    fn spill_partial(
+        &self,
+        sorted: &mut external::ExternalSort,
+        groups: &mut Vec<Group>,
+        first: &mut Vec<u64>,
+        indices: &mut HashMap<Vec<Key>, usize>,
+        bytes: &mut usize,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        for (group, sequence) in std::mem::take(groups)
+            .into_iter()
+            .zip(std::mem::take(first))
+        {
+            let Group {
+                keys: values,
+                values: mut state,
+                counts,
+                prefixes,
+                ..
+            } = group;
+            let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+            let width = state.len();
+            let mut minimums = vec![Cell::Null; width];
+            let mut maximums = vec![Cell::Null; width];
+            if let Some(prefixes) = prefixes {
+                for (index, prefix) in prefixes.into_iter().enumerate() {
+                    if let Some(prefix) = prefix {
+                        let (sum, minimum, maximum) = prefix.cells();
+                        state[index] = sum;
+                        minimums[index] = minimum;
+                        maximums[index] = maximum;
+                    }
+                }
+            }
+            state.extend(counts.into_iter().map(Cell::Int));
+            state.extend(minimums);
+            state.extend(maximums);
+            sorted.push_with(
+                external::Record {
+                    keys,
+                    values,
+                    row: state,
+                    sequence,
+                },
+                cancel,
+                Some(&|left, right| self.merge_partial_records(left, right)),
+            )?;
+        }
+        indices.clear();
+        *bytes = 0;
+        Ok(())
+    }
+
+    fn merge_partial(&self, group: &mut Group, row: &Row, bytes: &mut usize) -> Result<()> {
+        let width = self.aggregates.len();
+        if row.len() != width.saturating_mul(4) {
+            return Err(bad("invalid external aggregate state"));
+        }
+        let (values, tail) = row.split_at(width);
+        let (counts, tail) = tail.split_at(width);
+        let (minimums, maximums) = tail.split_at(width);
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            let count = match counts[index] {
+                Cell::Int(count) if count >= 0 => count,
+                _ => return Err(bad("invalid external aggregate count")),
+            };
+            match aggregate.operation {
+                Operation::Count => {
+                    let value = match values[index] {
+                        Cell::Int(value) if value >= 0 => value,
+                        _ => return Err(bad("invalid external COUNT state")),
+                    };
+                    let slot = &mut group.values[index];
+                    let Cell::Int(current) = slot else {
+                        return Err(bad("invalid external COUNT accumulator"));
+                    };
+                    *current = current
+                        .checked_add(value)
+                        .ok_or_else(|| bad("COUNT overflow"))?;
+                }
+                Operation::Sum | Operation::Avg => {
+                    if values[index] != Cell::Null {
+                        let kind = aggregate.argument_kind.as_ref().unwrap();
+                        let next = match kind {
+                            Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {
+                                merge_signed_partial(
+                                    &group.values[index],
+                                    &values[index],
+                                    &minimums[index],
+                                    &maximums[index],
+                                )?
+                            }
+                            Kind::Decimal(precision, scale) => {
+                                let base = match &group.values[index] {
+                                    Cell::Null => "0",
+                                    Cell::Decimal(value) => value,
+                                    _ => return Err(bad("invalid DECIMAL aggregate state")),
+                                };
+                                crate::decimal::aggregate_merge(
+                                    base,
+                                    decimal_partial_state(&values[index])?,
+                                    decimal_partial_state(&minimums[index])?,
+                                    decimal_partial_state(&maximums[index])?,
+                                    if *precision <= 38 { 38 } else { 65 },
+                                    *scale,
+                                )?
+                            }
+                            _ => numeric_add(kind, &group.values[index], &values[index])?,
+                        };
+                        charge(
+                            bytes,
+                            payload(&next).saturating_sub(payload(&group.values[index])),
+                        )?;
+                        group.values[index] = next;
+                    }
+                    if matches!(aggregate.operation, Operation::Avg) {
+                        group.counts[index] = group.counts[index]
+                            .checked_add(count)
+                            .ok_or_else(|| bad("AVG count overflow"))?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_fixed_partial_records(
+        &self,
+        left: &external::Record,
+        right: &external::Record,
+    ) -> Result<Option<external::Record>> {
+        let width = self.aggregates.len();
+        if left.row.len() != width.saturating_mul(4) || right.row.len() != width.saturating_mul(4) {
+            return Err(bad("invalid external aggregate state"));
+        }
+        let mut row = left.row.clone();
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            let right_count = match right.row[width + index] {
+                Cell::Int(count) if count >= 0 => count,
+                _ => return Err(bad("invalid external aggregate count")),
+            };
+            match aggregate.operation {
+                Operation::Count => {
+                    let (Cell::Int(left), Cell::Int(right)) = (&row[index], &right.row[index])
+                    else {
+                        return Err(bad("invalid external COUNT state"));
+                    };
+                    if *left < 0 || *right < 0 {
+                        return Err(bad("invalid external COUNT state"));
+                    }
+                    row[index] = Cell::Int(
+                        left.checked_add(*right)
+                            .ok_or_else(|| bad("COUNT overflow"))?,
+                    );
+                }
+                Operation::Sum | Operation::Avg => {
+                    match row[width + index] {
+                        Cell::Int(count) if count >= 0 => {
+                            if matches!(aggregate.operation, Operation::Avg) {
+                                row[width + index] = Cell::Int(
+                                    count
+                                        .checked_add(right_count)
+                                        .ok_or_else(|| bad("AVG count overflow"))?,
+                                );
+                            }
+                        }
+                        _ => return Err(bad("invalid external aggregate count")),
+                    }
+                    let kind = aggregate.argument_kind.as_ref().unwrap();
+                    if row[index] == Cell::Null {
+                        row[index] = match kind {
+                            Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {
+                                merge_signed_partial(
+                                    &Cell::Null,
+                                    &right.row[index],
+                                    &right.row[width * 2 + index],
+                                    &right.row[width * 3 + index],
+                                )?
+                            }
+                            Kind::Decimal(precision, scale) => crate::decimal::aggregate_merge(
+                                "0",
+                                decimal_partial_state(&right.row[index])?,
+                                decimal_partial_state(&right.row[width * 2 + index])?,
+                                decimal_partial_state(&right.row[width * 3 + index])?,
+                                if *precision <= 38 { 38 } else { 65 },
+                                *scale,
+                            )?,
+                            _ if kind.is_integer() => {
+                                numeric_add(kind, &Cell::Null, &right.row[index])?
+                            }
+                            _ => return Ok(None),
+                        };
+                        row[width * 2 + index] = right.row[width * 2 + index].clone();
+                        row[width * 3 + index] = right.row[width * 3 + index].clone();
+                        continue;
+                    }
+                    if right.row[index] == Cell::Null {
+                        continue;
+                    }
+                    match kind {
+                        Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {
+                            let left_sum = signed_partial_state(&row[index])?;
+                            let left_minimum = signed_partial_state(&row[width * 2 + index])?;
+                            let left_maximum = signed_partial_state(&row[width * 3 + index])?;
+                            let right_sum = signed_partial_state(&right.row[index])?;
+                            let right_minimum =
+                                signed_partial_state(&right.row[width * 2 + index])?;
+                            let right_maximum =
+                                signed_partial_state(&right.row[width * 3 + index])?;
+                            if left_minimum > left_maximum || right_minimum > right_maximum {
+                                return Err(bad("invalid signed external aggregate prefix"));
+                            }
+                            let overflow =
+                                || Error::new(1264, "22003", "numeric aggregate overflow");
+                            let fits = |value: i128| {
+                                value >= i128::from(i64::MIN) && value <= i128::from(i64::MAX)
+                            };
+                            if ![left_sum, left_minimum, left_maximum].into_iter().all(fits) {
+                                return Err(overflow());
+                            }
+                            let lower = left_sum.checked_add(right_minimum).ok_or_else(overflow)?;
+                            let upper = left_sum.checked_add(right_maximum).ok_or_else(overflow)?;
+                            let result = left_sum.checked_add(right_sum).ok_or_else(overflow)?;
+                            if ![lower, upper, result].into_iter().all(fits) {
+                                return Err(overflow());
+                            }
+                            row[index] = Cell::Int(result as i64);
+                            row[width * 2 + index] =
+                                Cell::Decimal(left_minimum.min(lower).to_string());
+                            row[width * 3 + index] =
+                                Cell::Decimal(left_maximum.max(upper).to_string());
+                        }
+                        Kind::Decimal(precision, scale) => {
+                            let Some((sum, minimum, maximum)) =
+                                crate::decimal::aggregate_partial_merge(
+                                    decimal_partial_state(&row[index])?,
+                                    decimal_partial_state(&row[width * 2 + index])?,
+                                    decimal_partial_state(&row[width * 3 + index])?,
+                                    decimal_partial_state(&right.row[index])?,
+                                    decimal_partial_state(&right.row[width * 2 + index])?,
+                                    decimal_partial_state(&right.row[width * 3 + index])?,
+                                    if *precision <= 38 { 38 } else { 65 },
+                                    *scale,
+                                )?
+                            else {
+                                return Ok(None);
+                            };
+                            row[index] = sum;
+                            row[width * 2 + index] = minimum;
+                            row[width * 3 + index] = maximum;
+                        }
+                        _ if kind.is_integer() => {
+                            row[index] = numeric_add(kind, &row[index], &right.row[index])?;
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(external::Record {
+            keys: left.keys.clone(),
+            values: left.values.clone(),
+            row,
+            sequence: left.sequence.min(right.sequence),
+        }))
+    }
+
+    fn merge_partial_records(
+        &self,
+        left: external::Record,
+        right: external::Record,
+    ) -> Result<external::Record> {
+        if left.keys != right.keys {
+            return Err(bad("external aggregate reducer received different groups"));
+        }
+        if let Some(record) = self.merge_fixed_partial_records(&left, &right)? {
+            return Ok(record);
+        }
+        self.merge_wide_partial_records(left, right)
+    }
+
+    fn merge_wide_partial_records(
+        &self,
+        left: external::Record,
+        right: external::Record,
+    ) -> Result<external::Record> {
+        if left.keys != right.keys {
+            return Err(bad("external aggregate reducer received different groups"));
+        }
+        let mut bytes = 0;
+        let mut group = self.group(left.values.clone(), &mut bytes)?;
+        self.merge_partial(&mut group, &left.row, &mut bytes)?;
+        self.merge_partial(&mut group, &right.row, &mut bytes)?;
+        let width = self.aggregates.len();
+        let mut minimums = vec![Cell::Null; width];
+        let mut maximums = vec![Cell::Null; width];
+        for (index, aggregate) in self.aggregates.iter().enumerate() {
+            if !matches!(aggregate.operation, Operation::Sum | Operation::Avg) {
+                continue;
+            }
+            let kind = aggregate.argument_kind.as_ref().unwrap();
+            if left.row[index] == Cell::Null || right.row[index] == Cell::Null {
+                let source = if left.row[index] == Cell::Null {
+                    &right
+                } else {
+                    &left
+                };
+                minimums[index] = source.row[width * 2 + index].clone();
+                maximums[index] = source.row[width * 3 + index].clone();
+                continue;
+            }
+            match kind {
+                Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {
+                    let base = signed_partial_state(&left.row[index])?;
+                    let left_minimum = signed_partial_state(&left.row[width * 2 + index])?;
+                    let left_maximum = signed_partial_state(&left.row[width * 3 + index])?;
+                    let right_minimum = signed_partial_state(&right.row[width * 2 + index])?;
+                    let right_maximum = signed_partial_state(&right.row[width * 3 + index])?;
+                    let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
+                    minimums[index] = Cell::Decimal(
+                        left_minimum
+                            .min(base.checked_add(right_minimum).ok_or_else(overflow)?)
+                            .to_string(),
+                    );
+                    maximums[index] = Cell::Decimal(
+                        left_maximum
+                            .max(base.checked_add(right_maximum).ok_or_else(overflow)?)
+                            .to_string(),
+                    );
+                }
+                Kind::Decimal(precision, scale) => {
+                    let combine = |value: &Cell| {
+                        crate::decimal::aggregate_merge(
+                            decimal_partial_state(&left.row[index])?,
+                            decimal_partial_state(value)?,
+                            decimal_partial_state(value)?,
+                            decimal_partial_state(value)?,
+                            if *precision <= 38 { 38 } else { 65 },
+                            *scale,
+                        )
+                    };
+                    let right_minimum = combine(&right.row[width * 2 + index])?;
+                    let right_maximum = combine(&right.row[width * 3 + index])?;
+                    let left_minimum = &left.row[width * 2 + index];
+                    let left_maximum = &left.row[width * 3 + index];
+                    minimums[index] = if crate::expr::compare(left_minimum, &right_minimum)?.is_gt()
+                    {
+                        right_minimum
+                    } else {
+                        left_minimum.clone()
+                    };
+                    maximums[index] = if crate::expr::compare(left_maximum, &right_maximum)?.is_lt()
+                    {
+                        right_maximum
+                    } else {
+                        left_maximum.clone()
+                    };
+                }
+                _ if kind.is_integer() => {}
+                _ => return Err(bad("invalid external aggregate reducer input")),
+            }
+        }
+        let external::Record {
+            keys,
+            values,
+            sequence,
+            ..
+        } = left;
+        let sequence = sequence.min(right.sequence);
+        let mut row = group.values;
+        row.extend(group.counts.into_iter().map(Cell::Int));
+        row.extend(minimums);
+        row.extend(maximums);
+        Ok(external::Record {
+            keys,
+            values,
+            row,
+            sequence,
+        })
+    }
+
+    fn execute_partial<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
+    {
+        let spill = context.spill_budget.cloned().unwrap_or_default();
+        let mut sorted = external::ExternalSort::new(external::SortOrder::Groups, spill.clone());
+        let mut groups = Vec::<Group>::new();
+        let mut indices = HashMap::<Vec<Key>, usize>::new();
+        let mut first = Vec::<u64>::new();
+        let mut bytes = 0;
+        let mut sequence = 0u64;
+        let group_columns =
+            self.groups
+                .iter()
+                .map(|expr| match crate::bind::unparenthesized(expr) {
+                    Expr::Identifier(name) => source
+                        .and_then(|schema| crate::schema::field_index(schema, &name.value).ok()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+        let compiled_selection = selection
+            .map(|selection| crate::expr::CompiledFilter::compile(selection, source, context));
+        input(&mut |(_, row)| {
+            check_cancel(cancel)?;
+            if selection.is_some() {
+                let predicate = EvalContext {
+                    fulltext_filter: true,
+                    ..context
+                };
+                let value = compiled_selection
+                    .as_ref()
+                    .unwrap()
+                    .eval_with_prefilter(source, &row, predicate)?;
+                if truth(value)? != Some(true) {
+                    return Ok(true);
+                }
+            }
+            if indices.is_empty() && groups.len() > 16 {
+                for (index, group) in groups.iter().enumerate() {
+                    let keys = group.keys.iter().map(key).collect::<Result<Vec<_>>>()?;
+                    indices.insert(keys, index);
+                }
+            }
+            let mut direct = None;
+            if indices.is_empty() && group_columns.iter().all(Option::is_some) {
+                for (index, group) in groups.iter().enumerate() {
+                    let same = group_columns.iter().enumerate().all(|(position, column)| {
+                        row.get(column.unwrap()) == group.keys.get(position)
+                    });
+                    if same {
+                        direct = Some(index);
+                        break;
+                    }
+                }
+            }
+            let (values, keys) = if direct.is_none() {
+                let values = self
+                    .groups
+                    .iter()
+                    .map(|expr| eval(expr, source, &row, context))
+                    .collect::<Result<Row>>()?;
+                let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                (values, keys)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            loop {
+                if let Some(index) = direct.or_else(|| indices.get(&keys).copied()) {
+                    self.add_row(&mut groups[index], &row, source, context, &mut bytes)?;
+                    break;
+                }
+                let previous = bytes;
+                let group = match self.group_partial(values.clone(), &mut bytes) {
+                    Ok(group) => group,
+                    Err(error) if error.code == 1037 && !groups.is_empty() => {
+                        bytes = previous;
+                        self.spill_partial(
+                            &mut sorted,
+                            &mut groups,
+                            &mut first,
+                            &mut indices,
+                            &mut bytes,
+                            cancel,
+                        )?;
+                        continue;
+                    }
+                    Err(error) => {
+                        bytes = previous;
+                        return Err(error);
+                    }
+                };
+                let index = groups.len();
+                groups.push(group);
+                match self.add_row(&mut groups[index], &row, source, context, &mut bytes) {
+                    Ok(()) => {
+                        if !indices.is_empty() {
+                            indices.insert(keys.clone(), index);
+                        }
+                        first.push(sequence);
+                        break;
+                    }
+                    Err(error) if error.code == 1037 => {
+                        groups.pop();
+                        bytes = previous;
+                        if groups.is_empty() {
+                            return Err(error);
+                        }
+                        self.spill_partial(
+                            &mut sorted,
+                            &mut groups,
+                            &mut first,
+                            &mut indices,
+                            &mut bytes,
+                            cancel,
+                        )?;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| Error::resource("external aggregate sequence exhausted"))?;
+            Ok(true)
+        })?;
+        self.spill_partial(
+            &mut sorted,
+            &mut groups,
+            &mut first,
+            &mut indices,
+            &mut bytes,
+            cancel,
+        )?;
+
+        let mut output = external::ExternalSort::new(external::SortOrder::Sequence, spill);
+        let mut current = Option::<(Vec<Key>, Group, u64)>::None;
+        sorted.for_each(cancel, &mut |record| {
+            let external::Record {
+                keys,
+                values,
+                row,
+                sequence,
+            } = record;
+            let same = current
+                .as_ref()
+                .is_some_and(|(current, _, _)| current == &keys);
+            if !same {
+                if let Some((_, group, first)) = current.take() {
+                    let (_, values) = self.finish_group(group)?;
+                    output.push(
+                        external::Record {
+                            keys: Vec::new(),
+                            values,
+                            row: Vec::new(),
+                            sequence: first,
+                        },
+                        cancel,
+                    )?;
+                    bytes = 0;
+                }
+                current = Some((keys, self.group(values, &mut bytes)?, sequence));
+            }
+            self.merge_partial(&mut current.as_mut().unwrap().1, &row, &mut bytes)?;
+            Ok(true)
+        })?;
+        if let Some((_, group, first)) = current {
+            let (_, values) = self.finish_group(group)?;
+            output.push(
+                external::Record {
+                    keys: Vec::new(),
+                    values,
+                    row: Vec::new(),
+                    sequence: first,
+                },
+                cancel,
+            )?;
+        }
+
+        let mut rows = Vec::new();
+        output.for_each(cancel, &mut |record| {
+            rows.push((String::new(), record.values));
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
+
+    fn execute_external<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
+    {
+        if self.aggregates.iter().all(|aggregate| {
+            !aggregate.distinct
+                && match aggregate.operation {
+                    Operation::Count => true,
+                    Operation::Sum | Operation::Avg => aggregate
+                        .argument_kind
+                        .as_ref()
+                        .is_some_and(|kind| kind.is_integer() || matches!(kind, Kind::Decimal(..))),
+                    _ => false,
+                }
+        }) {
+            return self.execute_partial(input, source, selection, context, cancel);
+        }
+        let compiled_selection = selection
+            .map(|selection| crate::expr::CompiledFilter::compile(selection, source, context));
+        let spill = context.spill_budget.cloned().unwrap_or_default();
+        let compact = self
+            .aggregates
+            .iter()
+            .all(|aggregate| !matches!(aggregate.operation, Operation::Concat));
+        let mut compact_arguments = Vec::new();
+        let compact_slots = self
+            .aggregates
+            .iter()
+            .map(|aggregate| {
+                if aggregate.constant.is_some() {
+                    return None;
+                }
+                let argument = aggregate.argument.as_ref()?;
+                let column = crate::bind::unparenthesized(argument);
+                let existing = matches!(column, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+                    .then(|| {
+                        compact_arguments
+                            .iter()
+                            .position(|previous| crate::bind::unparenthesized(previous) == column)
+                    })
+                    .flatten();
+                Some(existing.unwrap_or_else(|| {
+                    compact_arguments.push(argument.clone());
+                    compact_arguments.len() - 1
+                }))
+            })
+            .collect::<Vec<Option<usize>>>();
+        let mut sorted = external::ExternalSort::new(external::SortOrder::Groups, spill.clone());
+        let mut sequence = 0u64;
+        input(&mut |(_, row)| {
+            check_cancel(cancel)?;
+            if selection.is_some() {
+                let predicate = EvalContext {
+                    fulltext_filter: true,
+                    ..context
+                };
+                let value = compiled_selection
+                    .as_ref()
+                    .unwrap()
+                    .eval_with_prefilter(source, &row, predicate)?;
+                if truth(value)? != Some(true) {
+                    return Ok(true);
+                }
+            }
+            let values = self
+                .groups
+                .iter()
+                .map(|expr| eval(expr, source, &row, context))
+                .collect::<Result<Row>>()?;
+            let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+            let row = if compact {
+                compact_arguments
+                    .iter()
+                    .map(|argument| eval(argument, source, &row, context))
+                    .collect::<Result<Row>>()?
+            } else {
+                row
+            };
+            sorted.push(
+                external::Record {
+                    keys,
+                    values,
+                    row,
+                    sequence,
+                },
+                cancel,
+            )?;
+            sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| Error::resource("external aggregate sequence exhausted"))?;
+            Ok(true)
+        })?;
+
+        let mut output = external::ExternalSort::new(external::SortOrder::Sequence, spill);
+        let mut current = Option::<(Vec<Key>, Group, u64)>::None;
+        let mut bytes = 0;
+        sorted.for_each(cancel, &mut |record| {
+            let external::Record {
+                keys,
+                values,
+                row,
+                sequence,
+            } = record;
+            let same = current
+                .as_ref()
+                .is_some_and(|(current, _, _)| current == &keys);
+            if !same {
+                if let Some((_, group, first)) = current.take() {
+                    let (_, values) = self.finish_group(group)?;
+                    output.push(
+                        external::Record {
+                            keys: Vec::new(),
+                            values,
+                            row: Vec::new(),
+                            sequence: first,
+                        },
+                        cancel,
+                    )?;
+                    bytes = 0;
+                }
+                current = Some((keys, self.group(values, &mut bytes)?, sequence));
+            }
+            let group = &mut current.as_mut().unwrap().1;
+            if compact {
+                self.add_external_row(group, &row, &compact_slots, &mut bytes)?;
+            } else {
+                self.add_row(group, &row, source, context, &mut bytes)?;
+            }
+            Ok(true)
+        })?;
+        if let Some((_, group, first)) = current {
+            let (_, values) = self.finish_group(group)?;
+            output.push(
+                external::Record {
+                    keys: Vec::new(),
+                    values,
+                    row: Vec::new(),
+                    sequence: first,
+                },
+                cancel,
+            )?;
+        }
+
+        let mut rows = Vec::new();
+        output.for_each(cancel, &mut |record| {
+            rows.push((String::new(), record.values));
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
+
     pub(crate) fn execute_with<F>(
         &self,
         input: F,
@@ -873,21 +2013,65 @@ impl Plan {
     where
         F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
     {
+        if !self.groups.is_empty() {
+            return self.execute_external(input, source, selection, context, cancel);
+        }
+        let mut rows = Vec::new();
+        self.for_each_with(
+            input,
+            source,
+            selection,
+            context,
+            cancel,
+            false,
+            &mut |row| {
+                rows.push(row);
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_each_with<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        ordered: bool,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
+    {
         let mut groups = Vec::<Group>::new();
         let mut indices = HashMap::<Vec<Key>, usize>::new();
+        let mut current = Option::<(Vec<Key>, Group)>::None;
         let mut bytes = 0;
+        let mut accepting = true;
         if self.groups.is_empty() {
             indices.insert(Vec::new(), 0);
-            groups.push(self.group(Vec::new(), &mut bytes)?);
+            groups.push(self.group_partial(Vec::new(), &mut bytes)?);
         }
+        let compiled_selection = selection
+            .map(|selection| crate::expr::CompiledFilter::compile(selection, source, context));
         input(&mut |(_, row)| {
+            if !accepting {
+                return Ok(false);
+            }
             check_cancel(cancel)?;
-            if let Some(selection) = selection {
+            if selection.is_some() {
                 let predicate = EvalContext {
                     fulltext_filter: true,
                     ..context
                 };
-                if truth(eval(selection, source, &row, predicate)?)? != Some(true) {
+                let value = compiled_selection
+                    .as_ref()
+                    .unwrap()
+                    .eval_with_prefilter(source, &row, predicate)?;
+                if truth(value)? != Some(true) {
                     return Ok(true);
                 }
             }
@@ -897,6 +2081,25 @@ impl Plan {
                 .map(|e| eval(e, source, &row, context))
                 .collect::<Result<Row>>()?;
             let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+            if ordered {
+                let same = current
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == keys);
+                if !same {
+                    if let Some((_, group)) = current.take() {
+                        check_cancel(cancel)?;
+                        if !emit(self.finish_group(group)?)? {
+                            accepting = false;
+                            return Ok(false);
+                        }
+                        bytes = 0;
+                    }
+                    current = Some((keys, self.group(values, &mut bytes)?));
+                }
+                let group = &mut current.as_mut().unwrap().1;
+                self.add_row(group, &row, source, context, &mut bytes)?;
+                return Ok(true);
+            }
             let index = if let Some(index) = indices.get(&keys) {
                 *index
             } else {
@@ -905,149 +2108,162 @@ impl Plan {
                 indices.insert(keys, index);
                 index
             };
-            let group = &mut groups[index];
-            for (index, aggregate) in self.aggregates.iter().enumerate() {
-                if matches!(aggregate.operation, Operation::Concat) {
-                    let values = aggregate
-                        .concat
-                        .iter()
-                        .map(|(expr, _, constant)| {
-                            constant
-                                .clone()
-                                .map_or_else(|| eval(expr, source, &row, context), Ok)
-                        })
-                        .collect::<Result<Row>>()?;
-                    if values.contains(&Cell::Null) {
-                        continue;
-                    }
-                    if aggregate.distinct {
-                        let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
-                        if group.seen[index].contains(&keys) {
-                            continue;
-                        }
-                        charge(
-                            &mut bytes,
-                            128 + values.iter().map(|v| 64 + payload(v)).sum::<usize>(),
-                        )?;
-                        group.seen[index].insert(keys);
-                    }
-                    let mut unit = Vec::new();
-                    for (value, (_, kind, _)) in values.into_iter().zip(&aggregate.concat) {
-                        let text = crate::string_functions::expansion_bytes(
-                            value,
-                            kind,
-                            context.time_zone,
-                        )?
-                        .unwrap();
-                        crate::string_functions::append_bytes(&mut unit, &text)?;
-                    }
-                    if unit.len() > u16::MAX as usize {
-                        return Err(bad("GROUP_CONCAT row exceeds 65535 bytes"));
-                    }
-                    let slot = &mut group.values[index];
-                    let additional = unit.len()
-                        + if *slot == Cell::Null {
-                            0
-                        } else {
-                            aggregate.separator.len()
-                        };
-                    charge(&mut bytes, additional)?;
-                    let mut result = match std::mem::replace(slot, Cell::Null) {
-                        Cell::Null => Vec::new(),
-                        Cell::Text(value) => value.into_bytes(),
-                        Cell::Binary(value) => value,
-                        _ => unreachable!(),
-                    };
-                    if group.counts[index] != 0 {
-                        crate::string_functions::append_bytes(
-                            &mut result,
-                            aggregate.separator.as_bytes(),
-                        )?;
-                    }
-                    crate::string_functions::append_bytes(&mut result, &unit)?;
-                    *slot = crate::string_functions::byte_cell(result);
-                    group.counts[index] = 1;
-                    continue;
-                }
-                let value = if let Some(value) = &aggregate.constant {
-                    value.clone()
-                } else {
-                    aggregate
-                        .argument
-                        .as_ref()
-                        .map(|a| eval(a, source, &row, context))
-                        .transpose()?
-                        .unwrap_or(Cell::Int(1))
-                };
-                if value == Cell::Null {
-                    continue;
-                }
-                if aggregate.distinct {
-                    let key = vec![key(&value)?];
-                    if group.seen[index].contains(&key) {
-                        continue;
-                    }
-                    charge(&mut bytes, 128 + payload(&value))?;
-                    group.seen[index].insert(key);
-                }
-                let slot = &mut group.values[index];
-                match aggregate.operation {
-                    Operation::Concat => unreachable!(),
-                    Operation::Any => {
-                        if *slot == Cell::Null {
-                            charge(&mut bytes, payload(&value))?;
-                            *slot = value;
-                        }
-                    }
-                    Operation::Count => {
-                        let Cell::Int(count) = slot else {
-                            unreachable!()
-                        };
-                        *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
-                    }
-                    Operation::Min | Operation::Max => {
-                        if *slot == Cell::Null
-                            || match aggregate.operation {
-                                Operation::Min => compare(&value, slot)?.is_lt(),
-                                Operation::Max => compare(&value, slot)?.is_gt(),
-                                _ => unreachable!(),
-                            }
-                        {
-                            charge(&mut bytes, payload(&value).saturating_sub(payload(slot)))?;
-                            *slot = value;
-                        }
-                    }
-                    Operation::Sum | Operation::Avg => {
-                        let kind = aggregate.argument_kind.as_ref().unwrap();
-                        let next = numeric_add(kind, slot, &value)?;
-                        charge(&mut bytes, payload(&next).saturating_sub(payload(slot)))?;
-                        *slot = next;
-                        if matches!(aggregate.operation, Operation::Avg) {
-                            group.counts[index] = group.counts[index]
-                                .checked_add(1)
-                                .ok_or_else(|| bad("AVG count overflow"))?;
-                        }
-                    }
-                }
-            }
+            self.add_row(&mut groups[index], &row, source, context, &mut bytes)?;
             Ok(true)
         })?;
-        groups
-            .into_iter()
-            .map(|mut group| {
-                check_cancel(cancel)?;
-                for (index, aggregate) in self.aggregates.iter().enumerate() {
-                    if matches!(aggregate.operation, Operation::Avg) {
-                        group.values[index] = finish_avg(
-                            aggregate.argument_kind.as_ref().unwrap(),
-                            &group.values[index],
-                            group.counts[index],
-                        )?;
-                    }
-                }
-                group.keys.append(&mut group.values);
-                Ok((String::new(), group.keys))
-            })
-            .collect()
+        if !accepting {
+            return Ok(());
+        }
+        if let Some((_, group)) = current {
+            check_cancel(cancel)?;
+            emit(self.finish_group(group)?)?;
+            return Ok(());
+        }
+        for group in groups {
+            check_cancel(cancel)?;
+            if !emit(self.finish_group(group)?)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(kind: Kind) -> Plan {
+        Plan {
+            groups: vec![],
+            aggregates: vec![Aggregate {
+                expression: Expr::Value(Value::Null),
+                argument: None,
+                compiled: None,
+                argument_kind: Some(kind),
+                constant: None,
+                operation: Operation::Sum,
+                distinct: false,
+                concat: vec![],
+                separator: String::new(),
+            }],
+        }
+    }
+
+    fn record(sum: i128, minimum: i128, maximum: i128) -> external::Record {
+        external::Record {
+            keys: vec![Key::Int(1)],
+            values: vec![Cell::Int(1)],
+            row: vec![
+                Cell::Decimal(sum.to_string()),
+                Cell::Int(0),
+                Cell::Decimal(minimum.to_string()),
+                Cell::Decimal(maximum.to_string()),
+            ],
+            sequence: 0,
+        }
+    }
+
+    #[test]
+    fn reduced_partial_states_preserve_prefix_overflow() {
+        let maximum = i128::from(i64::MAX);
+        let integer = plan(Kind::Int);
+        assert_eq!(
+            integer
+                .merge_partial_records(record(maximum, maximum, maximum), record(1, 1, 1),)
+                .map(|_| ())
+                .unwrap_err()
+                .code,
+            1264
+        );
+        let combined = integer
+            .merge_partial_records(record(maximum, maximum, maximum), record(-1, -1, -1))
+            .unwrap();
+        let combined = integer
+            .merge_partial_records(combined, record(1, 1, 1))
+            .unwrap();
+        assert_eq!(combined.row[0], Cell::Int(i64::MAX));
+
+        let maximum = "9".repeat(38);
+        let decimal = plan(Kind::Decimal(38, 0));
+        let signed = |value: &str| value.parse::<i128>().unwrap();
+        assert!(
+            decimal
+                .merge_partial_records(
+                    record(signed(&maximum), signed(&maximum), signed(&maximum)),
+                    record(1, 1, 1),
+                )
+                .is_err()
+        );
+        let combined = decimal
+            .merge_partial_records(
+                record(signed(&maximum), signed(&maximum), signed(&maximum)),
+                record(-1, -1, -1),
+            )
+            .unwrap();
+        let combined = decimal
+            .merge_partial_records(combined, record(1, 1, 1))
+            .unwrap();
+        assert_eq!(combined.row[0], Cell::Decimal(maximum));
+    }
+
+    #[test]
+    fn reduced_partial_states_allow_a_wide_right_segment_with_a_valid_base() {
+        let maximum = i128::from(i64::MAX);
+        let integer = plan(Kind::Int);
+        let combined = integer
+            .merge_partial_records(
+                record(-maximum, -maximum, 0),
+                record(maximum + 1, 0, maximum + 1),
+            )
+            .unwrap();
+        assert_eq!(combined.row[0], Cell::Int(1));
+        assert_eq!(combined.row[2], Cell::Decimal((-maximum).to_string()));
+        assert_eq!(combined.row[3], Cell::Decimal("1".into()));
+
+        let maximum = "9".repeat(38);
+        let decimal = plan(Kind::Decimal(38, 0));
+        let signed = |value: &str| value.parse::<i128>().unwrap();
+        let maximum = signed(&maximum);
+        let combined = decimal
+            .merge_partial_records(
+                record(-maximum, -maximum, 0),
+                record(maximum + 1, 0, maximum + 1),
+            )
+            .unwrap();
+        assert_eq!(combined.row[0], Cell::Decimal("1".into()));
+        assert_eq!(combined.row[2], Cell::Decimal((-maximum).to_string()));
+        assert_eq!(combined.row[3], Cell::Decimal("1".into()));
+    }
+
+    #[test]
+    fn reduced_partial_states_preserve_null_and_unsigned_sums() {
+        let empty = || external::Record {
+            keys: vec![Key::Int(1)],
+            values: vec![Cell::Int(1)],
+            row: vec![Cell::Null, Cell::Int(0), Cell::Null, Cell::Null],
+            sequence: 0,
+        };
+        let integer = plan(Kind::Int);
+        let combined = integer
+            .merge_partial_records(empty(), record(3, 3, 3))
+            .unwrap();
+        assert_eq!(combined.row[0], Cell::Int(3));
+        assert_eq!(combined.row[2], Cell::Decimal("3".into()));
+        assert_eq!(combined.row[3], Cell::Decimal("3".into()));
+        let combined = integer.merge_partial_records(empty(), combined).unwrap();
+        assert_eq!(combined.row[0], Cell::Int(3));
+
+        let unsigned = plan(Kind::Uint64);
+        let value = |value| external::Record {
+            keys: vec![Key::Int(1)],
+            values: vec![Cell::Int(1)],
+            row: vec![Cell::UInt(value), Cell::Int(0), Cell::Null, Cell::Null],
+            sequence: 0,
+        };
+        let combined = unsigned.merge_partial_records(value(3), value(4)).unwrap();
+        assert_eq!(combined.row[0], Cell::UInt(7));
+        assert_eq!(combined.row[2], Cell::Null);
+        assert_eq!(combined.row[3], Cell::Null);
     }
 }

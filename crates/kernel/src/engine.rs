@@ -140,7 +140,7 @@ pub struct Session {
     transaction: Option<Transaction>,
     transaction_read_only: bool,
     temporary: Option<temporary::Temporary>,
-    dropped_databases: Vec<String>,
+    dropped_databases: Vec<(u64, String)>,
     permit: Option<Permit>,
     autocommit: bool,
     isolation: TransactionIsolation,
@@ -180,7 +180,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=77) {
+            if !matches!(version, 1..=78) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -647,7 +647,7 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
 
     let creator = matches!(
         feature,
-        FormatFeature::Creator | FormatFeature::TableMetadata
+        FormatFeature::Creator | FormatFeature::TableMetadata | FormatFeature::SnapshotMetadata
     );
     roles::prepare_view_objects_format(tx)?;
     login_control::initialize(tx)?;
@@ -659,7 +659,10 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
         crate::ivfflat::initialize(tx)?;
         protected_databases::initialize(tx)?;
     }
-    if matches!(feature, FormatFeature::TableMetadata) {
+    if matches!(
+        feature,
+        FormatFeature::TableMetadata | FormatFeature::SnapshotMetadata
+    ) {
         // Backfill v74 grant times before the caller advances FORMAT past v76.
         role_rules::initialize(tx)?;
         publication::initialize(tx)?;
@@ -711,12 +714,14 @@ fn execute_persistent_write(
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
-) -> Result<Reply> {
+) -> Result<(Reply, Vec<(u64, String)>)> {
     if matches!(
         &command,
         crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::RestoreDatabase { .. }
+            | crate::sql::Command::RestoreTable { .. }
+            | crate::sql::Command::RestoreCluster { .. }
     ) {
         if selected_rows.is_some() {
             return Err(storage("unexpected snapshot write input"));
@@ -741,6 +746,7 @@ fn execute_persistent_write(
         creator,
         initialize_format,
     )
+    .map(|reply| (reply, Vec::new()))
 }
 
 impl Session {
@@ -880,6 +886,8 @@ impl Session {
                 | crate::sql::Command::CreateSnapshot { .. }
                 | crate::sql::Command::DropSnapshot { .. }
                 | crate::sql::Command::RestoreDatabase { .. }
+                | crate::sql::Command::RestoreTable { .. }
+                | crate::sql::Command::RestoreCluster { .. }
                 | crate::sql::Command::Drop(..)
                 | crate::sql::Command::DropMany(..)
                 | crate::sql::Command::DropView(..)
@@ -919,6 +927,7 @@ impl Session {
         }
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
+        let spill_budget = crate::aggregate::external::SpillBudget::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
         let query_results = query_result::Reader {
             engine: &self.engine,
@@ -969,6 +978,8 @@ impl Session {
             outer: None,
             scope_columns: None,
             exists_only: false,
+            evaluation_cache: None,
+            spill_budget: Some(&spill_budget),
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
@@ -977,6 +988,7 @@ impl Session {
             | crate::sql::Command::RestoreDatabase { database: name, .. } => Some(name.clone()),
             _ => None,
         };
+        let mut restored_databases = Vec::new();
         let mut result = match command {
             crate::sql::Command::Begin(access_mode) => {
                 if prepare {
@@ -1036,6 +1048,9 @@ impl Session {
                     self.database = name;
                 }
                 Ok(Reply::default())
+            }
+            crate::sql::Command::ShowSnapshots => {
+                self.with_view(|view| crate::snapshots::show(&view, context, prepare))
             }
             crate::sql::Command::Show(databases, database, filter) => {
                 let target_database = database.as_deref().unwrap_or(&self.database);
@@ -1122,6 +1137,7 @@ impl Session {
                         0,
                         None,
                         &execute_system,
+                        None,
                     )?;
                     crate::query::explain_apply(&query, &self.database, prepare)
                 } else {
@@ -1257,24 +1273,28 @@ impl Session {
                                     )?;
                                 }
                             }
-                            let execute_derived =
-                                |inner: &sqlparser::ast::Query, prepare: bool, depth: usize| {
-                                    derived_query::execute(
-                                        self,
-                                        inner,
-                                        &view,
-                                        EvalContext {
-                                            exists_only: false,
-                                            outer: None,
-                                            scope_columns: None,
-                                            ..context
-                                        },
-                                        prepare,
-                                        true,
-                                        None,
-                                        depth,
-                                    )
-                                };
+                            let execute_derived = |inner: &sqlparser::ast::Query,
+                                                   prepare: bool,
+                                                   depth: usize,
+                                                   sink: Option<
+                                &mut crate::query::RowSink<'_>,
+                            >| {
+                                derived_query::execute(
+                                    self,
+                                    inner,
+                                    &view,
+                                    EvalContext {
+                                        exists_only: false,
+                                        outer: None,
+                                        scope_columns: None,
+                                        ..context
+                                    },
+                                    prepare,
+                                    true,
+                                    sink,
+                                    depth,
+                                )
+                            };
                             let execute_system = |name: &str| {
                                 virtual_system_rows(
                                     &view,
@@ -1292,6 +1312,7 @@ impl Session {
                                 0,
                                 Some(&execute_derived),
                                 &execute_system,
+                                None,
                             )
                             .map(|(reply, _)| reply);
                         }
@@ -1488,7 +1509,7 @@ impl Session {
                     let (command, selected_rows) =
                         insert_select::materialize(self, command, &view, context, false)?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                    execute_persistent_write(
+                    let (reply, dropped) = execute_persistent_write(
                         (command, selected_rows),
                         (tx, &view),
                         context,
@@ -1496,7 +1517,9 @@ impl Session {
                         &self.engine.sequences,
                         &creator,
                         initialize_format,
-                    )
+                    )?;
+                    restored_databases = dropped;
+                    Ok(reply)
                 } else {
                     let (tx, _permit) = self.engine.write_with_policy(
                         self.isolation,
@@ -1570,7 +1593,7 @@ impl Session {
                             | crate::sql::Command::Update(..)
                             | crate::sql::Command::Delete(..)
                     );
-                    let reply = execute_persistent_write(
+                    let (reply, dropped) = execute_persistent_write(
                         (command, selected_rows),
                         (&tx, &view),
                         context,
@@ -1579,6 +1602,7 @@ impl Session {
                         &creator,
                         initialize_format,
                     )?;
+                    restored_databases = dropped;
                     #[cfg(test)]
                     if owned_ddl {
                         crate::ownership::checkpoint("before_commit")?;
@@ -1603,19 +1627,24 @@ impl Session {
                     if index_drop {
                         crate::ownership::checkpoint("index_drop_before_commit")?;
                     }
-                    let mut versions = dropped_database
-                        .as_ref()
-                        .map(|_| {
-                            self.engine
-                                .temporary_database_versions
-                                .write()
-                                .map_err(|_| storage("temporary database versions lock poisoned"))
-                        })
-                        .transpose()?;
+                    let mut versions = (dropped_database.is_some()
+                        || !restored_databases.is_empty())
+                    .then(|| {
+                        self.engine
+                            .temporary_database_versions
+                            .write()
+                            .map_err(|_| storage("temporary database versions lock poisoned"))
+                    })
+                    .transpose()?;
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
-                    if let (Some(name), Some(versions)) = (&dropped_database, &mut versions) {
-                        temporary::record_drop(versions, self.tenant, name)?;
+                    if let Some(versions) = &mut versions {
+                        if let Some(name) = &dropped_database {
+                            temporary::record_drop(versions, self.tenant, name)?;
+                        }
+                        for (tenant, name) in &restored_databases {
+                            temporary::record_drop(versions, *tenant, name)?;
+                        }
                     }
                     #[cfg(test)]
                     if owned_ddl {
@@ -1649,12 +1678,19 @@ impl Session {
             result = self.finish_transaction(false).and(result);
         }
         if let Ok(reply) = &mut result {
-            if !prepare && let Some(name) = dropped_database {
-                if let Some(temporary) = &self.temporary {
-                    temporary.remove_database(self.tenant, &name)?;
+            if !prepare {
+                if let Some(name) = dropped_database {
+                    restored_databases.push((self.tenant, name));
                 }
-                if self.transaction.is_some() {
-                    self.dropped_databases.push(name);
+                for (tenant, name) in restored_databases {
+                    if tenant == self.tenant
+                        && let Some(temporary) = &self.temporary
+                    {
+                        temporary.remove_database(tenant, &name)?;
+                    }
+                    if self.transaction.is_some() {
+                        self.dropped_databases.push((tenant, name));
+                    }
                 }
             }
             if reply.insert_id != 0 {
@@ -1866,8 +1902,8 @@ impl Session {
         let mut versions = committed.clone();
         // A table created after DROP/recreate in this transaction belongs to
         // the new generation. Publish it only if the durable commit succeeds.
-        for database in &self.dropped_databases {
-            temporary::record_drop(&mut versions, self.tenant, database)?;
+        for (tenant, database) in &self.dropped_databases {
+            temporary::record_drop(&mut versions, *tenant, database)?;
         }
         Ok(versions)
     }
@@ -1890,8 +1926,8 @@ impl Session {
                         tx.commit()
                             .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                         if let Some(versions) = &mut versions {
-                            for name in &self.dropped_databases {
-                                temporary::record_drop(versions, self.tenant, name)?;
+                            for (tenant, name) in &self.dropped_databases {
+                                temporary::record_drop(versions, *tenant, name)?;
                             }
                         }
                         #[cfg(test)]

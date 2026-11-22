@@ -735,7 +735,10 @@ pub(super) fn authorize(
             }
             crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
-            | crate::sql::Command::RestoreDatabase { .. } => {
+            | crate::sql::Command::ShowSnapshots
+            | crate::sql::Command::RestoreDatabase { .. }
+            | crate::sql::Command::RestoreTable { .. }
+            | crate::sql::Command::RestoreCluster { .. } => {
                 Some((Privilege::AccountAll, String::new()))
             }
             crate::sql::Command::DropDatabase(..) => Some((Privilege::DropDatabase, String::new())),

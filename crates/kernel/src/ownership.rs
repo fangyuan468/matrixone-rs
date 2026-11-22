@@ -445,7 +445,10 @@ pub(crate) fn authorize(
         | Command::CreateDatabase(..)
         | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
-        | Command::RestoreDatabase { .. } => return Ok(()),
+        | Command::ShowSnapshots
+        | Command::RestoreDatabase { .. }
+        | Command::RestoreTable { .. }
+        | Command::RestoreCluster { .. } => return Ok(()),
         // MO checks CONNECT separately; database ownership alone does not authorize USE.
         Command::Use(_) => return Err(denied()),
         Command::DropDatabase(name, _) => name.clone(),

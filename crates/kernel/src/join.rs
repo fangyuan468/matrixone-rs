@@ -1,21 +1,43 @@
 //! Bounded multi-source SELECT over the caller's transaction snapshot.
 use crate::context::{EvalContext, OuterColumn};
-use crate::expr::{eval, truth};
+use crate::expr::truth;
 use crate::schema::table_name;
-use crate::storage::{ScanStats, View};
+use crate::storage::{STATS_SCAN_ROWS, ScanStats, View};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
-    cell::Cell as SharedCell, collections::HashMap, ops::ControlFlow, sync::atomic::AtomicBool,
+    cell::Cell as SharedCell,
+    cmp::{Ordering, Reverse},
+    collections::HashMap,
+    ops::ControlFlow,
+    rc::Rc,
+    sync::atomic::AtomicBool,
 };
+
+mod external;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
-const MAX_STATS_SCAN_ROWS: usize = 1024;
+
+fn stored_stats(
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<ScanStats> {
+    if matches!(view, View::Read(..))
+        && let Some((database, table)) = name.split_once('.')
+        && let Some(subqueries) = context.subqueries
+    {
+        return subqueries.relation_stats(database, table);
+    }
+    view.scan_stats(name, cancel, STATS_SCAN_ROWS)
+}
 
 struct Source {
     alias: String,
     fields: Vec<Field>,
+    primary: Vec<usize>,
     row_key: bool,
 }
 
@@ -226,6 +248,29 @@ fn schema(sources: &[Source]) -> Schema {
     }
 }
 
+fn outer_columns(sources: &[Source]) -> Vec<OuterColumn> {
+    let mut columns = Vec::new();
+    let mut offset = 0usize;
+    for source in sources {
+        for (field, index) in source
+            .fields
+            .iter()
+            .take(source.visible_fields())
+            .zip(offset..)
+        {
+            columns.push(OuterColumn {
+                qualifier: Some(source.alias.clone()),
+                name: field.name.clone(),
+                storage_name: format!("__mors_join_{index}"),
+                index,
+                correlation_filter: None,
+            });
+        }
+        offset += source.fields.len();
+    }
+    columns
+}
+
 #[derive(Clone, Copy)]
 enum Mode {
     Inner,
@@ -260,7 +305,12 @@ struct Node {
 }
 
 enum NodeKind {
-    Leaf(usize),
+    Leaf {
+        index: usize,
+        predicate: Option<Box<Expr>>,
+        columns: Option<Vec<usize>>,
+        storage_projection: Option<Vec<bool>>,
+    },
     Join {
         left: Box<Node>,
         right: Box<Node>,
@@ -279,7 +329,7 @@ impl Node {
             return Resolution::Unique(using.arms.clone());
         }
         match &self.kind {
-            NodeKind::Leaf(index) => {
+            NodeKind::Leaf { index, .. } => {
                 let matches = sources[*index]
                     .fields
                     .iter()
@@ -506,7 +556,12 @@ fn source_factor(
         end: index + 1,
         width: sources[index].fields.len(),
         using: Vec::new(),
-        kind: NodeKind::Leaf(index),
+        kind: NodeKind::Leaf {
+            index,
+            predicate: None,
+            columns: None,
+            storage_projection: None,
+        },
     })
 }
 
@@ -539,13 +594,395 @@ fn source_tree(
     Ok(node)
 }
 
+fn reorder_comma_sources(
+    query: &mut Query,
+    sources: &mut Vec<Source>,
+    inputs: &mut Vec<Input<'_>>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    scan_stats: &mut Vec<Option<ScanStats>>,
+) -> Result<()> {
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        return Ok(());
+    };
+    if select.from.len() < 3
+        || select.projection.iter().any(|item| {
+            matches!(
+                item,
+                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _)
+            )
+        })
+        || select.from.iter().any(|table| !table.joins.is_empty())
+    {
+        return Ok(());
+    }
+    let aliases = select
+        .from
+        .iter()
+        .map(|table| match &table.relation {
+            TableFactor::Table {
+                name,
+                alias,
+                args: None,
+                ..
+            } => Some(
+                alias
+                    .as_ref()
+                    .map(|alias| alias.name.value.clone())
+                    .unwrap_or_else(|| name.0.last().unwrap().value.clone()),
+            ),
+            TableFactor::Derived {
+                lateral: false,
+                alias: Some(alias),
+                ..
+            } => Some(alias.name.value.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(aliases) = aliases else {
+        return Ok(());
+    };
+    if aliases.iter().enumerate().any(|(index, alias)| {
+        aliases[..index]
+            .iter()
+            .any(|previous| crate::schema::name_eq(previous, alias))
+    }) {
+        return Ok(());
+    }
+    fn column(expr: &Expr, aliases: &[String], sources: &[Source]) -> Option<ColumnRef> {
+        match crate::bind::unparenthesized(expr) {
+            Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => {
+                let source = aliases.iter().position(|alias| {
+                    crate::schema::name_eq(alias, &parts[parts.len() - 2].value)
+                })?;
+                let field = sources[source]
+                    .fields
+                    .iter()
+                    .take(sources[source].visible_fields())
+                    .position(|field| {
+                        crate::schema::name_eq(&field.name, &parts.last().unwrap().value)
+                    })?;
+                Some(ColumnRef { source, field })
+            }
+            Expr::Identifier(column) => {
+                let mut matches = sources.iter().enumerate().flat_map(|(source, item)| {
+                    item.fields
+                        .iter()
+                        .take(item.visible_fields())
+                        .enumerate()
+                        .filter(|(_, field)| crate::schema::name_eq(&field.name, &column.value))
+                        .map(move |(field, _)| ColumnRef { source, field })
+                });
+                let found = matches.next()?;
+                matches.next().is_none().then_some(found)
+            }
+            _ => None,
+        }
+    }
+    fn source(expr: &Expr, aliases: &[String], sources: &[Source]) -> Option<usize> {
+        column(expr, aliases, sources).map(|column| column.source)
+    }
+    fn collect_edges(
+        expr: &Expr,
+        aliases: &[String],
+        sources: &[Source],
+        edges: &mut Vec<(usize, usize)>,
+        primary_edges: &mut Vec<(usize, usize)>,
+    ) {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                collect_edges(left, aliases, sources, edges, primary_edges);
+                collect_edges(right, aliases, sources, edges, primary_edges);
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } => {
+                if let (Some(left), Some(right)) = (
+                    column(left, aliases, sources),
+                    column(right, aliases, sources),
+                ) && left.source != right.source
+                {
+                    edges.push((left.source, right.source));
+                    for (target, probe) in [(left, right), (right, left)] {
+                        if sources[target.source].primary.first() == Some(&target.field) {
+                            primary_edges.push((target.source, probe.source));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn mask(expr: &Expr, aliases: &[String], sources: &[Source]) -> Option<u64> {
+        struct Columns<'a> {
+            aliases: &'a [String],
+            sources: &'a [Source],
+            mask: u64,
+            valid: bool,
+        }
+        impl Visitor for Columns<'_> {
+            type Break = ();
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+                if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                    if let Some(index) = source(expr, self.aliases, self.sources) {
+                        self.mask |= 1u64 << index;
+                    } else {
+                        self.valid = false;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        let mut columns = Columns {
+            aliases,
+            sources,
+            mask: 0,
+            valid: true,
+        };
+        let _ = expr.visit(&mut columns);
+        columns.valid.then_some(columns.mask)
+    }
+    fn and_branches<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                and_branches(left, output);
+                and_branches(right, output);
+            }
+            expr => output.push(expr),
+        }
+    }
+    fn or_branches<'a>(expr: &'a Expr, output: &mut Vec<&'a Expr>) {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Or,
+                right,
+            } => {
+                or_branches(left, output);
+                or_branches(right, output);
+            }
+            expr => output.push(expr),
+        }
+    }
+    let mut edges = Vec::new();
+    let mut primary_edges = Vec::new();
+    if let Some(selection) = &select.selection {
+        collect_edges(selection, &aliases, sources, &mut edges, &mut primary_edges);
+    }
+    if edges.is_empty() {
+        return Ok(());
+    }
+    let mut scores = vec![0usize; sources.len()];
+    let mut predicates = Vec::new();
+    if let Some(selection) = &select.selection {
+        and_branches(selection, &mut predicates);
+    }
+    for predicate in predicates {
+        if mask(predicate, &aliases, sources).is_some_and(|mask| mask.count_ones() == 1) {
+            let index = mask(predicate, &aliases, sources).unwrap().trailing_zeros() as usize;
+            scores[index] = scores[index].max(1);
+        }
+        let mut alternatives = Vec::new();
+        or_branches(predicate, &mut alternatives);
+        if alternatives.len() < 2 {
+            continue;
+        }
+        let branches = alternatives
+            .into_iter()
+            .map(|alternative| {
+                let mut predicates = Vec::new();
+                and_branches(alternative, &mut predicates);
+                predicates
+            })
+            .collect::<Vec<_>>();
+        for index in 0..sources.len() {
+            let source = 1u64 << index;
+            if branches.iter().all(|branch| {
+                branch
+                    .iter()
+                    .any(|predicate| mask(predicate, &aliases, sources) == Some(source))
+            }) {
+                scores[index] = 2;
+            }
+        }
+    }
+    for (index, input) in inputs.iter().enumerate() {
+        if let Input::Stored(name, _) = input {
+            scan_stats[index] = Some(stored_stats(view, context, name, cancel)?);
+        }
+    }
+    let cost = |index: usize| -> Option<Reverse<u64>> {
+        scan_stats[index]
+            .filter(|stats| stats.complete)
+            .map(|stats| Reverse(stats.bytes))
+    };
+    let degrees = (0..sources.len())
+        .map(|index| {
+            edges
+                .iter()
+                .filter(|(left, right)| *left == index || *right == index)
+                .count()
+        })
+        .collect::<Vec<_>>();
+    let primary_order = |first: usize| {
+        let mut order = vec![first];
+        while order.len() < aliases.len() {
+            let mut next = Option::<(usize, (usize, usize, usize))>::None;
+            for candidate in 0..aliases.len() {
+                if order.contains(&candidate) {
+                    continue;
+                }
+                let connections = edges
+                    .iter()
+                    .filter(|(left, right)| {
+                        (*left == candidate && order.contains(right))
+                            || (*right == candidate && order.contains(left))
+                    })
+                    .count();
+                let primary_connections = primary_edges
+                    .iter()
+                    .filter(|(target, probe)| *target == candidate && order.contains(probe))
+                    .count();
+                if primary_connections == 0 {
+                    continue;
+                }
+                let priority = (primary_connections, connections, scores[candidate]);
+                if next.is_none_or(|(best, best_priority)| {
+                    let ordering = match (cost(candidate), cost(best)) {
+                        (Some(candidate_cost), Some(best_cost)) => scores[candidate]
+                            .cmp(&scores[best])
+                            .then_with(|| candidate_cost.cmp(&best_cost))
+                            .then_with(|| primary_connections.cmp(&best_priority.0))
+                            .then_with(|| connections.cmp(&best_priority.1))
+                            .then_with(|| degrees[candidate].cmp(&degrees[best])),
+                        _ => priority
+                            .cmp(&best_priority)
+                            .then_with(|| degrees[candidate].cmp(&degrees[best])),
+                    };
+                    ordering == Ordering::Greater
+                }) {
+                    next = Some((candidate, priority));
+                }
+            }
+            order.push(next?.0);
+        }
+        Some(order)
+    };
+    let mut order = None::<Vec<usize>>;
+    for first in 0..aliases.len() {
+        if let Some(candidate) = primary_order(first)
+            && order.as_ref().is_none_or(|best| {
+                scores[first]
+                    .cmp(&scores[best[0]])
+                    .then_with(|| cost(first).cmp(&cost(best[0])))
+                    .then_with(|| degrees[first].cmp(&degrees[best[0]]))
+                    == Ordering::Greater
+            })
+        {
+            order = Some(candidate);
+        }
+    }
+    let order = order.unwrap_or_else(|| {
+        // No complete primary lookup order exists. Retain the bounded hash
+        // fallback and its filtered-small-first ordering.
+        let mut first = 0usize;
+        if scan_stats
+            .iter()
+            .all(|stats| stats.is_some_and(|stats| stats.complete))
+        {
+            for candidate in 1..aliases.len() {
+                let ordering = scores[candidate]
+                    .cmp(&scores[first])
+                    .then_with(|| cost(candidate).cmp(&cost(first)))
+                    .then_with(|| degrees[candidate].cmp(&degrees[first]));
+                if ordering == Ordering::Greater {
+                    first = candidate;
+                }
+            }
+        }
+        let mut order = vec![first];
+        while order.len() < aliases.len() {
+            let mut next = Option::<(usize, (usize, usize))>::None;
+            for candidate in 0..aliases.len() {
+                if order.contains(&candidate) {
+                    continue;
+                }
+                let connections = edges
+                    .iter()
+                    .filter(|(left, right)| {
+                        (*left == candidate && order.contains(right))
+                            || (*right == candidate && order.contains(left))
+                    })
+                    .count();
+                if connections == 0 && next.is_some() {
+                    continue;
+                }
+                let priority = (connections, scores[candidate]);
+                if next.is_none_or(|(best, best_priority)| {
+                    let ordering = match (cost(candidate), cost(best)) {
+                        (Some(candidate_cost), Some(best_cost)) => (connections > 0)
+                            .cmp(&(best_priority.0 > 0))
+                            .then_with(|| scores[candidate].cmp(&scores[best]))
+                            .then_with(|| candidate_cost.cmp(&best_cost))
+                            .then_with(|| connections.cmp(&best_priority.0))
+                            .then_with(|| degrees[candidate].cmp(&degrees[best])),
+                        _ => priority
+                            .cmp(&best_priority)
+                            .then_with(|| degrees[candidate].cmp(&degrees[best])),
+                    };
+                    ordering == Ordering::Greater
+                }) {
+                    next = Some((candidate, priority));
+                }
+            }
+            order.push(next.expect("a remaining source").0);
+        }
+        order
+    });
+    if order.iter().copied().eq(0..aliases.len()) {
+        return Ok(());
+    }
+    let original = std::mem::take(&mut select.from);
+    select.from = order.iter().map(|index| original[*index].clone()).collect();
+    let mut original_sources = std::mem::take(sources)
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    *sources = order
+        .iter()
+        .map(|index| original_sources[*index].take().unwrap())
+        .collect();
+    let mut original_inputs = std::mem::take(inputs)
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    *inputs = order
+        .iter()
+        .map(|index| original_inputs[*index].take().unwrap())
+        .collect();
+    let original_stats = std::mem::take(scan_stats);
+    *scan_stats = order.iter().map(|index| original_stats[*index]).collect();
+    Ok(())
+}
+
 fn unfold_star(
     node: &Node,
     sources: &[Source],
     visited: &mut Vec<String>,
     projection: &mut Vec<SelectItem>,
 ) {
-    if let NodeKind::Leaf(index) = &node.kind {
+    if let NodeKind::Leaf { index, .. } = &node.kind {
         for (field_index, field) in sources[*index]
             .fields
             .iter()
@@ -632,12 +1069,14 @@ enum Input<'a> {
     Applied(crate::series::Source<'a>),
 }
 
-pub(crate) type DerivedExecutor<'a> = dyn Fn(&Query, bool, usize) -> Result<(Reply, Schema)> + 'a;
+pub(crate) type DerivedExecutor<'a> =
+    dyn Fn(&Query, bool, usize, Option<&mut RowSink<'_>>) -> Result<(Reply, Schema)> + 'a;
 pub(crate) type SystemExecutor<'a> = dyn Fn(&str) -> Result<Option<Vec<(String, Row)>>> + 'a;
 
 fn scan_with(
     view: &View<'_>,
     input: &Input<'_>,
+    projection: Option<&[bool]>,
     cancel: &AtomicBool,
     depth: usize,
     execute_derived: Option<&DerivedExecutor<'_>>,
@@ -657,47 +1096,63 @@ fn scan_with(
             })?;
         return Ok(completed);
     }
-    let rows = match input {
-        Input::Stored(name, _) => match execute_system(name)? {
-            Some(rows) => rows,
-            None => view.rows(name, cancel, None)?,
-        },
+    match input {
+        Input::Stored(name, include_key) => {
+            if let Some(rows) = execute_system(name)? {
+                for (key, mut row) in rows {
+                    check_cancel(cancel)?;
+                    if *include_key {
+                        row.push(Cell::Text(key));
+                    }
+                    if !emit((String::new(), row))? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            let mut completed = true;
+            view.for_each_row(name, cancel, None, None, projection, &mut |(
+                key,
+                mut row,
+            )| {
+                if *include_key {
+                    row.push(Cell::Text(key));
+                }
+                if emit((String::new(), row))? {
+                    Ok(true)
+                } else {
+                    completed = false;
+                    Ok(false)
+                }
+            })?;
+            Ok(completed)
+        }
         Input::Derived(..) | Input::View(..) => {
             let query = match input {
                 Input::Derived(query) => *query,
                 Input::View(query) => query.as_ref(),
                 _ => unreachable!(),
             };
-            let rows = execute_derived
-                .ok_or_else(|| bad("derived source execution is unavailable"))?(
+            let mut completed = true;
+            let mut inner_sink = |row| {
+                if emit((String::new(), row))? {
+                    Ok(true)
+                } else {
+                    completed = false;
+                    Ok(false)
+                }
+            };
+            execute_derived.ok_or_else(|| bad("derived source execution is unavailable"))?(
                 query,
                 false,
                 depth + 1,
-            )?
-            .0
-            .rows;
-            for row in rows {
-                check_cancel(cancel)?;
-                if !emit((String::new(), row))? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
+                Some(&mut inner_sink),
+            )?;
+            Ok(completed)
         }
         Input::Generated(_) => unreachable!(),
-        Input::Applied(_) => return Err(bad("correlated source requires its left row")),
-    };
-    let include_key = matches!(input, Input::Stored(_, true));
-    for (key, mut row) in rows {
-        check_cancel(cancel)?;
-        if include_key {
-            row.push(Cell::Text(key));
-        }
-        if !emit((String::new(), row))? {
-            return Ok(false);
-        }
+        Input::Applied(_) => Err(bad("correlated source requires its left row")),
     }
-    Ok(true)
 }
 
 fn scan(
@@ -713,6 +1168,7 @@ fn scan(
     scan_with(
         view,
         input,
+        None,
         cancel,
         depth,
         execute_derived,
@@ -782,24 +1238,718 @@ fn joined_column(expr: &Expr) -> Option<usize> {
     name.value.strip_prefix("__mors_join_")?.parse().ok()
 }
 
-fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema, plan: &mut HashPlan) {
-    match expr {
-        Expr::Nested(inner) => collect_hash_plan(inner, left_width, schema, plan),
+fn predicate_sources(
+    expr: &Expr,
+    sources: &[Source],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Option<u64>> {
+    struct Columns<'a> {
+        sources: &'a [Source],
+        schema: &'a Schema,
+        context: EvalContext<'a>,
+        independent_queries: usize,
+        mask: u64,
+        valid: bool,
+        error: Option<Error>,
+    }
+    impl Visitor for Columns<'_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            if self.independent_queries > 0 {
+                self.independent_queries += 1;
+                return ControlFlow::Continue(());
+            }
+            let Some(subqueries) = self.context.subqueries else {
+                self.valid = false;
+                return ControlFlow::Continue(());
+            };
+            match subqueries.is_correlated(query, self.context, Some(self.schema)) {
+                Ok(false) => self.independent_queries = 1,
+                Ok(true) => self.valid = false,
+                Err(error) => {
+                    self.valid = false;
+                    if self.error.is_none() {
+                        self.error = Some(error);
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.independent_queries = self.independent_queries.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if self.independent_queries > 0 {
+                return ControlFlow::Continue(());
+            }
+            match expr {
+                Expr::Identifier(name) => {
+                    if let Some(column) = joined_column(expr) {
+                        let mut offset = 0;
+                        for (index, source) in self.sources.iter().enumerate() {
+                            if column < offset + source.fields.len() {
+                                self.mask |= 1u64 << index;
+                                break;
+                            }
+                            offset += source.fields.len();
+                        }
+                    } else if name.quote_style.is_some() {
+                        self.valid = false;
+                    }
+                }
+                // Qualified outer columns are constant for one correlated
+                // execution. Binding remains responsible for rejecting an
+                // unresolved qualifier; only local synthetic columns affect
+                // the source mask.
+                Expr::CompoundIdentifier(_) => {}
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut columns = Columns {
+        sources,
+        schema,
+        context,
+        independent_queries: 0,
+        mask: 0,
+        valid: true,
+        error: None,
+    };
+    let _ = expr.visit(&mut columns);
+    if let Some(error) = columns.error {
+        return Err(error);
+    }
+    Ok(columns.valid.then_some(columns.mask))
+}
+
+fn append_predicate(slot: &mut Option<Box<Expr>>, expr: Expr) {
+    let right = Box::new(expr);
+    *slot = Some(match slot.take() {
+        Some(left) => Box::new(Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        }),
+        None => right,
+    });
+}
+
+fn local_predicate(expr: &Expr, sources: &[Source], start: usize) -> Expr {
+    struct Rebase(usize);
+    impl VisitorMut for Rebase {
+        type Break = ();
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Some(index) = joined_column(expr) {
+                let Expr::Identifier(name) = expr else {
+                    unreachable!()
+                };
+                *name = Ident::new(format!("__mors_join_{}", index - self.0));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let base = sources[..start]
+        .iter()
+        .map(|source| source.fields.len())
+        .sum();
+    let mut local = expr.clone();
+    let _ = VisitMut::visit(&mut local, &mut Rebase(base));
+    local
+}
+
+fn source_mask(node: &Node) -> u64 {
+    ((1u64 << (node.end - node.start)) - 1) << node.start
+}
+
+fn push_inner_predicate(
+    node: &mut Node,
+    expr: &Expr,
+    sources: &[Source],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<bool> {
+    let Some(mask) = predicate_sources(expr, sources, schema, context)? else {
+        return Ok(false);
+    };
+    if mask == 0 || mask & !source_mask(node) != 0 {
+        return Ok(false);
+    }
+    match &mut node.kind {
+        NodeKind::Leaf {
+            index, predicate, ..
+        } if mask == 1u64 << *index => {
+            append_predicate(predicate, local_predicate(expr, sources, *index));
+            Ok(true)
+        }
+        NodeKind::Join {
+            left,
+            right,
+            mode: Mode::Inner,
+            condition,
+        } => {
+            if push_inner_predicate(left, expr, sources, schema, context)?
+                || push_inner_predicate(right, expr, sources, schema, context)?
+            {
+                return Ok(true);
+            }
+            if mask & source_mask(left) == 0 || mask & source_mask(right) == 0 {
+                return Ok(false);
+            }
+            append_predicate(condition, local_predicate(expr, sources, node.start));
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn inner_only(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Leaf { .. } => true,
+        NodeKind::Join {
+            left,
+            right,
+            mode: Mode::Inner,
+            ..
+        } => inner_only(left) && inner_only(right),
+        _ => false,
+    }
+}
+
+fn conjuncts<'a>(expr: &'a Expr, result: &mut Vec<&'a Expr>) {
+    match crate::bind::unparenthesized(expr) {
         Expr::BinaryOp {
             left,
             op: BinaryOperator::And,
             right,
         } => {
-            collect_hash_plan(left, left_width, schema, plan);
-            collect_hash_plan(right, left_width, schema, plan);
+            conjuncts(left, result);
+            conjuncts(right, result);
+        }
+        expr => result.push(expr),
+    }
+}
+
+fn disjuncts<'a>(expr: &'a Expr, result: &mut Vec<&'a Expr>) {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => {
+            disjuncts(left, result);
+            disjuncts(right, result);
+        }
+        expr => result.push(expr),
+    }
+}
+
+fn push_or_predicates(
+    tree: &mut Node,
+    expr: &Expr,
+    sources: &[Source],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    if !matches!(
+        crate::bind::unparenthesized(expr),
+        Expr::BinaryOp {
+            op: BinaryOperator::Or,
+            ..
+        }
+    ) || predicate_sources(expr, sources, schema, context)?
+        .is_some_and(|mask| mask.count_ones() <= 1)
+    {
+        return Ok(());
+    }
+    let mut alternatives = Vec::new();
+    disjuncts(expr, &mut alternatives);
+    let branches = alternatives
+        .into_iter()
+        .map(|alternative| {
+            let mut predicates = Vec::new();
+            conjuncts(alternative, &mut predicates);
+            predicates
+        })
+        .collect::<Vec<_>>();
+    for index in 0..sources.len() {
+        let source = 1u64 << index;
+        let mut necessary = None;
+        for branch in &branches {
+            let mut local = None;
+            for predicate in branch {
+                if predicate_sources(predicate, sources, schema, context)? == Some(source) {
+                    append_predicate(&mut local, (*predicate).clone());
+                }
+            }
+            let Some(local) = local else {
+                necessary = None;
+                break;
+            };
+            necessary = Some(match necessary.take() {
+                Some(left) => Box::new(Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Or,
+                    right: local,
+                }),
+                None => local,
+            });
+        }
+        if let Some(necessary) = necessary {
+            push_inner_predicate(tree, &necessary, sources, schema, context)?;
+        }
+    }
+    Ok(())
+}
+
+fn push_inner_selection(
+    tree: &mut Node,
+    selection: Option<&Expr>,
+    sources: &[Source],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    if !inner_only(tree) {
+        return Ok(());
+    }
+    let mut predicates = Vec::new();
+    if let Some(selection) = selection {
+        conjuncts(selection, &mut predicates);
+    }
+    for predicate in predicates {
+        push_inner_predicate(tree, predicate, sources, schema, context)?;
+        push_or_predicates(tree, predicate, sources, schema, context)?;
+    }
+    Ok(())
+}
+
+fn correlation_filter(
+    table: &TableWithJoins,
+    source: &Source,
+    predicate: &Expr,
+) -> Option<Rc<Query>> {
+    if !matches!(table.relation, TableFactor::Table { args: None, .. }) {
+        return None;
+    }
+    struct Local {
+        width: usize,
+    }
+    impl Visitor for Local {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            let valid = match expr {
+                Expr::Identifier(_) => {
+                    joined_column(expr).is_some_and(|column| column < self.width)
+                }
+                Expr::CompoundIdentifier(_)
+                | Expr::Subquery(_)
+                | Expr::Exists { .. }
+                | Expr::InSubquery { .. }
+                | Expr::AnyOp { .. }
+                | Expr::AllOp { .. } => false,
+                _ => true,
+            };
+            if valid {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        }
+    }
+    if predicate
+        .visit(&mut Local {
+            width: source.fields.len(),
+        })
+        .is_break()
+    {
+        return None;
+    }
+    struct Rebase<'a>(&'a [Field]);
+    impl VisitorMut for Rebase<'_> {
+        type Break = ();
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Some(column) = joined_column(expr) {
+                let Expr::Identifier(name) = expr else {
+                    unreachable!()
+                };
+                *name = Ident::with_quote('`', &self.0[column].name);
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut predicate = predicate.clone();
+    let _ = VisitMut::visit(&mut predicate, &mut Rebase(&source.fields));
+    let mut select = crate::sql::empty_select();
+    select.projection = vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())];
+    select.from = vec![table.clone()];
+    select.selection = Some(predicate);
+    Some(Rc::new(crate::sql::bare_query(SetExpr::Select(Box::new(
+        select,
+    )))))
+}
+
+fn attach_correlation_filters(
+    node: &Node,
+    inputs: &[Input<'_>],
+    tables: &[TableWithJoins],
+    sources: &[Source],
+    columns: &mut [OuterColumn],
+) {
+    match &node.kind {
+        NodeKind::Leaf {
+            index,
+            predicate: Some(predicate),
+            ..
+        } => {
+            if !matches!(inputs.get(*index), Some(Input::Stored(_, false))) {
+                return;
+            }
+            let Some(filter) = tables
+                .get(*index)
+                .zip(sources.get(*index))
+                .and_then(|(table, source)| correlation_filter(table, source, predicate))
+            else {
+                return;
+            };
+            let source = &sources[*index];
+            let base = sources[..*index]
+                .iter()
+                .map(|source| source.fields.len())
+                .sum::<usize>();
+            for column in columns
+                .iter_mut()
+                .filter(|column| (base..base + source.fields.len()).contains(&column.index))
+            {
+                column.correlation_filter = Some(filter.clone());
+            }
+        }
+        NodeKind::Join { left, right, .. } => {
+            attach_correlation_filters(left, inputs, tables, sources, columns);
+            attach_correlation_filters(right, inputs, tables, sources, columns);
+        }
+        NodeKind::Leaf { .. } => {}
+    }
+}
+
+fn prune_columns(query: &mut Query, tree: &mut Node, sources: &mut [Source]) {
+    fn flat(node: &Node) -> bool {
+        match &node.kind {
+            NodeKind::Leaf { .. } => true,
+            NodeKind::Join {
+                left,
+                right,
+                mode: Mode::Inner,
+                ..
+            } => flat(left) && flat(right),
+            NodeKind::Join {
+                left,
+                right,
+                mode: Mode::Left,
+                ..
+            } => {
+                matches!(left.kind, NodeKind::Leaf { .. })
+                    && matches!(right.kind, NodeKind::Leaf { .. })
+            }
+            _ => false,
+        }
+    }
+    if !flat(tree) {
+        return;
+    }
+
+    let old_offsets = sources
+        .iter()
+        .scan(0usize, |offset, source| {
+            let current = *offset;
+            *offset += source.fields.len();
+            Some(current)
+        })
+        .collect::<Vec<_>>();
+    let mut used = vec![
+        false;
+        old_offsets.last().copied().unwrap_or(0)
+            + sources.last().map_or(0, |source| source.fields.len())
+    ];
+    // Nested scopes may shadow an outer name. Marking every matching source
+    // column is a safe superset and avoids decoding unrelated wide columns.
+    struct Used<'a> {
+        columns: &'a mut [bool],
+        sources: &'a [Source],
+        offsets: &'a [usize],
+    }
+    impl Visitor for Used<'_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let Some(column) = joined_column(expr) {
+                self.columns[column] = true;
+                return ControlFlow::Continue(());
+            }
+            let (qualifier, name) = match expr {
+                Expr::Identifier(name) => (None, &name.value),
+                Expr::CompoundIdentifier(parts) if parts.len() >= 2 => (
+                    Some(&parts[parts.len() - 2].value),
+                    &parts[parts.len() - 1].value,
+                ),
+                _ => return ControlFlow::Continue(()),
+            };
+            for (index, source) in self.sources.iter().enumerate() {
+                if qualifier
+                    .is_some_and(|qualifier| !crate::schema::name_eq(&source.alias, qualifier))
+                {
+                    continue;
+                }
+                for (column, field) in source
+                    .fields
+                    .iter()
+                    .take(source.visible_fields())
+                    .enumerate()
+                {
+                    if crate::schema::name_eq(&field.name, name) {
+                        self.columns[self.offsets[index] + column] = true;
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut visitor = Used {
+        columns: &mut used,
+        sources,
+        offsets: &old_offsets,
+    };
+    let _ = Visit::visit(&*query, &mut visitor);
+    fn tree_used(node: &Node, visitor: &mut Used<'_>) {
+        match &node.kind {
+            NodeKind::Leaf { predicate, .. } => {
+                if let Some(predicate) = predicate {
+                    let _ = predicate.visit(visitor);
+                }
+            }
+            NodeKind::Join {
+                left,
+                right,
+                condition,
+                ..
+            } => {
+                tree_used(left, visitor);
+                tree_used(right, visitor);
+                if let Some(condition) = condition {
+                    let _ = condition.visit(visitor);
+                }
+            }
+        }
+    }
+    tree_used(tree, &mut visitor);
+    for (source, &offset) in sources.iter().zip(&old_offsets) {
+        for &primary in &source.primary {
+            used[offset + primary] = true;
+        }
+        if source.row_key {
+            used[offset + source.fields.len() - 1] = true;
+        }
+    }
+
+    let old_widths = sources
+        .iter()
+        .map(|source| source.fields.len())
+        .collect::<Vec<_>>();
+    let mut global = vec![usize::MAX; used.len()];
+    let mut new_offsets = Vec::with_capacity(sources.len());
+    let mut projections = Vec::with_capacity(sources.len());
+    let mut new_width = 0usize;
+    for (index, source) in sources.iter_mut().enumerate() {
+        new_offsets.push(new_width);
+        let old_width = source.fields.len();
+        let columns = (0..old_width)
+            .filter(|column| used[old_offsets[index] + column])
+            .collect::<Vec<_>>();
+        for (new, &old) in columns.iter().enumerate() {
+            global[old_offsets[index] + old] = new_width + new;
+        }
+        source.primary = source
+            .primary
+            .iter()
+            .map(|primary| {
+                columns
+                    .iter()
+                    .position(|column| column == primary)
+                    .expect("primary columns are retained")
+            })
+            .collect();
+        source.fields = columns
+            .iter()
+            .map(|&column| source.fields[column].clone())
+            .collect();
+        new_width += source.fields.len();
+        projections.push(columns);
+    }
+
+    struct Rebase<'a> {
+        global: &'a [usize],
+    }
+    impl VisitorMut for Rebase<'_> {
+        type Break = ();
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Some(column) = joined_column(expr) {
+                let Expr::Identifier(name) = expr else {
+                    unreachable!()
+                };
+                *name = Ident::new(format!("__mors_join_{}", self.global[column]));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let _ = query.visit(&mut Rebase { global: &global });
+    fn rebase_tree(
+        node: &mut Node,
+        sources: &[Source],
+        old_offsets: &[usize],
+        new_offsets: &[usize],
+        old_widths: &[usize],
+        projections: &[Vec<usize>],
+        global: &[usize],
+    ) {
+        struct Local<'a> {
+            global: &'a [usize],
+            old: usize,
+            new: usize,
+        }
+        impl VisitorMut for Local<'_> {
+            type Break = ();
+            fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+                if let Some(column) = joined_column(expr) {
+                    let Expr::Identifier(name) = expr else {
+                        unreachable!()
+                    };
+                    *name = Ident::new(format!(
+                        "__mors_join_{}",
+                        self.global[self.old + column] - self.new
+                    ));
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        match &mut node.kind {
+            NodeKind::Leaf {
+                index,
+                predicate,
+                columns,
+                storage_projection,
+            } => {
+                if let Some(predicate) = predicate {
+                    let _ = predicate.visit(&mut Local {
+                        global,
+                        old: old_offsets[*index],
+                        new: new_offsets[*index],
+                    });
+                }
+                if projections[*index].len() != old_widths[*index] {
+                    *columns = Some(projections[*index].clone());
+                    let mut projection = vec![false; old_widths[*index]];
+                    for &column in &projections[*index] {
+                        projection[column] = true;
+                    }
+                    *storage_projection = Some(projection);
+                }
+                node.width = sources[*index].fields.len();
+            }
+            NodeKind::Join {
+                left,
+                right,
+                condition,
+                ..
+            } => {
+                rebase_tree(
+                    left,
+                    sources,
+                    old_offsets,
+                    new_offsets,
+                    old_widths,
+                    projections,
+                    global,
+                );
+                rebase_tree(
+                    right,
+                    sources,
+                    old_offsets,
+                    new_offsets,
+                    old_widths,
+                    projections,
+                    global,
+                );
+                if let Some(condition) = condition {
+                    let _ = condition.visit(&mut Local {
+                        global,
+                        old: old_offsets[node.start],
+                        new: new_offsets[node.start],
+                    });
+                }
+                node.width = left.width + right.width;
+            }
+        }
+        for using in &mut node.using {
+            for arm in &mut using.arms {
+                arm.field = global[old_offsets[arm.source] + arm.field] - new_offsets[arm.source];
+            }
+        }
+    }
+    rebase_tree(
+        tree,
+        sources,
+        &old_offsets,
+        &new_offsets,
+        &old_widths,
+        &projections,
+        &global,
+    );
+}
+
+fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema) -> HashPlan {
+    match crate::bind::unparenthesized(expr) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            let mut plan = collect_hash_plan(left, left_width, schema);
+            let mut right = collect_hash_plan(right, left_width, schema);
+            plan.left.append(&mut right.left);
+            plan.right.append(&mut right.right);
+            plan
+        }
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => {
+            // An equality required by every OR branch is a necessary hash key.
+            // The complete original condition still decides whether a pair matches.
+            let left = collect_hash_plan(left, left_width, schema);
+            let right = collect_hash_plan(right, left_width, schema);
+            let mut plan = HashPlan::default();
+            for (left, right_column) in left.left.into_iter().zip(left.right) {
+                if right
+                    .left
+                    .iter()
+                    .zip(&right.right)
+                    .any(|(&candidate, &other)| candidate == left && other == right_column)
+                {
+                    plan.left.push(left);
+                    plan.right.push(right_column);
+                }
+            }
+            plan
         }
         Expr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
             right,
         } => {
+            let mut plan = HashPlan::default();
             let (Some(left), Some(right)) = (joined_column(left), joined_column(right)) else {
-                return;
+                return plan;
             };
             let (left, right) =
                 if left < left_width && (left_width..schema.fields.len()).contains(&right) {
@@ -807,7 +1957,7 @@ fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema, plan: &mut
                 } else if right < left_width && (left_width..schema.fields.len()).contains(&left) {
                     (right, left - left_width)
                 } else {
-                    return;
+                    return plan;
                 };
             if hash_compatible(
                 &schema.fields[left].kind,
@@ -816,18 +1966,31 @@ fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema, plan: &mut
                 plan.left.push(left);
                 plan.right.push(right);
             }
+            plan
         }
-        _ => (),
+        _ => HashPlan::default(),
     }
 }
 
 fn hash_plan(condition: Option<&Expr>, left_width: usize, schema: &Schema) -> Option<HashPlan> {
-    let mut plan = HashPlan::default();
-    collect_hash_plan(condition?, left_width, schema, &mut plan);
+    let plan = collect_hash_plan(condition?, left_width, schema);
     (!plan.left.is_empty()).then_some(plan)
 }
 
-fn hash_key(row: &Row, columns: &[usize]) -> Result<Option<Vec<crate::aggregate::Key>>> {
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum HashKey {
+    Scalar(crate::aggregate::Key),
+    Row(Vec<crate::aggregate::Key>),
+}
+
+fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
+    if let [column] = columns {
+        let cell = &row[*column];
+        if *cell == Cell::Null {
+            return Ok(None);
+        }
+        return Ok(Some(HashKey::Scalar(crate::aggregate::key(cell)?)));
+    }
     let mut key = Vec::with_capacity(columns.len());
     for &column in columns {
         let cell = &row[column];
@@ -836,14 +1999,14 @@ fn hash_key(row: &Row, columns: &[usize]) -> Result<Option<Vec<crate::aggregate:
         }
         key.push(crate::aggregate::key(cell)?);
     }
-    Ok(Some(key))
+    Ok(Some(HashKey::Row(key)))
 }
 
 fn build_hash(
     rows: &[Row],
     columns: &[usize],
     cancel: &AtomicBool,
-) -> Result<HashMap<Vec<crate::aggregate::Key>, Vec<usize>>> {
+) -> Result<HashMap<HashKey, Vec<usize>>> {
     let mut table = HashMap::new();
     let mut bytes = 0usize;
     for (index, row) in rows.iter().enumerate() {
@@ -871,15 +2034,28 @@ fn build_hash(
 }
 
 fn stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<usize> {
-    let NodeKind::Leaf(index) = &node.kind else {
+    let NodeKind::Leaf { index, .. } = &node.kind else {
         return None;
     };
     matches!(inputs[*index], Input::Stored(..)).then_some(*index)
 }
 
+fn filtered_stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<bool> {
+    stored_leaf(node, inputs).map(|_| {
+        matches!(
+            node.kind,
+            NodeKind::Leaf {
+                predicate: Some(_),
+                ..
+            }
+        )
+    })
+}
+
 fn prepare_hash_join_stats(
     node: &Node,
     view: &View<'_>,
+    context: EvalContext<'_>,
     cancel: &AtomicBool,
     inputs: &[Input<'_>],
     sources: &[Source],
@@ -895,22 +2071,205 @@ fn prepare_hash_join_stats(
         return Ok(());
     };
     let current_schema = schema(&sources[node.start..node.end]);
-    if matches!(mode, Mode::Inner)
+    if matches!(mode, Mode::Inner | Mode::Left)
         && hash_plan(condition.as_deref(), left.width, &current_schema).is_some()
-        && let (Some(left_index), Some(right_index)) =
-            (stored_leaf(left, inputs), stored_leaf(right, inputs))
     {
-        for index in [left_index, right_index] {
+        let selective_pair = matches!(mode, Mode::Inner)
+            && match (
+                filtered_stored_leaf(left, inputs),
+                filtered_stored_leaf(right, inputs),
+            ) {
+                (Some(left), Some(right)) => left != right,
+                _ => false,
+            };
+        if selective_pair
+            && [stored_leaf(left, inputs), stored_leaf(right, inputs)]
+                .into_iter()
+                .flatten()
+                .all(|index| stats[index].is_none())
+        {
+            return Ok(());
+        }
+        for index in [stored_leaf(left, inputs), stored_leaf(right, inputs)]
+            .into_iter()
+            .flatten()
+        {
             if stats[index].is_none() {
                 let Input::Stored(name, _) = &inputs[index] else {
                     unreachable!()
                 };
-                stats[index] = Some(view.scan_stats(name, cancel, MAX_STATS_SCAN_ROWS)?);
+                stats[index] = Some(view.scan_stats(name, cancel, STATS_SCAN_ROWS)?);
             }
         }
     }
-    prepare_hash_join_stats(left, view, cancel, inputs, sources, stats)?;
-    prepare_hash_join_stats(right, view, cancel, inputs, sources, stats)
+    prepare_hash_join_stats(left, view, context, cancel, inputs, sources, stats)?;
+    prepare_hash_join_stats(right, view, context, cancel, inputs, sources, stats)
+}
+
+fn build_within_budget(
+    node: &Node,
+    inputs: &[Input<'_>],
+    scan_stats: &[Option<ScanStats>],
+    sources: &[Source],
+) -> bool {
+    let Some(index) = stored_leaf(node, inputs) else {
+        return false;
+    };
+    let Some(stats) = scan_stats[index].filter(|stats| stats.complete) else {
+        return false;
+    };
+    let rows = usize::try_from(stats.rows).unwrap_or(usize::MAX);
+    let cells = sources[index]
+        .fields
+        .len()
+        .saturating_mul(std::mem::size_of::<Cell>());
+    let overhead = std::mem::size_of::<Row>().saturating_add(cells);
+    // Stored JSON includes every source column and therefore bounds the payload
+    // remaining after projection. Filtered leaves can only reduce this estimate.
+    usize::try_from(stats.bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(rows.saturating_mul(overhead))
+        <= MAX_RESULT
+}
+
+struct PrimaryJoinPlan {
+    target_right: bool,
+    target: usize,
+    target_filtered: bool,
+    keys: Vec<(usize, usize)>,
+    probe_columns: Vec<usize>,
+    target_columns: Vec<usize>,
+}
+
+fn primary_join_plan(
+    left: &Node,
+    right: &Node,
+    hash: &HashPlan,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+) -> Option<PrimaryJoinPlan> {
+    let mut prefix = None;
+    for target_right in [true, false] {
+        let target_node = if target_right { right } else { left };
+        let NodeKind::Leaf { index, .. } = &target_node.kind else {
+            continue;
+        };
+        if !matches!(inputs[*index], Input::Stored(_, false)) {
+            continue;
+        }
+        let (probe_columns, target_columns) = if target_right {
+            (&hash.left, &hash.right)
+        } else {
+            (&hash.right, &hash.left)
+        };
+        let mut keys = Vec::new();
+        for &target in &sources[*index].primary {
+            let Some(position) = target_columns.iter().position(|&column| column == target) else {
+                break;
+            };
+            keys.push((probe_columns[position], target));
+        }
+        if !keys.is_empty() {
+            let full = keys.len() == sources[*index].primary.len();
+            let plan = PrimaryJoinPlan {
+                target_right,
+                target: *index,
+                target_filtered: matches!(
+                    &target_node.kind,
+                    NodeKind::Leaf {
+                        predicate: Some(_),
+                        ..
+                    }
+                ),
+                keys,
+                probe_columns: probe_columns.clone(),
+                target_columns: target_columns.clone(),
+            };
+            // A complete key needs one point lookup per probe; a prefix can
+            // visit many target rows for the same probe.
+            if full {
+                return Some(plan);
+            }
+            if prefix.is_none() {
+                prefix = Some(plan);
+            }
+        }
+    }
+    prefix
+}
+
+struct ProbePrefilter<'a> {
+    projection: Vec<bool>,
+    columns: Vec<usize>,
+    table: &'a HashMap<HashKey, Vec<usize>>,
+    cache_key: Option<crate::storage::ScanCacheKey>,
+}
+
+fn join_probe_prefilter<'a>(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    probe_columns: &[usize],
+    table: &'a HashMap<HashKey, Vec<usize>>,
+) -> Option<ProbePrefilter<'a>> {
+    let NodeKind::Leaf {
+        index,
+        columns,
+        storage_projection,
+        ..
+    } = &node.kind
+    else {
+        return None;
+    };
+    if !matches!(inputs[*index], Input::Stored(_, false)) {
+        return None;
+    }
+    let width = storage_projection
+        .as_ref()
+        .map_or(sources[*index].fields.len(), Vec::len);
+    let output_columns = storage_projection.as_ref().map_or(width, |projection| {
+        projection.iter().filter(|&&selected| selected).count()
+    });
+    let mut projection = vec![false; width];
+    let mut storage_columns = Vec::with_capacity(probe_columns.len());
+    for &column in probe_columns {
+        let column = columns
+            .as_ref()
+            .map_or(Some(column), |columns| columns.get(column).copied())?;
+        if column >= width {
+            return None;
+        }
+        projection[column] = true;
+        storage_columns.push(column);
+    }
+    if storage_columns.len() == output_columns {
+        return None;
+    }
+    let nullable = storage_columns
+        .iter()
+        .any(|&column| sources[*index].fields[column].nullable);
+    let kinds = storage_columns
+        .iter()
+        .map(|&column| sources[*index].fields[column].kind.clone())
+        .collect::<Vec<_>>();
+    let cache_key = crate::storage::ScanCacheKey::from_keys(
+        storage_columns.clone(),
+        nullable,
+        table
+            .keys()
+            .map(|key| match key {
+                HashKey::Scalar(key) => vec![key.clone()],
+                HashKey::Row(key) => key.clone(),
+            })
+            .collect(),
+        &kinds,
+    );
+    Some(ProbePrefilter {
+        projection,
+        columns: storage_columns,
+        table,
+        cache_key,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -920,6 +2279,8 @@ fn execute_node(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     depth: usize,
+    cache_candidate_scans: bool,
+    retry_filtered_primary: bool,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
     inputs: &[Input<'_>],
@@ -927,6 +2288,7 @@ fn execute_node(
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
+    probe_prefilter: Option<&ProbePrefilter<'_>>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     let NodeKind::Join {
@@ -936,105 +2298,304 @@ fn execute_node(
         condition,
     } = &node.kind
     else {
-        let NodeKind::Leaf(index) = &node.kind else {
+        let NodeKind::Leaf {
+            index,
+            predicate,
+            columns,
+            storage_projection,
+        } = &node.kind
+        else {
             unreachable!()
         };
+        let mut source_schema = schema(&sources[*index..*index + 1]);
+        source_schema.primary = sources[*index].primary.clone();
+        let compiled_predicate = predicate.as_ref().map(|predicate| {
+            crate::expr::CompiledFilter::compile(predicate, Some(&source_schema), context)
+        });
+        let mut filtered = |item: (String, Vec<Cell>)| {
+            let (key, mut row) = item;
+            if let Some(columns) = columns {
+                row = columns.iter().map(|&column| row[column].clone()).collect();
+            }
+            if let Some(predicate) = &compiled_predicate
+                && truth(predicate.eval_with_prefilter(Some(&source_schema), &row, context)?)?
+                    != Some(true)
+            {
+                return Ok(true);
+            }
+            emit((key, row))
+        };
+        if matches!(view, View::Read(..))
+            && let Input::Stored(name, false) = &inputs[*index]
+            && let Some(values) =
+                crate::expr::primary_key_prefix(predicate.as_deref(), &source_schema, context)
+        {
+            let mut completed = true;
+            view.for_each_primary_prefix(
+                name,
+                &source_schema,
+                &values,
+                cancel,
+                storage_projection.as_deref(),
+                &mut |item| {
+                    if filtered(item)? {
+                        Ok(true)
+                    } else {
+                        completed = false;
+                        Ok(false)
+                    }
+                },
+            )?;
+            return Ok(completed);
+        }
+        if let Some(prefilter) = probe_prefilter
+            && let Input::Stored(name, false) = &inputs[*index]
+            && execute_system(name)?.is_none()
+        {
+            let mut candidate = |row: &[Cell]| {
+                Ok(hash_key(row, &prefilter.columns)?
+                    .is_some_and(|key| prefilter.table.contains_key(&key)))
+            };
+            let mut completed = true;
+            let reuse = if cache_candidate_scans && matches!(view, View::Read(..)) {
+                prefilter.cache_key.as_ref().and_then(|key| {
+                    context
+                        .subqueries
+                        .map(|subqueries| crate::storage::ScanReuse {
+                            cache: subqueries.scan_cache(),
+                            key,
+                        })
+                })
+            } else {
+                None
+            };
+            view.for_each_row_prefiltered(
+                name,
+                cancel,
+                None,
+                None,
+                &prefilter.projection,
+                &mut candidate,
+                storage_projection.as_deref(),
+                reuse,
+                &mut |item| {
+                    if filtered(item)? {
+                        Ok(true)
+                    } else {
+                        completed = false;
+                        Ok(false)
+                    }
+                },
+            )?;
+            return Ok(completed);
+        }
+        if let Input::Stored(name, false) = &inputs[*index]
+            && execute_system(name)?.is_none()
+        {
+            let storage_schema = columns.as_ref().map(|columns| {
+                let mut fields = (0..storage_projection.as_ref().map_or(0, Vec::len))
+                    .map(|index| {
+                        let mut field = row_key_field();
+                        field.name = format!("__mors_storage_unused_{index}");
+                        field
+                    })
+                    .collect::<Vec<_>>();
+                for (compact, &stored) in columns.iter().enumerate() {
+                    fields[stored] = source_schema.fields[compact].clone();
+                }
+                Schema {
+                    fields,
+                    primary: Vec::new(),
+                    ..source_schema.clone()
+                }
+            });
+            let filter_schema = storage_schema.as_ref().unwrap_or(&source_schema);
+            let output_columns = storage_projection
+                .as_ref()
+                .map_or(filter_schema.fields.len(), |projection| {
+                    projection.iter().filter(|&&selected| selected).count()
+                });
+            if let Some(predicate) = predicate.as_deref()
+                && let Some((prefilter, projection)) =
+                    crate::expr::CompiledFilter::leading_column_prefilter(
+                        predicate,
+                        filter_schema,
+                        context,
+                        output_columns,
+                    )
+            {
+                let mut candidate = |row: &[Cell]| {
+                    Ok(
+                        truth(prefilter.eval_with_prefilter(Some(filter_schema), row, context)?)?
+                            != Some(false),
+                    )
+                };
+                let mut completed = true;
+                view.for_each_row_prefiltered(
+                    name,
+                    cancel,
+                    None,
+                    None,
+                    &projection,
+                    &mut candidate,
+                    storage_projection.as_deref(),
+                    None,
+                    &mut |item| {
+                        if filtered(item)? {
+                            Ok(true)
+                        } else {
+                            completed = false;
+                            Ok(false)
+                        }
+                    },
+                )?;
+                return Ok(completed);
+            }
+        }
         return scan_with(
             view,
             &inputs[*index],
+            storage_projection.as_deref(),
             cancel,
             depth,
             execute_derived,
             execute_system,
-            emit,
+            &mut filtered,
         );
     };
     let current_schema = schema(&sources[node.start..node.end]);
     let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
     // MO swaps INNER children when left Outcnt*size_factor is smaller, making
-    // the original left side the build input. Rust uses actual row counts and
-    // encoded value bytes from the same View for that bounded decision. An
-    // incomplete right scan is a lower bound; an incomplete left scan cannot
-    // prove a swap. Other modes and non-leaf inputs retain their direction.
-    let build_right = if matches!(mode, Mode::Right) {
-        false
-    } else if matches!(mode, Mode::Inner) && hash.is_some() {
+    // the original left side the build input. The same View supplies complete
+    // leaf statistics for that bounded decision. LEFT may build its preserved
+    // side only with match tracking below. Other modes and non-leaf inputs
+    // retain their direction.
+    let (mut build_right, retry_left) = if matches!(mode, Mode::Right) {
+        (false, false)
+    } else if matches!(mode, Mode::Inner | Mode::Left) && hash.is_some() {
         let side_stats =
             |node: &Node| stored_leaf(node, inputs).and_then(|index| scan_stats[index]);
         match (side_stats(left), side_stats(right)) {
             (Some(left), Some(right)) if left.complete => {
                 let weighted =
                     |stats: ScanStats| stats.rows as f64 * (stats.bytes as f64).powf(0.1);
-                weighted(left) >= weighted(right)
+                (weighted(left) >= weighted(right), false)
             }
-            _ => true,
+            (None, Some(right_stats))
+                if right_stats.complete
+                    && !build_within_budget(right, inputs, scan_stats, sources) =>
+            {
+                // An unfiltered large leaf remains a streaming probe. A filtered
+                // leaf first builds its actual rows, with a bounded left-build
+                // fallback when those rows still exceed the build budget.
+                let filtered = matches!(
+                    right.kind,
+                    NodeKind::Leaf {
+                        predicate: Some(_),
+                        ..
+                    }
+                );
+                (filtered, filtered)
+            }
+            (None, None) => match (
+                filtered_stored_leaf(left, inputs),
+                filtered_stored_leaf(right, inputs),
+            ) {
+                // A selective two-leaf join needs no statistics pass: the actual
+                // build remains bounded and overflows to the opposite build or
+                // the existing external path.
+                (Some(true), Some(false)) => (false, false),
+                (Some(false), Some(true)) => (true, true),
+                _ => (true, false),
+            },
+            _ => (true, false),
         }
     } else {
-        true
+        (true, false)
     };
-    let (build_node, probe_node) = if build_right {
+    let (mut build_node, mut probe_node) = if build_right {
         (right, left)
     } else {
         (left, right)
     };
     let mut build_rows = Vec::new();
-    let mut build_bytes = 0;
-    execute_node(
-        build_node,
-        view,
-        context,
-        cancel,
-        depth,
-        execute_derived,
-        execute_system,
-        inputs,
-        scan_stats,
-        sources,
-        pairs,
-        pair_bytes,
-        &mut |(_, row)| {
-            push(&mut build_rows, row, &mut build_bytes)?;
-            Ok(true)
-        },
-    )?;
-    let mut matched = vec![false; build_rows.len()];
-    let pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
+    let mut build_bytes = 0usize;
+    let compiled_condition = condition.as_ref().map(|condition| {
+        crate::expr::CompiledFilter::compile(condition, Some(&current_schema), context)
+    });
+    let pair = |l: &Row, r: &Row, candidate: bool| -> Result<Option<Row>> {
         check_cancel(cancel)?;
-        pairs.set(pairs.get().saturating_add(1));
-        if pairs.get() > MAX_PAIRS {
-            return Err(Error::resource("join exceeds 1000000 candidate pairs"));
-        }
-        pair_bytes.set(
-            pair_bytes
-                .get()
-                .saturating_add(row_size(l))
-                .saturating_add(row_size(r)),
-        );
-        if pair_bytes.get() > MAX_PAIR_BYTES {
-            return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+        if candidate {
+            pairs.set(pairs.get().saturating_add(1));
+            if pairs.get() > MAX_PAIRS {
+                return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+            }
+            pair_bytes.set(
+                pair_bytes
+                    .get()
+                    .saturating_add(row_size(l))
+                    .saturating_add(row_size(r)),
+            );
+            if pair_bytes.get() > MAX_PAIR_BYTES {
+                return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+            }
         }
         let mut row = l.clone();
         row.extend(r.iter().cloned());
-        if let Some(condition) = condition
-            && truth(eval(condition, Some(&current_schema), &row, context)?)? != Some(true)
+        if let Some(condition) = &compiled_condition
+            && truth(condition.eval_with_prefilter(Some(&current_schema), &row, context)?)?
+                != Some(true)
         {
             return Ok(None);
         }
         Ok(Some(row))
     };
-    if let Some(plan) = hash {
-        let (build_columns, probe_columns) = if build_right {
-            (&plan.right, &plan.left)
+    if matches!(view, View::Read(..))
+        && let Some(primary) = hash
+            .as_ref()
+            .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
+        // Selective target predicates first try a bounded hash build. If that
+        // build overflows, its retry uses the same exact primary-key lookups.
+        && (!primary.target_filtered || retry_filtered_primary)
+        && (matches!(mode, Mode::Inner)
+            || (matches!(mode, Mode::Left) && primary.target_right)
+            || (matches!(mode, Mode::Right) && !primary.target_right))
+        && !(primary.target_right == build_right
+            && build_within_budget(build_node, inputs, scan_stats, sources))
+    {
+        let (probe_node, target_node) = if primary.target_right {
+            (left, right)
         } else {
-            (&plan.left, &plan.right)
+            (right, left)
         };
-        let table = build_hash(&build_rows, build_columns, cancel)?;
-        if !execute_node(
+        let NodeKind::Leaf {
+            predicate: target_predicate,
+            columns: target_columns,
+            storage_projection: target_storage_projection,
+            ..
+        } = &target_node.kind
+        else {
+            unreachable!()
+        };
+        let Input::Stored(target_name, false) = &inputs[primary.target] else {
+            unreachable!()
+        };
+        let mut target_schema = schema(&sources[primary.target..primary.target + 1]);
+        target_schema.primary = sources[primary.target].primary.clone();
+        let compiled_target_predicate = target_predicate.as_ref().map(|predicate| {
+            crate::expr::CompiledFilter::compile(predicate, Some(&target_schema), context)
+        });
+        let preserve_probe = matches!(mode, Mode::Left | Mode::Right);
+        let full_primary = primary.keys.len() == target_schema.primary.len();
+        let mut last_lookup: Option<(Vec<Cell>, Option<Row>)> = None;
+        return execute_node(
             probe_node,
             view,
             context,
             cancel,
             depth,
+            cache_candidate_scans,
+            false,
             execute_derived,
             execute_system,
             inputs,
@@ -1042,6 +2603,260 @@ fn execute_node(
             sources,
             pairs,
             pair_bytes,
+            None,
+            &mut |(_, probe)| {
+                let null_probe = |probe: Row| {
+                    if primary.target_right {
+                        let mut row = probe;
+                        row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                        row
+                    } else {
+                        let mut row = vec![Cell::Null; left.width];
+                        row.extend(probe);
+                        row
+                    }
+                };
+                let values = primary
+                    .keys
+                    .iter()
+                    .map(|&(column, _)| probe[column].clone())
+                    .collect::<Vec<_>>();
+                let probe_hash = hash_key(&probe, &primary.probe_columns)?;
+                if values.contains(&Cell::Null) || probe_hash.is_none() {
+                    return if preserve_probe {
+                        emit((String::new(), null_probe(probe)))
+                    } else {
+                        Ok(true)
+                    };
+                }
+                let probe_hash = probe_hash.expect("a null-free probe has a hash key");
+                let mut matched = false;
+                let mut completed = true;
+                let mut visit_target = |target: Row| {
+                    if let Some(predicate) = &compiled_target_predicate
+                        && truth(predicate.eval_with_prefilter(
+                            Some(&target_schema),
+                            &target,
+                            context,
+                        )?)? != Some(true)
+                    {
+                        return Ok(true);
+                    }
+                    // Match the ordinary hash path before charging a
+                    // candidate: a primary prefix can omit other join keys.
+                    if hash_key(&target, &primary.target_columns)?.as_ref() != Some(&probe_hash) {
+                        return Ok(true);
+                    }
+                    let (left, right) = if primary.target_right {
+                        (&probe, &target)
+                    } else {
+                        (&target, &probe)
+                    };
+                    // Exact primary matches are output rows, not candidate
+                    // search work. Their destination still charges results.
+                    if let Some(row) = pair(left, right, false)? {
+                        matched = true;
+                        if !emit((String::new(), row))? {
+                            completed = false;
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                };
+                if full_primary && last_lookup.as_ref().is_some_and(|(key, _)| key != &values) {
+                    last_lookup = None;
+                }
+                let cached = full_primary
+                    .then(|| last_lookup.as_ref().map(|(_, target)| target.clone()))
+                    .flatten();
+                if let Some(target) = cached {
+                    if let Some(target) = target {
+                        visit_target(target)?;
+                    }
+                } else {
+                    if full_primary {
+                        last_lookup = Some((values.clone(), None));
+                    }
+                    view.for_each_primary_prefix(
+                        target_name,
+                        &target_schema,
+                        &values,
+                        cancel,
+                        target_storage_projection.as_deref(),
+                        &mut |(_, target)| {
+                            let target = if let Some(columns) = target_columns {
+                                columns
+                                    .iter()
+                                    .map(|&column| target[column].clone())
+                                    .collect()
+                            } else {
+                                target
+                            };
+                            // Adjacent probes often repeat a full primary key.
+                            // Retain one bounded projected row to avoid a seek.
+                            if full_primary {
+                                if row_size(&target).saturating_add(row_size(&values)) <= MAX_RESULT
+                                {
+                                    if let Some((key, cached)) = &mut last_lookup {
+                                        if key == &values {
+                                            *cached = Some(target.clone());
+                                        }
+                                    }
+                                } else {
+                                    last_lookup = None;
+                                }
+                            }
+                            visit_target(target)
+                        },
+                    )?;
+                }
+                if completed && preserve_probe && !matched {
+                    return emit((String::new(), null_probe(probe)));
+                }
+                Ok(completed)
+            },
+        );
+    }
+    let mut build_overflow = false;
+    execute_node(
+        build_node,
+        view,
+        context,
+        cancel,
+        depth,
+        cache_candidate_scans,
+        false,
+        execute_derived,
+        execute_system,
+        inputs,
+        scan_stats,
+        sources,
+        pairs,
+        pair_bytes,
+        None,
+        &mut |(_, row)| {
+            if (retry_left || hash.is_some())
+                && build_bytes.saturating_add(row_size(&row)) > MAX_RESULT
+            {
+                build_overflow = true;
+                return Ok(false);
+            }
+            push(&mut build_rows, row, &mut build_bytes)?;
+            Ok(true)
+        },
+    )?;
+    if build_overflow && retry_left {
+        build_rows.clear();
+        build_bytes = 0;
+        build_right = false;
+        build_node = left;
+        probe_node = right;
+        build_overflow = false;
+        execute_node(
+            build_node,
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            false,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            None,
+            &mut |(_, row)| {
+                if build_bytes.saturating_add(row_size(&row)) > MAX_RESULT {
+                    build_overflow = true;
+                    return Ok(false);
+                }
+                push(&mut build_rows, row, &mut build_bytes)?;
+                Ok(true)
+            },
+        )?;
+    }
+    // A large filtered primary target spills both complete projections. Retry
+    // this node once with streaming primary lookups before using external JOIN.
+    if build_overflow
+        && !retry_filtered_primary
+        && hash
+            .as_ref()
+            .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
+            .is_some_and(|primary| primary.target_filtered)
+    {
+        build_rows.clear();
+        return execute_node(
+            node,
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            true,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            None,
+            emit,
+        );
+    }
+    if build_overflow {
+        build_rows.clear();
+        return external::execute(
+            left,
+            right,
+            *mode,
+            hash.as_ref().expect("external join requires hash keys"),
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            &pair,
+            emit,
+        );
+    }
+    let mut matched = vec![false; build_rows.len()];
+    if let Some(plan) = hash {
+        let (build_columns, probe_columns) = if build_right {
+            (&plan.right, &plan.left)
+        } else {
+            (&plan.left, &plan.right)
+        };
+        let table = build_hash(&build_rows, build_columns, cancel)?;
+        let probe_prefilter = matches!(mode, Mode::Inner)
+            .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
+            .flatten();
+        if !execute_node(
+            probe_node,
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            false,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            probe_prefilter.as_ref(),
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
                 let mut any = false;
@@ -1055,11 +2870,9 @@ fn execute_node(
                         } else {
                             (build, &probe)
                         };
-                        if let Some(row) = pair(l, r)? {
+                        if let Some(row) = pair(l, r, false)? {
                             any = true;
-                            if build_right {
-                                matched[index] = true;
-                            }
+                            matched[index] = true;
                             if !emit((String::new(), row))? {
                                 return Ok(false);
                             }
@@ -1095,6 +2908,8 @@ fn execute_node(
             context,
             cancel,
             depth,
+            cache_candidate_scans,
+            false,
             execute_derived,
             execute_system,
             inputs,
@@ -1102,10 +2917,11 @@ fn execute_node(
             sources,
             pairs,
             pair_bytes,
+            None,
             &mut |(_, probe)| {
                 let mut any = false;
                 for l in &build_rows {
-                    if let Some(row) = pair(l, &probe)? {
+                    if let Some(row) = pair(l, &probe, true)? {
                         any = true;
                         if !emit((String::new(), row))? {
                             return Ok(false);
@@ -1128,6 +2944,8 @@ fn execute_node(
         context,
         cancel,
         depth,
+        cache_candidate_scans,
+        false,
         execute_derived,
         execute_system,
         inputs,
@@ -1135,10 +2953,11 @@ fn execute_node(
         sources,
         pairs,
         pair_bytes,
+        None,
         &mut |(_, probe)| {
             let mut any = false;
             for (i, r) in build_rows.iter().enumerate() {
-                if let Some(row) = pair(&probe, r)? {
+                if let Some(row) = pair(&probe, r, true)? {
                     any = true;
                     matched[i] = true;
                     if !emit((String::new(), row))? {
@@ -1155,6 +2974,18 @@ fn execute_node(
         },
     )? {
         return Ok(false);
+    }
+    if matches!(mode, Mode::Left) && !build_right {
+        for (left_row, matched) in build_rows.iter().zip(&matched) {
+            if !matched {
+                check_cancel(cancel)?;
+                let mut row = left_row.clone();
+                row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
+            }
+        }
     }
     if matches!(mode, Mode::Full) {
         for (r, matched) in build_rows.into_iter().zip(matched) {
@@ -1181,6 +3012,7 @@ pub(crate) fn select(
     depth: usize,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
+    sink: Option<&mut RowSink<'_>>,
 ) -> Result<(Reply, Schema)> {
     select_impl(
         query,
@@ -1191,6 +3023,7 @@ pub(crate) fn select(
         depth,
         execute_derived,
         execute_system,
+        sink,
         false,
     )
 }
@@ -1215,6 +3048,7 @@ pub(crate) fn update(
         depth,
         execute_derived,
         execute_system,
+        None,
         true,
     )
 }
@@ -1229,10 +3063,13 @@ fn select_impl(
     depth: usize,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
+    sink: Option<&mut RowSink<'_>>,
     update_keys: bool,
 ) -> Result<(Reply, Schema)> {
+    let cache_candidate_scans = crate::query::has_subquery(query);
     let apply = crate::series::is_apply(query);
-    let tables = crate::sql::sources(query)?;
+    let mut normalized = query.clone();
+    let tables = crate::sql::sources(&normalized)?;
     let bound_apply = if apply {
         let left = &tables[0];
         let left_source = if let Some((inner, alias)) = crate::sql::derived_source(left)? {
@@ -1244,11 +3081,13 @@ fn select_impl(
                 inner,
                 true,
                 depth + 1,
+                None,
             )?;
             let left_schema = crate::sql::aliased_schema(left_schema, alias)?;
             Source {
                 alias: alias.map_or_else(String::new, |alias| alias.name.value.clone()),
                 fields: left_schema.fields,
+                primary: vec![],
                 row_key: false,
             }
         } else {
@@ -1269,6 +3108,7 @@ fn select_impl(
             Source {
                 alias,
                 fields: left_schema.fields,
+                primary: vec![],
                 row_key: false,
             }
         };
@@ -1325,6 +3165,7 @@ fn select_impl(
                 inner,
                 true,
                 depth + 1,
+                None,
             )?;
             let source_schema = crate::sql::aliased_schema(source_schema, alias)?;
             // An empty alias permits unqualified binding without exposing a synthetic qualifier.
@@ -1385,32 +3226,39 @@ fn select_impl(
             ));
         }
         let row_key = matches!(input, Input::Stored(_, true));
+        let primary = match &input {
+            Input::Stored(name, false)
+                if view.temporary(name)?.is_none()
+                    && view.virtual_system_table(name)?.is_none() =>
+            {
+                source_schema.primary.clone()
+            }
+            _ => vec![],
+        };
         sources.push(Source {
             alias,
             fields: source_schema.fields,
+            primary,
             row_key,
         });
         inputs.push(input);
     }
-    let combined = schema(&sources);
-    let mut scope_columns = Vec::with_capacity(combined.fields.len());
-    let mut source_offset = 0;
-    for source in &sources {
-        for (field, index) in source
-            .fields
-            .iter()
-            .take(source.visible_fields())
-            .zip(source_offset..)
-        {
-            scope_columns.push(OuterColumn {
-                qualifier: Some(source.alias.clone()),
-                name: field.name.clone(),
-                storage_name: format!("__mors_join_{index}"),
-                index,
-            });
-        }
-        source_offset += source.fields.len();
+    let mut scan_stats = vec![None; inputs.len()];
+    if !apply && !update_keys {
+        // Resolve unqualified equality columns after every source schema is available;
+        // comma joins otherwise retain a cross-product prefix for ordinary TPC-H SQL.
+        reorder_comma_sources(
+            &mut normalized,
+            &mut sources,
+            &mut inputs,
+            view,
+            context,
+            cancel,
+            &mut scan_stats,
+        )?;
     }
+    let query = &normalized;
+    let scope_columns = outer_columns(&sources);
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
         ..context
@@ -1430,7 +3278,7 @@ fn select_impl(
             _ => None,
         })
         .collect();
-    let tree = if apply {
+    let mut tree = if apply {
         None
     } else {
         Some(source_tree(&original.from, &sources, context)?)
@@ -1563,6 +3411,37 @@ fn select_impl(
     if let Some(limit) = &mut rewritten.limit {
         binder.bind(limit)?;
     }
+    if !apply && !update_keys {
+        prune_columns(&mut rewritten, tree.as_mut().unwrap(), &mut sources);
+    }
+    let combined = schema(&sources);
+    let scope_columns = outer_columns(&sources);
+    let context = EvalContext {
+        scope_columns: Some(&scope_columns),
+        ..context
+    };
+    let select = match rewritten.body.as_mut() {
+        SetExpr::Select(select) => select,
+        _ => unreachable!(),
+    };
+    if let (Some(tree), Some(selection)) = (tree.as_mut(), &select.selection) {
+        push_inner_selection(tree, Some(selection), &sources, &combined, context)?;
+    }
+    let correlation_tables = crate::sql::sources(query)?;
+    let mut correlated_columns = outer_columns(&sources);
+    if let Some(tree) = tree.as_ref() {
+        attach_correlation_filters(
+            tree,
+            &inputs,
+            &correlation_tables,
+            &sources,
+            &mut correlated_columns,
+        );
+    }
+    let context = EvalContext {
+        scope_columns: Some(&correlated_columns),
+        ..context
+    };
     let input = |emit: &mut RowVisitor<'_>| -> Result<()> {
         if apply {
             let left = scan(
@@ -1608,10 +3487,11 @@ fn select_impl(
             }
             return Ok(());
         }
-        let mut scan_stats = vec![None; inputs.len()];
+        let mut scan_stats = scan_stats.clone();
         prepare_hash_join_stats(
             tree.as_ref().unwrap(),
             view,
+            context,
             cancel,
             &inputs,
             &sources,
@@ -1625,6 +3505,8 @@ fn select_impl(
             context,
             cancel,
             depth,
+            cache_candidate_scans,
+            false,
             execute_derived,
             execute_system,
             &inputs,
@@ -1632,6 +3514,7 @@ fn select_impl(
             &sources,
             &pairs,
             &pair_bytes,
+            None,
             emit,
         )
         .map(|_| ())
@@ -1663,7 +3546,7 @@ fn select_impl(
                 prepare,
                 false,
                 true,
-                None,
+                sink,
                 |_, _, emit, precheck| {
                     let rows = plan.execute_with(
                         input,
@@ -1694,7 +3577,7 @@ fn select_impl(
             prepare,
             false,
             true,
-            None,
+            sink,
             |_, materialize, emit, precheck| {
                 if materialize {
                     let mut collected = Vec::new();

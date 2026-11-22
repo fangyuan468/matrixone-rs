@@ -1,5 +1,11 @@
 # MO 替代能力矩阵
 
+**Confirmed（2026-11-22 快照恢复第一道门，有界）：** 冻结 macOS arm64 二进制 SHA-256 `72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936` 完成集群与表级恢复验收。系统 `moadmin` 可创建 table/cluster 快照、执行六列 `SHOW SNAPSHOTS`、恢复单表，并在账号 tenant 集合不变时恢复集群。内部快照命名空间从活动系统目录统一隔离；新元数据使用格式 v78，旧记录由 serde 默认字段兼容。表恢复只替换目标表，集群恢复按 `(tenant, database)` 处理同名库并推进实际删除库的临时库代际。设计边界见 [ADR 0172](adr/0172-durable-account-cluster-snapshots.md)。
+
+未修改的官方 `snapshot/cluster/restore_cluster_simple.sql` 使用固定 MO `f964de9b…`、tester `309a0ca…` 和 READ COMMITTED 完整通过 **420/420**，failed/ignored/abnormal、未报告、未执行、结果解析及基础设施诊断均为 **0**，runner/tester exit **0/0**；官方输入聚合哈希与历史 392/420 失败基线一致。真实服务探针 **30 步**通过表级历史读取和恢复、兄弟表保留、自增继续写入，以及同一数据目录真实进程重启后的 `mo_catalog`、information schema、普通查询、新连接和 table/cluster 历史读取。`relation_snapshots` **5/5**，七个相邻目标 **31 通过、4 个既有条件忽略、0 失败**，全目标 `cargo check` exit 0。逐命令、退出码、输入及日志哈希见[最终机器审计](../compatibility/results/2026-11-22-snapshot-restore-final-audit-macos-arm64.json)。
+
+本块只接受上述有界范围。完整官方表级文件未回放，`complete_official_table_file_accepted=Unverified`；普通账号/跨账号恢复、account restore、账号拓扑变化、PITR、断电/崩溃/故障注入及格式迁移未验收。聚合 `make check` 未运行；`code_inventory.py` 确认保留查询改动中的 `aggregate` 依赖环，检查已停止且不计通过。SF1 TPC-H 与性能阶段未开始；`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。未修改官方 case/result/comparator，未使用宿主 6001、业务容器或业务数据卷。
+
 **Partially confirmed（2026-11-21 纠偏候选 c3）：** 同一冻结镜像 `mors:stage103-correction-c3` 已完成统一重放，wrapper exit 0、耗时 316 秒。1071 组配对为 `1063 match / 2 row_mismatch / 1 rust_error / 2 mo_error / 3 same_error`，相对 `8420c98` 有 28 项转为 match、无新增非匹配项；配对数不是独立能力数，`compare_exit=0` 也不代表功能对齐。最终八项按五类机制保留：READ ONLY 写入及连带行差异、MO 默认估计统计、protected_databases 双方同错、saved-result 两项双方同错，以及 MO 对 PREPARE `meta_scan` 的两项单侧错误。原始双方结果和分类见 `target/stage103-correction/final-difference-ledger-c3.json`，`framework_or_comparison_issues=[]`。
 
 官方完整 TPCH 中，MO `1305/1305`，Rust `1254/1305`、51 failed；四份选定文件双方严格通过，snapshot 前置 `162/162`、cleanup snapshot `73/73`。Rust 剩余失败为 17 个独立查询直接失败、17 个 query-cache 同形失败和 17 个结果读取连带失败，直接机制包括 JOIN/扫描预算、`query interrupted` 和 q15 未支持形状；`query interrupted` 根因仍为 **Unverified**。未提高预算或逐语句修改预期，完整台账见 `target/stage103-correction/tpch-failure-ledger-c3.json`。

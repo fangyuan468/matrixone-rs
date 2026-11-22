@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-22 官方集群恢复与表级恢复验收
+
+Confirmed（有界快照恢复）：冻结 `bin/mors` 及其验收副本的 SHA-256 均为 `72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936`。使用固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`、官方比较器、READ COMMITTED、UTC 和 6000 ms socket timeout，回放未修改的 `snapshot/cluster/restore_cluster_simple.sql`：
+
+```sh
+python3 scripts/mo_regression.py \
+  --mo-source /Users/fangyuan/code/matrixone \
+  --tester-source target/mo-tester \
+  --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v1/mors \
+  --scope snapshot/cluster/restore_cluster_simple.sql \
+  --transaction-isolation READ-COMMITTED \
+  --label stage104-restore-cluster-v1 --timeout 180
+```
+
+runner/tester exit **0/0**，官方报告 **420 total、420 success、0 failed、0 ignored、0 abnormal**；无超时、未报告、未执行、上游跳过、结果解析或基础设施诊断。`case_result_sha256=b0a41d38aa1de210cc39acd07e15128ca988c7c78a2509638ae4c6b9fdf1e741`，与历史 392/420 失败输入一致；官方 SQL/result 及表级 SQL/result 的 tracked diff 均为空。原始报告、tester/server 日志和汇总保存在 `target/mo-regression/stage104-restore-cluster-v1/`。
+
+同一冻结二进制的真实 PyMySQL 探针创建 `FOR TABLE` 和 `FOR CLUSTER` 快照，验证历史行、表恢复、兄弟表保留及自增继续写入，随后正常停止并以同一数据目录启动新进程。重启后的 `mo_catalog.mo_database`、`mo_catalog.mo_tables`、`mo_catalog.mo_columns`、information schema、普通在线查询、新连接及两类快照读取全部通过，30 个记录步骤和两次服务 exit 0 保存在 `target/stage104-shared-mechanism/snapshot-restart-probe-v1/`；探针源码与复现命令一并保留。内核全目标检查 exit 0，`relation_snapshots` **5/5**，七个相邻目标 **31 通过、4 个既有条件忽略、0 失败**。
+
+本块没有回放完整官方 `snapshot_restore_table_level.sql`，`complete_official_table_file_accepted=Unverified`；该文件的普通账号和跨账号恢复不属于当前有界实现。account restore、账号拓扑变化、PITR、断电/崩溃/故障注入和格式迁移未验收，聚合 `make check` 未运行；`code_inventory.py` 确认保留查询改动中的 `aggregate` 依赖环，检查已停止且不计通过。官方 case/result/comparator 未修改，tester 仅保持既有 `RSMetaData.java` 补丁且 diff 哈希与历史基线一致；未使用宿主 6001、业务容器或业务数据卷。逐项证据及哈希见[最终机器审计](../compatibility/results/2026-11-22-snapshot-restore-final-audit-macos-arm64.json)。
+
 ## 2026-11-21 可替换容器与非 6001 Compose 汇集回放
 
 Confirmed（有界容器替换与并排运行，`c5dc2744…`）：最终镜像 `mors:stage102-c5dc274` 的 revision 为 `c5dc27440fb3c29ded95e6e7cef8c0ee52d695d7`，image ID 为 `sha256:59dd5516420317c5e36001a99eea8e6574549ecca3fe5db8b1f7141ab33984c7`，Linux arm64 二进制 SHA256 为 `8829dd95b61ec7a4c184a587c3c2a943bb10a253e61647db68be16fa44a37f66`。独立 Compose 使用容器 `mors-mo`、空卷 `mors-mo-data`、网络 `mors-moi` 和宿主 `127.0.0.1:16001`，容器监听 `0.0.0.0:6001` 必须显式传 `--allow-non-loopback`，默认事务隔离为 READ COMMITTED。真实认证健康检查、容器及宿主正确密码、两个错误密码预期失败、fresh DDL/DML、8 次重连、重启读回、独立卷挂载、UID 10001、ABI 14/feature bits 31 和二进制溯源等 18 项汇总断言通过。未修改 Matrixflow 源码的 focused `TestFeatureSuiteWorkspaceLifecycleUsesProductSDK` exit 0，覆盖容器内 fresh SDK/workspace 生命周期；日志保留 `scope_full=false`、`native_complete=false`、`product_complete=false`、`native_run_passed=false`。

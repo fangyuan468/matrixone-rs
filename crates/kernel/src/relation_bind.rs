@@ -230,6 +230,7 @@ impl Source {
                 name: field.name.clone(),
                 storage_name: field.name.clone(),
                 index,
+                correlation_filter: None,
             })
             .collect()
     }

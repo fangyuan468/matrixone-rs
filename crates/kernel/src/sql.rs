@@ -727,34 +727,39 @@ impl VisitorMut for ExpandCtes<'_> {
     }
 }
 
-fn lower_update_with(statement: &mut Statement) -> Result<()> {
+fn lower_nonrecursive_with(statement: &mut Statement) -> Result<()> {
     let Statement::Query(query) = statement else {
         return Ok(());
     };
-    let SetExpr::Update(update) = query.body.as_ref() else {
-        return Ok(());
+    let update = matches!(query.body.as_ref(), SetExpr::Update(_));
+    let Some(with) = query.with.clone() else {
+        return if update {
+            Err(Error::unsupported(
+                "UPDATE query wrapper is not implemented",
+            ))
+        } else {
+            Ok(())
+        };
     };
-    let Some(with) = &query.with else {
-        return Err(Error::unsupported(
-            "UPDATE query wrapper is not implemented",
-        ));
-    };
-    if query.order_by.is_some()
-        || query.limit.is_some()
-        || !query.limit_by.is_empty()
-        || query.offset.is_some()
-        || query.fetch.is_some()
-        || !query.locks.is_empty()
-        || query.for_clause.is_some()
-        || query.settings.is_some()
-        || query.format_clause.is_some()
+    if update
+        && (query.order_by.is_some()
+            || query.limit.is_some()
+            || !query.limit_by.is_empty()
+            || query.offset.is_some()
+            || query.fetch.is_some()
+            || !query.locks.is_empty()
+            || query.for_clause.is_some()
+            || query.settings.is_some()
+            || query.format_clause.is_some())
     {
         return Err(Error::unsupported("WITH UPDATE clause is not implemented"));
     }
     if with.recursive {
-        return Err(Error::unsupported(
-            "recursive CTE UPDATE is not implemented",
-        ));
+        return Err(Error::unsupported(if update {
+            "recursive CTE UPDATE is not implemented"
+        } else {
+            "recursive CTE is not implemented"
+        }));
     }
 
     let mut sources = HashMap::new();
@@ -790,12 +795,23 @@ fn lower_update_with(statement: &mut Statement) -> Result<()> {
         );
     }
 
-    let mut update = update.clone();
-    if let ControlFlow::Break(error) = VisitMut::visit(&mut update, &mut ExpandCtes::new(&sources))
-    {
-        return Err(error);
+    if update {
+        let SetExpr::Update(update) = query.body.as_ref() else {
+            unreachable!()
+        };
+        let mut update = update.clone();
+        if let ControlFlow::Break(error) =
+            VisitMut::visit(&mut update, &mut ExpandCtes::new(&sources))
+        {
+            return Err(error);
+        }
+        *statement = update;
+    } else {
+        query.with = None;
+        if let ControlFlow::Break(error) = VisitMut::visit(query, &mut ExpandCtes::new(&sources)) {
+            return Err(error);
+        }
     }
-    *statement = update;
     Ok(())
 }
 
@@ -1091,6 +1107,7 @@ pub(crate) enum AlterOperation {
 pub(crate) enum SnapshotScope {
     Account,
     Cluster,
+    Table,
 }
 
 pub(crate) enum Command {
@@ -1125,15 +1142,26 @@ pub(crate) enum Command {
         name: String,
         account: String,
         scope: SnapshotScope,
+        object: Option<(String, String)>,
         if_not_exists: bool,
     },
     DropSnapshot {
         name: String,
         if_exists: bool,
     },
+    ShowSnapshots,
     RestoreDatabase {
         account: String,
         database: String,
+        snapshot: String,
+    },
+    RestoreTable {
+        account: String,
+        database: String,
+        table: String,
+        snapshot: String,
+    },
+    RestoreCluster {
         snapshot: String,
     },
     Drop(ObjectName, bool),
@@ -3442,6 +3470,16 @@ fn snapshot_finish(tokens: &[Token], index: usize) -> Result<()> {
     }
 }
 
+fn parse_restore_snapshot_name(tokens: &[Token], index: &mut usize) -> Result<String> {
+    snapshot_expect_token(tokens, index, Token::LBrace)?;
+    snapshot_expect_word(tokens, index, "snapshot")?;
+    snapshot_expect_token(tokens, index, Token::Eq)?;
+    let snapshot = snapshot_identifier(tokens, index, true)?;
+    snapshot_expect_token(tokens, index, Token::RBrace)?;
+    snapshot_finish(tokens, *index)?;
+    Ok(snapshot)
+}
+
 fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
     let mut tokens = tokenize(sql, legacy)?
         .into_iter()
@@ -3454,12 +3492,20 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
     }
     let recognized = snapshot_word(&tokens, 0, "create") && snapshot_word(&tokens, 1, "snapshot")
         || snapshot_word(&tokens, 0, "drop") && snapshot_word(&tokens, 1, "snapshot")
-        || snapshot_word(&tokens, 0, "restore") && snapshot_word(&tokens, 1, "database");
+        || snapshot_word(&tokens, 0, "show") && snapshot_word(&tokens, 1, "snapshots")
+        || snapshot_word(&tokens, 0, "restore")
+            && (snapshot_word(&tokens, 1, "database")
+                || snapshot_word(&tokens, 1, "table")
+                || snapshot_word(&tokens, 1, "cluster"));
     if !recognized {
         return Ok(None);
     }
     let mut index = 2;
-    let command = if snapshot_word(&tokens, 0, "create") {
+    if snapshot_word(&tokens, 0, "show") {
+        snapshot_finish(&tokens, index)?;
+        return Ok(Some(Command::ShowSnapshots));
+    }
+    if snapshot_word(&tokens, 0, "create") {
         let mut if_not_exists = false;
         if snapshot_word(&tokens, index, "if") {
             index += 1;
@@ -3469,9 +3515,18 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         }
         let name = snapshot_identifier(&tokens, &mut index, false)?;
         snapshot_expect_word(&tokens, &mut index, "for")?;
-        let (account, scope) = if snapshot_word(&tokens, index, "cluster") {
+        let (account, scope, object) = if snapshot_word(&tokens, index, "cluster") {
             index += 1;
-            (String::new(), SnapshotScope::Cluster)
+            (String::new(), SnapshotScope::Cluster, None)
+        } else if snapshot_word(&tokens, index, "table") {
+            index += 1;
+            let database = snapshot_identifier(&tokens, &mut index, false)?;
+            let table = snapshot_identifier(&tokens, &mut index, false)?;
+            (
+                "sys".to_owned(),
+                SnapshotScope::Table,
+                Some((database, table)),
+            )
         } else {
             snapshot_expect_word(&tokens, &mut index, "account")?;
             let account = if index == tokens.len() {
@@ -3479,16 +3534,18 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
             } else {
                 snapshot_identifier(&tokens, &mut index, false)?
             };
-            (account, SnapshotScope::Account)
+            (account, SnapshotScope::Account, None)
         };
         snapshot_finish(&tokens, index)?;
-        Command::CreateSnapshot {
+        return Ok(Some(Command::CreateSnapshot {
             name,
             account,
             scope,
+            object,
             if_not_exists,
-        }
-    } else if snapshot_word(&tokens, 0, "drop") {
+        }));
+    }
+    if snapshot_word(&tokens, 0, "drop") {
         let mut if_exists = false;
         if snapshot_word(&tokens, index, "if") {
             index += 1;
@@ -3497,29 +3554,41 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         }
         let name = snapshot_identifier(&tokens, &mut index, false)?;
         snapshot_finish(&tokens, index)?;
-        Command::DropSnapshot { name, if_exists }
+        return Ok(Some(Command::DropSnapshot { name, if_exists }));
+    }
+
+    if snapshot_word(&tokens, 1, "cluster") {
+        let snapshot = parse_restore_snapshot_name(&tokens, &mut index)?;
+        return Ok(Some(Command::RestoreCluster { snapshot }));
+    }
+    let table_scope = snapshot_word(&tokens, 1, "table");
+    let mut parts = vec![snapshot_identifier(&tokens, &mut index, false)?];
+    while tokens.get(index) == Some(&Token::Period) {
+        index += 1;
+        parts.push(snapshot_identifier(&tokens, &mut index, false)?);
+    }
+    let (account, database, table) = match (table_scope, parts.as_slice()) {
+        (false, [database]) => ("sys".to_owned(), database.clone(), String::new()),
+        (false, [account, database]) => (account.clone(), database.clone(), String::new()),
+        (true, [database, table]) => ("sys".to_owned(), database.clone(), table.clone()),
+        (true, [account, database, table]) => (account.clone(), database.clone(), table.clone()),
+        _ => return Err(bad("invalid restore snapshot target")),
+    };
+    let snapshot = parse_restore_snapshot_name(&tokens, &mut index)?;
+    Ok(Some(if table_scope {
+        Command::RestoreTable {
+            account,
+            database,
+            table,
+            snapshot,
+        }
     } else {
-        let first = snapshot_identifier(&tokens, &mut index, false)?;
-        let (account, database) = if tokens.get(index) == Some(&Token::Period) {
-            index += 1;
-            let database = snapshot_identifier(&tokens, &mut index, false)?;
-            (first, database)
-        } else {
-            ("sys".to_owned(), first)
-        };
-        snapshot_expect_token(&tokens, &mut index, Token::LBrace)?;
-        snapshot_expect_word(&tokens, &mut index, "snapshot")?;
-        snapshot_expect_token(&tokens, &mut index, Token::Eq)?;
-        let snapshot = snapshot_identifier(&tokens, &mut index, true)?;
-        snapshot_expect_token(&tokens, &mut index, Token::RBrace)?;
-        snapshot_finish(&tokens, index)?;
         Command::RestoreDatabase {
             account,
             database,
             snapshot,
         }
-    };
-    Ok(Some(command))
+    }))
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
@@ -3663,7 +3732,7 @@ fn compile_with_legacy_strings(
     }
     validate_select_locks(&statement)?;
     if !legacy {
-        lower_update_with(&mut statement)?;
+        lower_nonrecursive_with(&mut statement)?;
     }
     if !matches!(statement, Statement::Query(_)) {
         struct IndexHints;

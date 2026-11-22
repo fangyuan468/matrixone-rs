@@ -23,6 +23,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
     let cancel = AtomicBool::new(false);
     let like_patterns = crate::like::Patterns::default();
     let regexp_patterns = crate::regexp::Patterns::default();
+    let evaluation_cache = crate::context::EvaluationCache::default();
     crate::expr::eval(
         expr,
         None,
@@ -61,6 +62,8 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             outer: None,
             scope_columns: None,
             exists_only: false,
+            evaluation_cache: Some(&evaluation_cache),
+            spill_budget: None,
         },
     )
 }

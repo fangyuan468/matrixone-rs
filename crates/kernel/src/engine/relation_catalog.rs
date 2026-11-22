@@ -164,6 +164,9 @@ fn database_rows(
         let (key, marker) = entry.map_err(storage)?;
         budget.charge(key.value().len())?;
         let (tenant, name) = identity(key.value())?;
+        if tenant == crate::snapshots::INTERNAL_TENANT {
+            continue;
+        }
         if !tenants.contains(&tenant) || marker.value() != 1 || name.is_empty() {
             return Err(storage("invalid database catalog entry"));
         }
@@ -621,6 +624,9 @@ fn table_rows(
         let (key, value) = entry.map_err(storage)?;
         budget.charge(key.value().len().saturating_add(value.value().len()))?;
         let (tenant, name) = identity(key.value())?;
+        if tenant == crate::snapshots::INTERNAL_TENANT {
+            continue;
+        }
         let (database, table) = name
             .split_once('.')
             .ok_or_else(|| storage("invalid relation catalog entry"))?;
@@ -885,6 +891,9 @@ fn index_rows(
         let (key, value) = entry.map_err(storage)?;
         budget.charge(key.value().len().saturating_add(value.value().len()))?;
         let (tenant, name) = identity(key.value())?;
+        if tenant == crate::snapshots::INTERNAL_TENANT {
+            continue;
+        }
         let (database, table) = name
             .split_once('.')
             .ok_or_else(|| storage("invalid relation catalog entry"))?;
@@ -954,6 +963,9 @@ fn column_rows(
         let (key, value) = entry.map_err(storage)?;
         budget.charge(key.value().len().saturating_add(value.value().len()))?;
         let (tenant, name) = identity(key.value())?;
+        if tenant == crate::snapshots::INTERNAL_TENANT {
+            continue;
+        }
         let (database, table) = name
             .split_once('.')
             .ok_or_else(|| storage("invalid relation catalog entry"))?;

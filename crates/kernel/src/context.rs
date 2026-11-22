@@ -1,14 +1,16 @@
 //! Session state needed while evaluating a statement.
 
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
-use sqlparser::ast::{BinaryOperator, Ident, Query, SearchModifier, Value};
-use std::rc::Rc;
+use sqlparser::ast::{BinaryOperator, Expr, Ident, Query, SearchModifier, Value, Visit, Visitor};
+use std::{any::Any, cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 
 pub(crate) struct OuterColumn {
     pub qualifier: Option<String>,
     pub name: String,
     pub storage_name: String,
     pub index: usize,
+    // A filtered stored leaf can supply a bounded superset of correlated keys.
+    pub correlation_filter: Option<Rc<Query>>,
 }
 
 pub(crate) struct ResolvedScope<'a> {
@@ -46,7 +48,7 @@ pub(crate) struct ResolvedOuter<'a> {
     column: &'a OuterColumn,
 }
 
-impl ResolvedOuter<'_> {
+impl<'a> ResolvedOuter<'a> {
     fn field(&self) -> Result<&crate::types::Field> {
         let field = self
             .scope
@@ -72,6 +74,10 @@ impl ResolvedOuter<'_> {
             .and_then(|row| row.get(self.column.index))
             .cloned()
             .ok_or_else(|| bad("correlated outer column requires its row"))
+    }
+
+    pub(crate) fn correlation_filter(&self) -> Option<&'a Rc<Query>> {
+        self.column.correlation_filter.as_ref()
     }
 }
 
@@ -182,13 +188,87 @@ pub(crate) fn outer_qualifier_exists(
     false
 }
 
+/// Whether an expression can be evaluated again without an enclosing row.
+/// Independent subqueries retain their complete nested scopes.
+pub(crate) fn independently_evaluable(
+    expr: &Expr,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> bool {
+    struct Independent<'a> {
+        schema: &'a Schema,
+        context: EvalContext<'a>,
+        queries: usize,
+        valid: bool,
+    }
+    impl Visitor for Independent<'_> {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            if self.queries > 0 {
+                self.queries += 1;
+                return ControlFlow::Continue(());
+            }
+            self.queries = 1;
+            match self.context.subqueries {
+                Some(subqueries) => {
+                    match subqueries.is_correlated(query, self.context, Some(self.schema)) {
+                        Ok(false) => {}
+                        // Preparation is only an optimization probe. The ordinary
+                        // execution path owns validation and its error ordering.
+                        Ok(true) | Err(_) => self.valid = false,
+                    }
+                }
+                None => self.valid = false,
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.queries = self.queries.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if self.queries > 0 {
+                return ControlFlow::Continue(());
+            }
+            match expr {
+                Expr::CompoundIdentifier(_) => self.valid = false,
+                Expr::Identifier(name)
+                    if crate::schema::field_index(self.schema, &name.value).is_err() =>
+                {
+                    self.valid = false;
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut independent = Independent {
+        schema,
+        context,
+        queries: 0,
+        valid: true,
+    };
+    let _ = expr.visit(&mut independent);
+    independent.valid
+}
+
 pub(crate) trait Subqueries: RelationStatistics {
+    fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache;
     fn schema(
         &self,
         query: &Query,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
     ) -> Result<Schema>;
+    fn is_correlated(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+    ) -> Result<bool>;
     fn rows(
         &self,
         query: &Query,
@@ -212,6 +292,15 @@ pub(crate) trait Subqueries: RelationStatistics {
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell>;
+    fn prepare_in_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<dyn Any>>>;
+    fn probe_in_subquery(&self, prepared: &dyn Any, values: &[Cell], negated: bool)
+    -> Result<Cell>;
     fn any_subquery(
         &self,
         query: &Query,
@@ -244,6 +333,74 @@ pub(crate) trait Fulltext {
         row: &[Cell],
         context: EvalContext<'_>,
     ) -> Result<Cell>;
+}
+
+#[derive(Default)]
+pub(crate) struct EvaluationCache {
+    kinds: RefCell<HashMap<Expr, Vec<(TypeScope, Kind)>>>,
+    constants: RefCell<HashMap<Expr, Cell>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TypeScope {
+    database: *const u8,
+    schema: Option<*const Schema>,
+    columns: Option<*const OuterColumn>,
+    outer: Option<*const u8>,
+}
+
+impl EvaluationCache {
+    pub(crate) fn kind(
+        &self,
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Option<Kind> {
+        let scope = TypeScope {
+            database: context.database.as_ptr(),
+            schema: schema.map(std::ptr::from_ref),
+            columns: context.scope_columns.map(|columns| columns.as_ptr()),
+            outer: context
+                .outer
+                .map(|outer| std::ptr::from_ref(outer) as *const u8),
+        };
+        self.kinds
+            .borrow()
+            .get(expr)?
+            .iter()
+            .find(|(candidate, _)| *candidate == scope)
+            .map(|(_, kind)| kind.clone())
+    }
+
+    pub(crate) fn insert_kind(
+        &self,
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+        kind: Kind,
+    ) {
+        let scope = TypeScope {
+            database: context.database.as_ptr(),
+            schema: schema.map(std::ptr::from_ref),
+            columns: context.scope_columns.map(|columns| columns.as_ptr()),
+            outer: context
+                .outer
+                .map(|outer| std::ptr::from_ref(outer) as *const u8),
+        };
+        let mut kinds = self.kinds.borrow_mut();
+        let entry = kinds.entry(expr.clone()).or_default();
+        if !entry.iter().any(|(candidate, _)| *candidate == scope) {
+            entry.push((scope, kind));
+        }
+    }
+
+    pub(crate) fn constant(&self, expr: &Expr) -> Option<Cell> {
+        self.constants.borrow().get(expr).cloned()
+    }
+
+    pub(crate) fn insert_constant(&self, expr: &Expr, value: Cell) {
+        self.constants.borrow_mut().insert(expr.clone(), value);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -284,4 +441,7 @@ pub(crate) struct EvalContext<'a> {
     pub scope_columns: Option<&'a [OuterColumn]>,
     // Applies only to the current SELECT, never to its derived/view sources.
     pub exists_only: bool,
+    pub evaluation_cache: Option<&'a EvaluationCache>,
+    // One statement-wide account shared by aggregate and JOIN temporary files.
+    pub spill_budget: Option<&'a crate::aggregate::external::SpillBudget>,
 }

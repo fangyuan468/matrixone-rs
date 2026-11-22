@@ -1054,6 +1054,437 @@ fn correlated_scalar_subqueries_project_the_current_outer_row() {
 }
 
 #[test]
+fn grouped_correlated_subqueries_preserve_empty_and_null_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE outer_rows(id INT,k INT,k2 INT)",
+        "INSERT INTO outer_rows VALUES(1,1,10),(2,2,20),(3,3,30),(4,NULL,40)",
+        "CREATE TABLE inner_rows(k INT,k2 INT,v INT,allowed INT)",
+        "INSERT INTO inner_rows VALUES(1,10,10,1),(1,10,20,1),(1,10,100,0),(2,20,5,0),(NULL,40,7,1),(3,99,8,1)",
+        "CREATE TABLE grouped_part(p_partkey INT PRIMARY KEY)",
+        "INSERT INTO grouped_part VALUES(1),(2)",
+        "CREATE TABLE grouped_line(l_partkey INT,l_quantity INT)",
+        "INSERT INTO grouped_line VALUES(1,1),(1,1),(1,100),(2,2),(2,2),(2,100)",
+        "CREATE TABLE inequality_rows(k INT,v INT,v2 INT,allowed INT)",
+        "INSERT INTO inequality_rows VALUES(1,10,1,1),(1,10,2,0),(1,20,2,1),(1,NULL,2,1),(2,20,2,1),(2,NULL,2,1),(3,10,3,1),(5,10,20,1),(5,20,10,1)",
+        "CREATE TABLE inequality_outer(id INT,k INT,k2 INT)",
+        "INSERT INTO inequality_outer VALUES(5,5,10)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,\
+             EXISTS(SELECT 1 FROM inner_rows WHERE inner_rows.k=outer_rows.k AND allowed=1),\
+             (SELECT 0.5*SUM(v) FROM inner_rows WHERE inner_rows.k=outer_rows.k AND inner_rows.k2=outer_rows.k2 AND allowed=1),\
+             (SELECT COUNT(v) FROM inner_rows WHERE inner_rows.k=outer_rows.k AND inner_rows.k2=outer_rows.k2 AND allowed=1),\
+             (SELECT AVG(v) FROM inner_rows WHERE inner_rows.k=outer_rows.k AND inner_rows.k2=outer_rows.k2 AND allowed=1) \
+             FROM outer_rows ORDER BY id",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Decimal("15.0".into()),
+                Cell::Int(2),
+                Cell::Float(15.0),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Int(0),
+                Cell::Null,
+                Cell::Int(0),
+                Cell::Null,
+            ],
+            vec![
+                Cell::Int(3),
+                Cell::Int(1),
+                Cell::Null,
+                Cell::Int(0),
+                Cell::Null,
+            ],
+            vec![
+                Cell::Int(4),
+                Cell::Int(0),
+                Cell::Null,
+                Cell::Int(0),
+                Cell::Null,
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(l_quantity) FROM grouped_line,grouped_part \
+             WHERE p_partkey=l_partkey AND l_quantity < (\
+             SELECT 0.2*AVG(l_quantity) FROM grouped_line WHERE l_partkey=p_partkey)",
+        )
+        .rows,
+        vec![vec![Cell::Int(6)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,\
+             EXISTS(SELECT 1 FROM inequality_rows i WHERE i.k=outer_rows.k AND i.v<>outer_rows.k2),\
+             NOT EXISTS(SELECT 1 FROM inequality_rows i WHERE i.k=outer_rows.k AND i.v<>outer_rows.k2 AND allowed=1) \
+             FROM outer_rows ORDER BY id",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(4), Cell::Int(0), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT EXISTS(SELECT 1 FROM inequality_rows i \
+             WHERE i.k=inequality_outer.k AND i.v<>inequality_outer.k2 \
+             AND i.v2<>inequality_outer.k2) FROM inequality_outer",
+        )
+        .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,EXISTS(SELECT 1 FROM inner_rows i \
+             WHERE i.k=outer_rows.k AND i.k2<>outer_rows.k2) FROM outer_rows ORDER BY id",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Int(0)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(0)],
+        ]
+    );
+}
+
+#[test]
+fn grouped_correlated_candidate_reuse_preserves_join_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE reuse_part(p_partkey INT PRIMARY KEY,p_brand INT)",
+        "INSERT INTO reuse_part VALUES(1,1),(2,1),(3,2)",
+        "CREATE TABLE reuse_line(l_partkey INT NOT NULL,l_quantity INT,l_price DECIMAL(10,2),l_note VARCHAR(16))",
+        "INSERT INTO reuse_line VALUES(1,10,1.00,'a'),(1,20,2.00,'b'),(1,30,3.00,'c'),(2,1,5.50,'d'),(2,1,6.50,'e'),(2,100,100.00,'f'),(3,1,50.00,'g')",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(l_price) FROM reuse_line,reuse_part \
+             WHERE p_partkey=l_partkey AND p_brand=1 AND l_quantity < (\
+             SELECT 0.2*AVG(l_quantity) FROM reuse_line WHERE l_partkey=p_partkey)",
+        )
+        .rows,
+        vec![vec![Cell::Decimal("12.00".into())]]
+    );
+    for statement in [
+        "CREATE TABLE reuse_budget_part(k INT PRIMARY KEY)",
+        "INSERT INTO reuse_budget_part VALUES(1)",
+        "CREATE TABLE reuse_budget_line(k INT NOT NULL,qty INT,payload VARCHAR(512))",
+        "INSERT INTO reuse_budget_line SELECT 1,result,LPAD('x',512,'x') FROM generate_series(1,12000,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM reuse_budget_line,reuse_budget_part \
+             WHERE reuse_budget_part.k=reuse_budget_line.k AND qty <= (\
+             SELECT MAX(qty) FROM reuse_budget_line WHERE reuse_budget_line.k=reuse_budget_part.k)",
+        )
+        .rows,
+        vec![vec![Cell::Int(12000)]]
+    );
+}
+
+#[test]
+fn grouped_correlated_join_keys_respect_leaf_scope_and_nulls() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE filtered_outer(id INT,k INT,k2 INT,allowed INT)",
+        "INSERT INTO filtered_outer VALUES(1,1,10,1),(2,2,20,1),(3,3,30,0),(4,NULL,40,1),(5,1,10,1)",
+        "CREATE TABLE other_outer(id INT,k2 INT,allowed INT)",
+        "INSERT INTO other_outer VALUES(1,10,1),(2,20,1),(4,40,1),(5,10,1)",
+        "CREATE TABLE join_gate(id INT PRIMARY KEY)",
+        "INSERT INTO join_gate VALUES(1),(2),(3),(4),(5)",
+        "CREATE TABLE filtered_inner(k INT,k2 INT,v INT,allowed INT)",
+        "INSERT INTO filtered_inner VALUES(1,10,10,1),(1,10,20,1),(1,10,100,0),(2,20,5,0),(NULL,40,7,1),(3,99,8,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Decimal("15.0".into())],
+        vec![Cell::Int(2), Cell::Null],
+        vec![Cell::Int(4), Cell::Null],
+        vec![Cell::Int(5), Cell::Decimal("15.0".into())],
+    ];
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.id,(SELECT 0.5*SUM(v) FROM filtered_inner i \
+             WHERE i.k=o.k AND i.k2=o.k2 AND i.allowed=1) \
+             FROM filtered_outer o JOIN join_gate g ON g.id=o.id \
+             WHERE o.allowed=1 ORDER BY o.id",
+        )
+        .rows,
+        expected,
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.id,(SELECT 0.5*SUM(v) FROM filtered_inner i \
+             WHERE i.k=o.k AND i.k2=r.k2 AND i.allowed=1) \
+             FROM filtered_outer o JOIN other_outer r ON r.id=o.id \
+             WHERE o.allowed=1 AND r.allowed=1 ORDER BY o.id",
+        )
+        .rows,
+        expected,
+    );
+}
+
+#[test]
+fn grouped_correlated_join_key_filter_shares_materialization_budget() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE budget_outer(k VARCHAR(32),allowed INT)",
+        "INSERT INTO budget_outer VALUES(LPAD('1',32,'0'),1),(LPAD('150000',32,'0'),1),(LPAD('2',32,'0'),0)",
+        "CREATE TABLE budget_gate(k VARCHAR(32) PRIMARY KEY)",
+        "INSERT INTO budget_gate SELECT k FROM budget_outer",
+        "CREATE TABLE budget_inner(k VARCHAR(32))",
+        "INSERT INTO budget_inner SELECT LPAD(CAST(result AS CHAR),32,'0') FROM generate_series(1,150000,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let unfiltered = session
+        .execute(
+            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k) \
+             FROM budget_outer o",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(unfiltered.code, 1037);
+    let key = |value| Cell::Text(format!("{value:0>32}"));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.k,EXISTS(SELECT 1 FROM budget_inner i WHERE i.k=o.k) \
+             FROM budget_outer o JOIN budget_gate g ON g.k=o.k \
+             WHERE o.allowed=1 ORDER BY o.k",
+        )
+        .rows,
+        vec![vec![key(1), Cell::Int(1)], vec![key(150000), Cell::Int(1)],],
+    );
+}
+
+#[test]
+fn grouped_correlated_single_source_key_filter_shares_materialization_budget() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE single_filter_outer(k VARCHAR(32),allowed INT)",
+        "INSERT INTO single_filter_outer VALUES(LPAD('1',32,'0'),1),(LPAD('150000',32,'0'),1),(LPAD('2',32,'0'),0)",
+        "CREATE TABLE single_filter_gate(k VARCHAR(32) PRIMARY KEY)",
+        "INSERT INTO single_filter_gate SELECT k FROM single_filter_outer WHERE allowed=1",
+        "CREATE TABLE single_filter_inner(k VARCHAR(32),allowed INT)",
+        "INSERT INTO single_filter_inner SELECT LPAD(CAST(result AS CHAR),32,'0'),1 FROM generate_series(1,150000,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let key = |value| Cell::Text(format!("{value:0>32}"));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.k,EXISTS(SELECT 1 FROM single_filter_inner i \
+             WHERE i.k=o.k AND i.allowed=1) FROM single_filter_outer o \
+             WHERE o.allowed=1 AND o.k IN (SELECT k FROM single_filter_gate) ORDER BY o.k",
+        )
+        .rows,
+        vec![vec![key(1), Cell::Int(1)], vec![key(150000), Cell::Int(1)],],
+    );
+}
+
+#[test]
+fn grouped_correlated_integer_keys_use_packed_storage() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE packed_outer(k BIGINT)",
+        "INSERT INTO packed_outer VALUES(1),(1000000000000000000),(1000000000000149999)",
+        "CREATE TABLE packed_inner(k BIGINT,v BIGINT)",
+        "INSERT INTO packed_inner SELECT 1000000000000000000+result,result%2 FROM generate_series(0,149999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT k,EXISTS(SELECT 1 FROM packed_inner i WHERE i.k=packed_outer.k) \
+             FROM packed_outer ORDER BY k",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(1_000_000_000_000_000_000), Cell::Int(1)],
+            vec![Cell::Int(1_000_000_000_000_149_999), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT k,(SELECT 0.5*SUM(v) FROM packed_inner i WHERE i.k=packed_outer.k) \
+             FROM packed_outer ORDER BY k",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Null],
+            vec![
+                Cell::Int(1_000_000_000_000_000_000),
+                Cell::Decimal("0.0".into()),
+            ],
+            vec![
+                Cell::Int(1_000_000_000_000_149_999),
+                Cell::Decimal("0.5".into()),
+            ],
+        ]
+    );
+}
+
+#[test]
+fn grouped_correlated_decimal_values_preserve_fixed_representation() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE decimal_outer(k INT)",
+        "INSERT INTO decimal_outer VALUES(1),(2),(3)",
+        "CREATE TABLE decimal_inner(k INT,v DECIMAL(38,4))",
+        "INSERT INTO decimal_inner VALUES(1,12345678901234567890.0000),(2,NULL),(3,1.2000)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT k,(SELECT MAX(v) FROM decimal_inner WHERE k=decimal_outer.k) \
+             FROM decimal_outer ORDER BY k",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Decimal("12345678901234567890.0000".into()),
+            ],
+            vec![Cell::Int(2), Cell::Null],
+            vec![Cell::Int(3), Cell::Decimal("1.2000".into())],
+        ]
+    );
+}
+
+#[test]
+fn grouped_correlated_dense_integer_keys_stay_within_the_same_budget() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE packed_dense_outer(k INT)",
+        "INSERT INTO packed_dense_outer VALUES(-1),(0),(1099999),(1100000)",
+        "CREATE TABLE packed_dense_inner(k INT PRIMARY KEY)",
+        "INSERT INTO packed_dense_inner SELECT result FROM generate_series(0,1099999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT k,EXISTS(SELECT 1 FROM packed_dense_inner i WHERE i.k=packed_dense_outer.k) \
+             FROM packed_dense_outer ORDER BY k",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(-1), Cell::Int(0)],
+            vec![Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(1_099_999), Cell::Int(1)],
+            vec![Cell::Int(1_100_000), Cell::Int(0)],
+        ]
+    );
+}
+
+#[test]
+fn grouped_correlated_narrow_integers_share_statement_budget() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE narrow_outer(k INT,supplier INT)",
+        "INSERT INTO narrow_outer VALUES(1,1)",
+        "CREATE TABLE narrow_inner(k INT,supplier INT,late INT)",
+        "INSERT INTO narrow_inner SELECT result,result%1000,result%2 FROM generate_series(0,149999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT \
+             EXISTS(SELECT 1 FROM narrow_inner i2 \
+                    WHERE i2.k=narrow_outer.k AND i2.supplier<>narrow_outer.supplier),\
+             NOT EXISTS(SELECT 1 FROM narrow_inner i3 \
+                        WHERE i3.k=narrow_outer.k AND i3.supplier<>narrow_outer.supplier \
+                        AND i3.late=1) \
+             FROM narrow_outer",
+        )
+        .rows,
+        vec![vec![Cell::Int(0), Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn correlated_primary_prefix_avoids_group_materialization() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE prefix_outer(k BIGINT,supplier BIGINT)",
+        "INSERT INTO prefix_outer VALUES(1,1),(300000,2),(300001,1)",
+        "CREATE TABLE prefix_inner(\
+         k BIGINT,line BIGINT,supplier BIGINT,late BIGINT,PRIMARY KEY(k,line))",
+        "INSERT INTO prefix_inner \
+         SELECT result,1,result%2+1,0 FROM generate_series(1,300000,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT \
+             EXISTS(SELECT 1 FROM prefix_inner i2 \
+                    WHERE i2.k=prefix_outer.k AND i2.supplier<>prefix_outer.supplier),\
+             NOT EXISTS(SELECT 1 FROM prefix_inner i3 \
+                        WHERE i3.k=prefix_outer.k AND i3.supplier<>prefix_outer.supplier \
+                        AND i3.late=1) \
+             FROM prefix_outer ORDER BY k",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(0), Cell::Int(1)],
+        ]
+    );
+}
+
+#[test]
 fn independent_in_scan_comparison_budget_remains_bounded() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

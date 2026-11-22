@@ -56,6 +56,24 @@ pub(super) fn materialize(
         }
         let insert = load_insert(&load);
         let columns = crate::write::insert_columns(&insert, &target_schema)?;
+        let stream_text = !prepare
+            && matches!(load.source, crate::load::LoadSource::Text(_))
+            && session.transaction.is_none()
+            && view.temporary(&target)?.is_none()
+            && target_schema.foreign_keys.is_empty()
+            && crate::foreign_keys::dependents(view, &target)?.is_empty();
+        if stream_text {
+            let crate::load::LoadSource::Text(source) = load.source else {
+                unreachable!()
+            };
+            return Ok((
+                Command::Insert(insert, 0),
+                Some(WriteInput::TextLoad(crate::load::TextInput {
+                    source,
+                    columns,
+                })),
+            ));
+        }
         if prepare {
             return Ok((
                 Command::Insert(insert, 0),

@@ -269,6 +269,7 @@ pub(crate) fn read(
         } else {
             context.map_or(31_536_000, |context| context.lock_wait_timeout) as i64
         }),
+        "performance_schema" => Cell::Int(0),
         "query_cache_size" | "query_cache_type" | "transaction_read_only" | "tx_read_only" => {
             Cell::Int(0)
         }

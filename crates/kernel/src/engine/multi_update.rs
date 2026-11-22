@@ -354,7 +354,10 @@ pub(super) fn materialize(
     prepare: bool,
 ) -> Result<MaterializedUpdate> {
     let plan = Plan::bind(statement, limit, order_by, view, context.database)?;
-    let execute_derived = |inner: &Query, prepare: bool, depth: usize| {
+    let execute_derived = |inner: &Query,
+                           prepare: bool,
+                           depth: usize,
+                           sink: Option<&mut crate::query::RowSink<'_>>| {
         derived_query::execute(
             session,
             inner,
@@ -367,7 +370,7 @@ pub(super) fn materialize(
             },
             prepare,
             false,
-            None,
+            sink,
             depth,
         )
     };

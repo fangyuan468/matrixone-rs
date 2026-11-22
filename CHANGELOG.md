@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-22 — 表级与集群快照恢复
+
+- Added/Changed：按 ADR 0172 补齐系统 `moadmin` 的 `CREATE SNAPSHOT ... FOR TABLE`、六列 `SHOW SNAPSHOTS`、`RESTORE TABLE` 和账号拓扑不变时的 `RESTORE CLUSTER`。表级副本与恢复复用统一对象身份、行、索引、IVFFLAT 和自增克隆；表恢复保留同库兄弟表，目标库不存在时先创建。集群恢复按 `(tenant, database)` 配对删除和重建同名库，并在提交后推进实际删除库的临时库代际。新快照元数据由格式 v78 门控，旧记录通过默认字段继续读取。
+- Fixed：所有活动账号的数据库、表、列和索引目录投影统一跳过内部快照 tenant，避免集群快照后及重开后的目录校验 fatal。恢复写入复用保护库、发布订阅、ownership 与普通 DROP/CREATE 约束；表恢复逐项处理目标目录错误，不再把非缺表错误当作可恢复条件。
+- Validation：冻结二进制 SHA-256 `72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936`。未修改的官方 `restore_cluster_simple.sql` 在固定 MO/tester 与 READ COMMITTED 下 **420/420** 严格通过，failed/ignored/abnormal、未报告、未执行、解析和基础设施诊断均为 0，runner/tester exit 0/0。真实 PyMySQL 探针 30 步通过表快照历史读取、表恢复、兄弟表保留、自增继续写入及真实进程重启后的系统目录、新连接、在线行和 table/cluster 快照读取。内核全目标检查 exit 0，`relation_snapshots` **5/5**，七个相邻目标 **31 通过、4 个既有条件忽略、0 失败**。详见[最终机器审计](compatibility/results/2026-11-22-snapshot-restore-final-audit-macos-arm64.json)。
+- Limitations：接受范围限于系统 account/table/cluster 快照、系统库表恢复和账号拓扑不变的集群恢复；完整官方表级文件未回放，其普通账号及跨账号部分不记为通过。account restore、跨账号恢复、账号拓扑变化、PITR、断电/崩溃/故障注入与格式迁移验收未运行。本阶段未运行聚合 `make check`；`code_inventory.py` 确认保留查询改动中的 `aggregate` 依赖环并持续输出诊断，已停止该检查且不计通过。未进入 SF1 TPC-H 或性能阶段，不扩大为完整开发替换达标结论。
+
 ### 2026-11-21 — 冻结差异、快照共同机制与同负载复验
 
 - Fixed：按 `8420c98` 双方原始结果登记 36 个非匹配项和 11 个共同机制。修复 VECF32 L2 最终 f32 舍入、`protected_databases` 回读类型、CREATE DATABASE 与级联 DELETE affected rows、`mo_columns` 隐藏 rowid、保存结果/PREPARE 错误码及手工 SHOW 文本 wire 类型。最终 c3 统一重放 exit 0、耗时 316 秒，28 项转为 match；保留 READ ONLY 两项真实语义差异、估计统计一项设置差异、三项双方同错及两项 MO 单侧 PREPARE 差异，未修改比较器或预期。

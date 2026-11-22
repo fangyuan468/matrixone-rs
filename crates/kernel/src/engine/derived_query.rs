@@ -27,20 +27,6 @@ pub(super) fn select_unbounded(
     execute(session, query, view, context, prepare, false, None, 0)
 }
 
-fn forward(
-    (mut reply, schema): (Reply, Schema),
-    sink: Option<&mut crate::query::RowSink<'_>>,
-) -> Result<(Reply, Schema)> {
-    if let Some(sink) = sink {
-        for row in std::mem::take(&mut reply.rows) {
-            if !sink(row)? {
-                break;
-            }
-        }
-    }
-    Ok((reply, schema))
-}
-
 fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {
     let select = match body {
         SetExpr::Select(select) => select,
@@ -653,37 +639,39 @@ pub(super) fn execute(
                 )?;
             }
         }
-        let execute_derived = |inner: &Query, prepare: bool, depth: usize| {
-            execute(
-                session,
-                inner,
-                view,
-                EvalContext {
-                    exists_only: false,
-                    outer: None,
-                    scope_columns: None,
-                    ..context
-                },
-                prepare,
-                charge_result,
-                None,
-                depth,
-            )
-        };
+        let execute_derived =
+            |inner: &Query,
+             prepare: bool,
+             depth: usize,
+             sink: Option<&mut crate::query::RowSink<'_>>| {
+                execute(
+                    session,
+                    inner,
+                    view,
+                    EvalContext {
+                        exists_only: false,
+                        outer: None,
+                        scope_columns: None,
+                        ..context
+                    },
+                    prepare,
+                    charge_result,
+                    sink,
+                    depth,
+                )
+            };
         let execute_system = |name: &str| {
             virtual_system_rows(view, name, &session.engine.sequences, &session.cancel)
         };
-        return forward(
-            crate::join::select(
-                query,
-                view,
-                context,
-                &session.cancel,
-                prepare,
-                depth,
-                Some(&execute_derived),
-                &execute_system,
-            )?,
+        return crate::join::select(
+            query,
+            view,
+            context,
+            &session.cancel,
+            prepare,
+            depth,
+            Some(&execute_derived),
+            &execute_system,
             sink,
         );
     }

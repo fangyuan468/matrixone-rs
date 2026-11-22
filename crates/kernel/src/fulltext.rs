@@ -262,7 +262,7 @@ impl Prepared {
             bm25,
         };
         let mut total_doc_len = 0u64;
-        view.for_each_row(table, cancel, None, None, &mut |(_, row)| {
+        view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
             check_cancel(cancel)?;
             let Some(tokens) = prepared.tokens(&row) else {
                 return Ok(true);

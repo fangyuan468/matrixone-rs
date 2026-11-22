@@ -72,7 +72,9 @@ pub(super) fn authorize(
     use crate::sql::Command;
     use sqlparser::ast::{FromTable, Statement};
     match command {
-        Command::DropDatabase(name, _) | Command::RestoreDatabase { database: name, .. } => {
+        Command::DropDatabase(name, _)
+        | Command::RestoreDatabase { database: name, .. }
+        | Command::RestoreTable { database: name, .. } => {
             return check(view, name);
         }
         _ => {}

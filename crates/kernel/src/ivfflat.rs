@@ -548,7 +548,7 @@ pub(crate) fn prepare_backfill(
     let mut bytes = 0usize;
     let mut wide = false;
     let sample_limit = (index.lists as usize).saturating_mul(50).max(10_000);
-    view.for_each_row(table, cancel, None, None, &mut |(key, row)| {
+    view.for_each_row(table, cancel, None, None, None, &mut |(key, row)| {
         if let Some((values, row_wide)) = vector(schema, index, &row)? {
             wide = row_wide;
             bytes = bytes

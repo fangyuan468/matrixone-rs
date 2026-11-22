@@ -531,3 +531,111 @@ func TestGeneratedKeysPreparedVectorsAndSessionIsolation(t *testing.T) {
 	res, err = a.ExecContext(ctx, "INSERT INTO generated VALUES()")
 	assertID(res, err, 102)
 }
+
+type queryDeadlineRecorder struct {
+	net.Conn
+	command []time.Time
+	write   []time.Time
+}
+
+func (c *queryDeadlineRecorder) SetDeadline(deadline time.Time) error {
+	c.command = append(c.command, deadline)
+	return nil
+}
+
+func (c *queryDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	c.write = append(c.write, deadline)
+	return nil
+}
+
+func TestQueryCancellationObservesClientDisconnect(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			accepted <- conn
+		}
+	}()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := <-accepted
+	defer server.Close()
+	h := handler{
+		ctx:     context.Background(),
+		session: session,
+		bounded: &boundedConn{Conn: server},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, executeErr := h.query("SELECT COUNT(*) FROM generate_series(1,1000000000) g", nil, false)
+		done <- executeErr
+	}()
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case executeErr := <-done:
+		t.Fatalf("long query exited before client disconnect: %v", executeErr)
+	default:
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case executeErr := <-done:
+		if executeErr == nil {
+			t.Fatal("disconnected long query completed successfully")
+		}
+	case <-time.After(3 * time.Second):
+		_ = session.Cancel()
+		<-done
+		t.Fatal("client disconnect did not cancel native execution")
+	}
+}
+
+func TestQuerySeparatesExecutionAndResponseDeadlines(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	conn := &queryDeadlineRecorder{}
+	h := handler{
+		ctx:     context.Background(),
+		session: session,
+		bounded: &boundedConn{Conn: conn},
+	}
+	if _, err := h.query("SELECT 1", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.command) != 1 || !conn.command[0].IsZero() {
+		t.Fatalf("command execution deadline was not cleared: %v", conn.command)
+	}
+	if len(conn.write) != 1 {
+		t.Fatalf("response write deadlines: %v", conn.write)
+	}
+	remaining := time.Until(conn.write[0])
+	if remaining <= 25*time.Second || remaining > 30*time.Second {
+		t.Fatalf("response write deadline is not bounded: %v", remaining)
+	}
+}

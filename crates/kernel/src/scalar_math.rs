@@ -342,7 +342,7 @@ pub(crate) fn evaluate(name: &str, values: Vec<Cell>, kind: &Kind) -> Result<Cel
     Ok(Cell::Float(result))
 }
 
-fn constant(expr: &Expr) -> bool {
+pub(crate) fn constant(expr: &Expr) -> bool {
     struct Constant;
     impl Visitor for Constant {
         type Break = ();
@@ -354,6 +354,8 @@ fn constant(expr: &Expr) -> bool {
                 | Expr::Subquery(_)
                 | Expr::Exists { .. }
                 | Expr::InSubquery { .. }
+                | Expr::AnyOp { .. }
+                | Expr::AllOp { .. }
                 | Expr::Value(Value::Placeholder(_)) => ControlFlow::Break(()),
                 Expr::Function(function) => {
                     let name = function.name.to_string().to_ascii_lowercase();

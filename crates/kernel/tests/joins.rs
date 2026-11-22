@@ -870,6 +870,344 @@ fn nested_and_derived_join_probes_stream_into_parent_consumers() {
 }
 
 #[test]
+fn comma_where_equijoins_reorder_connected_inner_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(
+        &mut session,
+        "INSERT INTO t SELECT result FROM generate_series(1,1001,1) g",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM t a,t b,t c WHERE a.id=c.id AND b.id=c.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(1001)]]
+    );
+}
+
+#[test]
+fn inner_join_filters_stored_leaves_before_building_inputs() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE one_row(v INT)");
+    sql(&mut session, "INSERT INTO one_row VALUES(1)");
+    sql(
+        &mut session,
+        "CREATE TABLE wide_rows(id INT, payload VARCHAR(1000))",
+    );
+    for (first, last) in [(1, 10_000), (10_001, 20_000)] {
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO wide_rows SELECT result,REPEAT('x',1000) FROM generate_series({first},{last},1) g"
+            ),
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM one_row o,wide_rows w WHERE w.id=0",
+        )
+        .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    sql(&mut session, "CREATE TABLE many_keys(id INT PRIMARY KEY)");
+    sql(
+        &mut session,
+        "INSERT INTO many_keys SELECT result FROM generate_series(1,100001,1) g",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM many_keys m JOIN one_row o ON m.id=o.v",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn primary_key_lookup_joins_avoid_materializing_matching_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE one_row(v INT)",
+        "INSERT INTO one_row VALUES(1)",
+        "CREATE TABLE many_keys(id INT PRIMARY KEY)",
+        "INSERT INTO many_keys SELECT result FROM generate_series(1,100001,1) g",
+        "CREATE TABLE lookup_filter(id INT PRIMARY KEY,ignored INT,pad INT,amount DECIMAL(12,2))",
+        "INSERT INTO lookup_filter SELECT result,-1,CASE WHEN result=1 THEN 999 ELSE 0 END,CAST(12.50 AS DECIMAL(12,2)) FROM generate_series(1,30001,1) g",
+        "CREATE TABLE order_head(id INT PRIMARY KEY)",
+        "INSERT INTO order_head VALUES(1)",
+        "CREATE TABLE order_lines(order_id INT,line_id INT,payload VARCHAR(1000),PRIMARY KEY(order_id,line_id))",
+        "INSERT INTO order_lines SELECT 1,result,REPEAT('x',1000) FROM generate_series(1,5001,1) g",
+        "CREATE TABLE wide_rows(id INT,payload VARCHAR(30000))",
+        "INSERT INTO wide_rows SELECT 1,REPEAT('x',30000) FROM generate_series(1,201,1) g",
+        "CREATE TABLE wide_left(id INT,payload VARCHAR(30000))",
+        "INSERT INTO wide_left SELECT result,REPEAT('l',30000) FROM generate_series(1,101,1) g",
+        "CREATE TABLE wide_right(customer_id INT,payload VARCHAR(30000))",
+        "INSERT INTO wide_right SELECT result,REPEAT('r',30000) FROM generate_series(1,201,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT v FROM one_row) o JOIN many_keys m ON o.v=m.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(m.amount) FROM (SELECT v FROM one_row) o JOIN lookup_filter m ON o.v=m.id AND m.pad=999",
+        )
+        .rows,
+        vec![vec![Cell::Decimal("12.50".into())]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT id FROM order_head) h JOIN order_lines l ON h.id=l.order_id",
+        )
+        .rows,
+        vec![vec![Cell::Int(5001)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT v FROM one_row) o LEFT JOIN many_keys m ON o.v=m.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT v FROM one_row) o JOIN many_keys m ON (o.v=m.id AND m.id>0) OR (o.v=m.id AND m.id<0)",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT id FROM order_head) h WHERE EXISTS(SELECT payload FROM order_lines l WHERE l.order_id=h.id AND l.line_id=5001 ORDER BY l.payload)",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT id FROM order_head) h WHERE EXISTS(SELECT m.id FROM order_lines l JOIN many_keys m ON m.id=l.line_id WHERE l.order_id=h.id AND m.id=5001)",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT v FROM one_row) o JOIN wide_rows w ON o.v=w.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(201)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(r.payload)) FROM wide_left l LEFT JOIN wide_right r ON l.id=r.customer_id",
+        )
+        .rows,
+        vec![vec![Cell::Int(3_030_000)]]
+    );
+
+    let wide_columns = (0..60)
+        .map(|index| format!(",p{index} INT"))
+        .collect::<String>();
+    sql(
+        &mut session,
+        &format!(
+            "CREATE TABLE wide_lookup(id INT PRIMARY KEY,payload VARCHAR(4000){wide_columns})"
+        ),
+    );
+    sql(
+        &mut session,
+        "INSERT INTO wide_lookup(id,payload) SELECT result,REPEAT('w',4000) FROM generate_series(1,30001,1) g",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM many_keys m JOIN wide_lookup w ON m.id=w.id \
+             WHERE w.id IN (SELECT v FROM one_row)",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn filtered_primary_lookup_retries_after_wide_build_overflow() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE one_row(v INT)",
+        "INSERT INTO one_row VALUES(1)",
+        "CREATE TABLE filtered_large(id INT PRIMARY KEY,payload TEXT,allowed INT)",
+        "INSERT INTO filtered_large VALUES(2,'ok',1),(3,'no',0)",
+        "CREATE TABLE repeated_probe(v INT)",
+        "INSERT INTO repeated_probe VALUES(2),(2),(3),(NULL),(4)",
+    ] {
+        sql(&mut session, statement);
+    }
+    session
+        .execute(
+            "INSERT INTO filtered_large VALUES(1,?,1)",
+            &[Cell::Text("x".repeat(4_194_304))],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT LENGTH(w.payload) FROM (SELECT v FROM one_row) o \
+             JOIN filtered_large w ON o.v=w.id AND w.allowed=1",
+        )
+        .rows,
+        vec![vec![Cell::Int(4_194_304)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM repeated_probe p \
+             JOIN filtered_large w ON p.v=w.id AND w.allowed=1",
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn unqualified_comma_edges_avoid_disconnected_prefix() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE reorder_part(p_partkey INT PRIMARY KEY)",
+        "INSERT INTO reorder_part SELECT result FROM generate_series(1,20000,1) g",
+        "CREATE TABLE reorder_supplier(s_suppkey INT PRIMARY KEY)",
+        "INSERT INTO reorder_supplier SELECT result FROM generate_series(1,1000,1) g",
+        "CREATE TABLE reorder_line(l_orderkey INT,l_linenumber INT,l_partkey INT,l_suppkey INT,l_quantity INT,PRIMARY KEY(l_orderkey,l_linenumber))",
+        "INSERT INTO reorder_line SELECT result,1,result%20000+1,result%1000+1,result FROM generate_series(1,30001,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(l_quantity) FROM reorder_part,reorder_supplier,reorder_line \
+             WHERE p_partkey=l_partkey AND s_suppkey=l_suppkey",
+        )
+        .rows,
+        vec![vec![Cell::Int(450_045_001)]]
+    );
+}
+
+#[test]
+fn necessary_local_filters_precede_unfiltered_comma_sources() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE filter_supplier(s_suppkey INT PRIMARY KEY,s_nationkey INT)",
+        "INSERT INTO filter_supplier SELECT result,result%100 FROM generate_series(1,1000,1) g",
+        "CREATE TABLE filter_nation(n_nationkey INT PRIMARY KEY,n_regionkey INT,n_name VARCHAR(10))",
+        "INSERT INTO filter_nation SELECT result,CASE WHEN result<=20 THEN 1 ELSE 2 END,CASE result WHEN 1 THEN 'FRANCE' WHEN 2 THEN 'ARGENTINA' ELSE 'OTHER' END FROM generate_series(1,100,1) g",
+        "CREATE TABLE filter_region(r_regionkey INT PRIMARY KEY,r_name VARCHAR(10))",
+        "INSERT INTO filter_region VALUES(1,'ASIA'),(2,'EUROPE')",
+        "CREATE TABLE filter_orders(o_orderkey INT PRIMARY KEY,o_custkey INT,o_payload VARCHAR(5000))",
+        "INSERT INTO filter_orders SELECT result,result,REPEAT('o',5000) FROM generate_series(1,10001,1) g",
+        "CREATE TABLE filter_customer(c_custkey INT PRIMARY KEY,c_nationkey INT)",
+        "INSERT INTO filter_customer SELECT result,(result%1000+1)%100 FROM generate_series(1,10001,1) g",
+        "CREATE TABLE filter_line(l_orderkey INT,l_linenumber INT,l_suppkey INT,l_quantity INT,l_payload VARCHAR(14000),PRIMARY KEY(l_orderkey,l_linenumber))",
+        "INSERT INTO filter_line SELECT result,1,result%1000+1,result,REPEAT('l',14000) FROM generate_series(1,10001,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(l_payload)) FROM \
+             filter_supplier,filter_line,filter_orders,filter_customer,filter_nation n1 \
+             WHERE s_suppkey=l_suppkey AND o_orderkey=l_orderkey \
+             AND c_custkey=o_custkey AND s_nationkey=n1.n_nationkey \
+             AND (n1.n_name='FRANCE' OR n1.n_name='ARGENTINA')",
+        )
+        .rows,
+        vec![vec![Cell::Int(2_814_000)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(l_payload)) FROM \
+             filter_supplier,filter_line,filter_orders,filter_nation \
+             WHERE s_suppkey=l_suppkey AND o_orderkey=l_orderkey \
+             AND s_nationkey=n_nationkey AND n_name='FRANCE' \
+             AND l_quantity>0 AND o_custkey>0",
+        )
+        .rows,
+        vec![vec![Cell::Int(1_400_000)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(l_payload)) FROM \
+             filter_customer,filter_orders,filter_supplier,filter_line,filter_nation,filter_region \
+             WHERE c_custkey=o_custkey AND o_orderkey=l_orderkey \
+             AND s_suppkey=l_suppkey AND c_nationkey=s_nationkey \
+             AND s_nationkey=n_nationkey AND n_regionkey=r_regionkey \
+             AND r_name='ASIA' AND o_custkey>0",
+        )
+        .rows,
+        vec![vec![Cell::Int(28_014_000)]]
+    );
+}
+
+#[test]
+fn or_branch_necessary_predicates_avoid_cross_product() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE or_part(id INT PRIMARY KEY,brand INT)",
+        "INSERT INTO or_part SELECT result,result%3 FROM generate_series(1,30001,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    sql(
+        &mut session,
+        "CREATE TABLE or_line(id INT PRIMARY KEY,part_id INT,qty INT,allowed INT,payload VARCHAR(5000))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO or_line SELECT result,result,result%60,result%2,REPEAT('l',5000) FROM generate_series(1,30001,1) g",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(l.payload)) FROM or_line l,or_part p WHERE \
+             (p.id=l.part_id AND p.brand=0 AND l.qty BETWEEN 0 AND 2 AND l.allowed=0) OR \
+             (p.id=l.part_id AND p.brand=1 AND l.qty BETWEEN 10 AND 12 AND l.allowed=0) OR \
+             (p.id=l.part_id AND p.brand=2 AND l.qty BETWEEN 20 AND 22 AND l.allowed=0)",
+        )
+        .rows,
+        vec![vec![Cell::Int(7_500_000)]]
+    );
+}
+
+#[test]
 fn join_enforces_work_budget_even_when_no_pairs_match() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -880,7 +1218,7 @@ fn join_enforces_work_budget_even_when_no_pairs_match() {
     sql(&mut session, &format!("INSERT INTO t VALUES {values}"));
     for query in [
         "SELECT COUNT(*) FROM t a JOIN t b ON a.id<>b.id",
-        "SELECT COUNT(*) FROM (SELECT REPEAT('x',30000) AS v FROM t LIMIT 20) a JOIN t b ON true",
+        "SELECT COUNT(*) FROM (SELECT REPEAT('x',30000) AS v FROM t LIMIT 20) a JOIN t b ON a.v IS NOT NULL",
     ] {
         let error = session.execute(query, &[], false).unwrap_err();
         assert_eq!(error.code, 1037);
@@ -920,4 +1258,48 @@ fn multi_source_stored_view_is_rejected_on_reopen() {
     tx.commit().unwrap();
     drop(db);
     assert!(Engine::open(&fixture.path).is_err());
+}
+
+#[test]
+fn external_join_preserves_outer_rows_nulls_duplicates_and_early_stop() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for table in ["external_l", "external_r"] {
+        sql(
+            &mut session,
+            &format!("CREATE TABLE {table}(id INT,payload VARCHAR(30000))"),
+        );
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO {table} SELECT CASE WHEN result%50=0 THEN NULL ELSE result%50 END,\
+                 REPEAT('x',30000) FROM generate_series(1,150,1) g"
+            ),
+        );
+    }
+    for (mode, expected) in [
+        ("JOIN", [441, 441, 441]),
+        ("LEFT JOIN", [444, 444, 441]),
+        ("RIGHT JOIN", [444, 441, 444]),
+        ("FULL JOIN", [447, 444, 444]),
+    ] {
+        let query = format!(
+            "SELECT COUNT(*),COUNT(l.payload),COUNT(r.payload) FROM \
+             external_l l {mode} external_r r ON l.id=r.id"
+        );
+        assert_eq!(
+            sql(&mut session, &query).rows,
+            vec![expected.into_iter().map(Cell::Int).collect::<Vec<_>>()],
+            "{query}"
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT LENGTH(l.payload),LENGTH(r.payload) FROM \
+             external_l l JOIN external_r r ON l.id=r.id LIMIT 1"
+        )
+        .rows,
+        vec![vec![Cell::Int(30000), Cell::Int(30000)]]
+    );
 }

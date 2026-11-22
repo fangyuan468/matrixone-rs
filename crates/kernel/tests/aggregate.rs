@@ -3,6 +3,217 @@ use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 #[test]
+fn groups_spill_and_preserve_first_seen_order() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE many_groups(g INT,v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO many_groups SELECT result,result FROM generate_series(1,15001,1) g",
+    );
+    let rows = sql(
+        &mut session,
+        "SELECT g,COUNT(DISTINCT v) FROM many_groups GROUP BY g",
+    )
+    .rows;
+    assert_eq!(rows.len(), 15_001);
+    for (index, row) in rows.into_iter().enumerate() {
+        assert_eq!(row, vec![Cell::Int(index as i64 + 1), Cell::Int(1)]);
+    }
+    let rows = sql(&mut session, "SELECT g,SUM(v) FROM many_groups GROUP BY g").rows;
+    assert_eq!(rows.len(), 15_001);
+    for (index, row) in rows.into_iter().enumerate() {
+        assert_eq!(
+            row,
+            vec![Cell::Int(index as i64 + 1), Cell::Int(index as i64 + 1)]
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT g,SUM(v),AVG(v),MIN(v),MAX(v),COUNT(v),COUNT(*) FROM many_groups \
+             GROUP BY g HAVING g<=2 ORDER BY g",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Float(1.0),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Int(2),
+                Cell::Float(2.0),
+                Cell::Int(2),
+                Cell::Int(2),
+                Cell::Int(1),
+                Cell::Int(1),
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM many_groups").rows,
+        vec![vec![Cell::Int(15_001)]]
+    );
+}
+
+#[test]
+fn partial_groups_merge_repeated_keys_across_spill_runs() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE partial_groups(g INT,v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO partial_groups SELECT result,result FROM generate_series(1,15001,1) g",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO partial_groups VALUES(1,10),(2,20),(1,NULL)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT g,SUM(v),AVG(v),COUNT(v),COUNT(*) FROM partial_groups \
+             GROUP BY g HAVING g<=2 ORDER BY g",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(11),
+                Cell::Float(5.5),
+                Cell::Int(2),
+                Cell::Int(3),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Int(22),
+                Cell::Float(11.0),
+                Cell::Int(2),
+                Cell::Int(2),
+            ],
+        ]
+    );
+}
+
+#[test]
+fn partial_groups_preserve_row_by_row_overflow_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let maximum_i = i64::MAX;
+    let maximum_38 = "9".repeat(38);
+    let maximum_65 = "9".repeat(65);
+    sql(
+        &mut session,
+        "CREATE TABLE partial_overflow(\
+         g BIGINT,i BIGINT,d DECIMAL(38,0),e DECIMAL(65,0))",
+    );
+    sql(
+        &mut session,
+        &format!(
+            "INSERT INTO partial_overflow VALUES\
+             (1,{maximum_i},0,0),(2,-{maximum_i},0,0),\
+             (3,0,{maximum_38},{maximum_65}),\
+             (4,0,-{maximum_38},-{maximum_65})"
+        ),
+    );
+    for start in [1, 4001, 8001, 12001] {
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO partial_overflow SELECT result,0,0,0 FROM \
+                 generate_series({start},{},1) g",
+                start + 3999
+            ),
+        );
+    }
+    sql(
+        &mut session,
+        "INSERT INTO partial_overflow VALUES(1,1,0,0),(1,-1,0,0)",
+    );
+    sql(
+        &mut session,
+        &format!(
+            "INSERT INTO partial_overflow VALUES\
+             (2,{maximum_i},0,0),(2,{maximum_i},0,0)"
+        ),
+    );
+    sql(
+        &mut session,
+        "INSERT INTO partial_overflow VALUES(3,0,1,1),(3,0,-1,-1)",
+    );
+    sql(
+        &mut session,
+        &format!(
+            "INSERT INTO partial_overflow VALUES\
+             (4,0,{maximum_38},{maximum_65}),\
+             (4,0,{maximum_38},{maximum_65})"
+        ),
+    );
+    for column in ["i", "d", "e"] {
+        for group in 1..=4 {
+            let direct = session.execute(
+                &format!("SELECT SUM({column}) FROM partial_overflow WHERE g={group}"),
+                &[],
+                false,
+            );
+            let grouped = session.execute(
+                &format!(
+                    "SELECT g,SUM({column}) FROM partial_overflow \
+                     WHERE g={group} OR g>4 GROUP BY g HAVING g={group}"
+                ),
+                &[],
+                false,
+            );
+            let should_overflow = (column == "i" && group == 1) || (column != "i" && group == 3);
+            match (direct, grouped) {
+                (Ok(direct), Ok(grouped)) => {
+                    assert!(!should_overflow);
+                    assert_eq!(grouped.rows[0][0], Cell::Int(group));
+                    assert_eq!(grouped.rows[0][1], direct.rows[0][0]);
+                }
+                (Err(direct), Err(grouped)) => {
+                    assert!(should_overflow);
+                    assert_eq!(grouped.code, direct.code);
+                }
+                (direct, grouped) => panic!(
+                    "{column} group {group} changed overflow behavior: \
+                     direct={direct:?}, grouped={grouped:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn primary_prefix_groups_stream_through_having_without_retaining_all_groups() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE order_lines(order_id INT,line_id INT,quantity INT,PRIMARY KEY(order_id,line_id))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO order_lines SELECT result,1,CASE WHEN result=7001 THEN 20 ELSE 0 END FROM generate_series(1,7001,1) g",
+    );
+    sql(&mut session, "INSERT INTO order_lines VALUES(7001,2,0)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM (SELECT order_id FROM order_lines GROUP BY order_id HAVING SUM(quantity)>10) q",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn group_concat_aggregates_rows_nulls_distinct_tuples_and_nested_expansion() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -196,6 +407,61 @@ fn numeric_aggregates_bind_types_and_handle_empty_groups_and_distinct() {
             .rows,
         vec![vec![Cell::Int(4), Cell::Float(2.0)]]
     );
+}
+
+#[test]
+fn compiled_decimal_arguments_match_staged_scalar_evaluation() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE compiled_arguments(g INT,d DECIMAL(15,4),e DECIMAL(15,4))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO compiled_arguments VALUES\
+         (1,1.2500,0.5000),(1,-2.5000,0.2500),(1,NULL,2.0000),\
+         (2,3.7500,0.1250),(2,0.0000,1.0000)",
+    );
+    let direct = sql(
+        &mut session,
+        "SELECT g,SUM(d*(1-e)),AVG(d+e),SUM(d/(1+e)),\
+         SUM(d*(1-e)*(1+e)),AVG((1-e)*(1+e)) \
+         FROM compiled_arguments GROUP BY g ORDER BY g",
+    );
+    let staged = sql(
+        &mut session,
+        "SELECT g,SUM(product),AVG(total),SUM(ratio),SUM(nested),AVG(factor) FROM (\
+         SELECT g,d*(1-e) AS product,d+e AS total,d/(1+e) AS ratio,\
+         d*(1-e)*(1+e) AS nested,(1-e)*(1+e) AS factor FROM compiled_arguments\
+         ) evaluated GROUP BY g ORDER BY g",
+    );
+    assert_eq!(direct.rows, staged.rows);
+    for (left, right) in direct.columns.iter().zip(&staged.columns) {
+        assert_eq!((left.length, left.scale), (right.length, right.scale));
+    }
+
+    sql(
+        &mut session,
+        "CREATE TABLE compiled_wide(g INT,d DECIMAL(65,20),e DECIMAL(15,4))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO compiled_wide VALUES\
+         (1,1234567890123456789012345678901234567890.00000000000000000000,0.5000),\
+         (1,-1234567890123456789012345678901234567890.00000000000000000000,0.2500)",
+    );
+    let direct = sql(
+        &mut session,
+        "SELECT g,SUM(d*(1-e)),AVG(d+e) FROM compiled_wide GROUP BY g",
+    );
+    let staged = sql(
+        &mut session,
+        "SELECT g,SUM(product),AVG(total) FROM (\
+         SELECT g,d*(1-e) AS product,d+e AS total FROM compiled_wide\
+         ) evaluated GROUP BY g",
+    );
+    assert_eq!(direct.rows, staged.rows);
 }
 
 #[test]
@@ -598,6 +864,89 @@ fn group_names_are_case_insensitive_and_respect_parentheses() {
             vec![Cell::Int(1), Cell::Int(2)],
             vec![Cell::Int(2), Cell::Int(1)]
         ]
+    );
+}
+
+#[test]
+fn compiled_filters_preserve_exact_and_three_valued_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE compiled_filter(\
+         g BIGINT,amount DECIMAL(15,2),quantity DECIMAL(15,2),day DATE,label VARCHAR(4))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO compiled_filter VALUES\
+         (1,0.02,23,'1994-06-01','a'),\
+         (1,0.04,23,'1994-06-01','a'),\
+         (1,0.01,23,'1994-06-01','x'),\
+         (1,0.03,24,'1994-06-01','x'),\
+         (1,0.03,23,'1993-12-31','x'),\
+         (2,0.03,10,'1994-01-01','b'),\
+         (2,NULL,20,'1994-06-01','x'),\
+         (2,0.03,NULL,'1994-06-01','x'),\
+         (2,0.03,20,NULL,'x')",
+    );
+    let predicate = "day >= DATE '1994-01-01' \
+                     AND day < DATE '1994-01-01' + INTERVAL '1' YEAR \
+                     AND amount BETWEEN 0.03 - 0.01 AND 0.03 + 0.01 \
+                     AND quantity < 24";
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT SUM(quantity) FROM compiled_filter WHERE {predicate}"),
+        )
+        .rows,
+        vec![vec![Cell::Decimal("56.00".into())]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!(
+                "SELECT g,SUM(quantity) FROM compiled_filter WHERE {predicate} \
+                 GROUP BY g ORDER BY g"
+            ),
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Decimal("46.00".into())],
+            vec![Cell::Int(2), Cell::Decimal("10.00".into())],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!(
+                "SELECT g,GROUP_CONCAT(label) FROM compiled_filter WHERE {predicate} \
+                 GROUP BY g ORDER BY g"
+            ),
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("a,a".into())],
+            vec![Cell::Int(2), Cell::Text("b".into())],
+        ]
+    );
+
+    sql(&mut session, "CREATE TABLE wide_filter(v DECIMAL(65,0))");
+    sql(
+        &mut session,
+        "INSERT INTO wide_filter VALUES\
+         (10000000000000000000000000000000000000000),\
+         (9999999999999999999999999999999999999999)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM wide_filter \
+             WHERE v >= CAST('10000000000000000000000000000000000000000' AS DECIMAL(65,0))",
+        )
+        .rows,
+        vec![vec![Cell::Decimal(
+            "10000000000000000000000000000000000000000".into()
+        )]]
     );
 }
 
