@@ -2502,6 +2502,7 @@ pub(crate) fn execute(
     match command {
         Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
+        | Command::RestoreAccount { .. }
         | Command::RestoreDatabase { .. }
         | Command::RestoreTable { .. }
         | Command::RestoreCluster { .. } => {

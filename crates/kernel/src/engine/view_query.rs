@@ -241,6 +241,14 @@ fn execute(
             }
         } else {
             let schema = view.schema(name).map_err(|error| {
+                if error.code == 1049 {
+                    let database = name.split_once('.').map_or("", |(database, _)| database);
+                    return Error::new(
+                        error.code,
+                        error.state,
+                        format!("Unknown database {database}"),
+                    );
+                }
                 if error.code != 1146 {
                     return error;
                 }

@@ -1150,6 +1150,11 @@ pub(crate) enum Command {
         if_exists: bool,
     },
     ShowSnapshots,
+    RestoreAccount {
+        account: String,
+        to_account: Option<String>,
+        snapshot: String,
+    },
     RestoreDatabase {
         account: String,
         database: String,
@@ -3476,7 +3481,6 @@ fn parse_restore_snapshot_name(tokens: &[Token], index: &mut usize) -> Result<St
     snapshot_expect_token(tokens, index, Token::Eq)?;
     let snapshot = snapshot_identifier(tokens, index, true)?;
     snapshot_expect_token(tokens, index, Token::RBrace)?;
-    snapshot_finish(tokens, *index)?;
     Ok(snapshot)
 }
 
@@ -3494,7 +3498,8 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         || snapshot_word(&tokens, 0, "drop") && snapshot_word(&tokens, 1, "snapshot")
         || snapshot_word(&tokens, 0, "show") && snapshot_word(&tokens, 1, "snapshots")
         || snapshot_word(&tokens, 0, "restore")
-            && (snapshot_word(&tokens, 1, "database")
+            && (snapshot_word(&tokens, 1, "account")
+                || snapshot_word(&tokens, 1, "database")
                 || snapshot_word(&tokens, 1, "table")
                 || snapshot_word(&tokens, 1, "cluster"));
     if !recognized {
@@ -3522,15 +3527,11 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
             index += 1;
             let database = snapshot_identifier(&tokens, &mut index, false)?;
             let table = snapshot_identifier(&tokens, &mut index, false)?;
-            (
-                "sys".to_owned(),
-                SnapshotScope::Table,
-                Some((database, table)),
-            )
+            (String::new(), SnapshotScope::Table, Some((database, table)))
         } else {
             snapshot_expect_word(&tokens, &mut index, "account")?;
             let account = if index == tokens.len() {
-                "sys".to_owned()
+                String::new()
             } else {
                 snapshot_identifier(&tokens, &mut index, false)?
             };
@@ -3559,7 +3560,25 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
 
     if snapshot_word(&tokens, 1, "cluster") {
         let snapshot = parse_restore_snapshot_name(&tokens, &mut index)?;
+        snapshot_finish(&tokens, index)?;
         return Ok(Some(Command::RestoreCluster { snapshot }));
+    }
+    if snapshot_word(&tokens, 1, "account") {
+        let account = snapshot_identifier(&tokens, &mut index, false)?;
+        let snapshot = parse_restore_snapshot_name(&tokens, &mut index)?;
+        let to_account = if snapshot_word(&tokens, index, "to") {
+            index += 1;
+            snapshot_expect_word(&tokens, &mut index, "account")?;
+            Some(snapshot_identifier(&tokens, &mut index, false)?)
+        } else {
+            None
+        };
+        snapshot_finish(&tokens, index)?;
+        return Ok(Some(Command::RestoreAccount {
+            account,
+            to_account,
+            snapshot,
+        }));
     }
     let table_scope = snapshot_word(&tokens, 1, "table");
     let mut parts = vec![snapshot_identifier(&tokens, &mut index, false)?];
@@ -3568,13 +3587,14 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         parts.push(snapshot_identifier(&tokens, &mut index, false)?);
     }
     let (account, database, table) = match (table_scope, parts.as_slice()) {
-        (false, [database]) => ("sys".to_owned(), database.clone(), String::new()),
+        (false, [database]) => (String::new(), database.clone(), String::new()),
         (false, [account, database]) => (account.clone(), database.clone(), String::new()),
-        (true, [database, table]) => ("sys".to_owned(), database.clone(), table.clone()),
+        (true, [database, table]) => (String::new(), database.clone(), table.clone()),
         (true, [account, database, table]) => (account.clone(), database.clone(), table.clone()),
         _ => return Err(bad("invalid restore snapshot target")),
     };
     let snapshot = parse_restore_snapshot_name(&tokens, &mut index)?;
+    snapshot_finish(&tokens, index)?;
     Ok(Some(if table_scope {
         Command::RestoreTable {
             account,

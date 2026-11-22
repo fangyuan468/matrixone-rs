@@ -61,11 +61,7 @@ pub(super) fn execute(
         return Err(super::roles::denied());
     }
     if session.tenant != 0 {
-        return Err(Error::new(
-            1105,
-            "HY000",
-            "account DDL requires the system administrator",
-        ));
+        return Err(super::roles::denied());
     }
     if session.transaction.is_some() || !session.autocommit {
         return Err(Error::unsupported(

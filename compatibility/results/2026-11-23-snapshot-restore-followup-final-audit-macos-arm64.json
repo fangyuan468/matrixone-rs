@@ -1,0 +1,717 @@
+{
+  "date": "2026-11-23",
+  "created_at": "2026-11-23T02:19:59.627156+08:00",
+  "stage": 104,
+  "scope": "Shared tenant snapshot ownership, account and cross-account restore, unchanged official table/account/database/cluster restore files, reproducible frozen binary, and graceful real-process restart with point-lookup guards",
+  "conclusion": "Confirmed locally on one frozen macOS arm64 v5 candidate: the four unchanged official restore files passed 207/207, 457/457, 213/213 and 420/420 with zero failures or diagnostics, and the 34-step restore/restart probe passed. Independent follow-up verification remains pending. Aggregate make check and full workspace tests did not pass; all failures and environment stalls are retained below.",
+  "base_head": "412d2d2f50617f88a69316de551fe61234e6badb",
+  "source_state_during_verification": "base_head plus the uncommitted shared snapshot-recovery implementation, focused regression and documentation contained in this delivery",
+  "independent_baseline": {
+    "frozen_commit": "412d2d2f50617f88a69316de551fe61234e6badb",
+    "results": {
+      "table": {
+        "evidence_directory": "target/mo-regression/stage104-restore-table-indep-20261122-2236",
+        "summary_sha256": "7d590b68e5baa5bf0188f16eb6ff9fe8d8232f5ff9140d7a200f8f00eabe2759",
+        "binary_sha256": "72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936",
+        "case_result_sha256": "cd251f6fb3f63640978d4b2a3b395f29c90bbaa024ea9daa08fc613b5afea50e",
+        "total": 207,
+        "success": 170,
+        "failed": 37,
+        "ignored": 0,
+        "abnormal": 0,
+        "tester_exit_code": 1,
+        "case_result_matches_v5": true
+      },
+      "cluster": {
+        "evidence_directory": "target/mo-regression/stage104-restore-cluster-indep-20261122-2232",
+        "summary_sha256": "f4a565f0cface13762fe4fd515ef6cd9431c52964c9263fef343c0c4792600bd",
+        "binary_sha256": "72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936",
+        "case_result_sha256": "b0a41d38aa1de210cc39acd07e15128ca988c7c78a2509638ae4c6b9fdf1e741",
+        "total": 420,
+        "success": 420,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0,
+        "tester_exit_code": 0,
+        "case_result_matches_v5": true
+      }
+    }
+  },
+  "binary": {
+    "path": "target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors",
+    "sha256": "23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc",
+    "bytes": 44874050,
+    "frozen_before_official_replay": true,
+    "unchanged_after_replay_restart_and_final_integrity_check": true,
+    "matches_bin_mors": true,
+    "reproducible_from_current_source_by_rtk_make_build": true,
+    "version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "version_evidence": "target/stage104-shared-mechanism/snapshot-restore-candidate-v5/version.txt",
+    "maximum_main_storage_format": 79,
+    "build_command": "rtk make build",
+    "build_exit_code": 0,
+    "build_log": "target/stage104-shared-mechanism/snapshot-restore-build-v5.log",
+    "build_log_sha256": "406a5aafe66050fb71d9feb0aee8ec14365021cc49a6f3e30d2a5cea93deef7e",
+    "rebuild_exit_code": 0,
+    "rebuild_log": "target/stage104-shared-mechanism/rebuild-v5.log",
+    "rebuild_log_sha256": "5c1f87d28e06dc104bdddec3b07bf166efef8a84a0732dd3f67774a945f7e32d",
+    "rebuild_sha256_evidence": "target/stage104-shared-mechanism/rebuild-v5-sha256.txt",
+    "build_warnings": "The macOS linker reported objects built for macOS 27.0 while linking for 26.0. Both builds exited 0 and the frozen binary completed all listed official replays and the real restart probe."
+  },
+  "revisions_and_input_integrity": {
+    "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+    "mo_tracked_worktree_diff_exit_code": 0,
+    "mo_tracked_index_diff_exit_code": 0,
+    "official_inputs": {
+      "test/distributed/cases/snapshot/snapshot_restore_table_level.sql": "86e4a24a4c7659dbca507492600a4a0b7647ace9ad04b2aa2fa7b262dd08b866",
+      "test/distributed/cases/snapshot/snapshot_restore_table_level.result": "a6d29530bc38aa3c5a5f5413074c285b018c57768abee085ed46f2a22695fa1f",
+      "test/distributed/cases/snapshot/snapshot_restore_account_level.sql": "a6738377eab190c46adc5e1e078c2090a2d5924ab35a672b44a0a741fce1e243",
+      "test/distributed/cases/snapshot/snapshot_restore_account_level.result": "68d332cd080000aa090775abaeaed07752d6ad9624ae9802565d2c7f44473b6c",
+      "test/distributed/cases/snapshot/snapshot_restore_database_level.sql": "310896f83c1305167d4d5cf923c06c2f4c5db6bac7ecbea022cde2360c7431ae",
+      "test/distributed/cases/snapshot/snapshot_restore_database_level.result": "8a76d25cfbf2d210a6032ad99fbfbd849cadaaf0db039082e45500726efd212a",
+      "test/distributed/cases/snapshot/cluster/restore_cluster_simple.sql": "ad9254ccd1f2346db220c21db9f52468885f315ecce3b9a5d63d2fde1bb791c7",
+      "test/distributed/cases/snapshot/cluster/restore_cluster_simple.result": "209e9fa27088d204d30abd5f0059cfac9b3eb16227a527e9b09d0820f1b7b8b2"
+    },
+    "tester_diff_sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+    "tester_expected_existing_patch_sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+    "runner_sha256": "482c938a2542346aa86ffc6dcfd9c573c65c187ccc2265d5adbf3187a3757fa7",
+    "candidate_sha256": "23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc",
+    "mo_tracked_worktree_and_index_rechecked_at_final_audit": true,
+    "official_input_hashes_rechecked_at_final_audit": true,
+    "tester_patch_rechecked_at_final_audit": true,
+    "runner_rechecked_at_final_audit": true,
+    "tester_existing_patch": "Only the pre-existing RSMetaData.java null/column-count guard remains; its working diff hash matches the frozen baseline.",
+    "official_case_result_or_comparator_changed": false
+  },
+  "official_restore_files": [
+    {
+      "label": "table",
+      "scope": "snapshot/snapshot_restore_table_level.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --scope snapshot/snapshot_restore_table_level.sql --transaction-isolation READ-COMMITTED --label stage104-restore-table-v5 --timeout 180",
+      "runner_exit_code": 0,
+      "tester_exit_code": 0,
+      "timed_out": false,
+      "seconds": 1.9752710420289077,
+      "transaction_isolation": "READ-COMMITTED",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "metadata_compared": true,
+      "case_result_sha256": "cd251f6fb3f63640978d4b2a3b395f29c90bbaa024ea9daa08fc613b5afea50e",
+      "total": 207,
+      "success": 207,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0,
+      "unreported_files": 0,
+      "unexecuted_files": 0,
+      "upstream_skipped_files": 0,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "runner_recorded_tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "evidence_directory": "target/mo-regression/stage104-restore-table-v5",
+      "artifacts": {
+        "summary.json": {
+          "sha256": "fb3930d954cc30705e83871e6483612ce51194eb353af29da95d732a3d48221a",
+          "bytes": 1761
+        },
+        "report.txt": {
+          "sha256": "6a1c807f143288fc7c6102859af4a0fb97a7d97c3c9f4e15b67746499f67829f",
+          "bytes": 251
+        },
+        "success.txt": {
+          "sha256": "699ea089acf9878913f222dd82ba886b8420e5c0f4eedaf73bc196e779691296",
+          "bytes": 31223
+        },
+        "error.txt": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "first-mismatches.json": {
+          "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+          "bytes": 3
+        },
+        "tester.log": {
+          "sha256": "558de62b6b5990e2885c6fa7574c75605e0a057767640ef6b117347896bb72cc",
+          "bytes": 1584
+        },
+        "server.log": {
+          "sha256": "07a16d0ab3ce5d52bd02087743b2be04b9c05a9fc36cd630278b6d4b60e7ec54",
+          "bytes": 110
+        },
+        "tester.patch": {
+          "sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "bytes": 564
+        }
+      }
+    },
+    {
+      "label": "account",
+      "scope": "snapshot/snapshot_restore_account_level.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --scope snapshot/snapshot_restore_account_level.sql --transaction-isolation READ-COMMITTED --label stage104-restore-account-v5 --timeout 180",
+      "runner_exit_code": 0,
+      "tester_exit_code": 0,
+      "timed_out": false,
+      "seconds": 3.0396442080382258,
+      "transaction_isolation": "READ-COMMITTED",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "metadata_compared": true,
+      "case_result_sha256": "929feba83f521112be13b9582bcb7ba77632d723d7747c52fb1a1dab59a6e453",
+      "total": 457,
+      "success": 457,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0,
+      "unreported_files": 0,
+      "unexecuted_files": 0,
+      "upstream_skipped_files": 0,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "runner_recorded_tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "evidence_directory": "target/mo-regression/stage104-restore-account-v5",
+      "artifacts": {
+        "summary.json": {
+          "sha256": "5beaadd1851ad1b756bceaf70fa77a72853326e4d25ac1d94283b1ef5d8c99ec",
+          "bytes": 1765
+        },
+        "report.txt": {
+          "sha256": "aaba0841a380396a1f5ef97b28e120a32eac17caa8ad3d9832e0094aa3db0ab8",
+          "bytes": 253
+        },
+        "success.txt": {
+          "sha256": "cfa05ddb142e5bdf09749b68b5cc750380ef3ec3758a1adb8977213b007da269",
+          "bytes": 83266
+        },
+        "error.txt": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "first-mismatches.json": {
+          "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+          "bytes": 3
+        },
+        "tester.log": {
+          "sha256": "8f697cc154c4890418886613718f4ed4b28fa11c80cd5b68340ba4ba3b6b3c50",
+          "bytes": 1596
+        },
+        "server.log": {
+          "sha256": "92b7b6109426023741480e9f9647779d6c20ddc50d2e939bf3457d6ca8e18ca1",
+          "bytes": 110
+        },
+        "tester.patch": {
+          "sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "bytes": 564
+        }
+      }
+    },
+    {
+      "label": "database",
+      "scope": "snapshot/snapshot_restore_database_level.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --scope snapshot/snapshot_restore_database_level.sql --transaction-isolation READ-COMMITTED --label stage104-restore-database-v5 --timeout 180",
+      "runner_exit_code": 0,
+      "tester_exit_code": 0,
+      "timed_out": false,
+      "seconds": 1.4176309580216184,
+      "transaction_isolation": "READ-COMMITTED",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "metadata_compared": true,
+      "case_result_sha256": "8aba04423d9dceacd9bca872dea1708fea899d5eb126ceb24a286c2a4b46079f",
+      "total": 213,
+      "success": 213,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0,
+      "unreported_files": 0,
+      "unexecuted_files": 0,
+      "upstream_skipped_files": 0,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "runner_recorded_tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "evidence_directory": "target/mo-regression/stage104-restore-database-v5",
+      "artifacts": {
+        "summary.json": {
+          "sha256": "ce24615e645b144de2f3fdd955e67c6dd48a3fdcbd182d9c4a6f27dc1803679b",
+          "bytes": 1767
+        },
+        "report.txt": {
+          "sha256": "05263df5fe8ef081ccdf815db5bb2ad0549b17be13de9669e72bf5682bcd8066",
+          "bytes": 254
+        },
+        "success.txt": {
+          "sha256": "033851635a689df52161907fa16d41e54dbbf95115217651a5419ed7062bbb1a",
+          "bytes": 33615
+        },
+        "error.txt": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "first-mismatches.json": {
+          "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+          "bytes": 3
+        },
+        "tester.log": {
+          "sha256": "44a09cd4b9fb4706a4b972f761790468fdfaadf9290c93dc1ae7a91c4ec1d8d1",
+          "bytes": 1602
+        },
+        "server.log": {
+          "sha256": "7600005a1b6c2a96d545d7ca3889c4972b57a0bb8350db6e256186fa7400c687",
+          "bytes": 110
+        },
+        "tester.patch": {
+          "sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "bytes": 564
+        }
+      }
+    },
+    {
+      "label": "cluster",
+      "scope": "snapshot/cluster/restore_cluster_simple.sql",
+      "command": "rtk python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --tester-source target/mo-tester --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --scope snapshot/cluster/restore_cluster_simple.sql --transaction-isolation READ-COMMITTED --label stage104-restore-cluster-v5 --timeout 180",
+      "runner_exit_code": 0,
+      "tester_exit_code": 0,
+      "timed_out": false,
+      "seconds": 2.6451946669840254,
+      "transaction_isolation": "READ-COMMITTED",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "metadata_compared": true,
+      "case_result_sha256": "b0a41d38aa1de210cc39acd07e15128ca988c7c78a2509638ae4c6b9fdf1e741",
+      "total": 420,
+      "success": 420,
+      "failed": 0,
+      "ignored": 0,
+      "abnormal": 0,
+      "unreported_files": 0,
+      "unexecuted_files": 0,
+      "upstream_skipped_files": 0,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "runner_recorded_tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "evidence_directory": "target/mo-regression/stage104-restore-cluster-v5",
+      "artifacts": {
+        "summary.json": {
+          "sha256": "61d2185ea707d36f51af05d57c26fb002c1e08ba55bee00e87eff18859e1420a",
+          "bytes": 1765
+        },
+        "report.txt": {
+          "sha256": "38928b0c6c100594e5c4c702d01f454f66d49174cf666c23270b0250307d7992",
+          "bytes": 253
+        },
+        "success.txt": {
+          "sha256": "1cff887d0969dc736969f45018d1583aa1fa4f3fdc89376bad28ae6c60d3ddce",
+          "bytes": 79940
+        },
+        "error.txt": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "first-mismatches.json": {
+          "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+          "bytes": 3
+        },
+        "tester.log": {
+          "sha256": "924742fe6edde60e37857910a8d2a62576076a992abab085b03430a686745e96",
+          "bytes": 1596
+        },
+        "server.log": {
+          "sha256": "7d399399530108e4e6442ef4e8fd6b05355a8711f5c64a27d818639b2e0b70c5",
+          "bytes": 110
+        },
+        "tester.patch": {
+          "sha256": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "bytes": 564
+        }
+      }
+    }
+  ],
+  "real_restore_restart_probe": {
+    "executed_command": "rtk python3 /tmp/mors_snapshot_restore_probe_v5.py --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --output target/stage104-shared-mechanism/snapshot-restart-probe-v5",
+    "reproduce_command": "python3 target/stage104-shared-mechanism/snapshot-restart-probe-v5/probe.py --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors --output target/stage104-shared-mechanism/snapshot-restart-probe-v5-repro",
+    "exit_code": 0,
+    "status": "passed",
+    "python": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "pymysql": "2.2.8",
+    "steps": 34,
+    "lifecycle": [
+      {
+        "phase": "before-restart",
+        "pid": 23357,
+        "port": 49451,
+        "command": [
+          "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors",
+          "serve",
+          "--data",
+          "/var/folders/5s/fbslxstn1p9bxfm7k1pq_7km0000gn/T/mors-snapshot-restart-xgsrwoud/data",
+          "--listen",
+          "127.0.0.1:0",
+          "--user",
+          "fixture"
+        ],
+        "exit_code": 0
+      },
+      {
+        "phase": "after-restart",
+        "pid": 23376,
+        "port": 49479,
+        "command": [
+          "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors",
+          "serve",
+          "--data",
+          "/var/folders/5s/fbslxstn1p9bxfm7k1pq_7km0000gn/T/mors-snapshot-restart-xgsrwoud/data",
+          "--listen",
+          "127.0.0.1:0",
+          "--user",
+          "fixture"
+        ],
+        "exit_code": 0
+      }
+    ],
+    "listener": "127.0.0.1:0 with dynamically assigned non-6001 loopback ports",
+    "required_step_labels_confirmed": [
+      "catalog-after-restart",
+      "catalog-database-after-restart",
+      "cluster-history-after-restart",
+      "fresh-connection-after-catalog",
+      "information-schema-after-restart",
+      "primary-point-after-restart",
+      "primary-point-after-restore",
+      "table-history-after-restart",
+      "unique-point-after-restart",
+      "unique-point-after-restore"
+    ],
+    "primary_and_unique_point_lookup_after_restore_and_restart": true,
+    "system_catalog_and_information_schema_after_restart": true,
+    "table_and_cluster_history_after_restart": true,
+    "fresh_connection_after_catalog_queries": true,
+    "fatal_or_engine_stopped_markers_in_server_logs": 0,
+    "evidence_directory": "target/stage104-shared-mechanism/snapshot-restart-probe-v5",
+    "probe_sha256": "d6057daf34eab22c5891cb6dec5713b1c02b5eab29a8be3c1526f55f6ad6ebc8",
+    "summary_sha256": "5cf611f3ea30bf469573defb55cf9aeef1b5c0c2834fb6a504b1b1b2b571d719",
+    "steps_sha256": "d136332742ccc708aa64aa81007fc1f0587e0000502cedafd4657ea5b2389919",
+    "lifecycle_sha256": "bb8b0b33b9409d6cf6860aafac5a13f823ecb1115bee6b226629d849f022445c",
+    "server_logs": {
+      "server-before-restart.log": {
+        "sha256": "b92731b6b723a70cbdc9d82470835aaf9552346784a5fe722f01bda2dc14b184",
+        "bytes": 110
+      },
+      "server-after-restart.log": {
+        "sha256": "bdbc3aa67a08a3b3ca431743f7bc53d24c00ed025614206877da26cfa6a64dd7",
+        "bytes": 110
+      }
+    }
+  },
+  "rust_checks": {
+    "all_target_check": {
+      "command": "rtk cargo check -p mors-kernel --all-targets --locked",
+      "exit_code": 0,
+      "seconds": 851.9,
+      "log": "target/stage104-shared-mechanism/cargo-check-all-targets-v5.log",
+      "log_sha256": "0c5b29666634470423dfb85e711fb69651efaa46a918372e316b53b1be1cbcc2"
+    },
+    "focused_and_adjacent": {
+      "execution": "Eight existing test binaries copied to /tmp/mors-v5-recovery-tests and run serially to avoid the observed worktree dyld startup stall.",
+      "suites": [
+        {
+          "suite": "relation_snapshots",
+          "exit_code": 0,
+          "seconds": 159.15838045801502,
+          "passed": 6,
+          "failed": 0,
+          "ignored": 0,
+          "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s",
+          "log": "target/stage104-shared-mechanism/focused-v5-relation_snapshots.log",
+          "log_sha256": "869cd5cd544a96822b7527db1f286eb9a04df14bda346a5514847f924f6c7ffa"
+        },
+        {
+          "suite": "tenant_namespaces",
+          "exit_code": 0,
+          "seconds": 2.6625085830455646,
+          "passed": 3,
+          "failed": 0,
+          "ignored": 1,
+          "summary": "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.55s",
+          "log": "target/stage104-shared-mechanism/focused-v5-tenant_namespaces.log",
+          "log_sha256": "c46583ca958675c439a4d1b131e7100533ceae6ffce43fb19ade2b31e43bbe4f"
+        },
+        {
+          "suite": "protected_databases",
+          "exit_code": 0,
+          "seconds": 2.2608630420290865,
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0,
+          "summary": "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s",
+          "log": "target/stage104-shared-mechanism/focused-v5-protected_databases.log",
+          "log_sha256": "5cca6235826b9c88e2f952785351c0bca52b32d2cbcf0870e5a100b194cedbd2"
+        },
+        {
+          "suite": "publication_subscription",
+          "exit_code": 0,
+          "seconds": 2.3719568750238977,
+          "passed": 6,
+          "failed": 0,
+          "ignored": 1,
+          "summary": "test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.28s",
+          "log": "target/stage104-shared-mechanism/focused-v5-publication_subscription.log",
+          "log_sha256": "7478175fffceec8619837921c4e74aaa336a7f70eb238b3de040b80079ef59bf"
+        },
+        {
+          "suite": "ownership",
+          "exit_code": 0,
+          "seconds": 1.6160779590136372,
+          "passed": 2,
+          "failed": 0,
+          "ignored": 1,
+          "summary": "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.54s",
+          "log": "target/stage104-shared-mechanism/focused-v5-ownership.log",
+          "log_sha256": "dc4f8893e43115a47f920d961e948abf42d6740c6347b284b93f6e6ed646c999"
+        },
+        {
+          "suite": "role_inheritance",
+          "exit_code": 0,
+          "seconds": 2.7419509590254165,
+          "passed": 4,
+          "failed": 0,
+          "ignored": 1,
+          "summary": "test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.61s",
+          "log": "target/stage104-shared-mechanism/focused-v5-role_inheritance.log",
+          "log_sha256": "384f73c484c2691fb211919371e9549d3a9b0dcf7f656f830c376fd44ae866aa"
+        },
+        {
+          "suite": "sql_prepare",
+          "exit_code": 0,
+          "seconds": 2.0220605420181528,
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0,
+          "summary": "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s",
+          "log": "target/stage104-shared-mechanism/focused-v5-sql_prepare.log",
+          "log_sha256": "0c72f2a00a7b0e774cb2d50d10e85e72968d1dcd6ed27d61484c6137dd3a060b"
+        },
+        {
+          "suite": "transaction_snapshots",
+          "exit_code": 0,
+          "seconds": 1.5143309159902856,
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0,
+          "summary": "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s",
+          "log": "target/stage104-shared-mechanism/focused-v5-transaction_snapshots.log",
+          "log_sha256": "b4d6c1f8c5e516bf669b3b455c629ecc1623e8d78b7d4d829a103ab80f06992c"
+        }
+      ],
+      "total_passed": 37,
+      "total_failed": 0,
+      "total_ignored": 4,
+      "summary": "target/stage104-shared-mechanism/focused-recovery-v5.json",
+      "summary_sha256": "de8b1e787a97407843bb3c8015116b50337a66ddc68a0ff45dcb2e7c01051201"
+    },
+    "workspace_attempts": [
+      {
+        "command": "rtk cargo test --workspace --locked",
+        "outcome": "stopped_after_confirmed_dyld_start_stalls",
+        "passed": false,
+        "duration_seconds_at_stop": 3336,
+        "last_observed_target": "batch_roles",
+        "samples": [
+          "target/stage104-shared-mechanism/dyld-workspace-v5-sample.txt",
+          "target/stage104-shared-mechanism/dyld-relation-v5-sample.txt"
+        ],
+        "subsequent_evidence": "Eight copied focused test binaries completed with exit 0; relation_snapshots started after the dyld delay and the remaining seven started normally.",
+        "exit_code": null,
+        "log": "target/stage104-shared-mechanism/cargo-test-workspace-v5.log",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "full_workspace_passed": false
+      },
+      {
+        "command": "rtk proxy cargo test --workspace --locked",
+        "outcome": "stopped_after_repeated_dyld_start_stalls",
+        "passed": false,
+        "stop_reason": "account_drop repeated the previously observed _dyld_start stall; it later completed, and account_management_grants showed the same delayed-start pattern. The full command was stopped to avoid repeating the environment stall across every remaining test binary.",
+        "completed_suite_summaries": [
+          {
+            "passed": 3,
+            "failed": 0,
+            "ignored": 1
+          },
+          {
+            "passed": 142,
+            "failed": 0,
+            "ignored": 1
+          },
+          {
+            "passed": 3,
+            "failed": 0,
+            "ignored": 1
+          },
+          {
+            "passed": 7,
+            "failed": 0,
+            "ignored": 1
+          },
+          {
+            "passed": 2,
+            "failed": 0,
+            "ignored": 1
+          },
+          {
+            "passed": 3,
+            "failed": 0,
+            "ignored": 1
+          }
+        ],
+        "completed_suites": 6,
+        "completed_passed": 160,
+        "completed_failed": 0,
+        "completed_ignored": 6,
+        "last_running_target": "tests/account_management_options.rs (target/debug/deps/account_management_options-14cd6bcacca0b6d4)",
+        "log": "target/stage104-shared-mechanism/cargo-test-workspace-v5-retry.log",
+        "log_sha256": "0410552a0582f0acd096dc9febd8fbed1c18c10296fda84848b335453c6604cb",
+        "sample": "target/stage104-shared-mechanism/dyld-account-drop-v5-retry-sample.txt",
+        "note": "These partial counts are not a workspace-test pass. Eight focused copied binaries separately passed 37 tests with 4 ignored.",
+        "exit_code": null,
+        "seconds_before_stop": 1175.8,
+        "full_workspace_passed": false,
+        "partial_results_not_accepted_as_full_suite": true
+      }
+    ]
+  },
+  "other_checks": {
+    "script_unit_tests": {
+      "passed": 21,
+      "failed": 0,
+      "exit_code": 0,
+      "evidence": "target/stage104-shared-mechanism/make-check-remaining-v5.log"
+    },
+    "rust_and_go_format_check": {
+      "exit_code": 0,
+      "evidence": "target/stage104-shared-mechanism/make-check-remaining-v5.log"
+    },
+    "workspace_clippy": {
+      "exit_code": 101,
+      "errors": 14,
+      "warnings": 1,
+      "passed": false,
+      "scope_note": "Diagnostics point to decimal, expr, join, storage and write lint locations unchanged by this recovery work. No unrelated lint cleanup was included.",
+      "full_log": "target/stage104-shared-mechanism/cargo-clippy-v5-full.log",
+      "full_log_sha256": "7d7e57e470e4ca0019253246d2575aa5a30d67faeb041073c54c2c4ea8d1c206",
+      "error_log": "target/stage104-shared-mechanism/cargo-clippy-v5-errors.log",
+      "error_log_sha256": "9673db0e10a959dd2ac5d548fcd36bf391e76a3f0258cd38786b32bcd7c44e89"
+    },
+    "go_race": {
+      "command": "go test -race ./cmd/... ./internal/...",
+      "exit_code": 1,
+      "passed": 172,
+      "failed": 2,
+      "failures": [
+        "TestStringCodecsOrdinaryPrepared: TO_BASE64 first column expected VARCHAR, actual TEXT",
+        "TestStringCompositionExactValuesAndPreparedFields: DECIMAL arithmetic operand is not implemented"
+      ],
+      "historical_attribution": "Unverified; the gateway, decimal, expression and aggregate owners are outside this recovery diff and no separate baseline causality run was performed.",
+      "full_log": "target/stage104-shared-mechanism/go-test-v5-full.log",
+      "full_log_sha256": "408272c557dd8d9d6fdd046965426101b44837660b82b7207cfe0978cf32f1ad",
+      "summary_log": "target/stage104-shared-mechanism/go-checks-v5.log",
+      "summary_log_sha256": "76f56d66857a88577c2969b2f565101ed8d559b6f75f30f5e034fc279385e669"
+    },
+    "go_vet": {
+      "command": "go vet ./cmd/... ./internal/...",
+      "exit_code": 0,
+      "log": "target/stage104-shared-mechanism/go-vet-v5.log",
+      "log_sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    "make_inventory": {
+      "completed": false,
+      "passed": false,
+      "attempts": [
+        {
+          "command": "make inventory",
+          "outcome": "time_limit",
+          "exit_code": null,
+          "seconds": 10.009675583045464,
+          "log": "target/stage104-shared-mechanism/make-inventory-v5.log",
+          "log_bytes": 104,
+          "passed": false
+        },
+        {
+          "command": "PYTHONUNBUFFERED=1 make inventory",
+          "outcome": "time_limit",
+          "exit_code": null,
+          "seconds": 10.013346207968425,
+          "log": "target/stage104-shared-mechanism/make-inventory-v5-unbuffered.log",
+          "log_bytes": 104,
+          "passed": false
+        }
+      ],
+      "prior_evidence": "target/stage104-shared-mechanism/code-inventory-recovery-final.txt confirms the retained aggregate dependency cycle and sustained diagnostics; no inventory success is claimed."
+    },
+    "aggregate_make_check": {
+      "passed": false,
+      "completed": false,
+      "reason": "The chained remaining checks stopped at workspace Clippy exit 101. Go race and go vet were then run separately; Go race also retained two failures.",
+      "evidence": "target/stage104-shared-mechanism/make-check-remaining-v5.log",
+      "evidence_sha256": "675659860f283decfeeec7d9db177fa3e0a145f60642bff731078d4b5ddc5b82"
+    }
+  },
+  "development_failures_retained": {
+    "v4_database_restore": {
+      "total": 213,
+      "success": 211,
+      "failed": 2,
+      "tester_exit_code": 1,
+      "evidence_directory": "target/mo-regression/stage104-restore-database-v4",
+      "summary_sha256": "a0261fbdbf02152fc8d5f358fc1848085c7a86239f66c40a65f521051a397013",
+      "fix": "Added the shared snapshot-owner guard to database restore, matching the existing table boundary, with exact error regression. The unchanged official file then passed 213/213 on v5."
+    },
+    "workspace_environment_samples": [
+      "target/stage104-shared-mechanism/dyld-workspace-v5-sample.txt",
+      "target/stage104-shared-mechanism/dyld-relation-v5-sample.txt",
+      "target/stage104-shared-mechanism/dyld-account-drop-v5-retry-sample.txt"
+    ],
+    "notes": "Failed checks and stopped attempts remain evidence; none are counted as passes."
+  },
+  "static_hygiene": {
+    "git_diff_check_exit_code": 0,
+    "audit_json_parse_exit_code": 0
+  },
+  "acceptance": {
+    "complete_official_table_file_accepted_locally": true,
+    "complete_official_account_file_accepted_locally": true,
+    "complete_official_database_file_accepted_locally": true,
+    "unchanged_official_cluster_file_accepted_locally": true,
+    "real_restart_catalog_and_point_lookup_guard_accepted_locally": true,
+    "reproducible_frozen_binary_confirmed": true,
+    "independent_followup_verification": "pending",
+    "first_gate_independently_accepted": "Unverified",
+    "aggregate_make_check_passed": false,
+    "full_workspace_test_passed": false,
+    "account_topology_change_restore_accepted": false,
+    "deleted_account_or_cluster_to_account_restore_accepted": false,
+    "pitr_accepted": false,
+    "dedicated_snapshot_crash_fault_injection_power_loss_or_format_migration_accepted": false,
+    "full_matrixflow_product_accepted": false,
+    "user_development_replacement_line_complete": false,
+    "sf1_tpch_or_performance_stage_started": false,
+    "second_or_third_gate_started": false,
+    "cj_started": false
+  },
+  "environment_safety": {
+    "docker_used": false,
+    "business_containers_or_volumes_touched": false,
+    "host_6001_used": false,
+    "target_cleaned": false,
+    "official_sql_result_or_comparator_changed": false,
+    "new_worktree_or_parallel_session_created": false
+  }
+}

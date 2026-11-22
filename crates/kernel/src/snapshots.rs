@@ -80,7 +80,7 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
             Scope::Account => {
                 record.database.is_none()
                     && record.table.is_none()
-                    && matches!(record.account_name.as_str(), "" | "sys")
+                    && (record.owner == 0 || !record.account_name.is_empty())
             }
             Scope::Cluster => {
                 record.database.is_none()
@@ -88,7 +88,7 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
                     && record.account_name.is_empty()
             }
             Scope::Table => {
-                record.account_name == "sys"
+                !record.account_name.is_empty()
                     && record.databases.len() == 1
                     && record.database.as_deref() == Some(record.databases[0].name.as_str())
                     && record.table.as_ref().is_some_and(|table| {
@@ -99,9 +99,14 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
         if record.name != key.value()
             || crate::schema::ident(&record.name)? != record.name
             || record.id == 0
-            || record.owner != 0
+            || (record.scope == Scope::Cluster && record.owner != 0)
             || !ids.insert(record.id)
             || (modern && version < 78)
+            || ((record.owner != 0
+                || (record.scope != Scope::Cluster
+                    && !record.account_name.is_empty()
+                    && record.account_name != "sys"))
+                && version < 79)
             || record
                 .created_time
                 .as_ref()
@@ -181,6 +186,14 @@ fn required(view: &View<'_>, name: &str) -> Result<Record> {
     })
 }
 
+fn record_account(record: &Record) -> &str {
+    if record.scope == Scope::Account && record.account_name.is_empty() {
+        "sys"
+    } else {
+        &record.account_name
+    }
+}
+
 fn creation_time(context: EvalContext<'_>) -> Result<String> {
     let now = crate::temporal_conversion::utc_timestamp(context.statement_time, 6)?;
     let Cell::Timestamp(value) =
@@ -218,6 +231,9 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
             }
         }
     }
+    records.retain(|record| {
+        context.tenant == 0 || record.scope != Scope::Cluster && record.owner == context.tenant
+    });
     records.sort_by(|left, right| {
         right
             .created_time
@@ -228,11 +244,7 @@ pub(crate) fn show(view: &View<'_>, context: EvalContext<'_>, prepare: bool) -> 
     if !prepare {
         for record in records {
             check_cancel(context.cancel)?;
-            let account_name = if record.account_name.is_empty() && record.scope == Scope::Account {
-                "sys".to_owned()
-            } else {
-                record.account_name
-            };
+            let account_name = record_account(&record).to_owned();
             rows.push(vec![
                 Cell::Text(record.name),
                 record.created_time.map_or(Cell::Null, Cell::Text),
@@ -326,7 +338,7 @@ pub(crate) fn rewrite(query: &Query, internal: Option<&str>) -> Result<Query> {
 
 pub(crate) fn bind(view: &View<'_>, tenant: u64, relation: &str, snapshot: &str) -> Result<String> {
     let record = required(view, snapshot)?;
-    if matches!(record.scope, Scope::Account | Scope::Table) && record.owner != tenant {
+    if record.scope != Scope::Cluster && record.owner != tenant && tenant != 0 {
         return Err(Error::new(
             20101,
             "HY000",
@@ -346,7 +358,15 @@ pub(crate) fn bind(view: &View<'_>, tenant: u64, relation: &str, snapshot: &str)
     let database = record
         .databases
         .iter()
-        .find(|database| database.tenant == tenant && database.name == database_name)
+        .find(|database| {
+            database.tenant
+                == if record.scope == Scope::Cluster {
+                    tenant
+                } else {
+                    record.owner
+                }
+                && database.name == database_name
+        })
         .ok_or_else(|| Error::new(1049, "42000", format!("unknown database {database_name}")))?;
     let internal = format!("{}.{}", database.internal, table);
     let snapshot_view = view.with_tenant(INTERNAL_TENANT);
@@ -499,9 +519,34 @@ fn create(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if matches!(scope, Scope::Account | Scope::Table) && account != "sys" {
-        return Err(Error::unsupported(
-            "only system account and table snapshots are implemented",
+    if scope == Scope::Cluster && context.tenant != 0 {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "non-sys account can't create cluster level snapshot",
+        ));
+    }
+    let account = if scope == Scope::Cluster || !account.is_empty() {
+        account
+    } else {
+        crate::engine::publication::account_name(view, context.tenant)?
+    };
+    let owner = if account.is_empty() || account == "sys" {
+        0
+    } else {
+        crate::engine::publication::account_tenant(view, &account)?.ok_or_else(|| {
+            Error::new(
+                20101,
+                "HY000",
+                format!("internal error: account {account} does not exist"),
+            )
+        })?
+    };
+    if context.tenant != 0 && owner != context.tenant {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "snapshot is not visible to this account",
         ));
     }
     if get(view, &name)?.is_some() {
@@ -518,28 +563,25 @@ fn create(
         let Some((database, table)) = &object else {
             return Err(storage("missing table snapshot target"));
         };
-        let source_view = View::Write(tx, context.tenant, None);
+        let source_view = View::Write(tx, owner, None);
         if source_view.virtual_system_database(database)? {
             return Err(Error::unsupported(
                 "snapshots of system databases are not implemented",
             ));
         }
-        if source_view
-            .subscription(context.tenant, database)?
-            .is_some()
-        {
+        if source_view.subscription(owner, database)?.is_some() {
             return Err(Error::unsupported(
                 "snapshots of subscribed databases are not implemented",
             ));
         }
         source_view.database_exists(database)?;
         source_view.schema(&format!("{database}.{table}"))?;
-        plan.push((context.tenant, database.clone(), vec![table.clone()]));
+        plan.push((owner, database.clone(), vec![table.clone()]));
     } else {
         if object.is_some() {
             return Err(storage("unexpected table snapshot target"));
         }
-        for tenant in source_tenants(tx, scope, context.tenant)? {
+        for tenant in source_tenants(tx, scope, owner)? {
             let source_view = View::Write(tx, tenant, None);
             for database in source_databases(&source_view, tenant)? {
                 let tables = source_view.tables(&database)?;
@@ -565,7 +607,7 @@ fn create(
         .get("version")
         .map_err(storage)?
         .map_or(1, |value| value.value());
-    format.insert("version", version.max(78)).map_err(storage)?;
+    format.insert("version", version.max(79)).map_err(storage)?;
     std::mem::drop(format);
     let id = next_id(tx)?;
     let mut records = Vec::new();
@@ -597,7 +639,7 @@ fn create(
     let record = Record {
         name: name.clone(),
         id,
-        owner: context.tenant,
+        owner,
         scope,
         databases: records,
         created_time: Some(creation_time(context)?),
@@ -617,7 +659,13 @@ fn create(
     Ok(Reply::default())
 }
 
-fn drop(tx: &WriteTransaction, view: &View<'_>, name: String, if_exists: bool) -> Result<Reply> {
+fn drop(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    name: String,
+    if_exists: bool,
+) -> Result<Reply> {
     let Some(record) = get(view, &name)? else {
         return if if_exists {
             Ok(Reply::default())
@@ -629,6 +677,7 @@ fn drop(tx: &WriteTransaction, view: &View<'_>, name: String, if_exists: bool) -
             ))
         };
     };
+    authorize_record(&record, context)?;
     for database in record.databases {
         let start = tenant_key(INTERNAL_TENANT, &format!("{}.", database.internal));
         let end = tenant_key(INTERNAL_TENANT, &format!("{}/", database.internal));
@@ -658,7 +707,6 @@ fn drop(tx: &WriteTransaction, view: &View<'_>, name: String, if_exists: bool) -
 #[allow(clippy::too_many_arguments)]
 fn restore_database_copy(
     tx: &WriteTransaction,
-    source_view: &View<'_>,
     context: EvalContext<'_>,
     database: &str,
     saved: &str,
@@ -672,7 +720,7 @@ fn restore_database_copy(
         Ok(()) => {
             crate::write::execute(
                 (Command::DropDatabase(database.to_owned(), false), None),
-                (tx, source_view),
+                (tx, &target),
                 context,
                 cancel,
                 sequences,
@@ -686,7 +734,7 @@ fn restore_database_copy(
     };
     crate::write::execute(
         (Command::CreateDatabase(database.to_owned(), false), None),
-        (tx, source_view),
+        (tx, &target),
         context,
         cancel,
         sequences,
@@ -711,7 +759,9 @@ fn restore_database_copy(
 }
 
 fn authorize_record(record: &Record, context: EvalContext<'_>) -> Result<()> {
-    if record.scope != Scope::Cluster && record.owner != context.tenant {
+    if record.scope == Scope::Cluster && context.tenant != 0
+        || record.scope != Scope::Cluster && record.owner != context.tenant && context.tenant != 0
+    {
         return Err(Error::new(
             20101,
             "HY000",
@@ -734,13 +784,45 @@ fn restore_database(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if account != "sys" {
-        return Err(Error::unsupported(
-            "only system database restore is implemented",
+    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    let account = if account.is_empty() {
+        current_account.clone()
+    } else {
+        account
+    };
+    if account != current_account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore database from other account's snapshot",
+        ));
+    }
+    if source_view.virtual_system_database(&database)? {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!("internal error: can't restore db: {database}"),
         ));
     }
     let record = required(source_view, &snapshot)?;
     authorize_record(&record, context)?;
+    if record.scope != Scope::Cluster && record.owner != context.tenant {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore database from other account's snapshot",
+        ));
+    }
+    if record.scope != Scope::Cluster && record_account(&record) != account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!(
+                "internal error: accountName({account}) does not match snapshot.accountName({})",
+                record_account(&record)
+            ),
+        ));
+    }
     if record.scope == Scope::Table {
         return Err(Error::unsupported(
             "database restore from a table snapshot is not implemented",
@@ -755,7 +837,6 @@ fn restore_database(
         .clone();
     restore_database_copy(
         tx,
-        source_view,
         context,
         &database,
         &saved,
@@ -781,13 +862,46 @@ fn restore_table(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    if account != "sys" {
-        return Err(Error::unsupported(
-            "only system table restore is implemented",
+    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    let account = if account.is_empty() {
+        current_account.clone()
+    } else {
+        account
+    };
+    if account != current_account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore table from other account's snapshot",
+        ));
+    }
+    let target = View::Write(tx, context.tenant, None);
+    if target.virtual_system_database(&database)? {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!("internal error: can't restore db: {database}"),
         ));
     }
     let record = required(source_view, &snapshot)?;
     authorize_record(&record, context)?;
+    if record.scope != Scope::Cluster && record.owner != context.tenant {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore table from other account's snapshot",
+        ));
+    }
+    if record.scope != Scope::Cluster && record_account(&record) != account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!(
+                "internal error: accountName({account}) does not match snapshot.accountName({})",
+                record_account(&record)
+            ),
+        ));
+    }
     if record.scope == Scope::Cluster {
         return Err(Error::unsupported(
             "table restore from a cluster snapshot is not implemented",
@@ -818,19 +932,13 @@ fn restore_table(
             "snapshots containing stored views or foreign keys are not implemented",
         ));
     }
-    let target = View::Write(tx, context.tenant, None);
-    if target.virtual_system_database(&database)? {
-        return Err(Error::unsupported(
-            "restore to a system database is not implemented",
-        ));
-    }
     crate::engine::publication::reject_write(&target, context.tenant, &database)?;
     match target.database_exists(&database) {
         Ok(()) => {}
         Err(error) if error.code == 1049 => {
             crate::write::execute(
                 (Command::CreateDatabase(database.clone(), false), None),
-                (tx, source_view),
+                (tx, &target),
                 context,
                 cancel,
                 sequences,
@@ -851,7 +959,7 @@ fn restore_table(
                     ),
                     None,
                 ),
-                (tx, source_view),
+                (tx, &target),
                 context,
                 cancel,
                 sequences,
@@ -874,6 +982,136 @@ fn restore_table(
         initialize_format,
     )?;
     Ok(Reply::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_account(
+    tx: &WriteTransaction,
+    source_view: &View<'_>,
+    context: EvalContext<'_>,
+    account: String,
+    to_account: Option<String>,
+    snapshot: String,
+    sequences: &Sequences,
+    creator: &crate::views::Creator,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    cancel: &AtomicBool,
+) -> Result<(Reply, Vec<(u64, String)>)> {
+    if to_account.is_some() && context.tenant != 0 {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: non-sys account can't restore snapshot to another account",
+        ));
+    }
+    let record = required(source_view, &snapshot)?;
+    authorize_record(&record, context)?;
+    if record.scope != Scope::Account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can't restore account from db or table level snapshot",
+        ));
+    }
+    let snapshot_account = record_account(&record);
+    if snapshot_account != account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            format!(
+                "internal error: accountName({account}) does not match snapshot.accountName({snapshot_account})"
+            ),
+        ));
+    }
+    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    if context.tenant != 0 && account != current_account {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: non-sys account can't restore another account",
+        ));
+    }
+    let target_account = to_account.as_deref().unwrap_or(&account);
+    if target_account == "sys" && record.owner != 0 {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: non-sys account's snapshot can't restore to sys account",
+        ));
+    }
+    let target_tenant = crate::engine::publication::account_tenant(source_view, target_account)?
+        .ok_or_else(|| {
+            Error::new(
+                20101,
+                "HY000",
+                format!("internal error: account {target_account} does not exist"),
+            )
+        })?;
+    let target = View::Write(tx, target_tenant, None);
+    let dropped = restorable_databases(&target)?;
+    for database in &dropped {
+        crate::engine::protected_databases::check(&target, database)?;
+        target.check_drop_database(target_tenant, database)?;
+    }
+    let saved_view = View::Write(tx, INTERNAL_TENANT, None);
+    for database in &record.databases {
+        for table in saved_view.tables(&database.internal)? {
+            let schema = saved_view.schema(&format!("{}.{table}", database.internal))?;
+            if schema.view || !schema.foreign_keys.is_empty() {
+                return Err(storage("invalid account snapshot relation"));
+            }
+        }
+    }
+    let target_context = EvalContext {
+        tenant: target_tenant,
+        ..context
+    };
+    let target_creator = crate::views::Creator {
+        role: if target_tenant == context.tenant {
+            creator.role
+        } else {
+            None
+        },
+        user: if target_tenant == context.tenant {
+            creator.user
+        } else {
+            None
+        },
+        definer: creator.definer.clone(),
+    };
+    for database in &dropped {
+        crate::write::execute(
+            (Command::DropDatabase(database.clone(), false), None),
+            (tx, &target),
+            target_context,
+            cancel,
+            sequences,
+            &target_creator,
+            initialize_format,
+        )?;
+    }
+    for database in &record.databases {
+        if database.name == "default" {
+            continue;
+        }
+        restore_database_copy(
+            tx,
+            target_context,
+            &database.name,
+            &database.internal,
+            sequences,
+            &target_creator,
+            initialize_format,
+            cancel,
+        )?;
+    }
+    Ok((
+        Reply::default(),
+        dropped
+            .into_iter()
+            .map(|database| (target_tenant, database))
+            .collect(),
+    ))
 }
 
 fn restorable_databases(view: &View<'_>) -> Result<Vec<String>> {
@@ -960,7 +1198,6 @@ fn restore_cluster(
         }
         restore_database_copy(
             tx,
-            source_view,
             EvalContext {
                 tenant: database.tenant,
                 ..context
@@ -977,11 +1214,16 @@ fn restore_cluster(
 }
 
 fn authorize(context: EvalContext<'_>) -> Result<()> {
-    if context.tenant != 0 || context.current_role != "moadmin" {
+    let administrator = if context.tenant == 0 {
+        "moadmin"
+    } else {
+        "accountadmin"
+    };
+    if context.current_role != administrator {
         return Err(Error::new(
             20101,
             "HY000",
-            "snapshot administration requires moadmin on the system account",
+            "internal error: do not have privilege to execute the statement",
         ));
     }
     Ok(())
@@ -1023,7 +1265,27 @@ pub(crate) fn execute(
             initialize_format,
             cancel,
         )?,
-        Command::DropSnapshot { name, if_exists } => drop(tx, source_view, name, if_exists)?,
+        Command::DropSnapshot { name, if_exists } => {
+            drop(tx, source_view, context, name, if_exists)?
+        }
+        Command::RestoreAccount {
+            account,
+            to_account,
+            snapshot,
+        } => {
+            return restore_account(
+                tx,
+                source_view,
+                context,
+                account,
+                to_account,
+                snapshot,
+                sequences,
+                creator,
+                initialize_format,
+                cancel,
+            );
+        }
         Command::RestoreDatabase {
             account,
             database,

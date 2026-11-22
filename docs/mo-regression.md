@@ -1,5 +1,34 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-23 官方整份租户、账户、数据库、表与集群恢复
+
+Confirmed（本地 v5 有界结果，独立核验待执行）：冻结 `bin/mors` 及 `target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors` 的 SHA-256 均为 `23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`、官方比较器、READ COMMITTED、UTC 和 6000 ms socket timeout，以同一候选串行执行：
+
+| 官方原文件 | total | success | failed / ignored / abnormal | tester / runner | 证据 |
+|---|---:|---:|---:|---:|---|
+| `snapshot/snapshot_restore_table_level.sql` | 207 | 207 | 0 / 0 / 0 | 0 / 0 | `target/mo-regression/stage104-restore-table-v5` |
+| `snapshot/snapshot_restore_account_level.sql` | 457 | 457 | 0 / 0 / 0 | 0 / 0 | `target/mo-regression/stage104-restore-account-v5` |
+| `snapshot/snapshot_restore_database_level.sql` | 213 | 213 | 0 / 0 / 0 | 0 / 0 | `target/mo-regression/stage104-restore-database-v5` |
+| `snapshot/cluster/restore_cluster_simple.sql` | 420 | 420 | 0 / 0 / 0 | 0 / 0 | `target/mo-regression/stage104-restore-cluster-v5` |
+
+每份命令形式如下，仅替换表中的 scope 与 label；实际执行 label 分别为 `stage104-restore-{table,account,database,cluster}-v5`，timeout 均为 180 秒：
+
+```sh
+python3 scripts/mo_regression.py \
+  --mo-source /Users/fangyuan/code/matrixone \
+  --tester-source target/mo-tester \
+  --binary target/stage104-shared-mechanism/snapshot-restore-candidate-v5/mors \
+  --scope snapshot/snapshot_restore_table_level.sql \
+  --transaction-isolation READ-COMMITTED \
+  --label stage104-restore-table-v5 --timeout 180
+```
+
+四份均无超时、未报告、未执行、上游跳过、结果解析或基础设施诊断，`metadata_compared=true`，空错误文件与报告计数已机械复核。表级 `case_result_sha256=cd251f6fb3f63640978d4b2a3b395f29c90bbaa024ea9daa08fc613b5afea50e`，与独立核验的 **170/207、37 failed** 输入一致；集群 `case_result_sha256=b0a41d38aa1de210cc39acd07e15128ca988c7c78a2509638ae4c6b9fdf1e741`，与独立 **420/420** 输入一致。独立旧证据分别位于 `stage104-restore-table-indep-20261122-2236` 和 `stage104-restore-cluster-indep-20261122-2232`，不与本地 v5 结果混计。
+
+同一候选的真实 PyMySQL 探针在 `target/stage104-shared-mechanism/snapshot-restart-probe-v5/` 完成 **34 步**：表/集群快照历史读取、表恢复、兄弟表保留、自增继续写入、主键与唯一键等值点查，以及同一数据目录真实重启后的系统目录、information schema、在线行、新连接和两类历史读取。两个服务进程均 exit 0，监听使用动态 loopback 非 6001 端口。
+
+脚本单测 **21/21**、格式检查与内核全目标 `cargo check`（exit 0，851.90 秒）通过；八个恢复与相邻聚焦目标合计 **37 通过、4 个条件忽略、0 失败**。`make inventory` 两次有界执行均未完成，全 workspace Clippy 保留 14 个指向未修改位置的 lint 错误，Go race 为 **172 通过、2 失败**（字符串元数据与 DECIMAL 组合，相关 owner 未修改，历史归因 `Unverified`），`go vet` 通过，聚合 `make check` 未通过。完整 workspace 测试两次遇到测试二进制 `_dyld_start` 停滞；重试在完成 6 个目标、160 通过后停止，未计全量通过。详细退出状态与其余检查见[最终机器审计](../compatibility/results/2026-11-23-snapshot-restore-followup-final-audit-macos-arm64.json)。官方四份 SQL/result 的 tracked diff 为空，tester 仅保留既有 `RSMetaData.java` 补丁，diff SHA-256 为 `feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91`。未修改官方输入或比较器，未清理 target，未使用宿主 6001、业务容器或业务数据卷，未进入 SF1 或后续阶段。
+
 ## 2026-11-22 官方集群恢复与表级恢复验收
 
 Confirmed（有界快照恢复）：冻结 `bin/mors` 及其验收副本的 SHA-256 均为 `72a0f4fa33da494bce2ea91f5472e0ef04827682bdb24940ef5d93c0e6a41936`。使用固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`、官方比较器、READ COMMITTED、UTC 和 6000 ms socket timeout，回放未修改的 `snapshot/cluster/restore_cluster_simple.sql`：

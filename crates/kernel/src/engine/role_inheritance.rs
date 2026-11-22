@@ -736,6 +736,7 @@ pub(super) fn authorize(
             crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::ShowSnapshots
+            | crate::sql::Command::RestoreAccount { .. }
             | crate::sql::Command::RestoreDatabase { .. }
             | crate::sql::Command::RestoreTable { .. }
             | crate::sql::Command::RestoreCluster { .. } => {

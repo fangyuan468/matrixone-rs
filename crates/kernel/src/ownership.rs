@@ -446,6 +446,7 @@ pub(crate) fn authorize(
         | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
         | Command::ShowSnapshots
+        | Command::RestoreAccount { .. }
         | Command::RestoreDatabase { .. }
         | Command::RestoreTable { .. }
         | Command::RestoreCluster { .. } => return Ok(()),

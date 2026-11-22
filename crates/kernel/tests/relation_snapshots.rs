@@ -1,7 +1,8 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine};
+use mors_kernel::engine::{Cell, Engine, Session};
+use std::sync::Arc;
 
 fn count(session: &mut mors_kernel::engine::Session, statement: &str) -> i64 {
     let reply = sql(session, statement);
@@ -11,6 +12,22 @@ fn count(session: &mut mors_kernel::engine::Session, statement: &str) -> i64 {
         Cell::Int(value) => value,
         ref other => panic!("unexpected count for {statement}: {other:?}"),
     }
+}
+
+fn create_account(sys: &mut Session, name: &str) {
+    sql(
+        sys,
+        &format!("CREATE ACCOUNT {name} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+    );
+}
+
+fn admin(engine: &Arc<Engine>, account: &str) -> Session {
+    let tenant = engine
+        .internal_account_admin(account, "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    engine.session_for_tenant(tenant).unwrap()
 }
 
 #[test]
@@ -510,4 +527,233 @@ fn snapshot_ddl_rolls_back_and_rejects_unsupported_shapes_and_closure() {
             .code,
         20101
     );
+}
+
+#[test]
+fn tenant_and_cross_account_restore_share_owner_boundaries_and_preserve_identity() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    create_account(&mut sys, "test_account");
+    create_account(&mut sys, "test_account_2");
+    let mut tenant = admin(engine, "test_account");
+    let mut target = admin(engine, "test_account_2");
+
+    sql(&mut tenant, "CREATE DATABASE app");
+    sql(
+        &mut tenant,
+        "CREATE TABLE app.t(id INT PRIMARY KEY AUTO_INCREMENT, value VARCHAR(20), UNIQUE KEY u(value))",
+    );
+    sql(
+        &mut tenant,
+        "INSERT INTO app.t VALUES(1,'saved'),(NULL,'rows')",
+    );
+    sql(&mut target, "CREATE DATABASE target_only");
+    sql(
+        &mut target,
+        "CREATE TABLE target_only.t(id INT PRIMARY KEY)",
+    );
+    sql(&mut target, "INSERT INTO target_only.t VALUES(1)");
+
+    sql(&mut tenant, "CREATE ROLE limited");
+    sql(
+        &mut tenant,
+        "CREATE USER worker IDENTIFIED BY 'synthetic' DEFAULT ROLE limited",
+    );
+    let identity = engine
+        .internal_account_user("test_account", "worker", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut worker = engine.session_for_user(identity).unwrap();
+    for statement in [
+        "CREATE SNAPSHOT denied FOR ACCOUNT test_account",
+        "SHOW SNAPSHOTS",
+        "DROP SNAPSHOT IF EXISTS denied",
+    ] {
+        assert_eq!(
+            worker.execute(statement, &[], false).unwrap_err().code,
+            20101,
+            "{statement}"
+        );
+    }
+    let error = tenant
+        .execute(
+            "CREATE ACCOUNT forbidden ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20101);
+    assert_eq!(
+        error.message,
+        "internal error: do not have privilege to execute the statement"
+    );
+
+    sql(&mut tenant, "CREATE SNAPSHOT tenant_copy FOR ACCOUNT");
+    sql(
+        &mut sys,
+        "CREATE SNAPSHOT system_copy FOR ACCOUNT test_account",
+    );
+    for statement in [
+        "RESTORE DATABASE mo_catalog{snapshot=tenant_copy}",
+        "RESTORE TABLE mo_catalog.mo_user{snapshot=tenant_copy}",
+    ] {
+        let error = tenant.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 20101, "{statement}");
+        assert_eq!(
+            error.message,
+            "internal error: can't restore db: mo_catalog"
+        );
+    }
+    let shown = sql(&mut tenant, "SHOW SNAPSHOTS");
+    assert_eq!(shown.rows.len(), 2);
+    assert!(
+        shown
+            .rows
+            .iter()
+            .all(|row| row[3] == Cell::Text("test_account".into()))
+    );
+
+    sql(&mut tenant, "DELETE FROM app.t");
+    assert_eq!(
+        count(
+            &mut tenant,
+            "SELECT count(*) FROM app.t {snapshot='tenant_copy'}"
+        ),
+        2
+    );
+    sql(&mut tenant, "RESTORE TABLE app.t{snapshot=\"tenant_copy\"}");
+    assert_eq!(count(&mut tenant, "SELECT count(*) FROM app.t"), 2);
+
+    sql(&mut tenant, "DELETE FROM app.t");
+    sql(&mut tenant, "CREATE DATABASE post_tenant");
+    sql(
+        &mut tenant,
+        "RESTORE ACCOUNT test_account{snapshot=\"tenant_copy\"}",
+    );
+    assert_eq!(count(&mut tenant, "SELECT count(*) FROM app.t"), 2);
+    let error = tenant
+        .execute("SELECT count(*) FROM post_tenant.missing", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1049);
+    assert_eq!(error.message, "Unknown database post_tenant");
+    assert_eq!(count(&mut worker, "SELECT 1"), 1);
+
+    sql(&mut tenant, "DELETE FROM app.t");
+    sql(&mut tenant, "CREATE DATABASE post_system");
+    for (statement, object) in [
+        ("RESTORE TABLE app.t{snapshot=\"system_copy\"}", "table"),
+        ("RESTORE DATABASE app{snapshot=\"system_copy\"}", "database"),
+    ] {
+        let error = sys.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 20101);
+        assert_eq!(
+            error.message,
+            format!("internal error: can't restore {object} from other account's snapshot")
+        );
+    }
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT test_account{snapshot=\"system_copy\"}",
+    );
+    assert_eq!(count(&mut tenant, "SELECT count(*) FROM app.t"), 2);
+    assert_eq!(
+        tenant
+            .execute("SELECT count(*) FROM post_system.missing", &[], false)
+            .unwrap_err()
+            .code,
+        1049
+    );
+
+    let error = sys
+        .execute(
+            "RESTORE ACCOUNT test_account_2{snapshot=\"system_copy\"}",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20101);
+    assert_eq!(
+        error.message,
+        "internal error: accountName(test_account_2) does not match snapshot.accountName(test_account)"
+    );
+    assert_eq!(count(&mut target, "SELECT count(*) FROM target_only.t"), 1);
+
+    sql(
+        &mut sys,
+        "RESTORE ACCOUNT test_account{snapshot=system_copy} TO ACCOUNT test_account_2",
+    );
+    for session in [&mut tenant, &mut target] {
+        assert_eq!(count(session, "SELECT count(*) FROM app.t"), 2);
+        assert_eq!(
+            sql(session, "SELECT value FROM app.t WHERE id=2").rows,
+            vec![vec![Cell::Text("rows".into())]]
+        );
+        assert_eq!(
+            sql(session, "SELECT id FROM app.t WHERE value='saved'").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    assert_eq!(
+        target
+            .execute("SELECT count(*) FROM target_only.t", &[], false)
+            .unwrap_err()
+            .code,
+        1049
+    );
+    assert_eq!(
+        count(
+            &mut tenant,
+            "SELECT count(*) FROM app.t {snapshot='tenant_copy'}"
+        ),
+        2
+    );
+
+    sql(&mut target, "CREATE DATABASE target_only");
+    sql(
+        &mut target,
+        "CREATE TABLE target_only.t(id INT PRIMARY KEY)",
+    );
+    sql(&mut target, "INSERT INTO target_only.t VALUES(1)");
+    sql(
+        &mut target,
+        "SET GLOBAL protected_databases = 'target_only'",
+    );
+    let error = sys
+        .execute(
+            "RESTORE ACCOUNT test_account{snapshot=system_copy} TO ACCOUNT test_account_2",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20101);
+    assert_eq!(count(&mut target, "SELECT count(*) FROM target_only.t"), 1);
+    assert_eq!(count(&mut target, "SELECT count(*) FROM app.t"), 2);
+
+    drop((sys, tenant, target, worker));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    let mut tenant = admin(engine, "test_account");
+    let mut target = admin(engine, "test_account_2");
+    assert_eq!(count(&mut tenant, "SELECT count(*) FROM app.t"), 2);
+    assert_eq!(count(&mut target, "SELECT count(*) FROM app.t"), 2);
+    assert_eq!(
+        count(
+            &mut tenant,
+            "SELECT count(*) FROM app.t {snapshot='tenant_copy'}"
+        ),
+        2
+    );
+    assert_eq!(
+        count(
+            &mut sys,
+            "SELECT count(*) FROM mo_catalog.mo_tables WHERE reldatabase='app'"
+        ),
+        2
+    );
+    sql(&mut sys, "DROP SNAPSHOT system_copy");
+    sql(&mut tenant, "DROP SNAPSHOT tenant_copy");
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-23 — 租户、账户与跨账户快照恢复
+
+- Added/Changed：按 ADR 0172 将快照元数据升至 v79，持久化 tenant owner 与非系统账户名称；系统 `moadmin` 与普通账户 `accountadmin` 复用各自管理边界，系统账户可为普通账户创建 account 快照。新增 `RESTORE ACCOUNT source{snapshot=...} [TO ACCOUNT target]`：源 owner 与目标 tenant 分离，原地或跨账户恢复先删除目标非内建用户库再克隆源副本，保留目标认证、用户和角色目录，跨账户对象分配新身份并推进目标临时库代际。旧 v78 系统 account 快照继续按 `sys` 读取，旧二进制通过统一版本检查拒绝 v79。
+- Fixed：database/table 恢复共用快照 owner 的跨账户拒绝边界，并在查找副本前拒绝虚拟系统库；普通账户 account DDL 使用统一权限错误，共有关系绑定将缺库 1049 映射为 `Unknown database`。账户恢复复用保护库、发布订阅、ownership 与普通 DROP/CREATE 约束，目标角色和用户 ID 不错误继承来源账户。
+- Validation：冻结 macOS arm64 候选 SHA-256 `23e132b5c7945f4bc5606f7266d3a1d74626f4036f1b2ac79210885c03dccfbc`。同一候选在固定 MO/tester、官方比较器和 READ COMMITTED 下完整通过未修改的四份官方文件：表级 **207/207**、账户级 **457/457**、数据库级 **213/213**、集群级 **420/420**；failed/ignored/abnormal、未报告、未执行、超时、结果解析和基础设施诊断均为 0。真实 PyMySQL 探针 **34 步**通过恢复与重启后的系统目录、历史快照、在线行、主键点查和唯一键点查，两次服务 exit 0。脚本单测 **21/21**、格式检查、内核全目标 `cargo check` 及八个恢复与相邻聚焦目标（**37 通过、4 个条件忽略**）通过。详见[最终机器审计](compatibility/results/2026-11-23-snapshot-restore-followup-final-audit-macos-arm64.json)。
+- Limitations：这些数字是本地 v5 回放，独立核验仍待协调方执行，不据此宣布第一道门验收完成。`make inventory` 两次有界执行均未完成；全 workspace Clippy 保留 14 个指向未修改位置的 lint 错误，Go race 为 **172 通过、2 失败**（字符串元数据与 DECIMAL 组合，相关 owner 未修改，历史归因 `Unverified`），因此聚合 `make check` 未通过；`go vet` 通过。完整 workspace 测试两次遇到测试二进制 `_dyld_start` 停滞；重试在完成 6 个目标、160 通过后停止，未计全量通过。账号拓扑变化、已删除账户恢复、cluster→account、PITR、专门 crash/fault-injection、断电与格式迁移验收未扩张。未修改官方 SQL/result/comparator，未进入 SF1 或后续阶段，未使用宿主 6001、业务容器或业务数据卷。
+
 ### 2026-11-22 — 表级与集群快照恢复
 
 - Added/Changed：按 ADR 0172 补齐系统 `moadmin` 的 `CREATE SNAPSHOT ... FOR TABLE`、六列 `SHOW SNAPSHOTS`、`RESTORE TABLE` 和账号拓扑不变时的 `RESTORE CLUSTER`。表级副本与恢复复用统一对象身份、行、索引、IVFFLAT 和自增克隆；表恢复保留同库兄弟表，目标库不存在时先创建。集群恢复按 `(tenant, database)` 配对删除和重建同名库，并在提交后推进实际删除库的临时库代际。新快照元数据由格式 v78 门控，旧记录通过默认字段继续读取。

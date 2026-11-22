@@ -33,7 +33,7 @@ mod password_history;
 mod password_policy;
 mod privilege_cache;
 mod privilege_catalog;
-mod protected_databases;
+pub(crate) mod protected_databases;
 pub(crate) mod publication;
 mod publication_sql;
 mod query_result;
@@ -180,7 +180,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=78) {
+            if !matches!(version, 1..=79) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -719,6 +719,7 @@ fn execute_persistent_write(
         &command,
         crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
+            | crate::sql::Command::RestoreAccount { .. }
             | crate::sql::Command::RestoreDatabase { .. }
             | crate::sql::Command::RestoreTable { .. }
             | crate::sql::Command::RestoreCluster { .. }
@@ -885,6 +886,7 @@ impl Session {
                 | crate::sql::Command::DropDatabase(..)
                 | crate::sql::Command::CreateSnapshot { .. }
                 | crate::sql::Command::DropSnapshot { .. }
+                | crate::sql::Command::RestoreAccount { .. }
                 | crate::sql::Command::RestoreDatabase { .. }
                 | crate::sql::Command::RestoreTable { .. }
                 | crate::sql::Command::RestoreCluster { .. }

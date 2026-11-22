@@ -652,6 +652,9 @@ impl View<'_> {
         if let Some(table) = self.virtual_system_table(name)? {
             return table.schema();
         }
+        if let Some((database, _)) = name.split_once('.') {
+            self.database_exists(database)?;
+        }
         fn get(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
             name: &str,

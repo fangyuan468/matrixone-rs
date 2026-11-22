@@ -57,7 +57,7 @@ fn contains(list: &str, database: &str) -> bool {
         .any(|item| crate::schema::name_eq(item.trim(), database))
 }
 
-fn check(view: &View<'_>, database: &str) -> Result<()> {
+pub(crate) fn check(view: &View<'_>, database: &str) -> Result<()> {
     if contains(&current(view)?, database) {
         return Err(roles::denied());
     }
