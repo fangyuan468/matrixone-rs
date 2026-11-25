@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — 全文布尔 posting 候选
+
+- Changed：布尔必需词、可选词、前缀和短语生成有界 posting 候选；多个可安全覆盖的 MATCH 析取取并集，最终过滤和评分继续由原执行器负责。
+- Verified：Rocks 全文测试 10 通过，包括扫描对照、NULL、重复命中和事务回滚；官方与真实客户端复测结果见检索模块 RESULT。JOIN 全文绑定和全局向量配置尚未实现。
+
 ### 2026-11-26 — IVFFLAT pre 过滤候选
 
 - Changed：为有界安全关系比较接入 `LIMIT ... BY RANK WITH OPTION 'mode=pre'` 的真实 IVFFLAT 候选，按关系键数量选择精确主键或选定 centroid 内的成员过滤；会话 `probe_limit` 控制探测数。

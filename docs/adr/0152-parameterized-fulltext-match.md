@@ -11,6 +11,8 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
+2026-11-26 布尔候选增量：参考固定 MO `pkg/fulltext/sql.go::SqlBoolean/SqlPhrase`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 的候选与评分分离。复用已有布尔解析树，以首个必需项的词项并集或所有正向可选词并集读取有界 posting；排除词不用于裁剪，短语位置与分数由原 MATCH 复验。SQL OR 仅在所有分支均能得到完整候选时取并集，否则回退；AND 中的完整 OR 可作为必要条件。NULL 行、重复命中和同事务更新仍由已有索引生命周期及 SQL 执行器处理。此增量不改变持久格式；来源 Matrix Origin，Apache-2.0，未复制代码。JOIN 全文绑定和评分不包含在此增量。
+
 2026-11-26 会话过滤增量：对照固定 MO `pkg/frontend/variables.go::fulltext_bloom_filter_pushdown`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 和 `pkg/sql/colexec/table_function/fulltext.go::waitFulltextMembershipFilter`，默认关闭的会话布尔值开启时，从同一事务视图的安全列与字面量比较生成有界行身份集合，筛选首词 posting；完整谓词、短语和全语料评分仍由原 owner 复验。复杂表达式、无持久完成标记、预算不足或预计算错误回退。集合是精确的，不引入 Bloom 假阳性；此阶段不覆盖 MO 的所有过滤形状，不改变持久格式、事务或权限契约。上游参考为 Matrix Origin Apache-2.0 源码，未复制代码。
 
 2026-11-26 增量：自然语言多词短语和 AND 关系谓词可选取必需 MATCH 的首词 posting 作为候选，由原 owner 复验完整短语、关系条件和分数；不穿过 OR。固定 MO `pkg/fulltext/sql.go::patternToSql` 将自然语言模式映射到 `SqlPhrase`，其 `pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 将全文候选与关系数据连接。该增量不改变存储格式、索引构建或事务持久化规则；候选达到既有预算后放弃下推，回退原查询路径，仍扫描语料统计。

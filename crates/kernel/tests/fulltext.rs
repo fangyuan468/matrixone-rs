@@ -15,6 +15,96 @@ fn ids(reply: Reply) -> Vec<i64> {
 }
 
 #[test]
+fn boolean_postings_match_scan_for_phrases_combinations_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE indexed(id INT PRIMARY KEY, body TEXT, category INT)",
+    );
+    // Inline indexes lack a posting completion marker and use the scan path.
+    sql(
+        &mut s,
+        "CREATE TABLE scanned(id INT PRIMARY KEY, body TEXT, category INT, FULLTEXT INDEX ft(body))",
+    );
+    for table in ["indexed", "scanned"] {
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {table} VALUES (1,'red blue red',1),(2,'red green',2),(3,'blue green',1),(4,'red blue',NULL),(5,NULL,1),(6,'yellow',2),(7,'reddish blue',1)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed(body)");
+    let predicates = [
+        "MATCH(body) AGAINST('red blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red +blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red -blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('re* -green' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('\"red blue\"' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+(red blue) -green' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) AND (category=1 OR category IS NULL)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR category=2",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(body) AGAINST('green' IN BOOLEAN MODE)",
+        "(MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(body) AGAINST('green' IN BOOLEAN MODE)) AND category=1",
+        "NOT MATCH(body) AGAINST('red' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(body) AGAINST('blue' IN BOOLEAN MODE)",
+    ];
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for predicate in predicates {
+            let query = |table| {
+                format!(
+                    "SELECT id,MATCH(body) AGAINST('red blue' IN BOOLEAN MODE) AS score FROM {table} WHERE {predicate} ORDER BY id"
+                )
+            };
+            assert_eq!(
+                sql(s, &query("indexed")).rows,
+                sql(s, &query("scanned")).rows,
+                "{predicate}"
+            );
+        }
+    };
+    compare(&mut s);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('red blue' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![1, 2, 3, 4, 7]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('+red -blue' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('\"red blue\"' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![1, 4]
+    );
+    sql(&mut s, "BEGIN");
+    for table in ["indexed", "scanned"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (8,'red blue',1)"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+}
+
+#[test]
 fn relational_membership_preserves_results_and_session_transactions() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

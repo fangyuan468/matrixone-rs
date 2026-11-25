@@ -1,5 +1,7 @@
 //! Durable default-parser posting lists. A marker makes legacy indexes scan-only.
-use super::{Mode, index_for, mode, parse_natural, search_string, tokenize};
+use super::{
+    Mode, Operator, Pattern, index_for, mode, parse_boolean, parse_natural, search_string, tokenize,
+};
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, View};
@@ -235,6 +237,52 @@ pub(crate) fn candidates(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<String>>> {
+    // A disjunction is safe only when every arm has an indexed superset.
+    // Union identities, then let the normal executor re-evaluate the OR.
+    let unwrapped = crate::bind::unparenthesized(selection);
+    if let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Or,
+        right,
+    } = unwrapped
+    {
+        let Some(left) = candidates(view, table, schema, left, context, cancel)? else {
+            return Ok(None);
+        };
+        let Some(right) = candidates(view, table, schema, right, context, cancel)? else {
+            return Ok(None);
+        };
+        let mut rows = BTreeSet::new();
+        let mut bytes = 0usize;
+        for row in left.into_iter().chain(right) {
+            check_cancel(cancel)?;
+            bytes = bytes.saturating_add(row.len());
+            if bytes > MAX_SCAN {
+                return Ok(None);
+            }
+            rows.insert(row);
+        }
+        return Ok(Some(rows.into_iter().collect()));
+    }
+    if let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        right,
+    } = unwrapped
+    {
+        for arm in [left.as_ref(), right.as_ref()] {
+            if matches!(
+                crate::bind::unparenthesized(arm),
+                Expr::BinaryOp {
+                    op: BinaryOperator::Or,
+                    ..
+                }
+            ) && let Some(rows) = candidates(view, table, schema, arm, context, cancel)?
+            {
+                return Ok(Some(rows));
+            }
+        }
+    }
     // Only a MATCH that is required by the complete predicate can restrict
     // the scan. In particular, descending through OR would lose other rows.
     fn required_match(expression: &Expr) -> Option<&Expr> {
@@ -260,23 +308,77 @@ pub(crate) fn candidates(
     else {
         return Ok(None);
     };
-    if mode(opt_search_modifier)? != Mode::Natural
-        || view.format_version()? < VERSION
-        || view.temporary(table)?.is_some()
-    {
+    if view.format_version()? < VERSION || view.temporary(table)?.is_some() {
         return Ok(None);
     }
     let index = index_for(Some(schema), columns)?;
     if !eligible(index) || index.id.is_none() {
         return Ok(None);
     }
-    let leaves = parse_natural(search_string(match_value)?)?;
-    // MO's natural-language search is a positional phrase (pkg/fulltext/
-    // sql.go::patternToSql -> SqlPhrase). Every matching phrase contains its
-    // first token; leave positions, residual predicates and score to MATCH.
-    let Some(first) = leaves.first() else {
+    // A posting is only a necessary condition. The existing MATCH evaluator
+    // remains responsible for boolean exclusions, phrases and the score.
+    fn words(pattern: &Pattern, out: &mut Vec<(String, bool)>) -> Option<()> {
+        match pattern.operator {
+            Operator::Text => {
+                let first = pattern.matcher.first()?;
+                out.push((first.text.clone(), first.star));
+            }
+            Operator::Star => {
+                let word = pattern.text.strip_suffix('*')?;
+                if word.is_empty() {
+                    return None;
+                }
+                out.push((word.to_owned(), true));
+            }
+            Operator::Phrase => {
+                let first = pattern.children.first()?;
+                if first.text.is_empty() {
+                    return None;
+                }
+                out.push((first.text.clone(), false));
+            }
+            _ => {
+                for child in &pattern.children {
+                    words(child, out)?;
+                }
+            }
+        }
+        Some(())
+    }
+    let search = search_string(match_value)?;
+    let mut terms = Vec::new();
+    match mode(opt_search_modifier)? {
+        Mode::Natural => {
+            let leaves = parse_natural(search)?;
+            let Some(first) = leaves.first() else {
+                return Ok(None);
+            };
+            terms.push((first.text.clone(), first.star));
+        }
+        Mode::Boolean => {
+            let patterns = parse_boolean(search)?;
+            // The first + or JOIN supplies the base for every emitted score.
+            // Otherwise all positive alternatives must be included. NOT never
+            // creates a score on its own (pkg/fulltext/sql.go).
+            let required = patterns
+                .first()
+                .filter(|pattern| matches!(pattern.operator, Operator::Plus | Operator::Join));
+            let selected = required.map_or(patterns.as_slice(), std::slice::from_ref);
+            for pattern in selected {
+                if pattern.operator == Operator::Minus {
+                    continue;
+                }
+                if words(pattern, &mut terms).is_none() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    if terms.is_empty() {
         return Ok(None);
-    };
+    }
+    terms.sort_unstable();
+    terms.dedup();
     let table_key = view.read_key(table)?;
     let prefix = prefix(&table_key, index)?;
     // Fixed MO applyJoinFullTextIndices builds a membership filter from the
@@ -367,8 +469,7 @@ pub(crate) fn candidates(
         table: &impl ReadableTable<&'static str, u8>,
         prefix: &str,
         table_key: &str,
-        word: &str,
-        star: bool,
+        terms: &[(String, bool)],
         membership: Option<&BTreeSet<String>>,
         cancel: &AtomicBool,
     ) -> Result<Option<Vec<String>>> {
@@ -379,44 +480,46 @@ pub(crate) fn candidates(
         {
             return Ok(None);
         }
-        let start = format!("{prefix}w/{}", hex(word.as_bytes()));
-        let start = if star { start } else { format!("{start}/") };
-        let end = format!("{start}\u{7f}");
         let mut rows = BTreeSet::new();
         let mut bytes = 0usize;
         let mut examined = 0usize;
         let mut rejected = 0usize;
-        for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
-            check_cancel(cancel)?;
-            examined += 1;
-            let (key, _) = item.map_err(storage)?;
-            let key = key.value();
-            let suffix = key
-                .strip_prefix(&format!("{prefix}w/"))
-                .ok_or_else(|| storage("invalid fulltext posting"))?;
-            let mut parts = suffix.split('/');
-            let _word = parts
-                .next()
-                .ok_or_else(|| storage("invalid fulltext word"))?;
-            let row = parts
-                .next()
-                .ok_or_else(|| storage("invalid fulltext row"))?;
-            if parts.next().is_none() || parts.next().is_some() {
-                return Err(storage("invalid fulltext position"));
+        for (word, star) in terms {
+            let start = format!("{prefix}w/{}", hex(word.as_bytes()));
+            let start = if *star { start } else { format!("{start}/") };
+            let end = format!("{start}\u{7f}");
+            for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
+                check_cancel(cancel)?;
+                examined += 1;
+                let (key, _) = item.map_err(storage)?;
+                let key = key.value();
+                let suffix = key
+                    .strip_prefix(&format!("{prefix}w/"))
+                    .ok_or_else(|| storage("invalid fulltext posting"))?;
+                let mut parts = suffix.split('/');
+                let _word = parts
+                    .next()
+                    .ok_or_else(|| storage("invalid fulltext word"))?;
+                let row = parts
+                    .next()
+                    .ok_or_else(|| storage("invalid fulltext row"))?;
+                if parts.next().is_none() || parts.next().is_some() {
+                    return Err(storage("invalid fulltext position"));
+                }
+                let row = format!("{table_key}/{}", unhex(row)?);
+                if membership.is_some_and(|keys| !keys.contains(&row)) {
+                    rejected += 1;
+                    continue;
+                }
+                bytes = bytes.saturating_add(row.len());
+                if bytes > MAX_SCAN {
+                    // A selective relational predicate may be cheaper than this
+                    // posting list. Preserve its existing access path instead of
+                    // turning the optional optimization into a query failure.
+                    return Ok(None);
+                }
+                rows.insert(row);
             }
-            let row = format!("{table_key}/{}", unhex(row)?);
-            if membership.is_some_and(|keys| !keys.contains(&row)) {
-                rejected += 1;
-                continue;
-            }
-            bytes = bytes.saturating_add(row.len());
-            if bytes > MAX_SCAN {
-                // A selective relational predicate may be cheaper than this
-                // posting list. Preserve its existing access path instead of
-                // turning the optional optimization into a query failure.
-                return Ok(None);
-            }
-            rows.insert(row);
         }
         if crate::batch::telemetry_enabled() {
             eprintln!(
@@ -434,8 +537,7 @@ pub(crate) fn candidates(
             &tx.open_table(POSTINGS).map_err(storage)?,
             &prefix,
             &table_key,
-            &first.text,
-            first.star,
+            &terms,
             membership.as_ref(),
             cancel,
         ),
@@ -443,8 +545,7 @@ pub(crate) fn candidates(
             &tx.open_table(POSTINGS).map_err(storage)?,
             &prefix,
             &table_key,
-            &first.text,
-            first.star,
+            &terms,
             membership.as_ref(),
             cancel,
         ),
