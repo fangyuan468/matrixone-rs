@@ -464,7 +464,7 @@ impl WriteTransaction {
             })?),
         };
         if id == 0
-            || references(Source::Write(&tx))?
+            || references(Source::Write(tx))?
                 .iter()
                 .any(|reference| u64::from_be_bytes(reference.id) >= id)
         {
