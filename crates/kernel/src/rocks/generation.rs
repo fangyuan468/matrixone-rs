@@ -5,6 +5,7 @@ use super::{
 };
 use rocksdb::{Direction, WriteBatchWithTransaction};
 use std::iter::Peekable;
+use std::ops::DerefMut;
 
 const REFS: &[u8] = b"\x03generation/ref/";
 const DATA: &[u8] = b"\x04generation/";
@@ -253,8 +254,8 @@ pub(crate) struct Change<'a> {
     pub value: Option<&'a [u8]>,
 }
 #[allow(dead_code)]
-pub(crate) struct Generation {
-    tx: WriteTransaction,
+pub(crate) struct Generation<T: DerefMut<Target = WriteTransaction> = Box<WriteTransaction>> {
+    tx: T,
     reference: Reference,
     failed: bool,
     #[cfg(test)]
@@ -266,6 +267,7 @@ impl WriteTransaction {
         if !self.lease.0.persistent
             || !valid_name(name.as_bytes())
             || self.history_registered(name)?
+            || self.private_generation.is_some()
         {
             return Ok(false);
         }
@@ -288,7 +290,32 @@ impl WriteTransaction {
     /// The caller must validate the SQL schema while holding this transaction.
     /// The writer lease remains held until publication or drop.
     #[allow(dead_code)]
-    pub(crate) fn begin_generation(self, name: &str) -> Result<Generation> {
+    pub(crate) fn begin_generation(mut self, name: &str) -> Result<Generation> {
+        let reference = self.prepare_generation(name)?;
+        Ok(Generation {
+            tx: Box::new(self),
+            reference,
+            failed: false,
+            #[cfg(test)]
+            fail_next_seal: false,
+        })
+    }
+
+    pub(crate) fn begin_generation_borrowed(
+        &mut self,
+        name: &str,
+    ) -> Result<Generation<&mut Self>> {
+        let reference = self.prepare_generation(name)?;
+        Ok(Generation {
+            tx: self,
+            reference,
+            failed: false,
+            #[cfg(test)]
+            fail_next_seal: false,
+        })
+    }
+
+    fn prepare_generation(&mut self, name: &str) -> Result<Reference> {
         if !self.lease.0.persistent {
             return Err(io::Error::other("generation requires persistent store"));
         }
@@ -298,6 +325,11 @@ impl WriteTransaction {
         if self.history_registered(name)? {
             return Err(io::Error::other(
                 "generation cannot replace PITR-protected rows",
+            ));
+        }
+        if self.private_generation.is_some() {
+            return Err(io::Error::other(
+                "transaction already has a private generation",
             ));
         }
         let tx = self;
@@ -366,19 +398,12 @@ impl WriteTransaction {
             name: name.as_bytes().to_vec(),
             id: id.to_be_bytes(),
         };
-        let mut tx = tx;
         tx.private_generation = Some(reference.clone());
-        Ok(Generation {
-            tx,
-            reference,
-            failed: false,
-            #[cfg(test)]
-            fail_next_seal: false,
-        })
+        Ok(reference)
     }
 }
 #[allow(dead_code)]
-impl Generation {
+impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
     /// Synchronously seals a bounded write batch. Repeated keys fold in order;
     /// failure leaves the generation unpublished and prevents later publication.
     pub(crate) fn seal(&mut self, changes: &[Change<'_>]) -> Result<usize> {
@@ -485,25 +510,41 @@ impl Generation {
                 .map(move |item| item.map(|(key, value)| (key[prefix_len..].into(), value))),
         )
     }
-    /// Publishes only the reference and layout, with the table markers created
-    /// during admission, in the existing WAL-synchronous native transaction.
-    pub(crate) fn publish(self) -> Result<()> {
+    /// Abandon an unreferenced generation while preserving the surrounding transaction.
+    pub(crate) fn discard(mut self) {
+        self.tx.private_generation = None;
+    }
+
+    /// Stage the reference in the transaction; sealed rows remain private until commit.
+    pub(crate) fn stage(mut self) -> Result<T> {
         if self.failed {
+            self.tx.private_generation = None;
             return Err(io::Error::other("generation write failed"));
         }
-        self.tx.put(
-            reference_key(&self.reference.name),
-            [b"P".as_slice(), &self.reference.id].concat(),
-        )?;
-        let prior_layout = self.tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
-        self.tx.put(
-            b"\0rows_v1",
-            super::history::preserve_layout(prior_layout.as_deref(), LAYOUT),
-        )?;
+        self.tx.tx.set_savepoint();
+        let result = (|| {
+            self.tx.put(
+                reference_key(&self.reference.name),
+                [b"P".as_slice(), &self.reference.id].concat(),
+            )?;
+            let prior_layout = self.tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
+            self.tx.put(
+                b"\0rows_v1",
+                super::history::preserve_layout(prior_layout.as_deref(), LAYOUT),
+            )
+        })();
+        if let Err(error) = result {
+            self.tx.private_generation = None;
+            self.tx
+                .tx
+                .rollback_to_savepoint()
+                .map_err(io::Error::other)?;
+            return Err(error);
+        }
         if crate::batch::telemetry_enabled() {
             let batch = self.tx.tx.get_writebatch();
             eprintln!(
-                "{{\"event\":\"generation_publish\",\"records\":{},\"bytes\":{}}}",
+                "{{\"event\":\"generation_stage\",\"records\":{},\"bytes\":{}}}",
                 batch.len(),
                 batch.size_in_bytes()
             );
@@ -512,12 +553,21 @@ impl Generation {
         {
             let batch = self.tx.tx.get_writebatch();
             eprintln!(
-                "generation_publish_records={} bytes={}",
+                "generation_stage_records={} bytes={}",
                 batch.len(),
                 batch.size_in_bytes()
             );
         }
-        self.tx.commit()
+        // The staged reference is now part of the native transaction and is
+        // resolved by ordinary transactional reads, including later writes.
+        self.tx.private_generation = None;
+        Ok(self.tx)
+    }
+}
+
+impl Generation {
+    pub(crate) fn publish(self) -> Result<()> {
+        self.stage()?.commit()
     }
 }
 
@@ -559,6 +609,53 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn borrowed_generation_sync_failure_preserves_existing_transaction() -> Result<()> {
+        const OTHER: TableDefinition<&str, &[u8]> = TableDefinition::new("workspace_other");
+        let root = path("borrowed-failure")?;
+        let path = root.join("db");
+        let db = setup(&path)?;
+        let mut tx = db.begin_write()?;
+        tx.open_table(OTHER)?
+            .insert("before", b"preserved".as_slice())?;
+        let mut generation = tx.begin_generation_borrowed("target")?;
+        generation.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"orphan"),
+        }])?;
+        generation.fail_next_seal = true;
+        assert!(
+            generation
+                .seal(&[Change {
+                    family: Family::Rows,
+                    key: "target/0002",
+                    value: Some(b"failed"),
+                }])
+                .is_err()
+        );
+        generation.discard();
+        assert!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        tx.commit()?;
+        drop(db);
+        let db = Database::builder().open(&path)?;
+        let read = db.begin_read()?;
+        assert_eq!(
+            read.open_table(OTHER)?.get("before")?.unwrap().value(),
+            b"preserved"
+        );
+        assert!(
+            read.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn sync_segments_publish_snapshot_ranges_and_later_writes() -> Result<()> {
         let root = path("visibility")?;

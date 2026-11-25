@@ -1053,6 +1053,7 @@ impl Session {
         }
         result
     }
+    #[cfg_attr(not(feature = "rocks-sql"), allow(unused_labels))]
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
@@ -1811,65 +1812,90 @@ impl Session {
                             .write(command, selected_rows, &view, context, &versions)
                     })
                 } else if self.transaction.is_some() {
-                    let Some(Transaction::Write(tx)) = &self.transaction else {
-                        unreachable!("write upgrade must install a write transaction")
-                    };
-                    let temporary = self
-                        .temporary
-                        .as_ref()
-                        .map(temporary::Temporary::read)
-                        .transpose()?;
-                    if let Some(principal) = &self.principal {
+                    'transactional_write: {
+                        let Some(Transaction::Write(tx)) = &self.transaction else {
+                            unreachable!("write upgrade must install a write transaction")
+                        };
+                        let temporary = self
+                            .temporary
+                            .as_ref()
+                            .map(temporary::Temporary::read)
+                            .transpose()?;
+                        if let Some(principal) = &self.principal {
+                            let view = View::Write(tx, self.tenant, temporary.as_ref());
+                            roles::check(
+                                &view,
+                                principal,
+                                matches!(command, crate::sql::Command::CreateDatabase(..)),
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                            roles::authorize(
+                                &view,
+                                principal,
+                                &command,
+                                &self.database,
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                        }
                         let view = View::Write(tx, self.tenant, temporary.as_ref());
-                        roles::check(
-                            &view,
-                            principal,
-                            matches!(command, crate::sql::Command::CreateDatabase(..)),
-                            self.secondary_roles,
-                            &self.cancel,
-                        )?;
-                        roles::authorize(
-                            &view,
-                            principal,
+                        #[cfg(feature = "rocks-sql")]
+                        let generation_context = context;
+                        if let crate::sql::Command::CreateView(_, query, _) = &command {
+                            view_query::authorize_create_subqueries(self, &view, query, context)?;
+                        }
+                        let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
+                            subquery::Execution::for_view(self, &view, context)
+                        } else {
+                            subquery::Execution::new(self, &view, context)
+                        };
+                        let context = EvalContext {
+                            subqueries: matches!(
+                                command,
+                                crate::sql::Command::Update(..)
+                                    | crate::sql::Command::Delete(..)
+                                    | crate::sql::Command::CreateView(..)
+                            )
+                            .then_some(&subqueries as &dyn crate::context::Subqueries),
+                            ..context
+                        };
+                        let (command, selected_rows) =
+                            insert_select::materialize(self, command, &view, context, false)?;
+                        #[cfg(feature = "rocks-sql")]
+                        if let Some(plan) = crate::write::generation_load_candidate(
                             &command,
-                            &self.database,
-                            self.secondary_roles,
+                            &selected_rows,
+                            tx,
+                            &view,
+                            context,
+                        )? {
+                            drop(subqueries);
+                            let Some(Transaction::Write(tx)) = &mut self.transaction else {
+                                unreachable!("write transaction disappeared")
+                            };
+                            break 'transactional_write crate::write::stage_generation_load(
+                                plan,
+                                command,
+                                selected_rows.expect("generation input"),
+                                tx,
+                                generation_context,
+                                &self.cancel,
+                            );
+                        }
+                        let creator = view_creator(&command, &view, self.principal.as_ref())?;
+                        let (reply, dropped) = execute_persistent_write(
+                            (command, selected_rows),
+                            (tx, &view),
+                            context,
                             &self.cancel,
+                            &self.engine.sequences,
+                            &creator,
+                            initialize_format,
                         )?;
+                        restored_databases = dropped;
+                        Ok(reply)
                     }
-                    let view = View::Write(tx, self.tenant, temporary.as_ref());
-                    if let crate::sql::Command::CreateView(_, query, _) = &command {
-                        view_query::authorize_create_subqueries(self, &view, query, context)?;
-                    }
-                    let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
-                        subquery::Execution::for_view(self, &view, context)
-                    } else {
-                        subquery::Execution::new(self, &view, context)
-                    };
-                    let context = EvalContext {
-                        subqueries: matches!(
-                            command,
-                            crate::sql::Command::Update(..)
-                                | crate::sql::Command::Delete(..)
-                                | crate::sql::Command::CreateView(..)
-                        )
-                        .then_some(&subqueries as &dyn crate::context::Subqueries),
-                        ..context
-                    };
-                    let (command, selected_rows) =
-                        insert_select::materialize(self, command, &view, context, false)?;
-                    let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                    let (reply, dropped) = execute_persistent_write(
-                        (command, selected_rows),
-                        (tx, &view),
-                        context,
-                        &self.cancel,
-                        &self.engine.sequences,
-                        &creator,
-                        initialize_format,
-                    )?;
-                    restored_databases = dropped;
-                    Ok(reply)
                 } else {
                     #[cfg(feature = "rocks-sql")]
                     let (tx, _permit) = if let Some(logical) = statement_logical {

@@ -56,9 +56,31 @@ pub(super) fn materialize(
         }
         let insert = load_insert(&load);
         let columns = crate::write::insert_columns(&insert, &target_schema)?;
+        #[cfg(feature = "rocks-sql")]
+        let transactional_generation = if !prepare
+            && matches!(load.source, crate::load::LoadSource::Text(_))
+            && session.transaction.is_some()
+            && view.temporary(&target)?.is_none()
+            && !target_schema.fields.iter().any(|field| {
+                matches!(
+                    field.kind,
+                    crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
+                )
+            }) {
+            match view {
+                View::Write(tx, _, _) => {
+                    crate::storage::generation_candidate(tx, &view.key(&target)).map_err(storage)?
+                }
+                View::Read(..) => false,
+            }
+        } else {
+            false
+        };
+        #[cfg(not(feature = "rocks-sql"))]
+        let transactional_generation = false;
         let stream_text = !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
-            && session.transaction.is_none()
+            && (session.transaction.is_none() || transactional_generation)
             && view.temporary(&target)?.is_none()
             && target_schema.foreign_keys.is_empty()
             && crate::foreign_keys::dependents(view, &target)?.is_empty();
