@@ -1079,7 +1079,7 @@ fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String>
     crate::storage::primary_row_key(table, schema, row)
 }
 
-fn primary_value(value: &Cell, field: &Field) -> Result<String> {
+pub(crate) fn primary_value(value: &Cell, field: &Field) -> Result<String> {
     Ok(match (value, &field.kind) {
         (Cell::Int(value), Kind::Bool) => (value != &0).to_string(),
         (Cell::Int(value), _) => value.to_string(),

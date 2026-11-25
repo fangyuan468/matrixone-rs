@@ -134,7 +134,7 @@ fn conflict_shapes_and_unsupported_cases_fail_before_changes() {
     assert_eq!(rows(&mut s, "parent"), before);
     assert!(
         s.execute(
-            "DATA BRANCH MERGE child INTO parent WHEN CONFLICT ACCEPT",
+            "DATA BRANCH MERGE child INTO parent WHEN CONFLICT UNKNOWN",
             &[],
             false
         )
@@ -150,6 +150,101 @@ fn conflict_shapes_and_unsupported_cases_fail_before_changes() {
             .is_err()
     );
     assert_eq!(rows(&mut s, "parent"), before);
+}
+
+#[test]
+fn conflict_modes_and_diff_output_share_row_changes() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE parent(a INT, b INT, value INT, PRIMARY KEY(a,b))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO parent VALUES(1,1,10),(2,2,20),(3,3,30)",
+    );
+    sql(&mut s, "DATA BRANCH CREATE TABLE child FROM parent");
+    sql(&mut s, "UPDATE child SET value=11 WHERE a=1");
+    sql(&mut s, "UPDATE parent SET value=12 WHERE a=1");
+    sql(&mut s, "DELETE FROM child WHERE a=2");
+    sql(&mut s, "INSERT INTO parent VALUES(4,4,40)");
+    let count = sql(&mut s, "DATA BRANCH DIFF child AGAINST parent OUTPUT COUNT");
+    assert_eq!(count.rows, vec![vec![Cell::Int(4)]]);
+    let summary = sql(
+        &mut s,
+        "DATA BRANCH DIFF child AGAINST parent OUTPUT SUMMARY",
+    );
+    assert_eq!(
+        summary.rows,
+        vec![
+            vec![Cell::Text("INSERTED".into()), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Text("DELETED".into()), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Text("UPDATED".into()), Cell::Int(1), Cell::Int(1)],
+        ]
+    );
+    let projected = sql(
+        &mut s,
+        "DATA BRANCH DIFF child AGAINST parent COLUMNS (value,a,value) OUTPUT LIMIT 2",
+    );
+    assert_eq!(projected.rows.len(), 2);
+    assert_eq!(
+        projected
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["diff child against parent", "flag", "value", "a"]
+    );
+    assert!(
+        s.execute(
+            "DATA BRANCH DIFF child AGAINST parent COLUMNS (missing)",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    let before = sql(&mut s, "SELECT * FROM parent ORDER BY a,b").rows;
+    let err = s
+        .execute("DATA BRANCH MERGE child INTO parent", &[], false)
+        .unwrap_err();
+    assert!(
+        err.message
+            .contains("conflict: child DELETE and parent DELETE on pk(1,1)")
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT * FROM parent ORDER BY a,b").rows,
+        before
+    );
+    sql(
+        &mut s,
+        "DATA BRANCH MERGE child INTO parent WHEN CONFLICT SKIP",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM parent WHERE a=1").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    assert!(
+        sql(&mut s, "SELECT * FROM parent WHERE a=2")
+            .rows
+            .is_empty()
+    );
+    sql(
+        &mut s,
+        "DATA BRANCH MERGE child INTO parent WHEN CONFLICT ACCEPT",
+    );
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM parent WHERE a=1").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT value FROM parent WHERE a=4").rows,
+        vec![vec![Cell::Int(40)]]
+    );
 }
 
 #[test]

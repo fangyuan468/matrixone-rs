@@ -2368,3 +2368,131 @@ fn fulltext_candidate_reads_committed_backend_postings() {
     drop((session, engine));
     fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn branch_merge_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_BRANCH_MERGE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    let error = session
+        .execute(
+            "DATA BRANCH MERGE child INTO parent WHEN CONFLICT ACCEPT",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn branch_merge_atomic_after_fault_and_process_kill() {
+    let executable = std::env::current_exe().unwrap();
+    for stage in [
+        "index_rows_written",
+        "index_entries_written",
+        "index_before_commit",
+        "index_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-branch-fault-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            for sql in [
+                "CREATE TABLE parent(id INT PRIMARY KEY, value INT UNIQUE)",
+                "INSERT INTO parent VALUES(1,10),(2,20)",
+                "DATA BRANCH CREATE TABLE child FROM parent",
+                "UPDATE child SET value=11 WHERE id=1",
+                "INSERT INTO child VALUES(3,30)",
+            ] {
+                session.execute(sql, &[], false).unwrap();
+            }
+            drop((session, engine));
+            let log = path.join("child.log");
+            let mut child = Command::new(&executable)
+                .args([
+                    "--exact",
+                    "write::tests::branch_merge_fault_child",
+                    "--nocapture",
+                ])
+                .env("MORS_TEST_BRANCH_MERGE_PATH", &path)
+                .env(
+                    if mode == "fail" {
+                        "MORS_TEST_OWNERSHIP_FAIL"
+                    } else {
+                        "MORS_TEST_OWNERSHIP_CRASH"
+                    },
+                    stage,
+                )
+                .stdout(Stdio::from(fs::File::create(&log).unwrap()))
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if mode == "crash"
+                    && fs::read_to_string(&log)
+                        .unwrap()
+                        .contains(&format!("ownership-checkpoint:{stage}"))
+                {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break;
+                }
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(
+                        mode == "fail" && status.success(),
+                        "{stage} {mode}: {status}"
+                    );
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("branch merge checkpoint timed out: {stage} {mode}");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            let rows = session
+                .execute("SELECT id,value FROM parent ORDER BY id", &[], false)
+                .unwrap()
+                .rows;
+            let expected = if stage == "index_after_commit" {
+                vec![
+                    vec![Cell::Int(1), Cell::Int(11)],
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(3), Cell::Int(30)],
+                ]
+            } else {
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(20)],
+                ]
+            };
+            assert_eq!(rows, expected, "{stage} {mode}");
+            let indexed = session
+                .execute(
+                    if stage == "index_after_commit" {
+                        "SELECT id FROM parent WHERE value=11"
+                    } else {
+                        "SELECT id FROM parent WHERE value=10"
+                    },
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(indexed.rows, vec![vec![Cell::Int(1)]]);
+            drop((session, engine));
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}

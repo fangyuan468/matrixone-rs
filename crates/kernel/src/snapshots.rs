@@ -713,6 +713,15 @@ struct BranchComparison {
     base: Option<BranchRows>,
 }
 
+// MO's frontend constructs these result columns directly without plan widths.
+fn branch_result_column(name: String, kind: &Kind) -> Column {
+    let mut column = Column::new(name, kind);
+    if kind.is_integer() || matches!(kind, Kind::Varchar(_) | Kind::Char(_)) {
+        column.length = Some(0);
+    }
+    column
+}
+
 fn branch_compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> Result<bool> {
     let normalize_indexes = |schema: &crate::types::Schema| {
         let mut indexes = schema.indexes.clone();
@@ -880,11 +889,38 @@ pub(crate) fn diff_branch(
     context: EvalContext<'_>,
     source: &str,
     target: &str,
+    columns: Option<Vec<String>>,
+    output_mode: crate::sql::BranchOutput,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     authorize(context)?;
     view.check_tenant()?;
     let comparison = compare_branches(view, context, source, target, cancel)?;
+    let projected = columns
+        .map(|names| {
+            let mut indices = Vec::new();
+            for name in names {
+                let index = comparison
+                    .schema
+                    .fields
+                    .iter()
+                    .position(|field| field.name.eq_ignore_ascii_case(&name))
+                    .ok_or_else(|| {
+                        Error::new(
+                            20101,
+                            "HY000",
+                            format!(
+                                "invalid input: column \"{name}\" not found in table \"{source}\""
+                            ),
+                        )
+                    })?;
+                if !indices.contains(&index) {
+                    indices.push(index);
+                }
+            }
+            Ok::<_, Error>(indices)
+        })
+        .transpose()?;
     let empty = BranchRows::new();
     let base = comparison.base.as_ref().unwrap_or(&empty);
     let keys = base
@@ -902,7 +938,7 @@ pub(crate) fn diff_branch(
         if left == right {
             continue;
         }
-        for (name, row) in [(source, left), (target, right)] {
+        for (side, (name, row)) in [(source, left), (target, right)].into_iter().enumerate() {
             if row == old {
                 continue;
             }
@@ -914,11 +950,51 @@ pub(crate) fn diff_branch(
             };
             let mut result = vec![Cell::Text(name.to_owned()), Cell::Text(flag.to_owned())];
             result.extend(values.iter().cloned());
-            output.push(result);
+            output.push((side, result));
         }
     }
+    match output_mode {
+        crate::sql::BranchOutput::Count => {
+            return Ok(Reply {
+                columns: vec![branch_result_column("COUNT(*)".into(), &Kind::Int)],
+                rows: vec![vec![Cell::Int(output.len() as i64)]],
+                ..Default::default()
+            });
+        }
+        crate::sql::BranchOutput::Summary => {
+            let mut counts = [[0i64; 2]; 3];
+            for (side, row) in &output {
+                let metric = match &row[1] {
+                    Cell::Text(flag) if flag == "INSERT" => 0,
+                    Cell::Text(flag) if flag == "DELETE" => 1,
+                    _ => 2,
+                };
+                counts[metric][*side] += 1;
+            }
+            return Ok(Reply {
+                columns: vec![
+                    branch_result_column("metric".into(), &Kind::Varchar(65535)),
+                    branch_result_column(source.into(), &Kind::Int),
+                    branch_result_column(target.into(), &Kind::Int),
+                ],
+                rows: ["INSERTED", "DELETED", "UPDATED"]
+                    .into_iter()
+                    .zip(counts)
+                    .map(|(name, count)| {
+                        vec![
+                            Cell::Text(name.into()),
+                            Cell::Int(count[0]),
+                            Cell::Int(count[1]),
+                        ]
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+        }
+        _ => (),
+    }
     let mut sort_error = None;
-    output.sort_by(|a, b| {
+    output.sort_by(|(_, a), (_, b)| {
         for &index in &comparison.schema.primary {
             match crate::expr::compare(&a[index + 2], &b[index + 2]) {
                 Ok(std::cmp::Ordering::Equal) => (),
@@ -934,23 +1010,35 @@ pub(crate) fn diff_branch(
     if let Some(error) = sort_error {
         return Err(error);
     }
+    if let crate::sql::BranchOutput::Limit(limit) = output_mode {
+        output.truncate(limit);
+    }
     let mut columns = vec![
-        Column::new(
+        branch_result_column(
             format!("diff {source} against {target}"),
             &Kind::Varchar(65535),
         ),
-        Column::new("flag".into(), &Kind::Varchar(65535)),
+        branch_result_column("flag".into(), &Kind::Varchar(65535)),
     ];
-    columns.extend(
-        comparison
-            .schema
-            .fields
-            .iter()
-            .map(|field| field.result_column(field.name.clone())),
-    );
+    let indices = projected.unwrap_or_else(|| (0..comparison.schema.fields.len()).collect());
+    columns.extend(indices.iter().map(|&index| {
+        let field = &comparison.schema.fields[index];
+        if field.kind.is_integer() || matches!(field.kind, Kind::Varchar(_) | Kind::Char(_)) {
+            branch_result_column(field.name.clone(), &field.kind)
+        } else {
+            field.result_column(field.name.clone())
+        }
+    }));
     Ok(Reply {
         columns,
-        rows: output,
+        rows: output
+            .into_iter()
+            .map(|(_, row)| {
+                let mut result = vec![row[0].clone(), row[1].clone()];
+                result.extend(indices.iter().map(|&index| row[index + 2].clone()));
+                result
+            })
+            .collect(),
         ..Default::default()
     })
 }
@@ -961,6 +1049,7 @@ fn merge_branch(
     context: EvalContext<'_>,
     source: String,
     target: String,
+    conflict: crate::sql::BranchConflict,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     let target_name = format!("{}.{target}", context.database);
@@ -991,11 +1080,40 @@ fn merge_branch(
             continue;
         }
         if target_row != base_row {
-            return Err(Error::new(
-                20101,
-                "HY000",
-                format!("data branch merge conflict on primary key {key}"),
-            ));
+            match conflict {
+                crate::sql::BranchConflict::Skip => continue,
+                crate::sql::BranchConflict::Accept => (),
+                crate::sql::BranchConflict::Fail => {
+                    let row = source_row
+                        .or(target_row)
+                        .or(base_row)
+                        .ok_or_else(|| storage("missing conflict row"))?;
+                    let values = comparison
+                        .schema
+                        .primary
+                        .iter()
+                        .map(|&index| {
+                            crate::write::primary_value(
+                                &row[index],
+                                &comparison.schema.fields[index],
+                            )
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                        .join(",");
+                    let flag = if base_row.is_some() {
+                        "DELETE"
+                    } else {
+                        "INSERT"
+                    };
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!(
+                            "internal error: conflict: {source} {flag} and {target} {flag} on pk({values}) with different values"
+                        ),
+                    ));
+                }
+            }
         }
         let row = source_row
             .or(target_row)
@@ -1763,9 +1881,11 @@ pub(crate) fn execute(
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     authorize(context)?;
     let reply = match command {
-        Command::MergeDataBranch { source, target } => {
-            merge_branch(tx, source_view, context, source, target, cancel)?
-        }
+        Command::MergeDataBranch {
+            source,
+            target,
+            conflict,
+        } => merge_branch(tx, source_view, context, source, target, conflict, cancel)?,
         Command::CreateDataBranch { target, source } => create_branch(
             tx,
             source_view,

@@ -1122,6 +1122,21 @@ pub(crate) enum SnapshotScope {
     Table,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BranchConflict {
+    Fail,
+    Skip,
+    Accept,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BranchOutput {
+    Rows,
+    Limit(usize),
+    Count,
+    Summary,
+}
+
 pub(crate) enum Command {
     Begin(TransactionAccessMode),
     Commit,
@@ -1153,10 +1168,13 @@ pub(crate) enum Command {
     MergeDataBranch {
         source: String,
         target: String,
+        conflict: BranchConflict,
     },
     DiffDataBranch {
         source: String,
         target: String,
+        columns: Option<Vec<String>>,
+        output: BranchOutput,
     },
     CreateDataBranch {
         target: String,
@@ -3549,16 +3567,84 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
             let source = snapshot_identifier(&tokens, &mut index, false)?;
             snapshot_expect_word(&tokens, &mut index, "against")?;
             let target = snapshot_identifier(&tokens, &mut index, false)?;
+            let columns = if snapshot_word(&tokens, index, "columns") {
+                index += 1;
+                snapshot_expect_token(&tokens, &mut index, Token::LParen)?;
+                let mut columns = Vec::new();
+                loop {
+                    columns.push(snapshot_identifier(&tokens, &mut index, false)?);
+                    if tokens.get(index) != Some(&Token::Comma) {
+                        break;
+                    }
+                    index += 1;
+                }
+                snapshot_expect_token(&tokens, &mut index, Token::RParen)?;
+                Some(columns)
+            } else {
+                None
+            };
+            let output = if snapshot_word(&tokens, index, "output") {
+                index += 1;
+                if snapshot_word(&tokens, index, "count") {
+                    index += 1;
+                    BranchOutput::Count
+                } else if snapshot_word(&tokens, index, "summary") {
+                    index += 1;
+                    BranchOutput::Summary
+                } else if snapshot_word(&tokens, index, "limit") {
+                    index += 1;
+                    let Some(Token::Number(number, _)) = tokens.get(index) else {
+                        return Err(bad("invalid data branch output limit"));
+                    };
+                    let limit = number
+                        .parse::<usize>()
+                        .map_err(|_| bad("invalid data branch output limit"))?;
+                    index += 1;
+                    BranchOutput::Limit(limit)
+                } else {
+                    return Err(Error::unsupported(
+                        "data branch output option is not implemented",
+                    ));
+                }
+            } else {
+                BranchOutput::Rows
+            };
             snapshot_finish(&tokens, index)?;
-            return Ok(Some(Command::DiffDataBranch { source, target }));
+            return Ok(Some(Command::DiffDataBranch {
+                source,
+                target,
+                columns,
+                output,
+            }));
         }
         if snapshot_word(&tokens, index, "merge") {
             index += 1;
             let source = snapshot_identifier(&tokens, &mut index, false)?;
             snapshot_expect_word(&tokens, &mut index, "into")?;
             let target = snapshot_identifier(&tokens, &mut index, false)?;
+            let conflict = if snapshot_word(&tokens, index, "when") {
+                index += 1;
+                snapshot_expect_word(&tokens, &mut index, "conflict")?;
+                let mode = if snapshot_word(&tokens, index, "skip") {
+                    BranchConflict::Skip
+                } else if snapshot_word(&tokens, index, "accept") {
+                    BranchConflict::Accept
+                } else if snapshot_word(&tokens, index, "fail") {
+                    BranchConflict::Fail
+                } else {
+                    return Err(bad("invalid data branch conflict option"));
+                };
+                index += 1;
+                mode
+            } else {
+                BranchConflict::Fail
+            };
             snapshot_finish(&tokens, index)?;
-            return Ok(Some(Command::MergeDataBranch { source, target }));
+            return Ok(Some(Command::MergeDataBranch {
+                source,
+                target,
+                conflict,
+            }));
         }
         snapshot_expect_word(&tokens, &mut index, "create")?;
         snapshot_expect_word(&tokens, &mut index, "table")?;

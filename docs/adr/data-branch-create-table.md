@@ -31,3 +31,9 @@
 ## 无共同祖先的合并（实现中）
 
 无共同祖先时沿用空基点比较：源表独有行插入目标，相同行不重复写，目标独有行保留；同主键不同值按照默认冲突策略整笔拒绝。删表重建后的新表按新身份处理，不沿用旧表的分支关系。源和目标均无可用共同保护基点时，此规则对应固定 MO `data_branch_hashdiff.go::hashDiffIfNoLCA` 和 `checkConflictAndAppendToBat` 的默认 `CONFLICT_FAIL`；沿用当前最终状态与类型边界，不能推断完整历史流等价。所有写入仍由既有单事务 owner 执行。
+
+## 行冲突策略与 DIFF 输出（实现中）
+
+在已有同一事务视图的有界最终状态差分上，对双方均有不同变化的主键按默认 FAIL、SKIP 保留目标、ACCEPT 应用源端变化处理；其余键继续处理，所有 delta 仍先计算后由现有写 owner 在同一事务提交。冲突信息使用表名、行操作和主键值，复用存储键类型的值格式；不将内部编码暴露给 SQL。快照时点不同、更新后还原和重复写入等历史事件仍无法由最终状态判定，维持拒绝或限制说明，不能声称完整 MO 事件冲突兼容。
+
+DIFF 的 COLUMNS、OUTPUT COUNT、SUMMARY 和 LIMIT 使用同一次行比较的结果，SUMMARY 按来源侧而非表名计数；投影保留所选列顺序并去重，排序使用完整主键。LIMIT 当前排序后截断，固定 MO 在流式收集时截断后排序，子集选择与零值行为仍有差异。非管理员逐表权限尚未接入，继续拒绝。未支持的文件输出仍显式拒绝。按固定 MO `pkg/frontend/data_branch_hashdiff.go::hashDiffIfHasLCA`、`checkConflictAndAppendToBat` 及 `data_branch_output.go::satisfyDiffOutputOpt`、`resolveProjectedIdxes`（Apache-2.0）核对；无新增持久格式或事务 owner。

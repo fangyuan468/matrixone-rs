@@ -1321,14 +1321,27 @@ impl Session {
             crate::sql::Command::ShowSnapshots => {
                 self.with_view(|view| crate::snapshots::show(&view, context, prepare))
             }
-            crate::sql::Command::DiffDataBranch { source, target } => {
+            crate::sql::Command::DiffDataBranch {
+                source,
+                target,
+                columns,
+                output,
+            } => {
                 if prepare {
                     return Err(Error::unsupported(
                         "prepared DATA BRANCH DIFF is not implemented",
                     ));
                 }
                 self.with_view(|view| {
-                    crate::snapshots::diff_branch(&view, context, &source, &target, &self.cancel)
+                    crate::snapshots::diff_branch(
+                        &view,
+                        context,
+                        &source,
+                        &target,
+                        columns,
+                        output,
+                        &self.cancel,
+                    )
                 })
             }
             crate::sql::Command::Show(databases, database, filter) => {
@@ -1944,6 +1957,7 @@ impl Session {
                             crate::sql::Command::Insert(..)
                                 | crate::sql::Command::Update(..)
                                 | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::MergeDataBranch { .. }
                         );
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
