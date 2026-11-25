@@ -1200,6 +1200,26 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: Option<&[crate::types::Cell]>,
     ) -> Result<(Reply, Schema, bool)> {
         let _depth = self.enter()?;
+        // Parentheses can introduce a Query around the actual SELECT/UNION.
+        // Remove only clause-free wrappers; clauses on either level must keep
+        // their original evaluation order and validation.
+        let mut query = query;
+        while query.with.is_none()
+            && query.order_by.is_none()
+            && query.limit.is_none()
+            && query.limit_by.is_empty()
+            && query.offset.is_none()
+            && query.fetch.is_none()
+            && query.locks.is_empty()
+            && query.for_clause.is_none()
+            && query.settings.is_none()
+            && query.format_clause.is_none()
+        {
+            let SetExpr::Query(inner) = query.body.as_ref() else {
+                break;
+            };
+            query = inner;
+        }
         crate::sql::validate_subquery(query)?;
         let correlated = Counter::new(false);
         let outer = OuterScope {

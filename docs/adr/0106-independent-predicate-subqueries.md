@@ -80,6 +80,8 @@ OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关�
 
 ## 依据
 
+2026-11-26 括号入口接续：`engine/subquery.rs` 在现有子查询作用域内去除不带查询子句的 `SetExpr::Query` 包装，再按原 owner 验证和执行被包裹的 SELECT/UNION；带任何子句的包装不被消除。固定 MO `mysql_sql.y::select_with_parens` 构造可嵌套的 `ParenSelect`。此处不改变事务、鉴权或资源所有权，也不实现通用去关联；最终官方回放及权限复测以本轮交付记录为准。
+
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。
 - 现有 [`sqlparser 0.53.0` 的 `InSubquery` / `Exists` AST](https://docs.rs/sqlparser/0.53.0/sqlparser/ast/enum.Expr.html) 提供独立子查询边界和否定标志，继续复用它及其 visitor，不增加第二个 SQL 解析器。[PostgreSQL 子查询表达式文档](https://www.postgresql.org/docs/current/functions-subquery.html)给出 IN、NOT IN 的 NULL 和空集合语义；版本行为以 MO 原结果及隔离对照为准。此前 [ADR 0099](0099-bounded-table-joins.md) 实际试过 DataFusion 46.0.1，其 redb 快照、逐来源鉴权、取消、内存计费和本项目 sqlparser 版本的集成尚未验证，因此不将其样例直接接入内核。
 - 本项目派生来源已经在同一事务视图逐来源鉴权并返回真实内部 schema，可复用该路径；既有 `IN` 列表的三值比较不能通过把结果机械转成常量列表来替代，包括空集合、类型、内存预算及准备时鉴权。

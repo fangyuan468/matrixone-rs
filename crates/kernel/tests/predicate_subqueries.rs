@@ -4,6 +4,40 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn parenthesized_predicate_subqueries_keep_scope_and_clauses() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE par_outer(id INT)",
+        "CREATE TABLE par_inner(id INT)",
+        "INSERT INTO par_outer VALUES(1),(2),(NULL)",
+        "INSERT INTO par_inner VALUES(1),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT o.id FROM par_outer o WHERE EXISTS ((SELECT 1 FROM par_inner i WHERE i.id=o.id)) ORDER BY o.id").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT o.id FROM par_outer o WHERE NOT EXISTS ((SELECT 1 FROM par_inner i WHERE i.id=o.id)) ORDER BY o.id").rows,
+        vec![vec![Cell::Null], vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT EXISTS (((SELECT id FROM par_inner WHERE id=9) UNION (SELECT id FROM par_inner WHERE id=9)))").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT EXISTS ((SELECT id FROM par_inner LIMIT 0))"
+        )
+        .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -285,19 +319,31 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         .session;
     let mut user = engine.session_for_user(identity).unwrap();
     let statement = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id)";
-    assert!(user.execute(statement, &[], true).is_err());
-    assert!(user.execute(statement, &[], false).is_err());
+    let parenthesized = "SELECT a.id FROM semi_security.a a WHERE EXISTS ((SELECT 1 FROM semi_security.b b WHERE b.id=a.id))";
+    let union =
+        "SELECT EXISTS (((SELECT id FROM semi_security.a) UNION (SELECT id FROM semi_security.b)))";
+    for query in [statement, parenthesized, union] {
+        assert!(user.execute(query, &[], true).is_err());
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(
         &mut admin,
         "GRANT SELECT ON TABLE semi_security.b TO semi_reader",
     );
-    assert!(user.execute(statement, &[], true).is_ok());
-    assert!(sql(&mut user, statement).rows.is_empty());
+    for query in [statement, parenthesized] {
+        let prepared = user.execute(query, &[], true);
+        assert!(prepared.is_ok(), "{query}: {prepared:?}");
+        assert!(sql(&mut user, query).rows.is_empty());
+    }
+    assert!(user.execute(union, &[], true).is_ok());
+    assert_eq!(sql(&mut user, union).rows, vec![vec![Cell::Int(1)]]);
     sql(
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.a FROM semi_reader",
     );
-    assert!(user.execute(statement, &[], false).is_err());
+    for query in [statement, parenthesized, union] {
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(
         &mut admin,
         "GRANT SELECT ON TABLE semi_security.a TO semi_reader",
@@ -306,12 +352,18 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.b FROM semi_reader",
     );
-    assert!(user.execute(statement, &[], false).is_err());
+    for query in [statement, parenthesized, union] {
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(&mut admin, "BEGIN");
     sql(&mut admin, "INSERT INTO semi_security.b VALUES(1)");
-    assert_eq!(sql(&mut admin, statement).rows, vec![vec![Cell::Int(1)]]);
+    for query in [statement, parenthesized] {
+        assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(1)]]);
+    }
     sql(&mut admin, "ROLLBACK");
-    assert!(sql(&mut admin, statement).rows.is_empty());
+    for query in [statement, parenthesized] {
+        assert!(sql(&mut admin, query).rows.is_empty());
+    }
 }
 
 #[test]
