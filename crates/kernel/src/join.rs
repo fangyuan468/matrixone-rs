@@ -2179,6 +2179,31 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
     Ok(Some(HashKey::Row(key)))
 }
 
+// Like MO's hashmap.Iterator.Find, look up a batch's key columns before
+// materializing its projected rows. Keep the same equality-key representation
+// as the row path, including its NULL and floating-point rules.
+fn batch_hash_key(row: crate::batch::BatchRow<'_>, columns: &[usize]) -> Result<Option<HashKey>> {
+    if let [column] = columns {
+        let value = row.value(*column)?;
+        return if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(HashKey::Scalar(crate::keys::equality_key(
+                &value.into_cell(),
+            )?)))
+        };
+    }
+    let mut key = Vec::with_capacity(columns.len());
+    for &column in columns {
+        let value = row.value(column)?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        key.push(crate::keys::equality_key(&value.into_cell())?);
+    }
+    Ok(Some(HashKey::Row(key)))
+}
+
 fn build_hash(
     rows: &[Row],
     columns: &[usize],
@@ -3160,14 +3185,12 @@ fn execute_node(
         });
         // Batch lookup returns build buckets before materializing probe rows.
         // Keep primary lookups, cached scans, predicates and row identities on
-        // their existing paths; only signed, directly encoded keys are safe.
+        // their existing paths. Hash keys use the same encoding as row probes.
         if batch_probe_enabled()
             && matches!(mode, Mode::Inner)
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
             && let Some(prefilter) = probe_prefilter.as_ref()
-            && let [probe_column] = probe_columns.as_slice()
-            && let [storage_column] = prefilter.columns.as_slice()
             && let NodeKind::Leaf {
                 index,
                 predicate: None,
@@ -3175,7 +3198,6 @@ fn execute_node(
                 storage_projection,
             } = &probe_node.kind
             && !sources[*index].row_key
-            && hash_kind(&sources[*index].fields[*probe_column].kind) == Some(HashKind::Signed)
             && let Input::Stored(name, false) = &inputs[*index]
             && execute_system(name)?.is_none()
             && view.temporary(name)?.is_none()
@@ -3189,7 +3211,7 @@ fn execute_node(
                     || field.kind.is_integer()
                     || matches!(
                         field.kind,
-                        Kind::Bool | Kind::Float | Kind::Float32 | Kind::Time(_)
+                        Kind::Bool | Kind::Float | Kind::Float32 | Kind::Time(_) | Kind::Date
                     )
             });
             // Reserve a conservative scan allowance before taking this optional
@@ -3202,12 +3224,24 @@ fn execute_node(
             let selected_columns = projection.map_or(stored.fields.len(), |projection| {
                 projection.iter().filter(|&&selected| selected).count()
             });
+            // A canonical DATE has a ten-byte string allocation in addition
+            // to its vector slot; include allocator overhead in the estimate.
+            let date_columns = stored
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(index, field)| {
+                    projection.is_none_or(|projection| projection[*index])
+                        && matches!(field.kind, Kind::Date)
+                })
+                .count();
             let scan_allowance = crate::batch::BATCH_BYTES
                 .saturating_add(
                     scan_rows
                         .saturating_mul(selected_columns)
                         .saturating_mul(24),
                 )
+                .saturating_add(scan_rows.saturating_mul(date_columns).saturating_mul(40))
                 .saturating_add(crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>());
             if bounded_projection
                 && scan_allowance <= MAX_RESULT.saturating_sub(build_bytes)
@@ -3226,7 +3260,6 @@ fn execute_node(
                     &|_| true,
                     &mut |batch| {
                         check_cancel(cancel)?;
-                        let (values, valid) = batch.signed_column(*storage_column)?;
                         // The scanner bounds batches to BATCH_ROWS. Keeping the
                         // selections on the stack adds no per-row allocation.
                         let mut selections: [Option<&[usize]>; crate::batch::BATCH_ROWS] =
@@ -3236,10 +3269,25 @@ fn execute_node(
                         }
                         batch_count += 1;
                         input_rows += batch.rows();
-                        for (offset, (&value, &is_valid)) in values.iter().zip(valid).enumerate() {
-                            if is_valid {
-                                let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
-                                selections[offset] = table.get(&key).map(Vec::as_slice);
+                        if let [column] = prefilter.columns.as_slice()
+                            && let Some((values, valid)) = batch.signed_column(*column)
+                        {
+                            for (offset, (&value, &valid)) in values.iter().zip(valid).enumerate() {
+                                if valid {
+                                    let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
+                                    selections[offset] = table.get(&key).map(Vec::as_slice);
+                                }
+                            }
+                        } else {
+                            for (offset, selection) in
+                                selections[..batch.rows()].iter_mut().enumerate()
+                            {
+                                check_cancel(cancel)?;
+                                if let Some(key) =
+                                    batch_hash_key(batch.row(offset), &prefilter.columns)?
+                                {
+                                    *selection = table.get(&key).map(Vec::as_slice);
+                                }
                             }
                         }
                         for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {

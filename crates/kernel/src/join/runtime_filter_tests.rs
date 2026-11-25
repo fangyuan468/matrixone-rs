@@ -53,6 +53,31 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     assert_eq!(trace.1, 2501);
     assert_eq!(trace.2, 2);
 
+    // Composite keys keep NULLs out of the hash table, preserve duplicate
+    // build rows, and still evaluate the complete residual predicate.
+    for sql in [
+        "CREATE TABLE bp_multi(k INT, x DOUBLE, u BIGINT UNSIGNED, d DATE, payload INT)",
+        "INSERT INTO bp_multi SELECT result,result,result,date '1994-01-01',result FROM generate_series(0,2499,1) g",
+        "INSERT INTO bp_multi VALUES(2,NULL,2,'1994-01-01',2),(NULL,2,2,'1994-01-01',2),(2,2,NULL,'1994-01-01',2),(2,2,2,NULL,2)",
+        "CREATE TABLE bp_multi_build(k INT, x DOUBLE, u BIGINT UNSIGNED, d DATE, flag INT)",
+        "INSERT INTO bp_multi_build VALUES(1,1,1,'1994-01-01',1),(1,1,1,'1994-01-01',1),(2,2,2,'1994-01-01',1),(2,NULL,2,'1994-01-01',1),(NULL,2,2,'1994-01-01',1),(2,2,NULL,'1994-01-01',1),(2,2,2,NULL,1)",
+    ] {
+        run(&mut session, sql);
+    }
+    let multi = "SELECT p.k FROM bp_multi p JOIN bp_multi_build b ON p.k=b.k AND p.x=b.x AND p.u=b.u AND p.d=b.d AND p.payload>=b.flag WHERE b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, multi).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, multi).rows, expected);
+    assert_eq!(
+        expected,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    let multi_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(multi_trace.0 >= 3);
+    assert_eq!((multi_trace.1, multi_trace.2), (2504, 2));
+
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
         run(

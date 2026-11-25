@@ -362,14 +362,14 @@ impl DataBatch {
         self.rows
     }
 
-    pub(crate) fn signed_column(&self, column: usize) -> Result<(&[i64], &[bool])> {
+    pub(crate) fn signed_column(&self, column: usize) -> Option<(&[i64], &[bool])> {
         match self.columns.get(column) {
             Some(Vector::Int(data))
                 if data.values.len() == self.rows && data.validity.len() == self.rows =>
             {
-                Ok((&data.values, &data.validity))
+                Some((&data.values, &data.validity))
             }
-            _ => Err(storage("invalid signed batch column")),
+            _ => None,
         }
     }
 
