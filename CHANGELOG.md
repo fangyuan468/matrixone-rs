@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 全文关系身份过滤
+
+- Added：会话变量 `fulltext_bloom_filter_pushdown` 控制同事务快照的有界关系身份集合，过滤自然语言首词 posting；原谓词、短语和全语料分数继续复验。
+- Validation：Rocks 全文测试 9/9；同一候选的官方 `fulltext_pushdown.sql` 14/14，真实 MySQL 验证开关候选差异、事务回滚、重启及授权，详见检索模块 RESULT。完整 `make check` 由协调者执行。
+- Limitations：仅支持安全的列与字面量比较，其他形状及超预算回退；精确集合并非完整 MO Bloom 实现，语料统计仍扫描全表。
+
 ### 2026-11-26 — 自然语言全文与关系谓词的候选检索
 
 - Changed：持久 default FULLTEXT 在自然语言短语及 AND 关系谓词下，以首词 posting 生成必要候选；位置匹配、关系残差和分数仍由原查询路径计算，OR 等无法安全缩小的形状仍扫描。

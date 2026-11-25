@@ -1,5 +1,6 @@
 //! Durable default-parser posting lists. A marker makes legacy indexes scan-only.
 use super::{Mode, index_for, mode, parse_natural, search_string, tokenize};
+use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, View};
 use crate::types::{Cell, Error, Index, MAX_SCAN, Result, Row, Schema, check_cancel, storage};
@@ -231,6 +232,7 @@ pub(crate) fn candidates(
     table: &str,
     schema: &Schema,
     selection: &Expr,
+    context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<String>>> {
     // Only a MATCH that is required by the complete predicate can restrict
@@ -247,14 +249,14 @@ pub(crate) fn candidates(
             _ => None,
         }
     }
-    let Some(selection) = required_match(selection) else {
+    let Some(matched) = required_match(selection) else {
         return Ok(None);
     };
     let Expr::MatchAgainst {
         columns,
         match_value,
         opt_search_modifier,
-    } = selection
+    } = matched
     else {
         return Ok(None);
     };
@@ -277,12 +279,97 @@ pub(crate) fn candidates(
     };
     let table_key = view.read_key(table)?;
     let prefix = prefix(&table_key, index)?;
+    // Fixed MO applyJoinFullTextIndices builds a membership filter from the
+    // relational scan and still joins/rechecks the original predicate. Only
+    // simple column/literal comparisons are safe to evaluate ahead of MATCH;
+    // unsupported expressions and evaluation errors retain the old path.
+    fn relational<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>, matches: &mut usize) -> bool {
+        match expr {
+            Expr::Nested(inner) => relational(inner, out, matches),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => relational(left, out, matches) && relational(right, out, matches),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ) && ((column(left) && matches!(right.as_ref(), Expr::Value(_)))
+                    || (column(right) && matches!(left.as_ref(), Expr::Value(_)))) =>
+            {
+                out.push(expr);
+                true
+            }
+            Expr::MatchAgainst { .. } => {
+                *matches += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn column(expr: &Expr) -> bool {
+        match expr {
+            Expr::Identifier(name) => !name.value.starts_with('@'),
+            Expr::CompoundIdentifier(names) => {
+                names.iter().all(|name| !name.value.starts_with('@'))
+            }
+            _ => false,
+        }
+    }
+    let mut predicates = Vec::new();
+    if context.fulltext_bloom_filter_pushdown {
+        let mut matches = 0;
+        if !relational(selection, &mut predicates, &mut matches) || matches != 1 {
+            predicates.clear();
+        }
+    }
+    let membership = if predicates.is_empty() {
+        None
+    } else {
+        let mut keys = BTreeSet::new();
+        let mut bytes = 0usize;
+        let mut fallback = false;
+        view.for_each_row(table, cancel, None, None, None, &mut |(key, row)| {
+            let mut matches = true;
+            for predicate in &predicates {
+                match crate::expr::eval(predicate, Some(schema), &row, context)
+                    .and_then(crate::expr::truth)
+                {
+                    Ok(Some(true)) => {}
+                    Ok(_) => matches = false,
+                    Err(_) => {
+                        fallback = true;
+                        return Ok(false);
+                    }
+                }
+            }
+            if !matches {
+                return Ok(true);
+            }
+            bytes = bytes.saturating_add(key.len());
+            if bytes > MAX_SCAN {
+                fallback = true;
+                return Ok(false);
+            }
+            keys.insert(key);
+            Ok(true)
+        })?;
+        check_cancel(cancel)?;
+        (!fallback).then_some(keys)
+    };
     fn read(
         table: &impl ReadableTable<&'static str, u8>,
         prefix: &str,
         table_key: &str,
         word: &str,
         star: bool,
+        membership: Option<&BTreeSet<String>>,
         cancel: &AtomicBool,
     ) -> Result<Option<Vec<String>>> {
         if table
@@ -297,8 +384,11 @@ pub(crate) fn candidates(
         let end = format!("{start}\u{7f}");
         let mut rows = BTreeSet::new();
         let mut bytes = 0usize;
+        let mut examined = 0usize;
+        let mut rejected = 0usize;
         for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
             check_cancel(cancel)?;
+            examined += 1;
             let (key, _) = item.map_err(storage)?;
             let key = key.value();
             let suffix = key
@@ -315,6 +405,10 @@ pub(crate) fn candidates(
                 return Err(storage("invalid fulltext position"));
             }
             let row = format!("{table_key}/{}", unhex(row)?);
+            if membership.is_some_and(|keys| !keys.contains(&row)) {
+                rejected += 1;
+                continue;
+            }
             bytes = bytes.saturating_add(row.len());
             if bytes > MAX_SCAN {
                 // A selective relational predicate may be cheaper than this
@@ -323,6 +417,15 @@ pub(crate) fn candidates(
                 return Ok(None);
             }
             rows.insert(row);
+        }
+        if crate::batch::telemetry_enabled() {
+            eprintln!(
+                "fulltext posting membership={} examined={} rejected={} candidates={}",
+                membership.is_some(),
+                examined,
+                rejected,
+                rows.len()
+            );
         }
         Ok(Some(rows.into_iter().collect()))
     }
@@ -333,6 +436,7 @@ pub(crate) fn candidates(
             &table_key,
             &first.text,
             first.star,
+            membership.as_ref(),
             cancel,
         ),
         View::Write(tx, _, _) => read(
@@ -341,6 +445,7 @@ pub(crate) fn candidates(
             &table_key,
             &first.text,
             first.star,
+            membership.as_ref(),
             cancel,
         ),
     }

@@ -48,6 +48,7 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
         time_zone: &self_.time_zone,
         block_encryption_mode: &self_.block_encryption_mode,
         fulltext_relevancy_algorithm: &self_.fulltext_relevancy_algorithm,
+        fulltext_bloom_filter_pushdown: self_.fulltext_bloom_filter_pushdown,
         fulltext: None,
         fulltext_filter: false,
         user_variables: Some(&self_.user_variables),

@@ -240,6 +240,7 @@ pub(super) fn evaluate(
         time_zone: &session.time_zone,
         block_encryption_mode: &session.block_encryption_mode,
         fulltext_relevancy_algorithm: &session.fulltext_relevancy_algorithm,
+        fulltext_bloom_filter_pushdown: session.fulltext_bloom_filter_pushdown,
         fulltext: None,
         fulltext_filter: false,
         user_variables: Some(variables),

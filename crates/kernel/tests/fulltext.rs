@@ -14,6 +14,72 @@ fn ids(reply: Reply) -> Vec<i64> {
         .collect()
 }
 
+#[test]
+fn relational_membership_preserves_results_and_session_transactions() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let mut other = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT, category INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES (1,'red blue',1),(2,'red blue',2),(3,'red blue',NULL),(4,'blue',1)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    let query = "SELECT id,MATCH(body) AGAINST('red blue') AS score FROM docs WHERE MATCH(body) AGAINST('red blue') AND category=1 ORDER BY id";
+    let baseline = sql(&mut s, query).rows;
+    assert_eq!(baseline.len(), 1);
+    sql(&mut s, "SET fulltext_bloom_filter_pushdown=ON");
+    assert_eq!(
+        sql(&mut s, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut other, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(sql(&mut s, query).rows, baseline);
+    assert!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') AND category=99"
+        )
+        .rows
+        .is_empty()
+    );
+    assert!(
+        s.execute("SET fulltext_bloom_filter_pushdown=2", &[], false)
+            .is_err()
+    );
+    assert!(
+        s.execute("SET GLOBAL fulltext_bloom_filter_pushdown=1", &[], false)
+            .is_err()
+    );
+    assert!(
+        s.execute("SELECT @@global.fulltext_bloom_filter_pushdown", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE docs SET category=1 WHERE id=2");
+    sql(&mut s, "DELETE FROM docs WHERE id=1");
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red blue') AND category=1"
+        )),
+        vec![2]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, query).rows, baseline);
+    sql(&mut s, "SET fulltext_bloom_filter_pushdown=DEFAULT");
+    assert_eq!(
+        sql(&mut s, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
 fn seed_english_and_cjk(s: &mut mors_kernel::engine::Session) {
     sql(
         s,

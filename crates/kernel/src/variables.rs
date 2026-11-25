@@ -312,6 +312,16 @@ pub(crate) fn read(
                 .into(),
         ),
         "experimental_fulltext_index" => Cell::Int(0),
+        "fulltext_bloom_filter_pushdown" => {
+            if global {
+                return Some(Err(Error::unsupported(
+                    "fulltext_bloom_filter_pushdown is a session variable",
+                )));
+            }
+            Cell::Int(i64::from(
+                context.is_some_and(|context| context.fulltext_bloom_filter_pushdown),
+            ))
+        }
         "save_query_result" | "query_result_maxsize" | "query_result_timeout" => {
             let name = name.to_ascii_lowercase();
             let Some(results) = context.and_then(|context| context.query_results) else {

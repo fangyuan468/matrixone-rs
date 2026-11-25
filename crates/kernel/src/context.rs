@@ -500,6 +500,7 @@ pub(crate) struct EvalContext<'a> {
     pub time_zone: &'a crate::time_zone::TimeZone,
     pub block_encryption_mode: &'a str,
     pub fulltext_relevancy_algorithm: &'a str,
+    pub fulltext_bloom_filter_pushdown: bool,
     pub fulltext: Option<&'a dyn Fulltext>,
     pub fulltext_filter: bool,
     pub user_variables: Option<&'a crate::user_variable::UserVariables>,

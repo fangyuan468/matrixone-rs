@@ -229,6 +229,8 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@ft_relevancy_algorithm");
     let experimental_fulltext = word(tokens.get(index), "experimental_fulltext_index")
         || word(tokens.get(index), "@@experimental_fulltext_index");
+    let fulltext_pushdown = word(tokens.get(index), "fulltext_bloom_filter_pushdown")
+        || word(tokens.get(index), "@@fulltext_bloom_filter_pushdown");
     let isolation = word(tokens.get(index), "transaction_isolation")
         || word(tokens.get(index), "@@transaction_isolation")
         || word(tokens.get(index), "tx_isolation")
@@ -245,6 +247,7 @@ pub(super) fn execute(
         && !aes_mode
         && !relevancy
         && !experimental_fulltext
+        && !fulltext_pushdown
         && !isolation
         && !lock_wait
         && !auto_increment_offset
@@ -440,7 +443,7 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
-    if relevancy || experimental_fulltext {
+    if relevancy || experimental_fulltext || fulltext_pushdown {
         if prepare
             || !params.is_empty()
             || tokens.get(index + 1) != Some(&Token::Eq)
@@ -472,6 +475,22 @@ pub(super) fn execute(
                     ));
                 }
             };
+        } else if fulltext_pushdown {
+            let literal = &tokens[index + 2];
+            session.fulltext_bloom_filter_pushdown =
+                match (literal, value.to_ascii_uppercase().as_str()) {
+                    (Token::Word(_), "NULL") => true,
+                    (Token::Word(_), "DEFAULT") => false,
+                    (_, "1" | "ON" | "TRUE") => true,
+                    (_, "0" | "OFF" | "FALSE") => false,
+                    (Token::Number(number, _), _) if number.parse::<f64>() == Ok(1.0) => true,
+                    (Token::Number(number, _), _) if number.parse::<f64>() == Ok(0.0) => false,
+                    _ => {
+                        return Err(Error::unsupported(
+                            "fulltext_bloom_filter_pushdown requires a boolean value",
+                        ));
+                    }
+                };
         } else if !matches!(
             value.to_ascii_uppercase().as_str(),
             "0" | "1" | "ON" | "OFF" | "TRUE" | "FALSE" | "DEFAULT"
