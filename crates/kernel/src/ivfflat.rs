@@ -1280,17 +1280,17 @@ fn relational_keys(
                     && matches!(low.as_ref(), Expr::Value(_))
                     && matches!(high.as_ref(), Expr::Value(_))
             }
-            Expr::BinaryOp { left, op, right }
-                if matches!(
-                    op,
+            Expr::BinaryOp {
+                left,
+                op:
                     BinaryOperator::Eq
-                        | BinaryOperator::NotEq
-                        | BinaryOperator::Lt
-                        | BinaryOperator::LtEq
-                        | BinaryOperator::Gt
-                        | BinaryOperator::GtEq
-                ) =>
-            {
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
                 (column(left) && matches!(right.as_ref(), Expr::Value(_)))
                     || (column(right) && matches!(left.as_ref(), Expr::Value(_)))
             }

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 单表全文标量评分
+
+- Fixed：WHERE 中 MATCH 作为标量比较、算术或 NULL 检查的操作数时使用同事务语料的实际分数；裸 MATCH 和布尔连接继续按命中判断，零分命中不会被排除。posting 仍只作为必要候选，完整条件复验。
+- Validation：有区分分数的合成语料和官方文件验收范围见检索模块 RESULT；JOIN 标量过滤继续明确拒绝。固定 MO 4.2.8 参考镜像对部分嵌套 MATCH 形状报不支持，不能据此宣称与固定源码实机完全一致。
+- Changed：修复已有的 IVFFLAT 匹配 guard 与 SQL 解析循环严格 Clippy 告警。
+
 ### 2026-11-26 — IVFFLAT post 与 force
 
 - Added：根单表 rank post 按 probe、距离范围与固定版本的过滤扩量产生 ANN 候选后复验关系条件；force 禁用 IVF 计划。接受固定 MO 不读取的 `fudge_factor`，不赋予它扩量效果。

@@ -1366,10 +1366,7 @@ fn normalize_fulltext_columns(tokens: &mut Vec<TokenWithSpan>, canonical: bool) 
         let mut at = start + 2;
         let mut found = Vec::new();
         let mut internal = false;
-        loop {
-            let Some(&first) = positions.get(at) else {
-                break;
-            };
+        while let Some(&first) = positions.get(at) {
             let Token::Word(qualifier) = &tokens[first].token else {
                 break;
             };

@@ -551,6 +551,145 @@ fn fulltext_follows_transaction_rows_and_restart_without_btree_entries() {
 }
 
 #[test]
+fn scalar_match_where_uses_scores_and_boolean_positions_use_membership() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES (1,'red red red'),(2,'red'),(3,'blue'),(4,'green'),(5,NULL)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    let projected = sql(
+        &mut s,
+        "SELECT id,MATCH(body) AGAINST('red') AS score FROM docs ORDER BY id",
+    );
+    assert_eq!(projected.rows.len(), 2);
+    let (Cell::Float(high), Cell::Float(low)) = (&projected.rows[0][1], &projected.rows[1][1])
+    else {
+        panic!("missing scores: {:?}", projected.rows)
+    };
+    assert!(*high > 0.15 && *low < 0.15);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15 ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') < 0.15 ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    for (predicate, expected) in [
+        ("MATCH(body) AGAINST('red') IS NULL", vec![3, 4, 5]),
+        ("MATCH(body) AGAINST('red') BETWEEN 0.1 AND 0.3", vec![1]),
+        ("MATCH(body) AGAINST('red') + 1 > 1.15", vec![1]),
+        ("MATCH(body) AGAINST('red') > 0.15 OR id=3", vec![1, 3]),
+        (
+            "MATCH(body) AGAINST('red') AND MATCH(body) AGAINST('red') < 0.15",
+            vec![2],
+        ),
+        ("NOT MATCH(body) AGAINST('red')", vec![3, 4, 5]),
+    ] {
+        assert_eq!(
+            ids(sql(
+                &mut s,
+                &format!("SELECT id FROM docs WHERE {predicate} ORDER BY id")
+            )),
+            expected,
+            "{predicate}"
+        );
+    }
+    assert_eq!(
+        ids(s
+            .execute(
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST(?) > ? ORDER BY id",
+                &[Cell::Text("red".into()), Cell::Float(0.15)],
+                false
+            )
+            .unwrap()),
+        vec![1]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red') > 0.15"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE docs_scan(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+    );
+    sql(&mut s, "INSERT INTO docs_scan SELECT * FROM docs");
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for predicate in [
+            "MATCH(body) AGAINST('red') > 0.15",
+            "MATCH(body) AGAINST('red') IS NULL",
+            "MATCH(body) AGAINST('red') OR id=3",
+            "MATCH(body) AGAINST('red') AND MATCH(body) AGAINST('red') < 0.15",
+            "NOT MATCH(body) AGAINST('red')",
+            "MATCH(body) AGAINST('red') OR MATCH(body) AGAINST('blue')",
+        ] {
+            let q = |table| format!("SELECT id FROM {table} WHERE {predicate} ORDER BY id");
+            assert_eq!(
+                sql(s, &q("docs")).rows,
+                sql(s, &q("docs_scan")).rows,
+                "{predicate}"
+            );
+        }
+    };
+    compare(&mut s);
+    sql(&mut s, "BEGIN");
+    for table in ["docs", "docs_scan"] {
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red red' WHERE id=3"),
+        );
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES(6,'red red red red')"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+    s.cancel.store(true, std::sync::atomic::Ordering::Release);
+    let error = s
+        .execute(
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    s.cancel.store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15"
+        )),
+        vec![1]
+    );
+}
+
+#[test]
 fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
@@ -567,6 +706,34 @@ fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     for row in reply.rows {
         assert_eq!(row[1], Cell::Float(0.0));
     }
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') = 0 ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') IN (0,1) ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE NOT MATCH(body) AGAINST('red')"
+        ))
+        .is_empty()
+    );
     let create = sql(&mut s, "SHOW CREATE TABLE zero_score");
     let Cell::Text(ddl) = &create.rows[0][1] else {
         panic!("missing DDL")
