@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 有界列批分组候选
+
+- Changed：普通单表分组对已支持的类型化列批及选择向量生成 group ID，复用现有聚合状态处理 COUNT DISTINCT、MIN/MAX、SUM/AVG 等；状态预算不足时重扫同一视图并回退已有外部聚合。
+- Validation：定向 Rocks/redb SQL、原版官方聚合与 JOIN/TPC-H 验收证据见本阶段 RESULT。
+- Limitations：组键限直接列，复杂表达式、GROUP_CONCAT 和顺序分组保留原路径；通用批 spill、额外类型块裁剪和完整 MO 对齐未完成。
+
 ### 2026-11-26 — JOIN 键批构建及多节点探测候选
 
 - Changed：JOIN 哈希表以分组 ID 和构建行选择列表管理重复键；有预算时将构建行和内连接子树的键列转为类型化批处理。只读扫描探测支持有界 DECIMAL、文本投影及外连接的未匹配行，完整 ON 仍逐候选复验。

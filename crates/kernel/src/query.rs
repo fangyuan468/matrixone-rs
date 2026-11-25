@@ -724,83 +724,149 @@ where
                     if batch_enabled {
                         let name = batch_name.as_ref().unwrap();
                         let schema_ref = schema.as_ref().unwrap();
-                        let started = std::time::Instant::now();
+                        let telemetry = crate::batch::telemetry_enabled();
+                        let started = telemetry.then(std::time::Instant::now);
                         let mut filter_time = std::time::Duration::ZERO;
                         let mut update_time = std::time::Duration::ZERO;
                         let mut input_batches = 0usize;
                         let mut input_rows = 0usize;
                         let mut selected_rows = 0usize;
-                        let rows = plan.execute_batch_with(
-                            |input| {
-                                view.for_each_batch(
-                                    name,
-                                    schema_ref,
-                                    cancel,
-                                    batch_projection.as_deref(),
-                                    #[cfg(feature = "rocks-sql")]
-                                    &|zones| {
-                                        batch_selection.as_ref().is_none_or(|f| {
-                                            f.may_match_block(zones, schema_ref, context)
-                                        })
-                                    },
-                                    &mut |batch| {
-                                        input_batches += 1;
-                                        input_rows += batch.rows();
-                                        let filtering = std::time::Instant::now();
-                                        let selected = if let Some(selection) = &batch_selection {
-                                            let predicate = EvalContext {
-                                                fulltext_filter: true,
-                                                ..context
+                        if plan.has_groups() {
+                            let result = plan.execute_group_batches(
+                                |input| {
+                                    view.for_each_batch(
+                                        name,
+                                        schema_ref,
+                                        cancel,
+                                        batch_projection.as_deref(),
+                                        #[cfg(feature = "rocks-sql")]
+                                        &|zones| {
+                                            batch_selection.as_ref().is_none_or(|f| {
+                                                f.may_match_block(zones, schema_ref, context)
+                                            })
+                                        },
+                                        &mut |batch| {
+                                            let selected = if let Some(selection) = &batch_selection
+                                            {
+                                                selection.select_batch(
+                                                    &batch,
+                                                    Some(schema_ref),
+                                                    EvalContext {
+                                                        fulltext_filter: true,
+                                                        ..context
+                                                    },
+                                                )?
+                                            } else {
+                                                (0..batch.rows() as u32).collect()
                                             };
-                                            selection.select_batch(
-                                                &batch,
-                                                Some(schema_ref),
-                                                predicate,
-                                            )?
-                                        } else {
-                                            (0..batch.rows() as u32).collect()
-                                        };
-                                        filter_time += filtering.elapsed();
-                                        selected_rows += selected.len();
-                                        let updating = std::time::Instant::now();
-                                        let mut accepting = true;
-                                        for row in selected {
-                                            if !input(crate::batch::RowRef::Batch(
-                                                batch.row(row as usize),
-                                            ))? {
-                                                accepting = false;
-                                                break;
-                                            }
-                                        }
-                                        update_time += updating.elapsed();
-                                        if !accepting {
-                                            return Ok(false);
-                                        }
-                                        Ok(true)
-                                    },
-                                )
-                            },
-                            schema.as_ref(),
-                            context,
-                            cancel,
-                        )?;
-                        if crate::batch::telemetry_enabled() {
-                            let query_id = crate::batch::telemetry_query_id();
-                            eprintln!(
-                                "{{\"event\":\"batch_aggregate\",\"query_id\":{query_id},\"table\":{name:?},\"input_batches\":{input_batches},\"input_rows\":{input_rows},\"selected_rows\":{selected_rows},\"output_groups\":{},\"filter_ms\":{:.3},\"aggregate_update_ms\":{:.3},\"aggregate_total_ms\":{:.3}}}",
-                                rows.len(),
-                                filter_time.as_secs_f64() * 1000.0,
-                                update_time.as_secs_f64() * 1000.0,
-                                started.elapsed().as_secs_f64() * 1000.0,
+                                            input(&batch, &selected)
+                                        },
+                                    )
+                                },
+                                schema_ref,
+                                context,
+                                cancel,
                             );
-                        }
-                        precheck(&rows)?;
-                        for row in rows {
-                            if !emit(row)? {
-                                break;
+                            match result {
+                                Ok(rows) => {
+                                    precheck(&rows)?;
+                                    for row in rows {
+                                        if !emit(row)? {
+                                            break;
+                                        }
+                                    }
+                                    return Ok(());
+                                }
+                                Err(error) if error.code == 1037 => {
+                                    #[cfg(test)]
+                                    crate::aggregate::GROUP_BATCH_FALLBACK_TRACE
+                                        .with(|trace| trace.set(trace.get() + 1));
+                                    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                                        eprintln!("batch_group_fallback reason=budget");
+                                    }
+                                    // No rows have been emitted. Re-read the same view through
+                                    // the existing external aggregate and its spill budget.
+                                }
+                                Err(error) => return Err(error),
                             }
+                        } else {
+                            let rows = plan.execute_batch_with(
+                                |input| {
+                                    view.for_each_batch(
+                                        name,
+                                        schema_ref,
+                                        cancel,
+                                        batch_projection.as_deref(),
+                                        #[cfg(feature = "rocks-sql")]
+                                        &|zones| {
+                                            batch_selection.as_ref().is_none_or(|f| {
+                                                f.may_match_block(zones, schema_ref, context)
+                                            })
+                                        },
+                                        &mut |batch| {
+                                            input_batches += 1;
+                                            input_rows += batch.rows();
+                                            let filtering = telemetry.then(std::time::Instant::now);
+                                            let selected = if let Some(selection) = &batch_selection
+                                            {
+                                                let predicate = EvalContext {
+                                                    fulltext_filter: true,
+                                                    ..context
+                                                };
+                                                selection.select_batch(
+                                                    &batch,
+                                                    Some(schema_ref),
+                                                    predicate,
+                                                )?
+                                            } else {
+                                                (0..batch.rows() as u32).collect()
+                                            };
+                                            if let Some(filtering) = filtering {
+                                                filter_time += filtering.elapsed();
+                                            }
+                                            selected_rows += selected.len();
+                                            let updating = telemetry.then(std::time::Instant::now);
+                                            let mut accepting = true;
+                                            for row in selected {
+                                                if !input(crate::batch::RowRef::Batch(
+                                                    batch.row(row as usize),
+                                                ))? {
+                                                    accepting = false;
+                                                    break;
+                                                }
+                                            }
+                                            if let Some(updating) = updating {
+                                                update_time += updating.elapsed();
+                                            }
+                                            if !accepting {
+                                                return Ok(false);
+                                            }
+                                            Ok(true)
+                                        },
+                                    )
+                                },
+                                schema.as_ref(),
+                                context,
+                                cancel,
+                            )?;
+                            if crate::batch::telemetry_enabled() {
+                                let query_id = crate::batch::telemetry_query_id();
+                                eprintln!(
+                                    "{{\"event\":\"batch_aggregate\",\"query_id\":{query_id},\"table\":{name:?},\"input_batches\":{input_batches},\"input_rows\":{input_rows},\"selected_rows\":{selected_rows},\"output_groups\":{},\"filter_ms\":{:.3},\"aggregate_update_ms\":{:.3},\"aggregate_total_ms\":{:.3}}}",
+                                    rows.len(),
+                                    filter_time.as_secs_f64() * 1000.0,
+                                    update_time.as_secs_f64() * 1000.0,
+                                    started.unwrap().elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
+                            precheck(&rows)?;
+                            for row in rows {
+                                if !emit(row)? {
+                                    break;
+                                }
+                            }
+                            return Ok(());
                         }
-                        return Ok(());
                     }
                     if ordered_groups {
                         return plan.for_each_with(

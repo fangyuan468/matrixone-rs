@@ -31,3 +31,7 @@
 `crates/kernel/tests/aggregate.rs` 验证空表、NULL、重复、过滤、分组、HAVING、别名/位置、嵌入表达式、prepare/参数、非法形状、正负零、事务回滚/重启、真实身份授权及撤权、资源拒绝和取消。默认门禁、失败及跳过情况见 CHANGELOG 和回归文档。
 
 2026-11-12 受限环境中全部 72 领域启动尝试均被 `listen tcp 127.0.0.1:0: bind: operation not permitted` 阻塞，1009 份文件未进入 JDBC 比较。解除限制后，30 份历史守护文件重新比较，之前通过的八份全部保持通过；COUNT/MIN/MAX 三份官方原文件均实际比较但仍失败，统计和根因证据见[回归记录](../mo-regression.md#2026-11-12-聚合阶段恢复执行)。`SELECT COUNT(NULL)` 已确认结果值为 0，但字段标签及 JDBC precision 与官方预期不同：当前宽度为 20，官方为 64。未修改原始预期，全量结果仍须单独执行。
+
+## 2026-11-26：有界列批分组
+
+固定 MO `pkg/sql/colexec/group/exec2.go::Group.prepareGroupAndAggArg` 为组键和聚合参数准备向量求值器，`Group.buildOneBatch` 使用 `Itr.Insert` 的分组 ID 和聚合器 `BatchFill`，具体实现可见 `pkg/sql/colexec/aggexec/count2.go` 和 `sumavg2.go`；上游 Apache-2.0。Rust 单表普通查询在已有同视图批扫描和过滤选择向量入口，将直接列组键规范化为既有 `EqualityKey`，按输入批生成组 ID，再按原输入顺序调用现有聚合状态。支持已绑定且可在批上求值的 COUNT、DISTINCT、MIN、MAX、SUM、AVG 和 ANY_VALUE；NULL 分组及数值结果类型沿用现有语义。只在整个聚合完成后输出；若逻辑状态或临时 ID 预算耗尽，丢弃尚未输出的状态，从相同事务视图重扫并使用现有外部聚合与 spill 预算。取消和其他错误直接返回，不重试。此路径不改变磁盘格式、事务发布、ABI 或依赖；直接列以外组键、未编译表达式、GROUP_CONCAT、顺序分组和不支持的扫描仍走既有入口。尚未实现 MO 的批式 spill 协议或通用表达式向量化。关闭批遥测时扫描及聚合入口不采集耗时。
