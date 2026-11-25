@@ -1209,8 +1209,8 @@ fn scan_candidates(
     Ok(candidates.into_vec())
 }
 
-// Restrict eager evaluation to simple, deterministic row comparisons. More
-// complicated predicates continue on the existing SQL executor path.
+// Restrict eager evaluation to deterministic column/literal predicates. More
+// complicated expressions continue on the existing SQL executor path.
 fn relational_keys(
     selection: &Expr,
     schema: &Schema,
@@ -1233,9 +1233,26 @@ fn relational_keys(
             Expr::Nested(inner) => safe(inner),
             Expr::BinaryOp {
                 left,
-                op: BinaryOperator::And,
+                op: BinaryOperator::And | BinaryOperator::Or,
                 right,
             } => safe(left) && safe(right),
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Not,
+                expr,
+            } => safe(expr),
+            Expr::IsNull(expr) | Expr::IsNotNull(expr) => column(expr),
+            Expr::InList { expr, list, .. } => {
+                column(expr)
+                    && !list.is_empty()
+                    && list.iter().all(|value| matches!(value, Expr::Value(_)))
+            }
+            Expr::Between {
+                expr, low, high, ..
+            } => {
+                column(expr)
+                    && matches!(low.as_ref(), Expr::Value(_))
+                    && matches!(high.as_ref(), Expr::Value(_))
+            }
             Expr::BinaryOp { left, op, right }
                 if matches!(
                     op,

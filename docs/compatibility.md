@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，IVFFLAT 组合预过滤）：** 在既有 `mode=pre` 中，确定性的 IN、BETWEEN、NULL 检查、NOT 和 AND/OR 可进入关系身份预过滤；Rocks 测试覆盖 NULL 三值语义及不同 probe 数的真实 ANN 召回。GLOBAL 向量变量、距离范围下推和更复杂表达式仍未完成，官方与客户端证据见检索模块 RESULT。
+
 **Partially confirmed（2026-11-26，全文布尔候选）：** 布尔必需项及正向可选项、前缀、短语和安全 MATCH 析取可走持久 posting；排除、位置、完整谓词和分数仍复验。Rocks 扫描对照覆盖 NULL、重复命中和事务回滚。JOIN 全文绑定、复杂未覆盖形态与官方完整兼容未完成，官方及客户端结果见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，IVFFLAT pre 候选）：** 安全关系比较支持按键数选择主键或 centroid 内成员过滤，会话探测数可配置；官方 `vector_ivf_pre_bloomfilter.sql` 33/33，真实 MySQL 验证探测数与召回差异、事务回滚、重启及权限。全局变量、复杂选项与更广泛谓词未实现，取消和预算压力未独立验证；其他官方文件仍有失败，见检索模块 RESULT。

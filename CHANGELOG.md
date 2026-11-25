@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — IVFFLAT 组合关系预过滤
+
+- Changed：`mode=pre` 可对有界、确定性的 IN、BETWEEN、NULL 检查、NOT 及 AND/OR 组合构造同事务关系候选，并在选定 centroid 的 entry 中过滤。
+- Verified：Rocks IVFFLAT 测试 13 通过、2 个旧 reader 测试忽略；真实客户端确认组合谓词下实际 centroid 探测与召回，官方 membership 20/20、pre 33/33，详见检索模块 RESULT。距离范围下推和 GLOBAL ScopeBoth 未实现。
+
 ### 2026-11-26 — 全文布尔 posting 候选
 
 - Changed：布尔必需词、可选词、前缀和短语生成有界 posting 候选；多个可安全覆盖的 MATCH 析取取并集，最终过滤和评分继续由原执行器负责。

@@ -55,6 +55,21 @@ fn rank_pre_uses_relational_keys_and_configured_centroid_probes() {
     );
     let small = "SELECT id FROM ranked WHERE id>220 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
     assert_eq!(ids(sql(&mut session, small)), vec![221, 222, 223, 224, 225]);
+    let combined = "SELECT id FROM ranked WHERE cohort IN (1,NULL) AND embedding IS NOT NULL AND (id BETWEEN 101 AND 240 OR id=1) ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert!(ids(sql(&mut session, combined)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(
+        ids(sql(&mut session, combined)),
+        vec![101, 102, 103, 104, 105]
+    );
+    let not_filter = "SELECT id FROM ranked WHERE NOT (cohort=0) AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(
+        ids(sql(&mut session, not_filter)),
+        vec![101, 102, 103, 104, 105]
+    );
+    let null_in = "SELECT id FROM ranked WHERE id NOT IN (101,NULL) ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert!(ids(sql(&mut session, null_in)).is_empty());
+    sql(&mut session, "SET probe_limit=1");
     sql(&mut session, "BEGIN");
     sql(&mut session, "UPDATE ranked SET cohort=1 WHERE id=1");
     assert_eq!(ids(sql(&mut session, query)).first(), Some(&1));
