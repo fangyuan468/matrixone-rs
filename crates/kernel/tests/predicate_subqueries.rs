@@ -4,6 +4,47 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn nested_same_table_scans_keep_transaction_view_and_release_resources() {
+    use std::sync::atomic::Ordering;
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE nested_a(id INT PRIMARY KEY, v INT)",
+        "CREATE TABLE nested_b(id INT PRIMARY KEY)",
+        "CREATE VIEW nested_v AS SELECT id FROM nested_b",
+        "INSERT INTO nested_a VALUES(1,10),(2,20)",
+        "INSERT INTO nested_b VALUES(1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query = "SELECT a.id,x.id FROM nested_a a JOIN nested_a x ON x.id=a.id WHERE EXISTS(SELECT 1 FROM nested_b b WHERE b.id=a.id) ORDER BY a.id";
+    let expected = vec![vec![Cell::Int(1), Cell::Int(1)]];
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "START TRANSACTION READ ONLY");
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO nested_b VALUES(2)");
+    let written = vec![
+        vec![Cell::Int(1), Cell::Int(1)],
+        vec![Cell::Int(2), Cell::Int(2)],
+    ];
+    assert_eq!(sql(&mut session, query).rows, written);
+    assert_eq!(sql(&mut session, "SELECT a.id FROM nested_a a WHERE a.id IN (SELECT v.id FROM nested_v v WHERE v.id=a.id) ORDER BY a.id").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+    session.cancel.store(true, Ordering::Release);
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(sql(&mut session, query).rows, written);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "INSERT INTO nested_b VALUES(3)");
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM nested_b").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
 fn correlated_in_rechecks_permissions_and_reads_transaction_snapshot() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

@@ -25,12 +25,14 @@ struct ExistsFilter {
 
 enum ExistsFilterRows {
     Keys(HashSet<crate::join::HashKey>),
-    Groups {
-        rows: HashMap<crate::join::HashKey, Vec<Row>>,
-        schema: Schema,
-        columns: Vec<OuterColumn>,
-        predicate: Expr,
-    },
+    Groups(Box<ExistsFilterGroups>),
+}
+
+struct ExistsFilterGroups {
+    rows: HashMap<crate::join::HashKey, Vec<Row>>,
+    schema: Schema,
+    columns: Vec<OuterColumn>,
+    predicate: Expr,
 }
 
 #[cfg(test)]
@@ -1318,12 +1320,12 @@ impl<'a, 'v> Execution<'a, 'v> {
             EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
         }
         let rows = if grouped {
-            ExistsFilterRows::Groups {
+            ExistsFilterRows::Groups(Box::new(ExistsFilterGroups {
                 rows: groups,
                 schema: local_schema,
                 columns: local_columns,
                 predicate,
-            }
+            }))
         } else {
             ExistsFilterRows::Keys(key_set)
         };
@@ -2390,15 +2392,15 @@ impl<'a, 'v> Execution<'a, 'v> {
         let Some(key) = crate::join::hash_key(&outer_values, &indexes)? else {
             return Ok(Cell::Int(i64::from(negated)));
         };
-        let ExistsFilterRows::Groups {
+        let ExistsFilterRows::Groups(groups) = &plan.rows else {
+            return Err(bad("invalid correlated IN group"));
+        };
+        let ExistsFilterGroups {
             rows,
             schema: inner,
             columns,
             predicate,
-        } = &plan.rows
-        else {
-            return Err(bad("invalid correlated IN group"));
-        };
+        } = groups.as_ref();
         let output = plan
             .output
             .as_ref()
@@ -3169,12 +3171,13 @@ impl Subqueries for Execution<'_, '_> {
         };
         match &plan.rows {
             ExistsFilterRows::Keys(keys) => Ok(keys.contains(&key)),
-            ExistsFilterRows::Groups {
-                rows,
-                schema: inner,
-                columns,
-                predicate,
-            } => {
+            ExistsFilterRows::Groups(groups) => {
+                let ExistsFilterGroups {
+                    rows,
+                    schema: inner,
+                    columns,
+                    predicate,
+                } = groups.as_ref();
                 let correlated = Counter::new(false);
                 let outer = OuterScope {
                     schema,

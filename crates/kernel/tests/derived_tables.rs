@@ -87,13 +87,26 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
         .rows,
         vec![vec![Cell::Int(2)]]
     );
+    for (name, query) in [
+        ("v", "SELECT x.id FROM (SELECT id FROM t) x"),
+        (
+            "vj",
+            "SELECT x.id FROM (SELECT id FROM t) x JOIN t ON x.id=t.id",
+        ),
+    ] {
+        let create = format!("CREATE VIEW {name} AS {query}");
+        session.execute(&create, &[], true).unwrap();
+        sql(&mut session, &create);
+        assert_eq!(
+            sql(&mut session, &format!("SELECT id FROM {name} ORDER BY id")).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+        );
+    }
     for invalid in [
         "SELECT * FROM (SELECT id,id FROM t) x",
         "SELECT * FROM (SELECT id FROM t) x(a,b)",
         "SELECT t.id FROM (SELECT id FROM t) x",
         "SELECT * FROM LATERAL (SELECT id FROM t) x",
-        "CREATE VIEW v AS SELECT x.id FROM (SELECT id FROM t) x",
-        "CREATE VIEW vj AS SELECT x.id FROM (SELECT id FROM t) x JOIN t ON x.id=t.id",
         "SELECT * FROM (SELECT COUNT(*) FROM t GROUP BY ?) x",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");

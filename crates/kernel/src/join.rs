@@ -781,17 +781,17 @@ fn normalize_inner_graph(
                 op: BinaryOperator::And,
                 right,
             } => safe(left, field) && safe(right, field),
-            Expr::BinaryOp { left, op, right }
-                if matches!(
-                    op,
+            Expr::BinaryOp {
+                left,
+                op:
                     BinaryOperator::Eq
-                        | BinaryOperator::NotEq
-                        | BinaryOperator::Lt
-                        | BinaryOperator::LtEq
-                        | BinaryOperator::Gt
-                        | BinaryOperator::GtEq
-                ) =>
-            {
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
                 let col = |expr: &Expr| field(expr).is_some_and(|field| field.kind.is_integer());
                 let lit = |expr: &Expr| matches!(crate::bind::unparenthesized(expr), Expr::Value(Value::Number(value, _)) if value.parse::<i64>().is_ok());
                 (col(left) && (col(right) || lit(right))) || (lit(left) && col(right))
