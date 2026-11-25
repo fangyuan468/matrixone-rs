@@ -4462,7 +4462,7 @@ fn classify_with_index_options(
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
             };
-            if crate::series::is_apply(query) {
+            if crate::series::is_apply(query) || sources(query)?.len() > 1 {
                 if !matches!(
                     classify(inner.as_ref().clone(), count, check_shape)?,
                     Command::Select(_, _)

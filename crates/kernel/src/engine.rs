@@ -1355,7 +1355,7 @@ impl Session {
             }
             crate::sql::Command::ExplainSelect(query, parameters) => self.with_view(|view| {
                 let apply = crate::series::is_apply(&query);
-                if apply {
+                if apply || crate::sql::is_multi(&query) {
                     for source in crate::sql::sources(&query)? {
                         if crate::series::source(&source)?.is_some()
                             || crate::sql::derived_source(&source)?.is_some()
@@ -1409,6 +1409,18 @@ impl Session {
                         None,
                     )?;
                     crate::query::explain_apply(&query, &self.database, prepare)
+                } else if crate::sql::sources(&query)?.len() > 1 {
+                    let execute_system = |name: &str| {
+                        virtual_system_rows(&view, name, &self.engine.sequences, &self.cancel)
+                    };
+                    crate::join::explain(
+                        &query,
+                        &view,
+                        context,
+                        &self.cancel,
+                        prepare,
+                        &execute_system,
+                    )
                 } else {
                     crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare)
                 };

@@ -15,6 +15,7 @@ use std::{
 };
 
 mod external;
+mod planner;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
@@ -28,6 +29,8 @@ thread_local! {
     // Input batches, input rows, rows materialized after the hash lookup.
     static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
     static BATCH_PROBE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static JOIN_ORDER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn batch_probe_enabled() -> bool {
@@ -690,6 +693,166 @@ fn source_tree(
     Ok(node)
 }
 
+// Validate ON against its original subtree before flattening a restricted
+// all-inner chain. Rebinding then happens in the ordinary SELECT owner.
+fn normalize_inner_graph(
+    query: &mut Query,
+    sources: &[Source],
+    context: EvalContext<'_>,
+) -> Result<()> {
+    if context.outer.is_some()
+        || crate::aggregate::needed(query)
+        || crate::query::has_subquery(query)
+        || query.order_by.is_some()
+        || query.limit.is_some()
+        || query.offset.is_some()
+        || query.fetch.is_some()
+        || !query.limit_by.is_empty()
+    {
+        return Ok(());
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Ok(());
+    };
+    if select.distinct.is_some()
+        || select.having.is_some()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
+    {
+        return Ok(());
+    }
+    let mut from = Vec::new();
+    let mut on = Vec::new();
+    let mut explicit = false;
+    for table in &select.from {
+        if !matches!(table.relation, TableFactor::Table { args: None, .. }) {
+            return Ok(());
+        }
+        from.push(TableWithJoins {
+            relation: table.relation.clone(),
+            joins: vec![],
+        });
+        for join in &table.joins {
+            let JoinOperator::Inner(JoinConstraint::On(predicate)) = &join.join_operator else {
+                return Ok(());
+            };
+            if !matches!(join.relation, TableFactor::Table { args: None, .. }) {
+                return Ok(());
+            }
+            explicit = true;
+            on.push(predicate.clone());
+            from.push(TableWithJoins {
+                relation: join.relation.clone(),
+                joins: vec![],
+            });
+        }
+    }
+    if from.len() < 3 || !explicit {
+        return Ok(());
+    }
+    let field = |expr: &Expr| -> Option<&Field> {
+        match crate::bind::unparenthesized(expr) {
+            Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => {
+                let source = sources.iter().find(|source| {
+                    crate::schema::name_eq(&source.alias, &parts[parts.len() - 2].value)
+                })?;
+                let name = &parts.last()?.value;
+                source
+                    .fields
+                    .iter()
+                    .take(source.visible_fields())
+                    .find(|field| crate::schema::name_eq(&field.name, name))
+            }
+            Expr::Identifier(name) => {
+                let mut matches = sources
+                    .iter()
+                    .flat_map(|source| source.fields.iter().take(source.visible_fields()))
+                    .filter(|field| crate::schema::name_eq(&field.name, &name.value));
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            }
+            _ => None,
+        }
+    };
+    fn safe<'a>(expr: &Expr, field: &impl Fn(&Expr) -> Option<&'a Field>) -> bool {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => safe(left, field) && safe(right, field),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ) =>
+            {
+                let col = |expr: &Expr| field(expr).is_some_and(|field| field.kind.is_integer());
+                let lit = |expr: &Expr| matches!(crate::bind::unparenthesized(expr), Expr::Value(Value::Number(value, _)) if value.parse::<i64>().is_ok());
+                (col(left) && (col(right) || lit(right))) || (lit(left) && col(right))
+            }
+            _ => false,
+        }
+    }
+    if on.iter().any(|predicate| !safe(predicate, &field))
+        || select
+            .selection
+            .as_ref()
+            .is_some_and(|predicate| !safe(predicate, &field))
+    {
+        return Ok(());
+    }
+    let wildcard = matches!(select.projection.as_slice(), [SelectItem::Wildcard(options)] if *options == WildcardAdditionalOptions::default());
+    if !wildcard
+        && select.projection.iter().any(|item| match item {
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                field(expr).is_none()
+            }
+            _ => true,
+        })
+    {
+        return Ok(());
+    }
+    source_tree(&select.from, sources, context)?;
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        unreachable!()
+    };
+    if wildcard {
+        select.projection = sources
+            .iter()
+            .flat_map(|source| {
+                source
+                    .fields
+                    .iter()
+                    .take(source.visible_fields())
+                    .map(move |field| SelectItem::ExprWithAlias {
+                        expr: Expr::CompoundIdentifier(vec![
+                            Ident::with_quote('`', &source.alias),
+                            Ident::with_quote('`', &field.name),
+                        ]),
+                        alias: Ident::with_quote('`', &field.name),
+                    })
+            })
+            .collect();
+    }
+    select.from = from;
+    for predicate in on {
+        select.selection = Some(match select.selection.take() {
+            Some(previous) => Expr::BinaryOp {
+                left: Box::new(previous),
+                op: BinaryOperator::And,
+                right: Box::new(predicate),
+            },
+            None => predicate,
+        });
+    }
+    Ok(())
+}
+
 fn reorder_comma_sources(
     query: &mut Query,
     sources: &mut Vec<Source>,
@@ -920,6 +1083,68 @@ fn reorder_comma_sources(
             scan_stats[index] = Some(stored_stats(view, context, name, cancel)?);
         }
     }
+    // MO compares scan selectivity before estimated output cardinality. Use
+    // its no-NDV fallback (equality 0.01, range 0.1) only for direct integer
+    // predicates and complete same-snapshot counts. Complex predicates and
+    // incomplete samples retain the existing conservative ordering.
+    let graph_order = (|| {
+        let mut estimates = scan_stats
+            .iter()
+            .map(|stats| {
+                stats
+                    .filter(|stats| stats.complete)
+                    .map(|stats| planner::Estimate {
+                        rows: stats.rows,
+                        selectivity: 1.0,
+                    })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut predicates = Vec::new();
+        and_branches(select.selection.as_ref()?, &mut predicates);
+        for predicate in predicates {
+            let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(predicate) else {
+                return None;
+            };
+            if !matches!(
+                op,
+                BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq
+            ) {
+                return None;
+            }
+            let l = column(left, &aliases, sources);
+            let r = column(right, &aliases, sources);
+            let numeric = |expr: &Expr| matches!(crate::bind::unparenthesized(expr), Expr::Value(Value::Number(value, _)) if value.parse::<i64>().is_ok());
+            let estimate = match op {
+                BinaryOperator::Eq => 0.01,
+                BinaryOperator::NotEq => 0.9,
+                _ => 0.1,
+            };
+            match (l, r) {
+                (Some(l), Some(r))
+                    if sources[l.source].fields[l.field].kind.is_integer()
+                        && sources[r.source].fields[r.field].kind.is_integer() => {}
+                (Some(c), None)
+                    if numeric(right) && sources[c.source].fields[c.field].kind.is_integer() =>
+                {
+                    estimates[c.source].selectivity =
+                        planner::and_selectivity(estimates[c.source].selectivity, estimate);
+                }
+                (None, Some(c))
+                    if numeric(left) && sources[c.source].fields[c.field].kind.is_integer() =>
+                {
+                    estimates[c.source].selectivity =
+                        planner::and_selectivity(estimates[c.source].selectivity, estimate);
+                }
+                _ => return None,
+            }
+        }
+        Some(planner::order(&estimates, &edges))
+    })();
     let cost = |index: usize| -> Option<Reverse<u64>> {
         scan_stats[index]
             .filter(|stats| stats.complete)
@@ -977,8 +1202,11 @@ fn reorder_comma_sources(
         }
         Some(order)
     };
-    let mut order = None::<Vec<usize>>;
+    let mut order = graph_order.clone();
     for first in 0..aliases.len() {
+        if graph_order.is_some() {
+            break;
+        }
         if let Some(candidate) = primary_order(first)
             && order.as_ref().is_none_or(|best| {
                 scores[first]
@@ -3128,6 +3356,18 @@ fn execute_node(
     }
     let mut matched = vec![false; build_rows.len()];
     if let Some(plan) = hash {
+        #[cfg(test)]
+        HASH_BUILD_TRACE.with(|trace| {
+            let aliases = |side: &Node| {
+                sources[side.start..side.end]
+                    .iter()
+                    .map(|source| source.alias.clone())
+                    .collect()
+            };
+            trace
+                .borrow_mut()
+                .push((aliases(build_node), aliases(probe_node)));
+        });
         let (build_columns, probe_columns) = if build_right {
             (&plan.right, &plan.left)
         } else {
@@ -3487,6 +3727,7 @@ pub(crate) fn select(
         execute_system,
         sink,
         false,
+        None,
     )
 }
 
@@ -3512,7 +3753,44 @@ pub(crate) fn update(
         execute_system,
         None,
         true,
+        None,
     )
+}
+
+pub(crate) fn explain(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    execute_system: &SystemExecutor<'_>,
+) -> Result<Reply> {
+    let mut lines = Vec::new();
+    select_impl(
+        query,
+        view,
+        context,
+        cancel,
+        true,
+        0,
+        None,
+        execute_system,
+        None,
+        false,
+        Some(&mut lines),
+    )?;
+    Ok(Reply {
+        columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
+        rows: if prepare {
+            vec![]
+        } else {
+            lines
+                .into_iter()
+                .map(|line| vec![Cell::Text(line)])
+                .collect()
+        },
+        ..Default::default()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3527,6 +3805,7 @@ fn select_impl(
     execute_system: &SystemExecutor<'_>,
     sink: Option<&mut RowSink<'_>>,
     update_keys: bool,
+    plan_output: Option<&mut Vec<String>>,
 ) -> Result<(Reply, Schema)> {
     let cache_candidate_scans = crate::query::has_subquery(query);
     let apply = crate::series::is_apply(query);
@@ -3710,6 +3989,7 @@ fn select_impl(
     }
     let mut scan_stats = vec![None; inputs.len()];
     if !apply && !update_keys {
+        normalize_inner_graph(&mut normalized, &sources, context)?;
         // Resolve unqualified equality columns after every source schema is available;
         // comma joins otherwise retain a cross-product prefix for ordinary TPC-H SQL.
         reorder_comma_sources(
@@ -3721,6 +4001,12 @@ fn select_impl(
             cancel,
             &mut scan_stats,
         )?;
+    }
+    #[cfg(test)]
+    if !prepare {
+        JOIN_ORDER_TRACE.with(|trace| {
+            *trace.borrow_mut() = sources.iter().map(|source| source.alias.clone()).collect()
+        });
     }
     let query = &normalized;
     let scope_columns = outer_columns(&sources);
@@ -3895,6 +4181,48 @@ fn select_impl(
     };
     if let (Some(tree), Some(selection)) = (tree.as_mut(), &select.selection) {
         push_inner_selection(tree, Some(selection), &sources, &combined, context)?;
+    }
+    if let (Some(output), Some(tree)) = (plan_output, tree.as_ref()) {
+        fn describe(node: &Node, sources: &[Source], depth: usize, output: &mut Vec<String>) {
+            let indent = "  ".repeat(depth);
+            match &node.kind {
+                NodeKind::Leaf {
+                    index, predicate, ..
+                } => {
+                    output.push(format!(
+                        "{indent}Table Scan on {}{}",
+                        sources[*index].alias,
+                        if predicate.is_some() { " (filter)" } else { "" }
+                    ));
+                }
+                NodeKind::Join {
+                    left,
+                    right,
+                    mode,
+                    condition,
+                } => {
+                    let mode = match mode {
+                        Mode::Inner => "Inner",
+                        Mode::Left => "Left",
+                        Mode::Right => "Right",
+                        Mode::Full => "Full",
+                    };
+                    let schema = schema(&sources[node.start..node.end]);
+                    let strategy = if hash_plan(condition.as_deref(), left.width, &schema).is_some()
+                    {
+                        "hash candidate"
+                    } else {
+                        "nested loop"
+                    };
+                    output.push(format!(
+                        "{indent}{mode} Join ({strategy}; build side chosen at execution)"
+                    ));
+                    describe(left, sources, depth + 1, output);
+                    describe(right, sources, depth + 1, output);
+                }
+            }
+        }
+        describe(tree, &sources, 0, output);
     }
     let correlation_tables = crate::sql::sources(query)?;
     let mut correlated_columns = outer_columns(&sources);
