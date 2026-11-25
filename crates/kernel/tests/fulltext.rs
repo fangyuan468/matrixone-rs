@@ -557,6 +557,71 @@ fn default_postings_follow_sql_transactions_and_restart_like_scan() {
     );
 }
 
+#[test]
+fn natural_phrase_with_relational_predicates_matches_scan_across_rollback() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE indexed_docs(id INT PRIMARY KEY, body TEXT)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE scanned_docs(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+    );
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {table} VALUES (1,'red blue'),(2,'red green'),(3,'blue red'),(4,NULL)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed_docs(body)");
+    fn compare(s: &mut mors_kernel::engine::Session, predicate: &str) -> Vec<Vec<Cell>> {
+        let query = |table: &str| format!("SELECT id FROM {table} WHERE {predicate} ORDER BY id");
+        let rows = sql(s, &query("indexed_docs")).rows;
+        assert_eq!(rows, sql(s, &query("scanned_docs")).rows);
+        rows
+    }
+    for predicate in [
+        "MATCH(body) AGAINST('red blue')",
+        "MATCH(body) AGAINST('red blue') AND id > 1",
+        "id > 1 AND MATCH(body) AGAINST('red blue')",
+        "MATCH(body) AGAINST('red blue') OR id = 2",
+        "MATCH(body) AGAINST('re blue') AND id < 4",
+    ] {
+        compare(&mut s, predicate);
+    }
+    sql(&mut s, "BEGIN");
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (5,'red blue')"),
+        );
+    }
+    let predicate = "MATCH(body) AGAINST('red blue') AND id > 1";
+    assert_eq!(
+        compare(&mut s, predicate),
+        vec![vec![Cell::Int(2)], vec![Cell::Int(5)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert!(compare(&mut s, predicate).is_empty());
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        compare(&mut s, "MATCH(body) AGAINST('red blue')"),
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
 #[cfg(not(feature = "rocks-sql"))]
 #[test]
 fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
@@ -565,7 +630,7 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
     let mut fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
-    sql(&mut s, "INSERT INTO docs VALUES(1,'red'),(2,'blue')");
+    sql(&mut s, "INSERT INTO docs VALUES(1,'red blue'),(2,'blue')");
     sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
     drop(s);
     drop(fixture.engine.take());
@@ -601,6 +666,25 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
         .rows
         .is_empty()
     );
+    // The missing posting is deliberate: it makes the selected access path
+    // observable, while OR must retain the full scan to include id=1.
+    for predicate in [
+        "MATCH(body) AGAINST('red blue')",
+        "id = 1 AND MATCH(body) AGAINST('red blue')",
+    ] {
+        assert!(
+            sql(&mut s, &format!("SELECT id FROM docs WHERE {predicate}"))
+                .rows
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red blue') OR id = 1"
+        )),
+        vec![1]
+    );
     drop(s);
     drop(fixture.engine.take());
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
@@ -617,6 +701,13 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
         ids(sql(
             &mut s,
             "SELECT id FROM docs WHERE MATCH(body) AGAINST('red')"
+        )),
+        vec![1]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE id = 1 AND MATCH(body) AGAINST('red blue')"
         )),
         vec![1]
     );

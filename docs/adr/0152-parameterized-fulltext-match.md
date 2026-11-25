@@ -11,6 +11,10 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
+2026-11-26 增量：自然语言多词短语和 AND 关系谓词可选取必需 MATCH 的首词 posting 作为候选，由原 owner 复验完整短语、关系条件和分数；不穿过 OR。固定 MO `pkg/fulltext/sql.go::patternToSql` 将自然语言模式映射到 `SqlPhrase`，其 `pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 将全文候选与关系数据连接。该增量不改变存储格式、索引构建或事务持久化规则；候选达到既有预算后放弃下推，回退原查询路径，仍扫描语料统计。
+
+上游参考源码版权归 Matrix Origin，使用 Apache License 2.0；本增量据其短语和候选连接语义实现，没有复制 Go 源码。
+
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/plan/build_ddl.go::buildFullTextIndexTable` 定义以 word 聚簇的 `(doc_id, word, pos)` 隐藏表；`pkg/sql/plan/fulltext.go` 绑定分词和扫描表函数，`pkg/sql/plan/apply_indices_fulltext.go` 把 MATCH 转为索引扫描并按 doc_id 连接原表，`pkg/fulltext` 负责解析和评分。
 
 Rust 首次以独立 `CREATE FULLTEXT INDEX` 或相同的 ALTER ADD 入口创建 default parser 索引时，在同一写事务回填 `fulltext_postings_v1`；键包含租户表键、索引 ID、词项、行身份及字节位置。目录、行、完成标记和 posting 随事务一起发布；DML 先校验和暂存差量，再与原行写入同事务应用。格式提升为 v80，旧 reader 的最大版本为 v79，不能继续打开并写入新格式；v80 缺少 posting 表则拒绝打开。

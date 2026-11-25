@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 自然语言全文与关系谓词的候选检索
+
+- Changed：持久 default FULLTEXT 在自然语言短语及 AND 关系谓词下，以首词 posting 生成必要候选；位置匹配、关系残差和分数仍由原查询路径计算，OR 等无法安全缩小的形状仍扫描。
+- Validation：redb 全文测试 10/10、RocksDB 全文测试 8/8、格式检查和 `make inventory` 通过；临时 RocksDB 服务的真实 MySQL 事务、回滚、重启和授权探针通过。同一冻结程序回放 25 份官方文件，2 份严格通过、23 份失败，逐文件结果见本轮 RESULT。
+- Limitations：不含通用过滤 ANN、全文 JOIN、布尔倒排计划、ngram 持久 posting 或内联索引回填；候选预算超限回退尚无独立压力测试，语料统计仍扫描原表，不声明性能收益或完整 MO 兼容。完整 `make check` 由协调者统一执行。
+
 ### 2026-11-25 — 持久普通视图绑定增量
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。

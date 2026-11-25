@@ -3,7 +3,7 @@ use super::{Mode, index_for, mode, parse_natural, search_string, tokenize};
 use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, View};
 use crate::types::{Cell, Error, Index, MAX_SCAN, Result, Row, Schema, check_cancel, storage};
-use sqlparser::ast::Expr;
+use sqlparser::ast::{BinaryOperator, Expr};
 use std::{collections::BTreeSet, fmt::Write as _, sync::atomic::AtomicBool};
 
 const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
@@ -233,10 +233,23 @@ pub(crate) fn candidates(
     selection: &Expr,
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<String>>> {
-    let mut selection = selection;
-    while let Expr::Nested(inner) = selection {
-        selection = inner;
+    // Only a MATCH that is required by the complete predicate can restrict
+    // the scan. In particular, descending through OR would lose other rows.
+    fn required_match(expression: &Expr) -> Option<&Expr> {
+        match expression {
+            Expr::Nested(inner) => required_match(inner),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => required_match(left).or_else(|| required_match(right)),
+            Expr::MatchAgainst { .. } => Some(expression),
+            _ => None,
+        }
     }
+    let Some(selection) = required_match(selection) else {
+        return Ok(None);
+    };
     let Expr::MatchAgainst {
         columns,
         match_value,
@@ -256,9 +269,12 @@ pub(crate) fn candidates(
         return Ok(None);
     }
     let leaves = parse_natural(search_string(match_value)?)?;
-    if leaves.len() != 1 {
+    // MO's natural-language search is a positional phrase (pkg/fulltext/
+    // sql.go::patternToSql -> SqlPhrase). Every matching phrase contains its
+    // first token; leave positions, residual predicates and score to MATCH.
+    let Some(first) = leaves.first() else {
         return Ok(None);
-    }
+    };
     let table_key = view.read_key(table)?;
     let prefix = prefix(&table_key, index)?;
     fn read(
@@ -301,9 +317,10 @@ pub(crate) fn candidates(
             let row = format!("{table_key}/{}", unhex(row)?);
             bytes = bytes.saturating_add(row.len());
             if bytes > MAX_SCAN {
-                return Err(Error::resource(
-                    "fulltext candidates exceed local-alpha budget",
-                ));
+                // A selective relational predicate may be cheaper than this
+                // posting list. Preserve its existing access path instead of
+                // turning the optional optimization into a query failure.
+                return Ok(None);
             }
             rows.insert(row);
         }
@@ -314,16 +331,16 @@ pub(crate) fn candidates(
             &tx.open_table(POSTINGS).map_err(storage)?,
             &prefix,
             &table_key,
-            &leaves[0].text,
-            leaves[0].star,
+            &first.text,
+            first.star,
             cancel,
         ),
         View::Write(tx, _, _) => read(
             &tx.open_table(POSTINGS).map_err(storage)?,
             &prefix,
             &table_key,
-            &leaves[0].text,
-            leaves[0].star,
+            &first.text,
+            first.star,
             cancel,
         ),
     }
