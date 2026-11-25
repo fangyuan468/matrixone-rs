@@ -140,6 +140,8 @@ impl Database {
             lease,
             columns: Default::default(),
             private_generation: None,
+            generation_bytes: 0,
+            generation_count: 0,
             history: Default::default(),
             statement_snapshot: None,
         };
@@ -197,6 +199,8 @@ pub(crate) struct WriteTransaction {
     lease: WriterLease,
     columns: columns::ColumnWrites,
     private_generation: Option<generation::Reference>,
+    generation_bytes: usize,
+    generation_count: usize,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
 }

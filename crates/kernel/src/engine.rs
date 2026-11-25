@@ -356,6 +356,8 @@ impl Engine {
         #[cfg(test)]
         crate::ownership::checkpoint("ivfflat_layout_before_commit")?;
         tx.commit().map_err(storage)?;
+        #[cfg(feature = "rocks-sql")]
+        crate::rocks::generation::reclaim_unreferenced(&db).map_err(storage)?;
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
         drop(main);

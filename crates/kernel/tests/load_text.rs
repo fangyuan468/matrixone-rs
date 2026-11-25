@@ -497,6 +497,89 @@ fn rocks_generation_unordered_batches_reject_duplicate_below_prior_maximum() {
 
 #[cfg(feature = "rocks-sql")]
 #[test]
+fn transaction_generation_limit_preserves_prior_writes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE staged(id INT PRIMARY KEY)");
+    sql(&mut session, "CREATE TABLE prior(id INT PRIMARY KEY)");
+    let input = fixture.path.join("generation-budget.tbl");
+    std::fs::write(&input, "1|\n").unwrap();
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO prior VALUES(7)");
+    for _ in 0..256 {
+        sql(&mut session, &load(&input, "staged"));
+        sql(&mut session, "DELETE FROM staged");
+    }
+    let error = session
+        .execute(&load(&input, "staged"), &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM prior").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM prior").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM staged").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[cfg(feature = "rocks-sql")]
+#[test]
+fn startup_reclaim_preserves_sql_snapshots_and_clones() {
+    let mut fixture = Fixture::new();
+    let mut writer = fixture.session();
+    let mut old = fixture.session();
+    sql(&mut writer, "CREATE DATABASE app");
+    sql(&mut writer, "CREATE TABLE app.staged(id INT PRIMARY KEY)");
+    let input = fixture.path.join("gc-snapshot.tbl");
+    std::fs::write(&input, "1|\n2|\n").unwrap();
+    sql(&mut writer, &load(&input, "app.staged"));
+    sql(&mut writer, "CREATE SNAPSHOT saved FOR TABLE app staged");
+    sql(&mut writer, "CREATE TABLE app.copied CLONE app.staged");
+    sql(&mut old, "BEGIN");
+    assert_eq!(
+        sql(&mut old, "SELECT id FROM app.staged ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut writer, "DELETE FROM app.staged");
+    std::fs::write(&input, "3|\n").unwrap();
+    sql(&mut writer, &load(&input, "app.staged"));
+    assert_eq!(
+        sql(&mut old, "SELECT id FROM app.staged ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut old, "COMMIT");
+    drop(old);
+    drop(writer);
+    drop(fixture.engine.take());
+    fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.staged").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM app.copied ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM app.staged {snapshot='saved'} ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+}
+
+#[cfg(feature = "rocks-sql")]
+#[test]
 fn rocks_indexed_text_load_keeps_unique_index_semantics() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
