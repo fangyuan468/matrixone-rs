@@ -1,10 +1,17 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 
+#[cfg(not(feature = "rocks-sql"))]
 const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("account_management_options_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
@@ -202,45 +209,74 @@ fn corrupt_or_misversioned_option_records_fail_closed() {
         );
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        if corruption == "missing-table" {
-            tx.delete_table(OPTIONS).unwrap();
-        } else if corruption == "early-version" {
-            tx.open_table(FORMAT)
-                .unwrap()
-                .insert("version", 28)
-                .unwrap();
-        } else {
-            let key = {
-                let options = tx.open_table(OPTIONS).unwrap();
-                let (key, _) = options.iter().unwrap().next().unwrap().unwrap();
-                key.value().to_owned()
-            };
-            let mut options = tx.open_table(OPTIONS).unwrap();
-            match corruption {
-                "unknown-bit" => {
-                    options.insert(key.as_str(), 64).unwrap();
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            let table = "account_management_options_v1";
+            if corruption == "missing-table" {
+                for key in physical::keys_in(&db, table) {
+                    db.delete(physical::key(table, key.as_bytes())).unwrap();
                 }
-                "zero" => {
-                    options.insert(key.as_str(), 0).unwrap();
-                }
-                "no-grant" => {
-                    options.insert(key.as_str(), 2).unwrap();
-                }
-                "orphan" => {
-                    options.insert("000000000000fabc", 1).unwrap();
-                }
-                "wrong-tenant" => {
-                    options
-                        .insert("\x010000000000000001/0000000000000001", 1)
-                        .unwrap();
-                }
-                _ => unreachable!(),
+                db.delete(b"\0account_management_options_v1").unwrap();
+            } else if corruption == "early-version" {
+                db.put(physical::key("format", b"version"), 28u64.to_le_bytes())
+                    .unwrap();
+            } else {
+                let key = physical::keys_in(&db, table).into_iter().next().unwrap();
+                let (key, bits) = match corruption {
+                    "unknown-bit" => (key.as_str(), 64),
+                    "zero" => (key.as_str(), 0),
+                    "no-grant" => (key.as_str(), 2),
+                    "orphan" => ("000000000000fabc", 1),
+                    "wrong-tenant" => ("\x010000000000000001/0000000000000001", 1),
+                    _ => unreachable!(),
+                };
+                db.put(physical::key(table, key.as_bytes()), [bits])
+                    .unwrap();
             }
         }
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            if corruption == "missing-table" {
+                tx.delete_table(OPTIONS).unwrap();
+            } else if corruption == "early-version" {
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .insert("version", 28)
+                    .unwrap();
+            } else {
+                let key = {
+                    let options = tx.open_table(OPTIONS).unwrap();
+                    let (key, _) = options.iter().unwrap().next().unwrap().unwrap();
+                    key.value().to_owned()
+                };
+                let mut options = tx.open_table(OPTIONS).unwrap();
+                match corruption {
+                    "unknown-bit" => {
+                        options.insert(key.as_str(), 64).unwrap();
+                    }
+                    "zero" => {
+                        options.insert(key.as_str(), 0).unwrap();
+                    }
+                    "no-grant" => {
+                        options.insert(key.as_str(), 2).unwrap();
+                    }
+                    "orphan" => {
+                        options.insert("000000000000fabc", 1).unwrap();
+                    }
+                    "wrong-tenant" => {
+                        options
+                            .insert("\x010000000000000001/0000000000000001", 1)
+                            .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }

@@ -138,13 +138,13 @@
 | [crates/kernel/src/window.rs](../crates/kernel/src/window.rs) | 386 |
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 3992 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2370 |
-| [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
-| [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 487 |
-| [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 221 |
-| [crates/kernel/tests/account_management_grants.rs](../crates/kernel/tests/account_management_grants.rs) | 265 |
-| [crates/kernel/tests/account_management_options.rs](../crates/kernel/tests/account_management_options.rs) | 270 |
+| [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 280 |
+| [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 641 |
+| [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 241 |
+| [crates/kernel/tests/account_management_grants.rs](../crates/kernel/tests/account_management_grants.rs) | 295 |
+| [crates/kernel/tests/account_management_options.rs](../crates/kernel/tests/account_management_options.rs) | 306 |
 | [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 1014 |
-| [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 395 |
+| [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 445 |
 | [crates/kernel/tests/alter_modify_column.rs](../crates/kernel/tests/alter_modify_column.rs) | 724 |
 | [crates/kernel/tests/alter_multi_operation.rs](../crates/kernel/tests/alter_multi_operation.rs) | 215 |
 | [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 253 |
@@ -516,6 +516,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 509 个代码文件，184240 行。
+合计 509 个代码文件，184577 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
