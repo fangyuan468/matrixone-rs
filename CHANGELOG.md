@@ -4,7 +4,7 @@
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。
 - Changed：合流候选使用 v82 标记及 v80/v81 的前置目录，老定义沿用旧规则，见 `docs/adr/persisted-bound-views.md`。
-- Validation：redb 和 Rocks 定向测试覆盖扫描、重启、权限和依赖失效；官方原文件真实 MySQL 测试及完整验证状态见本轮交付目录。
+- Validation：redb 和 Rocks 定向测试覆盖扫描、重启、权限和依赖失效。RocksDB v8 同配置容器通过官方 SF1 建库、八表计数和两轮 22 题结果校验。正式查询合计 MO 2.921 秒、Rust 332.663 秒。混合负载的 Rust delete_insert 出现 4,270 次锁冲突错误。
 - Added：普通底表视图的 WHERE 支持标量、EXISTS、NOT EXISTS、IN 和 NOT IN 子查询。创建、预编译和执行按现有权限检查查询来源，运行时继承视图的 DEFINER/INVOKER。缓存按作用域区分相同的子查询文本。
 - Added：非 LATERAL 派生关系复用普通 SELECT 的绑定与执行，检查每层持久来源的授权与依赖。
 - Added：接入有界 HAVING 子查询、非递归 WITH 和自动投影列名。
