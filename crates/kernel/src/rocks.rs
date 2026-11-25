@@ -142,6 +142,7 @@ impl Database {
             private_generation: None,
             generation_bytes: 0,
             generation_count: 0,
+            native_savepoint_depth: 0,
             history: Default::default(),
             statement_snapshot: None,
             #[cfg(test)]
@@ -203,6 +204,7 @@ pub(crate) struct WriteTransaction {
     private_generation: Option<generation::Reference>,
     generation_bytes: usize,
     generation_count: usize,
+    native_savepoint_depth: usize,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
     #[cfg(test)]
@@ -210,6 +212,30 @@ pub(crate) struct WriteTransaction {
 }
 pub(crate) struct Savepoint(ReadTransaction);
 impl WriteTransaction {
+    // RocksDB's C binding cannot pop a successful savepoint. Keep its depth
+    // so an enclosing native checkpoint can unwind every nested savepoint.
+    // This does not checkpoint the Rust-side transaction state.
+    fn native_savepoint(&mut self) -> Result<usize> {
+        let previous = self.native_savepoint_depth;
+        let next = previous
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("native savepoint depth exhausted"))?;
+        self.tx.set_savepoint();
+        self.native_savepoint_depth = next;
+        Ok(previous)
+    }
+
+    fn rollback_native_savepoint(&mut self, previous: usize) -> Result<()> {
+        if previous >= self.native_savepoint_depth {
+            return Err(io::Error::other("invalid native savepoint depth"));
+        }
+        while self.native_savepoint_depth > previous {
+            self.tx.rollback_to_savepoint().map_err(io::Error::other)?;
+            self.native_savepoint_depth -= 1;
+        }
+        Ok(())
+    }
+
     pub(crate) fn refresh_statement_snapshot(&mut self) {
         if self.lease.1 {
             self.statement_snapshot = Some(ReadTransaction::new(self.lease.0.clone()));

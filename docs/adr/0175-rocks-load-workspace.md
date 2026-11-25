@@ -2,6 +2,16 @@
 
 ## 2026-11-26：通用事务工作区后续设计（方向已选，未实现）
 
+### 原生保存点深度（受限基础设施）
+
+Rocks 写事务 owner 记录通过该 owner 建立的原生保存点深度。回退到某一
+边界时依次撤回该边界及其后尚未弹出的嵌套保存点；generation 暂存使用
+同一 owner，因此其成功后残留的内层保存点不会让一次外层回退误落在
+内层。成功保存点仍由 Rocks 保留至事务结束，既没有实现成功 pop，也
+没有提供 SQL 语句 checkpoint。此机制只恢复 Rocks 写批及 Rocks 自身
+锁状态，不恢复历史 Pending、列块状态、代计量或其他 Rust 侧状态；
+不得单独用作普通语句回滚或宣称事务工作区有界。
+
 固定 MO `disttae/txn.go::WriteBatch` 在事务对象累计批次及 `workspaceSize`；
 `types.go::IncrStatementID` 合并后记录语句 offset，`RollbackLastStatement`
 按 offset 撤回并回收该语句的对象。`dumpBatchLocked` 按配置阈值与共享配额

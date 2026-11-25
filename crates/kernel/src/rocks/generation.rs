@@ -369,6 +369,8 @@ pub(crate) struct Generation<T: DerefMut<Target = WriteTransaction> = Box<WriteT
     failed: bool,
     #[cfg(test)]
     fail_next_seal: bool,
+    #[cfg(test)]
+    fail_stage_after_reference: bool,
 }
 impl WriteTransaction {
     /// Check eligibility without consuming the writer or hiding storage errors.
@@ -407,6 +409,8 @@ impl WriteTransaction {
             failed: false,
             #[cfg(test)]
             fail_next_seal: false,
+            #[cfg(test)]
+            fail_stage_after_reference: false,
         })
     }
 
@@ -421,6 +425,8 @@ impl WriteTransaction {
             failed: false,
             #[cfg(test)]
             fail_next_seal: false,
+            #[cfg(test)]
+            fail_stage_after_reference: false,
         })
     }
 
@@ -642,12 +648,22 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
             self.tx.private_generation = None;
             return Err(io::Error::other("generation write failed"));
         }
-        self.tx.tx.set_savepoint();
+        let savepoint = match self.tx.native_savepoint() {
+            Ok(savepoint) => savepoint,
+            Err(error) => {
+                self.tx.private_generation = None;
+                return Err(error);
+            }
+        };
         let result = (|| {
             self.tx.put(
                 reference_key(&self.reference.name),
                 [b"P".as_slice(), &self.reference.id].concat(),
             )?;
+            #[cfg(test)]
+            if self.fail_stage_after_reference {
+                return Err(io::Error::other("injected generation stage failure"));
+            }
             let prior_layout = self.tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
             self.tx.put(
                 b"\0rows_v1",
@@ -656,10 +672,7 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
         })();
         if let Err(error) = result {
             self.tx.private_generation = None;
-            self.tx
-                .tx
-                .rollback_to_savepoint()
-                .map_err(io::Error::other)?;
+            self.tx.rollback_native_savepoint(savepoint)?;
             return Err(error);
         }
         if crate::batch::telemetry_enabled() {
@@ -695,6 +708,154 @@ impl Generation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_checkpoint_unwinds_successful_nested_generation() -> Result<()> {
+        let root = path("nested-native-checkpoint")?;
+        let db_path = root.join("db");
+        let db = setup(&db_path)?;
+        let mut tx = db.begin_write()?;
+        let mut prior = tx.begin_generation_borrowed("target")?;
+        prior.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"prior"),
+        }])?;
+        prior.stage()?;
+        let checkpoint = tx.native_savepoint()?;
+        tx.tx
+            .put(b"statement-write", b"discard")
+            .map_err(io::Error::other)?;
+        let mut nested = tx.begin_generation_borrowed("second")?;
+        nested.seal(&[Change {
+            family: Family::Rows,
+            key: "second/0001",
+            value: Some(b"nested"),
+        }])?;
+        nested.stage()?;
+        assert_eq!(tx.native_savepoint_depth, checkpoint + 2);
+        assert_eq!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .unwrap()
+                .value(),
+            b"nested"
+        );
+        assert!(
+            db.begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .is_none()
+        );
+        tx.rollback_native_savepoint(checkpoint)?;
+        assert_eq!(tx.native_savepoint_depth, checkpoint);
+        assert!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .is_none()
+        );
+        assert_eq!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .unwrap()
+                .value(),
+            b"prior"
+        );
+        tx.commit()?;
+        drop(db);
+        let reopened = Database::builder().open(&db_path)?;
+        let read = reopened.begin_read()?;
+        let rows = read.open_table(crate::storage::ROWS)?;
+        assert_eq!(rows.get("target/0001")?.unwrap().value(), b"prior");
+        assert!(rows.get("second/0001")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn native_checkpoint_preserves_outer_scope_after_stage_failure() -> Result<()> {
+        let root = path("failed-native-stage")?;
+        let db_path = root.join("db");
+        let db = setup(&db_path)?;
+        let mut tx = db.begin_write()?;
+        tx.tx
+            .put(b"prior-write", b"prior")
+            .map_err(io::Error::other)?;
+        let checkpoint = tx.native_savepoint()?;
+        tx.tx
+            .put(b"statement-write", b"discard")
+            .map_err(io::Error::other)?;
+        let mut generation = tx.begin_generation_borrowed("target")?;
+        generation.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"discard"),
+        }])?;
+        generation.fail_stage_after_reference = true;
+        assert!(generation.stage().is_err());
+        assert_eq!(tx.native_savepoint_depth, checkpoint + 1);
+        assert!(
+            tx.tx
+                .get(reference_key(b"target"))
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert_eq!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"discard".as_slice())
+        );
+        tx.rollback_native_savepoint(checkpoint)?;
+        assert!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert_eq!(
+            tx.tx
+                .get(b"prior-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"prior".as_slice())
+        );
+        assert!(tx.private_generation.is_none());
+        tx.commit()?;
+        drop(db);
+        let reopened = Database::builder().open(&db_path)?;
+        assert_eq!(
+            reopened
+                .0
+                .db
+                .get(b"prior-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"prior".as_slice())
+        );
+        assert!(
+            reopened
+                .0
+                .db
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(
+            reopened
+                .begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn workspace_budget_is_shared_across_generations_and_preserves_prior_stage() -> Result<()> {
