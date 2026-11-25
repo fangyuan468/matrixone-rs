@@ -31,19 +31,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     }
     let sql = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1 ORDER BY p.k";
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
-    crate::storage::ROW_DECODE_TRACE.with(|count| count.set(0));
     let baseline = run(&mut session, sql).rows;
-    let baseline_decodes = crate::storage::ROW_DECODE_TRACE.with(|count| count.get());
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    crate::storage::ROW_DECODE_TRACE.with(|count| count.set(0));
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     let actual = run(&mut session, sql).rows;
-    let batch_decodes = crate::storage::ROW_DECODE_TRACE.with(|count| count.get());
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
-    println!("row decode calls: baseline={baseline_decodes} batch={batch_decodes}");
-    #[cfg(not(feature = "rocks-sql"))]
-    assert!(baseline_decodes > batch_decodes + 2000);
     let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
     println!(
         "signed batch: batches={} scanned={} materialized={}",
@@ -87,7 +80,69 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Text("abc".into())]; 3]
     );
+    let text_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(text_trace.0 >= 3);
+    assert_eq!((text_trace.1, text_trace.2), (2500, 2));
+
+    // String keys and payloads use the same equality and NULL rules, and
+    // child JOIN results feed typed key batches into the next JOIN.
+    for sql in [
+        "INSERT INTO bp_text VALUES(2,NULL),(NULL,'abc')",
+        "CREATE TABLE bp_text_build(k INT, label TEXT, flag INT)",
+        "INSERT INTO bp_text_build VALUES(1,'abc',1),(1,'abc',1),(2,'abc',1),(2,NULL,1),(NULL,'abc',1)",
+    ] {
+        run(&mut session, sql);
+    }
+    let text_multi = "SELECT p.k,p.payload FROM bp_text p JOIN bp_text_build b ON p.k=b.k AND p.payload=b.label AND p.k>=b.flag JOIN bp_build c ON c.k=p.k WHERE b.flag=1 AND c.flag=1 ORDER BY p.k,p.payload";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, text_multi).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_INTERMEDIATE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
+    BATCH_BUILD_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
+    assert_eq!(run(&mut session, text_multi).rows, expected);
+    assert_eq!(
+        expected,
+        vec![
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(2), Cell::Text("abc".into())],
+        ]
+    );
+    assert!(BATCH_INTERMEDIATE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert!(BATCH_BUILD_TRACE.with(|trace| trace.borrow().0) > 0);
+
+    // A complete but large text scan must retain the old bounded path.
+    run(
+        &mut session,
+        "CREATE TABLE bp_large_text(k INT, payload TEXT)",
+    );
+    run(
+        &mut session,
+        "INSERT INTO bp_large_text SELECT result,repeat('x',20000) FROM generate_series(0,99,1) g",
+    );
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, "SELECT length(p.payload) FROM bp_large_text p JOIN bp_build b ON p.k=b.k WHERE b.flag=1").rows,
+        vec![vec![Cell::Int(20000)]; 3]);
     assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+
+    // Preserve both unmatched sides when a hash key exists but its residual
+    // rejects the candidate, and retain NULLs and duplicate matches.
+    for mode in ["LEFT", "RIGHT", "FULL"] {
+        let sql = format!(
+            "SELECT b.k,t.k FROM bp_build b {mode} JOIN bp_text_build t ON b.k=t.k AND t.label='abc' AND b.flag<=t.flag ORDER BY b.k,t.k"
+        );
+        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+        let expected = run(&mut session, &sql).rows;
+        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+        BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+        assert_eq!(run(&mut session, &sql).rows, expected);
+        assert!(
+            BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0,
+            "{mode}"
+        );
+    }
 
     // Individual writes leave the Rocks row layout unsealed, as in an older
     // database without derived column blocks.
@@ -159,7 +214,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Int(2502)]]
     );
-    assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

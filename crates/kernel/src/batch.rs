@@ -358,6 +358,54 @@ impl DataBatch {
         Ok(batch)
     }
 
+    /// Materialize only key vectors from an intermediate row group. The rows
+    /// remain owned by the caller for residual evaluation and output.
+    pub(crate) fn from_key_rows(
+        schema: &Schema,
+        keys: &[usize],
+        rows: &[Row],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        let mut projection = vec![false; schema.fields.len()];
+        for &index in keys {
+            *projection
+                .get_mut(index)
+                .ok_or_else(|| bad("invalid batch key column"))? = true;
+        }
+        let mut batch = Self::with_capacity(schema, Some(&projection), rows.len())?;
+        for row in rows {
+            check_cancel(cancel)?;
+            if row.len() != schema.fields.len() {
+                return Err(bad("invalid intermediate batch row width"));
+            }
+            for (index, &selected) in projection.iter().enumerate() {
+                if !selected {
+                    continue;
+                }
+                let value = match &row[index] {
+                    Cell::Null => StoredValue::Null,
+                    Cell::Int(v) => StoredValue::Int(*v),
+                    Cell::UInt(v) => StoredValue::UInt(*v),
+                    Cell::Float(v) => StoredValue::Float(*v),
+                    Cell::Decimal(v) => StoredValue::Decimal(StoredDecimal(
+                        FixedDecimal::parse(v)
+                            .map(DecimalValue::Fixed)
+                            .unwrap_or_else(|| DecimalValue::Wide(v.clone())),
+                    )),
+                    Cell::Date(v) => StoredValue::Date(v.clone()),
+                    Cell::DateTime(v) => StoredValue::DateTime(v.clone()),
+                    Cell::Timestamp(v) => StoredValue::Timestamp(v.clone()),
+                    Cell::Time(v) => StoredValue::Time(*v),
+                    Cell::Text(v) => StoredValue::Text(v.clone()),
+                    _ => return Err(bad("unsupported intermediate batch key")),
+                };
+                batch.columns[index].push(value).map_err(storage)?;
+            }
+            batch.rows += 1;
+        }
+        Ok(batch)
+    }
+
     pub(crate) fn rows(&self) -> usize {
         self.rows
     }
@@ -1023,6 +1071,22 @@ mod fast_scan_tests {
             field("amount", Kind::Decimal(15, 2)),
             field("day", Kind::Date),
         ])
+    }
+
+    #[test]
+    fn intermediate_key_columns_respect_selection_and_cancellation() {
+        let schema = mixed_schema();
+        let rows = vec![mixed_row(), vec![Cell::Null; schema.fields.len()]];
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let batch = DataBatch::from_key_rows(&schema, &[0, 2, 3], &rows, &cancel).unwrap();
+        assert_eq!(batch.rows(), 2);
+        assert_eq!(batch.row(0).value(0).unwrap().into_cell(), rows[0][0]);
+        assert_eq!(batch.row(0).value(2).unwrap().into_cell(), rows[0][2]);
+        assert_eq!(batch.row(0).value(3).unwrap().into_cell(), rows[0][3]);
+        assert!(batch.row(0).value(1).unwrap().is_null());
+        assert!(batch.row(1).value(2).unwrap().is_null());
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(DataBatch::from_key_rows(&schema, &[0, 2], &rows, &cancel).is_err());
     }
 
     fn mixed_row() -> crate::types::Row {

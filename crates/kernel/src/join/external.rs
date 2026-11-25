@@ -223,7 +223,15 @@ pub(super) fn execute(
             push(&mut build_rows, row, &mut build_bytes)?;
             Ok(true)
         })?;
-        let table = build_hash(&build_rows, build_columns, cancel)?;
+        let build_node = if build_right { right } else { left };
+        let build_schema = schema(&sources[build_node.start..build_node.end]);
+        let table = build_hash(
+            &build_rows,
+            build_columns,
+            &build_schema,
+            build_bytes,
+            cancel,
+        )?;
         let mut matched = vec![false; build_rows.len()];
         let completed = read(
             &partitions.side(!build_right)[index],

@@ -26,3 +26,8 @@ ON 的 AND 条件中，可证明同键表示的跨侧直接列等值使用标准
 ## 构建侧运行时过滤（本地子集）
 
 固定 MO `pkg/sql/plan/runtime_filter.go` 为非主键过滤提供默认 10,000 个键上限并排除保存侧不安全的 JOIN；`pkg/sql/colexec/hashbuild/build.go` 依据去重键发送 DROP、PASS 或 IN，`pkg/sql/compile/scope.go` 将 IN 路由到扫描或过滤。Rust 普通 INNER 哈希 JOIN 复用已有哈希表：存储探测叶的空非 NULL 键集直接结束探测；最多 10,000 个不同键的存储叶探测使用现有投影预过滤；超限走原探测。键的类型兼容、规范化、取消、同一事务视图和完整 ON 残差复验保持原路径。过滤直接引用构建表，既有扫描复用缓存可能复制键；无新增持久状态。过滤不是对主键 reader、MO 动态阈值或消息板的完整移植。外连接、非哈希连接、溢写及非存储叶保持既有行为。此处允许仅投影 JOIN 键时也过滤，减少进入 JOIN 的候选行。
+
+
+### 2026-11-26：有界 JOIN 键批和外连接匹配
+
+沿用同一事务视图、完整 ON 与原有逻辑预算：哈希构建使用键列批、分组 ID 和有序重复行选择列表；只读存储探测叶在固定宽度、DATE、DECIMAL 和经完整快照统计证明有界的文本投影上消费批。外连接只有 ON 全部成立后才标记构建行，并保留未命中行。简单确定性的只读 INNER JOIN 子树可缓冲有界行组提取键列，遇到不支持的类型、表达式或预算不足回退。溢写分区沿用既有序列化和预算，只复用新的有界构建；不改变存储格式、事务契约或公开 SQL 行为。固定 MO 参考 `pkg/common/hashmap/iterator.go::{Insert,Find}`、`pkg/sql/colexec/hashbuild/hashmap.go::buildHashmap` 和 `pkg/sql/colexec/hashjoin/join.go::probe`，仅适配机制，不复制其代码；上游 Apache-2.0。聚合批分组和通用批 spill 仍待实现。
