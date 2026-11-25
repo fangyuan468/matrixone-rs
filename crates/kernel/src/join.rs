@@ -31,6 +31,7 @@ thread_local! {
     static BATCH_PROBE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static JOIN_ORDER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RUNTIME_BLOCK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn batch_probe_enabled() -> bool {
@@ -2457,6 +2458,67 @@ fn filtered_stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<bool> {
     })
 }
 
+// Adapted from MatrixOne (Apache-2.0), pkg/sql/plan/runtime_filter.go
+// generateRuntimeFilters and stats.go recalcStatsByRuntimeFilter, at
+// f964de9bf3494da9afed7e001f0b44ba23b6f8eb. With no NDV statistics, snapshot row counts are only an upper
+// bound on distinct keys. An unknown predicate or incomplete sample must not
+// disable the existing runtime filter. MO uses HashmapSize / probe NDV < .1.
+fn runtime_filter_estimate(
+    build: &Node,
+    probe: &Node,
+    inputs: &[Input<'_>],
+    stats: &[Option<ScanStats>],
+) -> Option<(f64, f64, f64)> {
+    fn selectivity(node: &Node) -> Option<f64> {
+        let NodeKind::Leaf { predicate, .. } = &node.kind else {
+            return None;
+        };
+        let Some(predicate) = predicate else {
+            return Some(1.0);
+        };
+        fn estimate(expr: &Expr) -> Option<f64> {
+            match crate::bind::unparenthesized(expr) {
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::And,
+                    right,
+                } => Some(planner::and_selectivity(estimate(left)?, estimate(right)?)),
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } if (joined_column(left).is_some()
+                    && matches!(
+                        crate::bind::unparenthesized(right),
+                        Expr::Value(Value::Number(_, _))
+                    ))
+                    || (joined_column(right).is_some()
+                        && matches!(
+                            crate::bind::unparenthesized(left),
+                            Expr::Value(Value::Number(_, _))
+                        )) =>
+                {
+                    Some(0.01)
+                }
+                _ => None,
+            }
+        }
+        estimate(predicate)
+    }
+    let build_stats = stats[stored_leaf(build, inputs)?].filter(|s| s.complete)?;
+    let probe_stats = stats[stored_leaf(probe, inputs)?].filter(|s| s.complete)?;
+    let build_sel = selectivity(build)?;
+    let probe_sel = selectivity(probe)?;
+    let build_rows = build_stats.rows as f64 * build_sel;
+    let probe_rows = probe_stats.rows as f64 * probe_sel;
+    let reduced_probe = probe_stats.rows as f64 * planner::and_selectivity(probe_sel, build_sel);
+    Some((build_rows, probe_rows, reduced_probe))
+}
+
+fn runtime_filter_worthwhile(estimate: Option<(f64, f64, f64)>) -> bool {
+    estimate.is_none_or(|(build, probe, _)| probe > 0.0 && build / probe < 0.1)
+}
+
 fn prepare_hash_join_stats(
     node: &Node,
     view: &View<'_>,
@@ -2607,6 +2669,8 @@ struct ProbePrefilter<'a> {
     columns: Vec<usize>,
     table: &'a HashMap<HashKey, Vec<usize>>,
     cache_key: Option<crate::storage::ScanCacheKey>,
+    #[cfg(feature = "rocks-sql")]
+    date_range: Option<(usize, &'a str, &'a str)>,
 }
 
 fn join_probe_prefilter<'a>(
@@ -2663,11 +2727,32 @@ fn join_probe_prefilter<'a>(
             .collect(),
         &kinds,
     );
+    #[cfg(feature = "rocks-sql")]
+    let date_range = (|| {
+        let [column] = storage_columns.as_slice() else {
+            return None;
+        };
+        let mut values = table.keys().map(|key| match key {
+            HashKey::Scalar(crate::keys::EqualityKey::Date(value)) => Some(value.as_str()),
+            _ => None,
+        });
+        let first = values.next()??;
+        let mut low = first;
+        let mut high = first;
+        for value in values {
+            let value = value?;
+            low = low.min(value);
+            high = high.max(value);
+        }
+        Some((*column, low, high))
+    })();
     Some(ProbePrefilter {
         projection,
         columns: storage_columns,
         table,
         cache_key,
+        #[cfg(feature = "rocks-sql")]
+        date_range,
     })
 }
 
@@ -2794,7 +2879,19 @@ fn execute_node(
                         &stored,
                         cancel,
                         projection,
-                        &|_| true,
+                        &|zones| {
+                            let may_match =
+                                prefilter.date_range.is_none_or(|(column, low, high)| {
+                                    zones.get(column).and_then(Option::as_ref).is_none_or(
+                                        |(min, max)| low <= max.as_str() && min.as_str() <= high,
+                                    )
+                                });
+                            #[cfg(test)]
+                            if !may_match {
+                                RUNTIME_BLOCK_TRACE.with(|count| count.set(count.get() + 1));
+                            }
+                            may_match
+                        },
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -3386,9 +3483,12 @@ fn execute_node(
             return Ok(true);
         }
         let probe_prefilter = (matches!(mode, Mode::Inner)
-            && table.len() <= RUNTIME_FILTER_MAX_KEYS)
-            .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
-            .flatten();
+            && table.len() <= RUNTIME_FILTER_MAX_KEYS
+            && runtime_filter_worthwhile(runtime_filter_estimate(
+                build_node, probe_node, inputs, scan_stats,
+            )))
+        .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
+        .flatten();
         #[cfg(test)]
         RUNTIME_FILTER_TRACE.with(|trace| {
             let mut trace = trace.borrow_mut();
@@ -4182,8 +4282,20 @@ fn select_impl(
     if let (Some(tree), Some(selection)) = (tree.as_mut(), &select.selection) {
         push_inner_selection(tree, Some(selection), &sources, &combined, context)?;
     }
+    if plan_output.is_some()
+        && let Some(tree) = tree.as_ref()
+    {
+        prepare_hash_join_stats(tree, view, cancel, &inputs, &sources, &mut scan_stats)?;
+    }
     if let (Some(output), Some(tree)) = (plan_output, tree.as_ref()) {
-        fn describe(node: &Node, sources: &[Source], depth: usize, output: &mut Vec<String>) {
+        fn describe(
+            node: &Node,
+            sources: &[Source],
+            inputs: &[Input<'_>],
+            stats: &[Option<ScanStats>],
+            depth: usize,
+            output: &mut Vec<String>,
+        ) {
             let indent = "  ".repeat(depth);
             match &node.kind {
                 NodeKind::Leaf {
@@ -4208,8 +4320,8 @@ fn select_impl(
                         Mode::Full => "Full",
                     };
                     let schema = schema(&sources[node.start..node.end]);
-                    let strategy = if hash_plan(condition.as_deref(), left.width, &schema).is_some()
-                    {
+                    let hash = hash_plan(condition.as_deref(), left.width, &schema);
+                    let strategy = if hash.is_some() {
                         "hash candidate"
                     } else {
                         "nested loop"
@@ -4217,12 +4329,57 @@ fn select_impl(
                     output.push(format!(
                         "{indent}{mode} Join ({strategy}; build side chosen at execution)"
                     ));
-                    describe(left, sources, depth + 1, output);
-                    describe(right, sources, depth + 1, output);
+                    if matches!(
+                        node.kind,
+                        NodeKind::Join {
+                            mode: Mode::Inner,
+                            ..
+                        }
+                    ) && let Some(hash) = hash
+                    {
+                        let name = |side: &Node, column: usize| {
+                            let mut offset = column;
+                            for source in &sources[side.start..side.end] {
+                                if let Some(field) = source.fields.get(offset) {
+                                    return format!("{}.{}", source.alias, field.name);
+                                }
+                                offset -= source.fields.len();
+                            }
+                            "?".to_owned()
+                        };
+                        let keys = hash
+                            .left
+                            .iter()
+                            .zip(&hash.right)
+                            .map(|(&l, &r)| format!("{}={}", name(left, l), name(right, r)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let decision = |build: &Node, probe: &Node| {
+                            if !stored_leaf(probe, inputs).is_some_and(|index| {
+                                matches!(inputs[index], Input::Stored(_, false))
+                            }) {
+                                return "not eligible (probe is not a stored leaf)".to_owned();
+                            }
+                            match runtime_filter_estimate(build, probe, inputs, stats) {
+                                Some(estimate @ (build_rows, probe_rows, reduced)) => format!(
+                                    "{} (build={build_rows:.2}, probe={probe_rows:.2}, estimated filtered probe={reduced:.2})",
+                                    if runtime_filter_worthwhile(Some(estimate)) {
+                                        "candidate"
+                                    } else {
+                                        "pass"
+                                    }
+                                ),
+                                None => "candidate (statistics unavailable)".to_owned(),
+                            }
+                        };
+                        output.push(format!("{indent}  Runtime Filter keys [{keys}] (build-left: {}; build-right: {}; actual side and DROP/IN/PASS at execution; DATE block bounds when available)", decision(left, right), decision(right, left)));
+                    }
+                    describe(left, sources, inputs, stats, depth + 1, output);
+                    describe(right, sources, inputs, stats, depth + 1, output);
                 }
             }
         }
-        describe(tree, &sources, 0, output);
+        describe(tree, &sources, &inputs, &scan_stats, 0, output);
     }
     let correlation_tables = crate::sql::sources(query)?;
     let mut correlated_columns = outer_columns(&sources);

@@ -27,6 +27,8 @@ ON 的 AND 条件中，可证明同键表示的跨侧直接列等值使用标准
 
 固定 MO `pkg/sql/plan/runtime_filter.go` 为非主键过滤提供默认 10,000 个键上限并排除保存侧不安全的 JOIN；`pkg/sql/colexec/hashbuild/build.go` 依据去重键发送 DROP、PASS 或 IN，`pkg/sql/compile/scope.go` 将 IN 路由到扫描或过滤。Rust 普通 INNER 哈希 JOIN 复用已有哈希表：存储探测叶的空非 NULL 键集直接结束探测；最多 10,000 个不同键的存储叶探测使用现有投影预过滤；超限走原探测。键的类型兼容、规范化、取消、同一事务视图和完整 ON 残差复验保持原路径。过滤直接引用构建表，既有扫描复用缓存可能复制键；无新增持久状态。过滤不是对主键 reader、MO 动态阈值或消息板的完整移植。外连接、非哈希连接、溢写及非存储叶保持既有行为。此处允许仅投影 JOIN 键时也过滤，减少进入 JOIN 的候选行。
 
+在已有同一 View 的完整有界行数统计可用时，内连接按构建／探测估计行数比小于 0.1 选择 IN 候选，否则 PASS；未知谓词、非叶或不完整统计继续既有过滤策略。此处没有 NDV，行数比仅是启发式，不等同 MO `generateRuntimeFilters` 的 HashmapSize／probe NDV；EXPLAIN 同时显示两侧假设、基于 `recalcStatsByRuntimeFilter` 的选择率估计及运行时才确定的实际方向。Rocks 的单 DATE 键 IN 用构建哈希表中的非 NULL 键最小／最大值检查现有块 DATE 边界；边界缺失、含 NULL 或区间重叠均保守读取，再做完整键匹配和 ON 复验。未改变块格式或快照、权限、预算及取消 owner；整数和复合键没有对应块裁剪，也未实现 MO `compile/runtime_filter.go` 的通用 `AnyIn` 与消息板。
+
 ## 有界连接图与逻辑 EXPLAIN
 
 固定 MO `pkg/sql/plan/join_order.go::determineJoinOrder` 汇集连接条件与叶，按 `stats.go::compareStats` 的选择率和估算输出基数排序，从有连接的叶开始沿图扩展，最后追加不连通叶；`estimateExprSelectivity` 和 `andSelectivity` 提供无 NDV 的选择率估算。Rust 只改编其中一个可证明的子集：至少三个普通来源，显式 INNER ON 和 WHERE 都是直接整数列／整数常量比较的合取；先用原连接树绑定 ON，再平坦化，记录等值图边并在同一事务 View 中扫描最多 1024 行。所有来源统计完整时使用等值 0.01、不等 0.9、范围 0.1 估算及 MO 的合取规则；不完整时沿用既有保守策略。无跨来源等值边不重排。展开的 `SELECT *` 按原来源保留列名和列序。

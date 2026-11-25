@@ -18,6 +18,8 @@
 
 本地候选（2026-11-25）：普通哈希 INNER JOIN 复用构建键过滤存储探测叶，存储探测叶空键 DROP、最多 10,000 个不同键 IN、超限 PASS；仅已证明 hash 兼容的等值列，完整 ON 仍复验。外连接、非哈希、外部溢写及非存储叶保持现有路径。redb 与 rocks-sql 定向 SQL、权限守护及 RocksDB MySQL 协议测试通过；同一键投影查询的基线/当前哈希探测分别为 20,001/2 行。独立验收与完整 MO 运行时过滤尚未完成。上游源码与边界见 [ADR 0099](adr/0099-bounded-table-joins.md)。
 
+本地候选（2026-11-26）：普通 INNER JOIN 依据已有完整有界行数和固定谓词选择率估算过滤候选；统计未知沿用原路径。Rocks 单 DATE 等值键的构建范围可保守裁剪已有日期块，行级键查找和完整 ON 仍复验；EXPLAIN 报告候选与估算而非运行结果。非主键整数仍无块统计或块裁剪，NDV、完整 MO 成本传播与消息板未实现。原版用例结果和未通过项见优化器交付记录。
+
 **Partially confirmed（2026-11-25，default FULLTEXT posting）：** 独立 `CREATE FULLTEXT INDEX`（及相同 ALTER ADD owner）构建事务持久的词项、文档身份和位置；顶层单词自然语言 MATCH 按已提交 posting 取候选，再由原 owner 计算匹配与分数。redb 和 RocksDB 的 SQL、已提交候选、故障注入与进程强杀已做定向验证，真实 MySQL 客户端还验证了独立临时 redb 服务的事务与重启。已建立的旧全文索引没有完成标记时继续扫描，内联索引、ngram、CLONE、重塑后的 ALTER/TRUNCATE 和其他查询形状仍回退扫描。首次构建把数据库最低 reader 版本升为 v80；没有 posting 表的 v80 库拒绝打开。统计仍扫描整表，未声明加速或完整 MO 全文兼容。具体验证范围见本轮 RESULT 和 [ADR 0152](adr/0152-parameterized-fulltext-match.md)。
 
 **RocksDB v4 范围列块候选（验证中）：** 块目录存储完整行键区间并在区间内写入时失效，按行数与原行字节限制物理块，读取旧 v1–v3 布局。首次封存升级私有行表标记至 v4。冻结候选已验证 v1–v3 库升级、旧二进制拒绝升级后的库、SQL 进程强杀与一次 WAL 满盘后的恢复。完整同配置验收仍待执行。单条大 LOAD 仍受事务写集预算限制。见 [ADR 0173](adr/0173-rocksdb-sql.md)。
