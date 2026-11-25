@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 非严格文本 LOAD 字段数
+
+- Fixed：会话不含 STRICT_TRANS_TABLES 时，文本 LOAD 将缺失的映射字段置 NULL、忽略多余字段；显式空字段仍按原类型和并行规则转换。
+- Validation：双后端、真实 MySQL 与原始官方文件结果见 backend-check RESULT。
+- Limitations：LOCAL、STRICT 子句、其他 sql_mode 和 OUTFILE 未因此支持；NOT NULL 等约束仍由既有写入路径检查，完整门禁未运行。
+
 ### 2026-11-26 — 文本 LOAD 格式子句后的目标列
 
 - Fixed：支持在文本 LOAD 的 FIELDS、LINES 和 IGNORE 后声明目标列，复用现有列映射、权限、默认值和事务路径；变量列继续明确拒绝。

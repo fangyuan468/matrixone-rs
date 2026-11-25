@@ -56,6 +56,7 @@ pub(super) fn materialize(
         }
         let insert = load_insert(&load);
         let columns = crate::write::insert_columns(&insert, &target_schema)?;
+        let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES");
         let stream_text = !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
             && session.transaction.is_none()
@@ -74,6 +75,7 @@ pub(super) fn materialize(
                         .iter()
                         .map(|index| target_schema.fields[*index].kind.clone())
                         .collect(),
+                    strict,
                 })),
             ));
         }
@@ -83,7 +85,13 @@ pub(super) fn materialize(
                 Some(WriteInput::Load(Vec::new())),
             ));
         }
-        let rows = crate::load::rows(&load.source, &target_schema, &columns, context.cancel)?;
+        let rows = crate::load::rows(
+            &load.source,
+            &target_schema,
+            &columns,
+            strict,
+            context.cancel,
+        )?;
         return Ok((Command::Insert(insert, 0), Some(WriteInput::Load(rows))));
     }
     if crate::sql::projected_update(&command) {

@@ -1,5 +1,13 @@
 # ADR 0175 · Rocks 文本 LOAD 写工作区（第一阶段）
 
+## 2026-11-26：会话模式控制文本 LOAD 字段数
+
+普通文本 LOAD 使用当前会话已有的 `STRICT_TRANS_TABLES` 判断字段数；严格模式
+保留既有检查。非严格模式中缺失的映射字段为 NULL，多余字段丢弃，按完整记录
+检查词法；显式空字段仍按已有类型及并行选项转换。未映射列仍走 INSERT 默认值，
+约束、授权、事务和预算沿用原 owner。参考固定 MO `StrictSqlMode` 与
+`checkLineStrict/getOneRowData`；LOCAL、STRICT 子句及其他 sql_mode 不因本项开放。
+
 ## 2026-11-26：文本 LOAD 格式子句后的目标列清单
 
 文本 LOAD 支持在 FIELDS、LINES 与 IGNORE 子句之后、PARALLEL 之前声明目标列，

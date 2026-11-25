@@ -11,6 +11,173 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn nonstrict_text_load_handles_missing_and_extra_fields() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("nonstrict.csv");
+    std::fs::write(&input, "a,\nb,5\nc,\\N,9,extra\nd,\"\",\n").unwrap();
+    for (table, parallel, transaction) in [
+        ("ns_serial", false, false),
+        ("ns_parallel", true, false),
+        ("ns_tx_serial", false, true),
+        ("ns_tx_parallel", true, true),
+    ] {
+        sql(
+            &mut session,
+            &format!(
+                "CREATE TABLE {table}(id INT DEFAULT 9, label VARCHAR(20), value INT, other INT)"
+            ),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' (label,value,other) PARALLEL '{parallel}'",
+            input.display()
+        );
+        assert_eq!(
+            session.execute(&statement, &[], false).unwrap_err().code,
+            1136
+        );
+        sql(&mut session, "SET SESSION sql_mode=''");
+        if transaction {
+            sql(&mut session, "BEGIN");
+        }
+        assert_eq!(sql(&mut session, &statement).affected, 4);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id,label,value,other FROM {table} ORDER BY label")
+            )
+            .rows,
+            vec![
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("a".into()),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    Cell::Null
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("b".into()),
+                    Cell::Int(5),
+                    Cell::Null
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("c".into()),
+                    Cell::Null,
+                    Cell::Int(9)
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("d".into()),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    if parallel { Cell::Int(0) } else { Cell::Null }
+                ],
+            ]
+        );
+        if transaction {
+            sql(&mut session, "ROLLBACK");
+        }
+        sql(&mut session, "SET SESSION sql_mode='STRICT_TRANS_TABLES'");
+    }
+    std::fs::write(&input, "x,1,2,extra\n").unwrap();
+    let strict_extra = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE ns_serial FIELDS TERMINATED BY ',' (label,value,other)",
+        input.display()
+    );
+    assert_eq!(
+        session.execute(&strict_extra, &[], false).unwrap_err().code,
+        1136
+    );
+    sql(&mut session, "SET SESSION sql_mode=''");
+    std::fs::write(&input, "x,1,2,\"unterminated\n").unwrap();
+    assert!(session.execute(&strict_extra, &[], false).is_err());
+}
+
+#[test]
+fn nonstrict_text_load_keeps_constraints_and_atomicity() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = engine.session();
+    let input = fixture.path.join("nonstrict-errors.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE ns_required(id INT PRIMARY KEY, value INT NOT NULL)",
+    );
+    sql(
+        &mut session,
+        "SET SESSION sql_mode='ERROR_FOR_DIVISION_BY_ZERO'",
+    );
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE ns_required FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    std::fs::write(&input, "1\n").unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    let mut content = String::new();
+    for id in 1..=1100 {
+        content.push_str(&format!("{id},1,ignored\n"));
+    }
+    content.push_str("1101,bad,ignored\n");
+    std::fs::write(&input, &content).unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    content = content.replace("1101,bad,ignored", "1,2,ignored");
+    std::fs::write(&input, content).unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM ns_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(
+        session
+            .execute("SET SESSION sql_mode='STRICT_ALL_TABLES'", &[], false)
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(
+                &format!(
+                    "LOAD DATA LOCAL INFILE '{}' INTO TABLE ns_required",
+                    input.display()
+                ),
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(&format!("{statement} STRICT 'false'"), &[], false)
+            .is_err()
+    );
+    sql(&mut session, "CREATE ROLE ns_loader");
+    sql(
+        &mut session,
+        "CREATE USER ns_user IDENTIFIED BY 'synthetic' DEFAULT ROLE ns_loader",
+    );
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "ns_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    sql(&mut user, "SET SESSION sql_mode=''");
+    std::fs::write(&input, "1,2,extra\n").unwrap();
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM ns_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut session,
+        "GRANT INSERT ON TABLE default.ns_required TO ns_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+}
+
+#[test]
 fn text_load_accepts_column_list_after_format_clauses() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

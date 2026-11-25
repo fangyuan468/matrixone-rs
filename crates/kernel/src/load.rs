@@ -52,6 +52,7 @@ pub(crate) struct TextSource {
 pub(crate) struct TextInput {
     pub source: TextSource,
     pub kinds: Vec<Kind>,
+    pub strict: bool,
 }
 
 pub(crate) struct S3Options {
@@ -842,7 +843,13 @@ fn text_cell(bytes: &[u8], quoted: bool) -> Result<Cell> {
         .map_err(|_| invalid_text())
 }
 
-fn text_row(line: &[u8], field_terminator: u8, expected: Option<usize>, row: usize) -> Result<Row> {
+fn text_row(
+    line: &[u8],
+    field_terminator: u8,
+    expected: Option<usize>,
+    strict: bool,
+    row: usize,
+) -> Result<Row> {
     let mut fields = Vec::new();
     let mut offset = 0;
     loop {
@@ -897,24 +904,30 @@ fn text_row(line: &[u8], field_terminator: u8, expected: Option<usize>, row: usi
         }
         offset += 1;
     }
-    if expected.is_some_and(|count| fields.len() == count + 1)
+    if strict
+        && expected.is_some_and(|count| fields.len() == count + 1)
         && fields
             .last()
             .is_some_and(|(field, quoted)| field.is_empty() && !quoted)
     {
         fields.pop();
     }
-    if expected.is_some_and(|count| fields.len() != count) {
+    if strict && expected.is_some_and(|count| fields.len() != count) {
         return Err(Error::new(
             1136,
             "21S01",
             format!("Column count doesn't match value count at row {row}"),
         ));
     }
-    fields
+    let mut cells: Row = fields
         .into_iter()
         .map(|(value, quoted)| text_cell(&value, quoted))
-        .collect()
+        .collect::<Result<_>>()?;
+    if let Some(count) = expected {
+        cells.truncate(count);
+        cells.resize(count, Cell::Null);
+    }
+    Ok(cells)
 }
 
 struct RawTextBatch {
@@ -923,7 +936,7 @@ struct RawTextBatch {
 }
 
 impl RawTextBatch {
-    fn parse(self, source: &TextSource, kinds: &[Kind]) -> Result<Vec<Row>> {
+    fn parse(self, source: &TextSource, kinds: &[Kind], strict: bool) -> Result<Vec<Row>> {
         self.lines
             .iter()
             .enumerate()
@@ -932,6 +945,7 @@ impl RawTextBatch {
                     line,
                     source.field_terminator,
                     Some(kinds.len()),
+                    strict,
                     self.first_row + index,
                 )?;
                 for (value, kind) in row.iter_mut().zip(kinds) {
@@ -1052,7 +1066,7 @@ fn read_raw_text_batch<R: BufRead>(
         }
         *next_row += 1;
         if *next_row <= source.ignore_lines {
-            text_row(&line, source.field_terminator, None, *next_row)?;
+            text_row(&line, source.field_terminator, None, true, *next_row)?;
             first_row = *next_row + 1;
             continue;
         }
@@ -1068,6 +1082,7 @@ fn read_text<R: BufRead>(
     mut reader: R,
     source: &TextSource,
     kinds: &[Kind],
+    strict: bool,
     row_limit: Option<usize>,
     cancel: &AtomicBool,
     mut sink: impl FnMut(Vec<Row>) -> Result<()>,
@@ -1111,13 +1126,13 @@ fn read_text<R: BufRead>(
         let parsing = std::time::Instant::now();
         let parsed = if actual_workers == 1 {
             raw.into_iter()
-                .map(|batch| batch.parse(source, kinds))
+                .map(|batch| batch.parse(source, kinds, strict))
                 .collect::<Result<Vec<_>>>()?
         } else {
             std::thread::scope(|scope| {
                 let handles = raw
                     .into_iter()
-                    .map(|batch| scope.spawn(move || batch.parse(source, kinds)))
+                    .map(|batch| scope.spawn(move || batch.parse(source, kinds, strict)))
                     .collect::<Vec<_>>();
                 handles
                     .into_iter()
@@ -1166,6 +1181,7 @@ pub(crate) fn stream_text(
         BufReader::new(file),
         &input.source,
         &input.kinds,
+        input.strict,
         None,
         cancel,
         sink,
@@ -1176,6 +1192,7 @@ pub(crate) fn rows(
     source: &LoadSource,
     schema: &Schema,
     columns: &[usize],
+    strict: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<Row>> {
     match source {
@@ -1190,6 +1207,7 @@ pub(crate) fn rows(
                 BufReader::new(bytes.as_ref()),
                 source,
                 &kinds,
+                strict,
                 Some(MAX_ROWS),
                 cancel,
                 |batch| {
