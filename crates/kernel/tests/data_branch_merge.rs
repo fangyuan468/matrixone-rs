@@ -774,3 +774,70 @@ fn diff_unrelated_tables_returns_both_conflicting_rows() {
         ]
     );
 }
+
+#[test]
+fn diff_unrelated_no_pk_counts_duplicates_and_uses_snapshot_identity() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    for table in ["a", "b"] {
+        sql(
+            &mut s,
+            &format!("CREATE TABLE {table}(n INT, v VARCHAR(10))"),
+        );
+    }
+    sql(&mut s, "INSERT INTO a VALUES(1,NULL),(1,NULL),(2,'old')");
+    sql(
+        &mut s,
+        "INSERT INTO b VALUES(1,NULL),(3,'other'),(3,'other')",
+    );
+    sql(&mut s, "CREATE SNAPSHOT sa FOR TABLE default a");
+    sql(&mut s, "CREATE SNAPSHOT sb FOR TABLE default b");
+    sql(&mut s, "DROP TABLE a");
+    sql(&mut s, "CREATE TABLE a(n INT, v VARCHAR(10))");
+    sql(&mut s, "INSERT INTO a VALUES(99,'new')");
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    let statement = "DATA BRANCH DIFF a{snapshot='sa'} AGAINST b{snapshot='sb'}";
+    assert_eq!(
+        sql(&mut s, statement).rows,
+        vec![
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(1),
+                Cell::Null
+            ],
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(2),
+                Cell::Text("old".into())
+            ],
+            vec![
+                Cell::Text("b".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(3),
+                Cell::Text("other".into())
+            ],
+            vec![
+                Cell::Text("b".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(3),
+                Cell::Text("other".into())
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(&mut s, &format!("{statement} OUTPUT COUNT")).rows,
+        vec![vec![Cell::Int(4)]]
+    );
+    assert!(s.execute("DATA BRANCH MERGE b INTO a", &[], false).is_err());
+    assert!(
+        s.execute("DATA BRANCH DIFF b AGAINST b", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "DROP SNAPSHOT sa");
+    assert!(s.execute(statement, &[], false).is_err());
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 无共同祖先无主键 DIFF 候选
+
+- Added：无共同祖先、等价整数与 VARCHAR 表可按可见行多重集执行无主键 DATA BRANCH DIFF，逐个保留重复和 NULL。
+- Validation：双后端聚焦测试、原版 SQL 与构件证据见本任务 RESULT。
+- Limitations：无主键 CREATE、MERGE、有共同祖先 DIFF 和其他字段类型继续拒绝；不推断行身份或逐侧历史事件。
+
 ### 2026-11-26 — 命名快照分支候选
 
 - Added：DATA BRANCH CREATE 和 DIFF 接受命名快照输入，复用已授权的物化副本；新快照和分支边在 v83 中保存真实源表身份及事务内顺序，旧快照不能推断来源。

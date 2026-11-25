@@ -871,8 +871,19 @@ fn branch_rows(
     cancel: &AtomicBool,
 ) -> Result<BranchRows> {
     let mut result = BTreeMap::new();
+    let mut occurrences = BTreeMap::<String, usize>::new();
     for (_, row) in view.rows(name, cancel, None)? {
-        let key = crate::storage::primary_row_key("", schema, &row)?;
+        let key = if schema.primary.is_empty() {
+            // An occurrence number preserves multiset cardinality. It is only
+            // used for no-LCA read-only comparison, never as a row identity.
+            let value = serde_json::to_string(&row).map_err(storage)?;
+            let count = occurrences.entry(value.clone()).or_default();
+            let key = format!("{value}#{count}");
+            *count += 1;
+            key
+        } else {
+            crate::storage::primary_row_key("", schema, &row)?
+        };
         if result.insert(key, row).is_some() {
             return Err(storage("duplicate branch primary key"));
         }
@@ -885,6 +896,7 @@ fn compare_branches(
     context: EvalContext<'_>,
     source: &crate::sql::BranchRelation,
     target: &crate::sql::BranchRelation,
+    allow_unrelated_no_pk: bool,
     cancel: &AtomicBool,
 ) -> Result<BranchComparison> {
     let source_name = format!("{}.{}", context.database, source.name);
@@ -917,7 +929,12 @@ fn compare_branches(
     let dst = target_view.schema(&target_name)?;
     if src.view
         || dst.view
-        || src.primary.is_empty()
+        || (src.primary.is_empty()
+            && (!allow_unrelated_no_pk
+                || src
+                    .fields
+                    .iter()
+                    .any(|f| !f.kind.is_integer() && !matches!(f.kind, Kind::Varchar(_)))))
         || !branch_compatible(&src, &dst)?
         || [&src, &dst].iter().any(|s| {
             s.fields.iter().any(|f| {
@@ -985,6 +1002,11 @@ fn compare_branches(
             return Err(Error::resource("data branch lineage exceeds budget"));
         }
     };
+    if src.primary.is_empty() && source_depth.is_some() {
+        return Err(Error::unsupported(
+            "data branch diff without a primary key requires unrelated tables",
+        ));
+    }
     let base = if let Some(depth) = source_depth {
         source_edges.truncate(depth);
         let internal = view.with_tenant(INTERNAL_TENANT);
@@ -1015,21 +1037,21 @@ fn compare_branches(
         anchors.extend(target_anchor);
         // An endpoint which is itself the LCA may be an earlier named
         // snapshot than the opposite fork.
-        if source_edges.is_empty() {
-            if let Some(order) = source_order {
-                anchors.push((
-                    order,
-                    branch_rows(&source_view, &source_name, &src, cancel)?,
-                ));
-            }
+        if source_edges.is_empty()
+            && let Some(order) = source_order
+        {
+            anchors.push((
+                order,
+                branch_rows(&source_view, &source_name, &src, cancel)?,
+            ));
         }
-        if target_edges.is_empty() {
-            if let Some(order) = target_order {
-                anchors.push((
-                    order,
-                    branch_rows(&target_view, &target_name, &src, cancel)?,
-                ));
-            }
+        if target_edges.is_empty()
+            && let Some(order) = target_order
+        {
+            anchors.push((
+                order,
+                branch_rows(&target_view, &target_name, &src, cancel)?,
+            ));
         }
         anchors
             .into_iter()
@@ -1057,7 +1079,7 @@ pub(crate) fn diff_branch(
 ) -> Result<Reply> {
     authorize(context)?;
     view.check_tenant()?;
-    let comparison = compare_branches(view, context, source, target, cancel)?;
+    let comparison = compare_branches(view, context, source, target, true, cancel)?;
     let display = |relation: &crate::sql::BranchRelation| match &relation.snapshot {
         Some(snapshot) => format!("{}{{snapshot = '{}'}}", relation.name, snapshot),
         None => relation.name.clone(),
@@ -1164,8 +1186,13 @@ pub(crate) fn diff_branch(
         _ => (),
     }
     let mut sort_error = None;
+    let sort_indices: Vec<usize> = if comparison.schema.primary.is_empty() {
+        (0..comparison.schema.fields.len()).collect()
+    } else {
+        comparison.schema.primary.clone()
+    };
     output.sort_by(|(_, a), (_, b)| {
-        for &index in &comparison.schema.primary {
+        for &index in &sort_indices {
             match crate::expr::compare(&a[index + 2], &b[index + 2]) {
                 Ok(std::cmp::Ordering::Equal) => (),
                 Ok(order) => return order,
@@ -1240,6 +1267,7 @@ fn merge_branch(
             name: target.clone(),
             snapshot: None,
         },
+        false,
         cancel,
     )?;
     let empty = BranchRows::new();
