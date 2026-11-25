@@ -2,6 +2,16 @@
 
 状态：Rocks 表级 SQL 有界候选，独立复审和完整验收未完成；redb PITR SQL 仍拒绝。
 
+## 续工：提交与同一物理时刻
+
+固定 MO `pkg/txn/clock/hlc.go::now` 在物理时钟不前进时递增逻辑位；`pkg/frontend/pitr.go::doResolveTimeStamp` 和 `pkg/sql/plan/query_builder.go::ResolveTsHint` 将 SQL 恢复时点构造成物理时间和逻辑位 0。内部一致点需要同时携带逻辑位，不能由一次外部墙钟读取推断其相对同一时刻提交的先后。当前 v1–v3 版本键的序号仅是全局计数，不能当作 MO 逻辑位；其既有物理时间相等即包含提交的读取语义保持不变。
+
+新写入的行前像使用 v4 后缀和持久 HLC 物理/逻辑时点，同一事务发布历史时钟、版本及活行；全局序号仍用于稳定版本键与身份。SQL 切点对应 `(physical, 0)`，内部读取可使用完整时点；v1–v3 前像保留旧相等语义。事务提交与时钟更新必须处于同一串行提交区间；合入并发 RC 写入时，提交闸必须覆盖 `finish_history` 至 Rocks 提交并按实际可见顺序串行，不能仅对 `finish_history` 加锁。固定 wall time 的测试须显式注入而非通过延时制造顺序。删除对象和目录历史需另行设计，v4 不自动提供这些能力。
+
+## 续工：库策略下删除表的边界（设计中）
+
+数据库 ID 仍存在且数据库策略覆盖时，计划在 DROP 的既有写事务中把表规则、持久表 ID、原 schema、生命周期边界和删行前像交给 Rocks 历史 owner，之后普通同名建表取得新的对象 ID；不得在其他目录构造整库快照。恢复先在同一写事务验证创建账户、目标租户、策略、当前数据库 ID、历史表生命周期与时点；恢复到空目标时应通过正常目录及对象 ID owner 创建新的活表，再写历史行。活目标若与历史 ID 不同，在尚未实现事务化替换前必须拒绝，不能误读或覆盖同名新表。恢复失败、故障与崩溃不得留下半张表。表级策略独占、复杂表、已删除数据库、恢复权限及对象 owner 重建边界须明确验证；此设计不表示能力已经实现。
+
 参考 MatrixOne 固定版本 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/frontend/pitr.go`、`pkg/vm/engine/tae/logtail/snapshot.go`、`pkg/vm/engine/tae/db/gc/v3/checkpoint.go` 和 `test/distributed/cases/pitr`。这些文件的版权及 Apache-2.0 许可归原作者，本提案未复制其代码。
 
 MO 创建表策略使用 `CREATE PITR name FOR TABLE db table RANGE n 'h'`，恢复使用 `RESTORE ACCOUNT account DATABASE db TABLE table FROM PITR name 'YYYY-MM-DD HH:MM:SS'`。策略绑定租户与表身份；仅对应管理员角色可创建，恢复需匹配账户和目标。时刻严格晚于策略创建时间、不早于窗口下界且不晚于当前时间；长度为 1–100，单位为 `h`、`d`、`mo`、`y`，月年按日历计算；输入按服务本地时区解释。MO 的 GC 按对象 ID 汇总最早保留水位。

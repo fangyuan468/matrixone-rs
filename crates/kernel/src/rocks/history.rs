@@ -12,15 +12,18 @@ const RULE: &[u8] = b"\x02pitr-rule/";
 const VERSION: &[u8] = b"\x02pitr-version/";
 const POLICY: &[u8] = b"\x02pitr-policy/";
 const CLOCK: &[u8] = b"\x02pitr-clock";
+const HLC: &[u8] = b"\x02pitr-hlc";
 const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
 const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
 pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
 const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
 const LAYOUT_SUFFIX_V3: &[u8] = b"+pitr-v3";
+const LAYOUT_SUFFIX_V4: &[u8] = b"+pitr-v4";
 
 pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
     marker
-        .strip_suffix(LAYOUT_SUFFIX_V3)
+        .strip_suffix(LAYOUT_SUFFIX_V4)
+        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V3))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V2))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX))
         .unwrap_or(marker)
@@ -29,13 +32,16 @@ pub(super) fn protected_layout(marker: &[u8]) -> bool {
     marker.ends_with(LAYOUT_SUFFIX)
         || marker.ends_with(LAYOUT_SUFFIX_V2)
         || marker.ends_with(LAYOUT_SUFFIX_V3)
+        || marker.ends_with(LAYOUT_SUFFIX_V4)
 }
 pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
     protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
 }
 
 pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V3)) {
+    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V4)) {
+        [layout, LAYOUT_SUFFIX_V4].concat()
+    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V3)) {
         [layout, LAYOUT_SUFFIX_V3].concat()
     } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V2)) {
         [layout, LAYOUT_SUFFIX_V2].concat()
@@ -50,7 +56,23 @@ pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
 struct Rule {
     id: u64,
     baseline: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline_logical: Option<u32>,
     schema: Vec<u8>,
+}
+
+impl Rule {
+    fn contains_time(&self, at: HistoryTime) -> bool {
+        match self.baseline_logical {
+            Some(logical) => {
+                at > (HistoryTime {
+                    physical: self.baseline,
+                    logical,
+                })
+            }
+            None => at.physical > self.baseline,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,6 +170,33 @@ pub(super) struct Pending {
     registrations: RefCell<Vec<Vec<u8>>>,
     policies: RefCell<Vec<Vec<u8>>>,
     rows: RefCell<RowPreimages>,
+    #[cfg(test)]
+    clock: Cell<Option<u64>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct HistoryTime {
+    pub(crate) physical: u64,
+    pub(crate) logical: u32,
+}
+
+impl HistoryTime {
+    fn advance(last: Self, physical: u64) -> Result<Self> {
+        if physical > last.physical {
+            Ok(Self {
+                physical,
+                logical: 0,
+            })
+        } else {
+            Ok(Self {
+                physical: last.physical,
+                logical: last
+                    .logical
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("history logical clock exhausted"))?,
+            })
+        }
+    }
 }
 
 fn now() -> Result<u64> {
@@ -279,6 +328,32 @@ fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
 }
 
 impl ReadTransaction {
+    /// Latest published history timestamp in this Rocks snapshot, not an external wall-clock sample.
+    #[allow(dead_code)] // Shared with the transaction and history owners when integrated.
+    pub(crate) fn history_time(&self) -> Result<Option<HistoryTime>> {
+        let clock = self.snapshot.get(CLOCK).map_err(io::Error::other)?;
+        let physical = match clock {
+            None => return Ok(None),
+            Some(bytes) if bytes.len() == 16 => u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+            Some(_) => return Err(io::Error::other("invalid history clock")),
+        };
+        let hlc = match self.snapshot.get(HLC).map_err(io::Error::other)? {
+            None => HistoryTime {
+                physical,
+                logical: 0,
+            },
+            Some(bytes) if bytes.len() == 12 => HistoryTime {
+                physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+                logical: u32::from_be_bytes(bytes[8..].try_into().unwrap()),
+            },
+            Some(_) => return Err(io::Error::other("invalid history logical clock")),
+        };
+        Ok(Some(hlc.max(HistoryTime {
+            physical,
+            logical: 0,
+        })))
+    }
+
     pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
         policies(table::Source::Read(self))
     }
@@ -357,7 +432,15 @@ impl WriteTransaction {
         self.tx
             .put(
                 b"\0rows_v1",
-                [base_layout(&marker), LAYOUT_SUFFIX_V3].concat(),
+                [
+                    base_layout(&marker),
+                    if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                        LAYOUT_SUFFIX_V4
+                    } else {
+                        LAYOUT_SUFFIX_V3
+                    },
+                ]
+                .concat(),
             )
             .map_err(io::Error::other)
     }
@@ -481,7 +564,9 @@ impl WriteTransaction {
                 b"\0rows_v1",
                 [
                     base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V3) {
+                    if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                        LAYOUT_SUFFIX_V4
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V3) {
                         LAYOUT_SUFFIX_V3
                     } else {
                         LAYOUT_SUFFIX_V2
@@ -548,6 +633,7 @@ impl WriteTransaction {
         let rule = Rule {
             id,
             baseline: 0,
+            baseline_logical: None,
             schema: schema.to_vec(),
         };
         self.tx
@@ -796,7 +882,11 @@ impl WriteTransaction {
         }
         let schema: Schema = serde_json::from_slice(&current_schema).map_err(io::Error::other)?;
         validate_shape(self, table, &schema)?;
-        if at <= rule.baseline || at > now()? {
+        if !rule.contains_time(HistoryTime {
+            physical: at,
+            logical: 0,
+        }) || at > now()?
+        {
             return Err(io::Error::other("history time outside available baseline"));
         }
         let snapshot = ReadTransaction::new(self.lease.0.clone());
@@ -840,7 +930,7 @@ impl WriteTransaction {
             }
             let stamp =
                 u64::from_be_bytes(suffix[separator + 1..separator + 9].try_into().unwrap());
-            if stamp > at {
+            if stamp >= at {
                 keys.insert(row.to_owned());
                 if keys.len() > crate::types::MAX_SCAN / 64 {
                     return Err(io::Error::other("PITR restore exceeds row budget"));
@@ -961,6 +1051,12 @@ impl WriteTransaction {
         if registrations.is_empty() && policies.is_empty() && rows.is_empty() {
             return Ok(());
         }
+        #[cfg(test)]
+        let stamp = match self.history.clock.get() {
+            Some(stamp) => stamp,
+            None => now()?,
+        };
+        #[cfg(not(test))]
         let stamp = now()?;
         let previous = self.tx.get(CLOCK).map_err(io::Error::other)?;
         let (last, sequence) = match previous {
@@ -971,9 +1067,10 @@ impl WriteTransaction {
             ),
             Some(_) => return Err(io::Error::other("invalid history clock")),
         };
-        if stamp < last {
-            return Err(io::Error::other("history clock moved backwards"));
-        }
+        // MO stores PITR policy times from the wall clock, while commit HLC
+        // remains monotonic if that wall clock moves backwards.
+        let wall_stamp = stamp;
+        let stamp = wall_stamp.max(last);
         let sequence = sequence
             .checked_add(1)
             .ok_or_else(|| io::Error::other("history sequence exhausted"))?;
@@ -983,6 +1080,47 @@ impl WriteTransaction {
                 [stamp.to_be_bytes(), sequence.to_be_bytes()].concat(),
             )
             .map_err(io::Error::other)?;
+        let hlc = {
+            let saved = self.tx.get(HLC).map_err(io::Error::other)?;
+            let saved = match saved {
+                None => HistoryTime {
+                    physical: last,
+                    logical: 0,
+                },
+                Some(bytes) if bytes.len() == 12 => HistoryTime {
+                    physical: u64::from_be_bytes(bytes[..8].try_into().unwrap()),
+                    logical: u32::from_be_bytes(bytes[8..].try_into().unwrap()),
+                },
+                Some(_) => return Err(io::Error::other("invalid history logical clock")),
+            };
+            let saved = saved.max(HistoryTime {
+                physical: last,
+                logical: 0,
+            });
+            let hlc = HistoryTime::advance(saved, stamp)?;
+            self.tx
+                .put(
+                    HLC,
+                    [
+                        hlc.physical.to_be_bytes().as_slice(),
+                        hlc.logical.to_be_bytes().as_slice(),
+                    ]
+                    .concat(),
+                )
+                .map_err(io::Error::other)?;
+            let marker = self
+                .tx
+                .get(b"\0rows_v1")
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing row layout"))?;
+            self.tx
+                .put(
+                    b"\0rows_v1",
+                    [base_layout(&marker), LAYOUT_SUFFIX_V4].concat(),
+                )
+                .map_err(io::Error::other)?;
+            hlc
+        };
         for rule_key in registrations.iter() {
             let bytes = self
                 .tx
@@ -991,6 +1129,7 @@ impl WriteTransaction {
                 .ok_or_else(|| io::Error::other("missing history rule"))?;
             let mut rule = decode_rule(&bytes)?;
             rule.baseline = stamp;
+            rule.baseline_logical = Some(hlc.logical);
             self.tx
                 .put(
                     rule_key,
@@ -1011,8 +1150,8 @@ impl WriteTransaction {
                 .ok_or_else(|| io::Error::other("missing PITR policy"))?;
             let mut policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             if policy.created.is_none() && policy.account_name.is_some() {
-                policy.created = Some(stamp);
-                let ms = stamp / 1_000_000;
+                policy.created = Some(wall_stamp);
+                let ms = wall_stamp / 1_000_000;
                 if ms >= 1 << 48 {
                     return Err(io::Error::other("PITR clock exceeds UUID range"));
                 }
@@ -1025,7 +1164,7 @@ impl WriteTransaction {
                     sequence & 0xffff_ffff_ffff
                 ));
             }
-            policy.modified = Some(stamp);
+            policy.modified = Some(wall_stamp);
             self.tx
                 .put(
                     policy_key,
@@ -1048,7 +1187,8 @@ impl WriteTransaction {
                 &sequence.to_be_bytes(),
             ]
             .concat();
-            let mut value = vec![u8::from(old.is_some())];
+            let mut value = vec![2 + u8::from(old.is_some())];
+            value.extend_from_slice(&hlc.logical.to_be_bytes());
             if let Some(old) = old {
                 value.extend_from_slice(old);
             }
@@ -1073,6 +1213,24 @@ impl ReadTransaction {
         row: &str,
         at: u64,
     ) -> Result<Option<Vec<u8>>> {
+        self.history_row_at(
+            table,
+            id,
+            row,
+            HistoryTime {
+                physical: at,
+                logical: 0,
+            },
+        )
+    }
+
+    pub(crate) fn history_row_at(
+        &self,
+        table: &str,
+        id: u64,
+        row: &str,
+        at: HistoryTime,
+    ) -> Result<Option<Vec<u8>>> {
         let bytes = self
             .snapshot
             .get(key(RULE, table.as_bytes()))
@@ -1082,7 +1240,7 @@ impl ReadTransaction {
         if id != rule.id || !row.starts_with(&format!("{table}/")) || row.as_bytes().contains(&0) {
             return Err(io::Error::other("history table identity mismatch"));
         }
-        if at <= rule.baseline || at > now()? {
+        if !rule.contains_time(at) || at.physical > now()? {
             return Err(io::Error::other("history time outside available baseline"));
         }
         let prefix = [VERSION, &id.to_be_bytes(), row.as_bytes(), b"\0"].concat();
@@ -1098,12 +1256,27 @@ impl ReadTransaction {
                 return Err(io::Error::other("invalid history version key"));
             }
             let time = u64::from_be_bytes(key[prefix.len()..prefix.len() + 8].try_into().unwrap());
-            if time > at {
-                return match value.first() {
-                    Some(0) if value.len() == 1 => Ok(None),
-                    Some(1) => Ok(Some(value[1..].to_vec())),
-                    _ => Err(io::Error::other("invalid history version value")),
-                };
+            if time < at.physical {
+                continue;
+            }
+            let (logical, old) = match value.first() {
+                Some(0) if value.len() == 1 => (0, None),
+                Some(1) => (0, Some(&value[1..])),
+                Some(2) if value.len() == 5 => {
+                    (u32::from_be_bytes(value[1..5].try_into().unwrap()), None)
+                }
+                Some(3) if value.len() >= 5 => (
+                    u32::from_be_bytes(value[1..5].try_into().unwrap()),
+                    Some(&value[5..]),
+                ),
+                _ => return Err(io::Error::other("invalid history version value")),
+            };
+            if (HistoryTime {
+                physical: time,
+                logical,
+            }) > at
+            {
+                return Ok(old.map(<[u8]>::to_vec));
             }
         }
         self.snapshot
@@ -1117,9 +1290,206 @@ mod tests {
     use super::*;
     use crate::{
         engine::Engine,
-        storage::{CATALOG, row_key},
+        storage::{CATALOG, ROWS, row_key},
         types::Cell,
     };
+
+    #[test]
+    fn injected_equal_wall_clock_preserves_committed_order_and_sql_target() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-equal-clock-{}-{}",
+            std::process::id(),
+            now()?
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES(1,10),(2,20),(3,30)", &[], false)
+                .unwrap();
+        }
+        let path = root.join("mors.rocks");
+        let physical = now()? - 1_000_000_000;
+        let id;
+        let (before, between, after);
+        {
+            let db = Database::builder().open(&path)?;
+            let tx = db.begin_write()?;
+            id = serde_json::from_slice::<Schema>(
+                tx.open_table(CATALOG)?.get("default.t")?.unwrap().value(),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+            tx.register_history("default.t", id)?;
+            tx.history.clock.set(Some(physical - 2));
+            tx.commit()?;
+            let write = |key, value, stamp| -> Result<()> {
+                let tx = db.begin_write()?;
+                let bytes = serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(value)]).unwrap();
+                tx.open_table(ROWS)?
+                    .insert(row_key("default.t", key).as_str(), bytes.as_slice())?;
+                tx.history.clock.set(Some(stamp));
+                tx.commit()
+            };
+            write(3, 31, physical - 2)?;
+            before = db.begin_read()?.history_time()?.unwrap();
+            assert_eq!(
+                before,
+                HistoryTime {
+                    physical: physical - 2,
+                    logical: 1
+                }
+            );
+            write(2, 21, physical)?;
+            between = db.begin_read()?.history_time()?.unwrap();
+            write(1, 11, physical)?;
+            after = db.begin_read()?.history_time()?.unwrap();
+            assert_eq!(
+                between,
+                HistoryTime {
+                    physical,
+                    logical: 0
+                }
+            );
+            assert_eq!(
+                after,
+                HistoryTime {
+                    physical,
+                    logical: 1
+                }
+            );
+        }
+        {
+            let db = Database::builder().open(&path)?;
+            let read = db.begin_read()?;
+            let row = |key, at| -> Result<Vec<Cell>> {
+                let bytes = read
+                    .history_row_at("default.t", id, &row_key("default.t", key), at)?
+                    .unwrap();
+                Ok(serde_json::from_slice(&bytes).unwrap())
+            };
+            assert_eq!(row(1, before)?, vec![Cell::Int(1), Cell::Int(10)]);
+            assert_eq!(row(2, before)?, vec![Cell::Int(2), Cell::Int(20)]);
+            assert_eq!(row(1, between)?, vec![Cell::Int(1), Cell::Int(10)]);
+            assert_eq!(row(2, between)?, vec![Cell::Int(2), Cell::Int(21)]);
+            assert_eq!(row(1, after)?, vec![Cell::Int(1), Cell::Int(11)]);
+            assert_eq!(row(2, after)?, vec![Cell::Int(2), Cell::Int(21)]);
+            // SQL's physical-only target is (physical, 0), not "after all equal wall times".
+            let sql_row = read
+                .history_row("default.t", id, &row_key("default.t", 1), physical)?
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Vec<Cell>>(&sql_row).unwrap(),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
+            drop(read);
+            let tx = db.begin_write()?;
+            tx.restore_history("default.t", id, physical)?;
+            tx.commit()?;
+            let rows = db.begin_read()?;
+            for (key, value) in [(1, 10), (2, 21), (3, 31)] {
+                let bytes = rows
+                    .open_table(ROWS)?
+                    .get(row_key("default.t", key).as_str())?
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                assert_eq!(
+                    serde_json::from_slice::<Vec<Cell>>(&bytes).unwrap(),
+                    vec![Cell::Int(key), Cell::Int(value)]
+                );
+            }
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn logical_clock_handles_equal_and_backward_physical_time() -> Result<()> {
+        let last = HistoryTime {
+            physical: 100,
+            logical: 3,
+        };
+        assert_eq!(
+            HistoryTime::advance(last, 100)?,
+            HistoryTime {
+                physical: 100,
+                logical: 4
+            }
+        );
+        assert_eq!(
+            HistoryTime::advance(last, 99)?,
+            HistoryTime {
+                physical: 100,
+                logical: 4
+            }
+        );
+        assert_eq!(
+            HistoryTime::advance(last, 101)?,
+            HistoryTime {
+                physical: 101,
+                logical: 0
+            }
+        );
+        assert!(
+            HistoryTime::advance(
+                HistoryTime {
+                    physical: 100,
+                    logical: u32::MAX
+                },
+                100
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_equal_wall_time_remains_inclusive_after_upgrade() -> Result<()> {
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let physical = now()? - 1_000_000;
+        let tx = db.begin_write()?;
+        let row = row_key("default.t", 1);
+        let rule = Rule {
+            id: 101,
+            baseline: physical - 2,
+            baseline_logical: None,
+            schema: Vec::new(),
+        };
+        tx.tx
+            .put(key(RULE, b"default.t"), serde_json::to_vec(&rule).unwrap())
+            .map_err(io::Error::other)?;
+        tx.tx
+            .put(key(ROW_PREFIX, row.as_bytes()), b"new")
+            .map_err(io::Error::other)?;
+        let version = [
+            VERSION,
+            &101u64.to_be_bytes(),
+            row.as_bytes(),
+            b"\0",
+            &physical.to_be_bytes(),
+            &1u64.to_be_bytes(),
+        ]
+        .concat();
+        tx.tx.put(version, b"\x01old").map_err(io::Error::other)?;
+        tx.commit()?;
+        let read = db.begin_read()?;
+        assert_eq!(
+            read.history_row("default.t", 101, &row, physical - 1)?
+                .as_deref(),
+            Some(b"old".as_slice())
+        );
+        assert_eq!(
+            read.history_row("default.t", 101, &row, physical)?
+                .as_deref(),
+            Some(b"new".as_slice())
+        );
+        Ok(())
+    }
 
     #[test]
     fn policy_range_calendar_and_legacy_encoding() {
@@ -1236,7 +1606,7 @@ mod tests {
             let tx = db.begin_read()?;
             assert_eq!(
                 tx.snapshot.get(b"\0rows_v1").unwrap().unwrap().as_slice(),
-                b"&str:&[u8]+pitr-v2"
+                b"&str:&[u8]+pitr-v4"
             );
         }
         std::fs::remove_dir_all(root)?;
@@ -1289,6 +1659,7 @@ mod tests {
         let rule = Rule {
             id: 101,
             baseline: at - 1,
+            baseline_logical: None,
             schema: Vec::new(),
         };
         tx.tx

@@ -2189,7 +2189,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | LOAD/导入导出、Stage、外部数据 | `load_data`、`stage`、`save_query_result`、`query_result` | 本地文本、Parquet 和部分 S3 Parquet 已接入 SQL。历史分批 SF1 已运行。[Rocks 空表分段导入](adr/0175-rocks-load-workspace.md)已进入普通文本 LOAD，其余目标仍走有预算的原生写集 | 随同一提交生成列块、不可达代回收及剩余格式、Stage 和导出。P5，[ADR 0168](adr/0168-parquet-load-data.md) |
 | UDF、过程及插件能力 | `udf`、`procedure`、`plugin` | Planned | 语言/协议覆盖、资源限制、安全与错误；P5 |
 | 备份/恢复、增量与灾难恢复 | `pkg/sql/parsers/tree/backup.go`；`snapshot`、`pitr` | Planned | 一致性点、格式、故障中断与恢复后校验；P5 |
-| 快照、时间旅行、分支/合并 | `snapshot`、`pitr`、`git4data` | [持久命名快照及恢复](adr/0172-durable-account-cluster-snapshots.md)、[直接父子分支合并](adr/data-branch-create-table.md)和 [Rocks PITR](adr/0176-table-pitr.md)各有受限子集；PITR 账户/库/表策略对受支持表继承行历史，可按策略恢复单表，并支持持久目录和按创建账户的 SHOW。 | 集群策略、复杂表、历史目录、已删对象、库/账户整体及跨账户恢复仍未实现；通用分支图、历史保留与 GC、复杂依赖与租户权限；P5 |
+| 快照、时间旅行、分支/合并 | `snapshot`、`pitr`、`git4data` | [持久命名快照及恢复](adr/0172-durable-account-cluster-snapshots.md)、[直接父子分支合并](adr/data-branch-create-table.md)和 [Rocks PITR](adr/0176-table-pitr.md)各有受限子集；PITR 账户/库/表策略对受支持表继承行历史，可按策略恢复单表，并支持持久目录和按创建账户的 SHOW；新行历史记录物理及逻辑提交时点。 | 集群策略、复杂表、历史目录、已删对象、库/账户整体及跨账户恢复仍未实现；共享 RC 写入下的提交顺序、通用分支图、历史保留与 GC、复杂依赖与租户权限；P5 |
 | 发布订阅及变更交换 | `publication_subscription` | [单实例发布订阅](adr/0169-publication-subscription.md)已有跨账户只读访问子集。CDC 和跨实例契约 Unverified | 位点、顺序、重放、租户与保留关系；P5 |
 | 分布式存储、事务及扩缩容 | `disttae`、`pkg/vm/engine/tae/`；节点协议专项调查 | Planned；故障语义 Unverified | fencing、副本、跨片提交、分区与恢复；P6 |
 | 运维、配置、指标和系统任务 | `system`、`system_variable`、`task`、`feature_limit` | Planned | 可服务状态、参数、关闭、资源限制与外部管理契约；贯穿各阶段 |

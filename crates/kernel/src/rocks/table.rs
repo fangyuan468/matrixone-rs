@@ -445,7 +445,10 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         if old.is_none() && self.prefix == b"\x01catalog_v1\0" {
             let tx = self.writer()?;
             let marker = tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
-            if marker.as_deref().is_some_and(|m| m.ends_with(b"+pitr-v3")) {
+            if marker
+                .as_deref()
+                .is_some_and(|m| m.ends_with(b"+pitr-v3") || m.ends_with(b"+pitr-v4"))
+            {
                 let name = K::as_bytes(key.borrow());
                 let name = std::str::from_utf8(name.as_ref()).map_err(io::Error::other)?;
                 let bytes = V::as_bytes(val.borrow());
