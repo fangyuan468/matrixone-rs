@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — 暂存代后的列块提示
+
+- Fixed：成功暂存 generation 后清除事务内陈旧的列块布局和范围提示，避免后续行写漏掉新代的列块失效。
+- Validation：见事务交付记录；通用语句 checkpoint 与普通事务溢写仍未实现。
+
 ### 2026-11-26 — Rocks 原生保存点深度
 
 - Changed：generation 暂存通过写事务 owner 记录 Rocks 保存点深度，原生外层边界可逐层回退成功暂存留下的内层保存点。

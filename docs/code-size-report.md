@@ -100,8 +100,8 @@
 | [crates/kernel/src/regexp.rs](../crates/kernel/src/regexp.rs) | 630 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 428 |
 | [crates/kernel/src/rocks.rs](../crates/kernel/src/rocks.rs) | 325 |
-| [crates/kernel/src/rocks/columns.rs](../crates/kernel/src/rocks/columns.rs) | 325 |
-| [crates/kernel/src/rocks/generation.rs](../crates/kernel/src/rocks/generation.rs) | 1877 |
+| [crates/kernel/src/rocks/columns.rs](../crates/kernel/src/rocks/columns.rs) | 334 |
+| [crates/kernel/src/rocks/generation.rs](../crates/kernel/src/rocks/generation.rs) | 1885 |
 | [crates/kernel/src/rocks/history.rs](../crates/kernel/src/rocks/history.rs) | 871 |
 | [crates/kernel/src/rocks/table.rs](../crates/kernel/src/rocks/table.rs) | 972 |
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 692 |
@@ -208,7 +208,7 @@
 | [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 508 |
 | [crates/kernel/tests/limit.rs](../crates/kernel/tests/limit.rs) | 255 |
 | [crates/kernel/tests/load_parquet.rs](../crates/kernel/tests/load_parquet.rs) | 471 |
-| [crates/kernel/tests/load_text.rs](../crates/kernel/tests/load_text.rs) | 711 |
+| [crates/kernel/tests/load_text.rs](../crates/kernel/tests/load_text.rs) | 763 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 1093 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
@@ -516,6 +516,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 509 个代码文件，186755 行。
+合计 509 个代码文件，186824 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

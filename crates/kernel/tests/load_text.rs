@@ -271,6 +271,58 @@ fn transaction_staged_load_then_writes_and_recreates_table() {
 
 #[cfg(feature = "rocks-sql")]
 #[test]
+fn staged_load_invalidates_column_hints_before_later_writes() {
+    for existing_layout in [false, true] {
+        let mut fixture = Fixture::new();
+        let mut writer = fixture.session();
+        let mut reader = fixture.session();
+        sql(
+            &mut writer,
+            "CREATE TABLE staged(id INT PRIMARY KEY, value INT)",
+        );
+        let input = fixture.path.join("staged-column-hints.tbl");
+        let data: String = (1..=64).map(|id| format!("{id}|{id}|\n")).collect();
+        std::fs::write(&input, data).unwrap();
+        if existing_layout {
+            sql(
+                &mut writer,
+                "CREATE TABLE seed(id INT PRIMARY KEY, value INT)",
+            );
+            sql(&mut writer, &load(&input, "seed"));
+        }
+        for commit in [false, true] {
+            sql(&mut writer, "BEGIN");
+            sql(&mut writer, "INSERT INTO staged VALUES(100,100)");
+            sql(&mut writer, "DELETE FROM staged WHERE id=100");
+            sql(&mut writer, &load(&input, "staged"));
+            sql(&mut writer, "UPDATE staged SET value=1001 WHERE id=1");
+            assert_eq!(
+                sql(&mut writer, "SELECT sum(value) FROM staged").rows,
+                vec![vec![Cell::Int(3080)]]
+            );
+            assert_eq!(
+                sql(&mut reader, "SELECT count(*) FROM staged").rows,
+                vec![vec![Cell::Int(0)]]
+            );
+            sql(&mut writer, if commit { "COMMIT" } else { "ROLLBACK" });
+        }
+        assert_eq!(
+            sql(&mut reader, "SELECT sum(value) FROM staged").rows,
+            vec![vec![Cell::Int(3080)]]
+        );
+        drop(writer);
+        drop(reader);
+        drop(fixture.engine.take());
+        fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+        assert_eq!(
+            sql(&mut fixture.session(), "SELECT sum(value) FROM staged").rows,
+            vec![vec![Cell::Int(3080)]]
+        );
+    }
+}
+
+#[cfg(feature = "rocks-sql")]
+#[test]
 fn transaction_multiple_staged_tables_publish_together() {
     let fixture = Fixture::new();
     let mut writer = fixture.session();

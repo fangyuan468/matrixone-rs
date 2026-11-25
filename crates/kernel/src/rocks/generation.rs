@@ -675,6 +675,7 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
             self.tx.rollback_native_savepoint(savepoint)?;
             return Err(error);
         }
+        self.tx.forget_column_hints();
         if crate::batch::telemetry_enabled() {
             let batch = self.tx.tx.get_writebatch();
             eprintln!(
@@ -715,6 +716,8 @@ mod tests {
         let db_path = root.join("db");
         let db = setup(&db_path)?;
         let mut tx = db.begin_write()?;
+        tx.charge_column_bytes(123);
+        let column_budget = tx.column_budget_left();
         let mut prior = tx.begin_generation_borrowed("target")?;
         prior.seal(&[Change {
             family: Family::Rows,
@@ -722,6 +725,7 @@ mod tests {
             value: Some(b"prior"),
         }])?;
         prior.stage()?;
+        assert_eq!(tx.column_budget_left(), column_budget);
         let checkpoint = tx.native_savepoint()?;
         tx.tx
             .put(b"statement-write", b"discard")
@@ -733,6 +737,7 @@ mod tests {
             value: Some(b"nested"),
         }])?;
         nested.stage()?;
+        assert_eq!(tx.column_budget_left(), column_budget);
         assert_eq!(tx.native_savepoint_depth, checkpoint + 2);
         assert_eq!(
             tx.open_table(crate::storage::ROWS)?
@@ -783,6 +788,8 @@ mod tests {
         let db_path = root.join("db");
         let db = setup(&db_path)?;
         let mut tx = db.begin_write()?;
+        tx.charge_column_bytes(123);
+        let column_budget = tx.column_budget_left();
         tx.tx
             .put(b"prior-write", b"prior")
             .map_err(io::Error::other)?;
@@ -798,6 +805,7 @@ mod tests {
         }])?;
         generation.fail_stage_after_reference = true;
         assert!(generation.stage().is_err());
+        assert_eq!(tx.column_budget_left(), column_budget);
         assert_eq!(tx.native_savepoint_depth, checkpoint + 1);
         assert!(
             tx.tx

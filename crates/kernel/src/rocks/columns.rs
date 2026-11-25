@@ -42,6 +42,15 @@ pub(super) struct ColumnWrites {
 }
 
 impl WriteTransaction {
+    // Staging a generation can add blocks inside a previously empty range and
+    // can upgrade the layout. Keep the cumulative charge for earlier writes.
+    pub(super) fn forget_column_hints(&self) {
+        self.columns.enabled.set(None);
+        self.columns.range_layout.set(None);
+        self.columns.last_invalidated.borrow_mut().clear();
+        self.columns.last_range.borrow_mut().take();
+    }
+
     pub(crate) fn has_column_layout(&self) -> Result<bool> {
         Ok(super::table::Source::Write(self)
             .raw_get(b"\0rows_v1")?
