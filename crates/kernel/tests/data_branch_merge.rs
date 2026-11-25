@@ -286,6 +286,10 @@ fn non_admin_is_rejected() {
         "CREATE TABLE parent(id INT PRIMARY KEY, value INT)",
     );
     sql(&mut admin, "DATA BRANCH CREATE TABLE child FROM parent");
+    sql(
+        &mut admin,
+        "CREATE SNAPSHOT parent_saved FOR TABLE default parent",
+    );
     sql(&mut admin, "CREATE ROLE branch_reader");
     sql(
         &mut admin,
@@ -306,6 +310,69 @@ fn non_admin_is_rejected() {
         user.execute("DATA BRANCH DIFF child AGAINST parent", &[], false)
             .is_err()
     );
+    assert!(
+        user.execute(
+            "DATA BRANCH CREATE TABLE forbidden FROM parent{snapshot='parent_saved'}",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert!(
+        user.execute(
+            "DATA BRANCH DIFF child AGAINST parent{snapshot='parent_saved'}",
+            &[],
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn snapshot_branch_does_not_cross_tenants() {
+    let fixture = Fixture::new();
+    let mut system = fixture.session();
+    sql(
+        &mut system,
+        "CREATE ACCOUNT branch_tenant ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let engine = fixture.engine.as_ref().unwrap();
+    let tenant_id = engine
+        .internal_account_admin("branch_tenant", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut tenant = engine.session_for_tenant(tenant_id).unwrap();
+    sql(
+        &mut system,
+        "CREATE TABLE root(id INT PRIMARY KEY, value INT)",
+    );
+    sql(
+        &mut tenant,
+        "CREATE TABLE root(id INT PRIMARY KEY, value INT)",
+    );
+    sql(&mut system, "INSERT INTO root VALUES(1,10)");
+    sql(&mut tenant, "INSERT INTO root VALUES(1,20)");
+    sql(
+        &mut system,
+        "CREATE SNAPSHOT system_snap FOR TABLE default root",
+    );
+    sql(
+        &mut tenant,
+        "CREATE SNAPSHOT tenant_snap FOR TABLE default root",
+    );
+    for statement in [
+        "DATA BRANCH CREATE TABLE forbidden FROM root{snapshot='tenant_snap'}",
+        "DATA BRANCH DIFF root AGAINST root{snapshot='tenant_snap'}",
+    ] {
+        assert!(system.execute(statement, &[], false).is_err());
+    }
+    for statement in [
+        "DATA BRANCH CREATE TABLE forbidden FROM root{snapshot='system_snap'}",
+        "DATA BRANCH DIFF root AGAINST root{snapshot='system_snap'}",
+    ] {
+        assert!(tenant.execute(statement, &[], false).is_err());
+    }
 }
 
 #[test]
@@ -439,6 +506,118 @@ fn branch_diff_uses_one_transaction_snapshot_and_named_snapshot_stays_readable()
         sql(&mut reader, "SELECT value FROM root {snapshot='kept'}").rows,
         vec![vec![Cell::Int(10)]]
     );
+}
+
+#[test]
+fn named_snapshot_branch_order_identity_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
+    sql(&mut s, "INSERT INTO root VALUES(1,10)");
+    sql(&mut s, "CREATE SNAPSHOT early FOR TABLE default root");
+    sql(&mut s, "UPDATE root SET value=20 WHERE id=1");
+    sql(&mut s, "CREATE SNAPSHOT later FOR TABLE default root");
+    // Create in the reverse order of the actual fork snapshots.
+    sql(
+        &mut s,
+        "DATA BRANCH CREATE TABLE newer FROM root{snapshot='later'}",
+    );
+    sql(
+        &mut s,
+        "DATA BRANCH CREATE TABLE older FROM root{snapshot='early'}",
+    );
+    assert_eq!(
+        rows(&mut s, "older"),
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    let summary = sql(
+        &mut s,
+        "DATA BRANCH DIFF root{snapshot='later'} AGAINST root{snapshot='early'} OUTPUT SUMMARY",
+    );
+    assert_eq!(
+        summary.rows[2],
+        vec![Cell::Text("UPDATED".into()), Cell::Int(1), Cell::Int(0)]
+    );
+    let reverse = sql(
+        &mut s,
+        "DATA BRANCH DIFF root{snapshot='early'} AGAINST root{snapshot='later'} OUTPUT SUMMARY",
+    );
+    assert_eq!(
+        reverse.rows[2],
+        vec![Cell::Text("UPDATED".into()), Cell::Int(0), Cell::Int(1)]
+    );
+    let summary = sql(
+        &mut s,
+        "DATA BRANCH DIFF older AGAINST newer OUTPUT SUMMARY",
+    );
+    assert_eq!(
+        summary.rows[2],
+        vec![Cell::Text("UPDATED".into()), Cell::Int(0), Cell::Int(1)]
+    );
+    let mut reader = fixture.session();
+    sql(&mut reader, "BEGIN");
+    let before = sql(
+        &mut reader,
+        "DATA BRANCH DIFF newer AGAINST root{snapshot='early'}",
+    );
+    sql(&mut s, "UPDATE newer SET value=30 WHERE id=1");
+    assert_eq!(
+        sql(
+            &mut reader,
+            "DATA BRANCH DIFF newer AGAINST root{snapshot='early'}"
+        )
+        .rows,
+        before.rows
+    );
+    sql(&mut reader, "COMMIT");
+    assert_ne!(
+        sql(
+            &mut reader,
+            "DATA BRANCH DIFF newer AGAINST root{snapshot='early'}"
+        )
+        .rows,
+        before.rows
+    );
+    drop(reader);
+    sql(&mut s, "UPDATE newer SET value=20 WHERE id=1");
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        rows(&mut s, "older"),
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    sql(&mut s, "DROP SNAPSHOT early");
+    assert!(
+        s.execute(
+            "DATA BRANCH DIFF root{snapshot='early'} AGAINST older",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "DATA BRANCH DIFF older AGAINST newer OUTPUT COUNT").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    // A recreated table with the same name is unrelated to the saved source.
+    sql(&mut s, "DROP TABLE root");
+    sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
+    sql(&mut s, "INSERT INTO root VALUES(1,99)");
+    sql(
+        &mut s,
+        "DATA BRANCH CREATE TABLE old_copy FROM root{snapshot='later'}",
+    );
+    assert_eq!(
+        rows(&mut s, "old_copy"),
+        vec![vec![Cell::Int(1), Cell::Int(20)]]
+    );
+    let unrelated = sql(
+        &mut s,
+        "DATA BRANCH DIFF old_copy AGAINST root OUTPUT COUNT",
+    );
+    assert_eq!(unrelated.rows, vec![vec![Cell::Int(2)]]);
 }
 
 #[test]

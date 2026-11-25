@@ -1137,6 +1137,11 @@ pub(crate) enum BranchOutput {
     Summary,
 }
 
+pub(crate) struct BranchRelation {
+    pub name: String,
+    pub snapshot: Option<String>,
+}
+
 pub(crate) enum Command {
     Begin(TransactionAccessMode),
     Commit,
@@ -1171,14 +1176,14 @@ pub(crate) enum Command {
         conflict: BranchConflict,
     },
     DiffDataBranch {
-        source: String,
-        target: String,
+        source: BranchRelation,
+        target: BranchRelation,
         columns: Option<Vec<String>>,
         output: BranchOutput,
     },
     CreateDataBranch {
         target: String,
-        source: String,
+        source: BranchRelation,
     },
     CreateSnapshot {
         name: String,
@@ -3550,6 +3555,16 @@ fn parse_restore_snapshot_name(tokens: &[Token], index: &mut usize) -> Result<St
     Ok(snapshot)
 }
 
+fn parse_branch_relation(tokens: &[Token], index: &mut usize) -> Result<BranchRelation> {
+    let name = snapshot_identifier(tokens, index, false)?;
+    let snapshot = if tokens.get(*index) == Some(&Token::LBrace) {
+        Some(parse_restore_snapshot_name(tokens, index)?)
+    } else {
+        None
+    };
+    Ok(BranchRelation { name, snapshot })
+}
+
 fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
     let mut tokens = tokenize(sql, legacy)?
         .into_iter()
@@ -3564,9 +3579,9 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         let mut index = 2;
         if snapshot_word(&tokens, index, "diff") {
             index += 1;
-            let source = snapshot_identifier(&tokens, &mut index, false)?;
+            let source = parse_branch_relation(&tokens, &mut index)?;
             snapshot_expect_word(&tokens, &mut index, "against")?;
-            let target = snapshot_identifier(&tokens, &mut index, false)?;
+            let target = parse_branch_relation(&tokens, &mut index)?;
             let columns = if snapshot_word(&tokens, index, "columns") {
                 index += 1;
                 snapshot_expect_token(&tokens, &mut index, Token::LParen)?;
@@ -3650,7 +3665,7 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         snapshot_expect_word(&tokens, &mut index, "table")?;
         let target = snapshot_identifier(&tokens, &mut index, false)?;
         snapshot_expect_word(&tokens, &mut index, "from")?;
-        let source = snapshot_identifier(&tokens, &mut index, false)?;
+        let source = parse_branch_relation(&tokens, &mut index)?;
         snapshot_finish(&tokens, index)?;
         return Ok(Some(Command::CreateDataBranch { target, source }));
     }

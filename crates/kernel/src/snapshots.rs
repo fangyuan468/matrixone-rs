@@ -14,6 +14,7 @@ const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_
 const LAST_ID: &str = "last_snapshot_id";
 const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
 pub(crate) const BRANCH_FORMAT_VERSION: u64 = 81;
+pub(crate) const SNAPSHOT_BRANCH_FORMAT_VERSION: u64 = 83;
 pub(crate) const INTERNAL_TENANT: u64 = u64::MAX;
 
 // Creation semantics follow MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
@@ -26,6 +27,8 @@ struct Branch {
     child: u64,
     created_time: String,
     protection_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clone_order: Option<u64>,
 }
 
 fn branch_database(child: u64) -> String {
@@ -34,6 +37,32 @@ fn branch_database(child: u64) -> String {
 
 pub(crate) fn initialize_branches(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(BRANCHES).map_err(storage)?;
+    Ok(())
+}
+
+// Before v83 every edge was created from the current table in the same
+// single-writer transaction as its child. Persist that legacy ordering once,
+// so an absent order in a v83 record is never mistaken for a legacy edge.
+fn upgrade_branch_orders(tx: &WriteTransaction, version: u64) -> Result<()> {
+    if version >= SNAPSHOT_BRANCH_FORMAT_VERSION {
+        return Ok(());
+    }
+    let branches = tx.open_table(BRANCHES).map_err(storage)?;
+    let mut legacy = Vec::new();
+    for entry in branches.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let mut branch: Branch = serde_json::from_slice(value.value()).map_err(storage)?;
+        if branch.clone_order.is_some() || branch.child != key.value() {
+            return Err(storage("invalid legacy data branch metadata"));
+        }
+        branch.clone_order = Some(branch.child);
+        legacy.push((branch.child, serde_json::to_vec(&branch).map_err(storage)?));
+    }
+    std::mem::drop(branches);
+    let mut branches = tx.open_table(BRANCHES).map_err(storage)?;
+    for (child, bytes) in legacy {
+        branches.insert(child, bytes.as_slice()).map_err(storage)?;
+    }
     Ok(())
 }
 
@@ -61,6 +90,12 @@ pub(crate) fn validate_branches(tx: &WriteTransaction, version: u64) -> Result<(
             || branch.parent >= branch.child
             || branch.child != key.value()
             || branch.protection_id <= branch.child
+            || (version >= SNAPSHOT_BRANCH_FORMAT_VERSION && branch.clone_order.is_none())
+            || branch.clone_order.is_some_and(|order| {
+                version < SNAPSHOT_BRANCH_FORMAT_VERSION
+                    || order <= branch.parent
+                    || order > branch.child
+            })
             || !protection_ids.insert(branch.protection_id)
             || crate::timestamp::primary(&branch.created_time).is_err()
             || databases
@@ -102,6 +137,8 @@ struct Database {
     tenant: u64,
     name: String,
     internal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_ids: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -120,6 +157,8 @@ struct Record {
     database: Option<String>,
     #[serde(default)]
     table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_order: Option<u64>,
 }
 
 fn internal_database(id: u64, ordinal: usize) -> String {
@@ -140,12 +179,19 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
         .get("version")
         .map_err(storage)?
         .map_or(1, |value| value.value());
+    let relation_high_water = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("last_relation_id")
+        .map_err(storage)?
+        .map_or(100, |value| value.value());
     let mut ids = HashSet::new();
     let mut internal_names = HashSet::new();
     let mut high_water = 0;
     for entry in snapshots.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
         let record = decode(value.value())?;
+        let mut source_ids_seen = HashSet::new();
         let modern = record.created_time.is_some()
             || !record.account_name.is_empty()
             || record.database.is_some()
@@ -187,6 +233,15 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
                 .as_ref()
                 .is_some_and(|time| crate::timestamp::primary(time).is_err())
             || !valid_scope
+            || record.snapshot_order.is_some_and(|order| {
+                version < SNAPSHOT_BRANCH_FORMAT_VERSION
+                    || order <= 100
+                    || order > relation_high_water
+            })
+            || record
+                .databases
+                .iter()
+                .any(|database| database.source_ids.is_some() != record.snapshot_order.is_some())
         {
             return Err(storage("invalid snapshot metadata"));
         }
@@ -205,6 +260,28 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
                     != Some(1)
             {
                 return Err(storage("invalid snapshot database metadata"));
+            }
+            if let (Some(order), Some(source_ids)) = (record.snapshot_order, &database.source_ids) {
+                for (table, id) in source_ids {
+                    if crate::schema::ident(table).ok().as_deref() != Some(table.as_str())
+                        || *id <= 100
+                        || *id >= order
+                        || !source_ids_seen.insert(*id)
+                    {
+                        return Err(storage("invalid snapshot source identity"));
+                    }
+                    let key =
+                        tenant_key(INTERNAL_TENANT, &format!("{}.{}", database.internal, table));
+                    let value = catalog
+                        .get(key.as_str())
+                        .map_err(storage)?
+                        .ok_or_else(|| storage("missing snapshot source copy"))?;
+                    let schema: crate::types::Schema =
+                        serde_json::from_slice(value.value()).map_err(storage)?;
+                    if schema.id.is_none_or(|copy_id| copy_id <= order) {
+                        return Err(storage("invalid snapshot source copy identity"));
+                    }
+                }
             }
         }
         if let (Scope::Table, Some(table), [database]) =
@@ -455,6 +532,38 @@ pub(crate) fn bind(view: &View<'_>, tenant: u64, relation: &str, snapshot: &str)
     Ok(internal)
 }
 
+fn bind_branch_snapshot(
+    view: &View<'_>,
+    tenant: u64,
+    relation: &str,
+    snapshot: &str,
+) -> Result<(String, u64, u64)> {
+    let internal = bind(view, tenant, relation, snapshot)?;
+    let record = required(view, snapshot)?;
+    // bind permits sys to inspect another account's snapshot for ordinary
+    // SELECT; branch lineage must never mix identities from different tenants.
+    if record.scope != Scope::Cluster && record.owner != tenant {
+        return Err(Error::unsupported(
+            "cross-account snapshot branches are not implemented",
+        ));
+    }
+    let (database, table) = relation
+        .split_once('.')
+        .ok_or_else(|| storage("invalid qualified snapshot relation"))?;
+    let id = record
+        .databases
+        .iter()
+        .find(|entry| entry.tenant == tenant && entry.name == database)
+        .and_then(|entry| entry.source_ids.as_ref())
+        .and_then(|ids| ids.get(table))
+        .copied()
+        .ok_or_else(|| Error::unsupported("snapshot has no reliable source identity"))?;
+    let order = record
+        .snapshot_order
+        .ok_or_else(|| Error::unsupported("snapshot has no reliable source order"))?;
+    Ok((internal, id, order))
+}
+
 fn next_id(tx: &WriteTransaction) -> Result<u64> {
     let mut format = tx.open_table(FORMAT).map_err(storage)?;
     let id = format
@@ -586,14 +695,14 @@ fn create_branch(
     view: &View<'_>,
     context: EvalContext<'_>,
     target: String,
-    source: String,
+    source: crate::sql::BranchRelation,
     sequences: &Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
     let database = context.database;
-    let source = format!("{database}.{source}");
+    let source_name = format!("{database}.{}", source.name);
     let target = format!("{database}.{target}");
     if view.virtual_system_database(database)?
         || view.subscription(context.tenant, database)?.is_some()
@@ -604,12 +713,25 @@ fn create_branch(
     }
     view.database_exists(database)?;
     crate::write::protect_system_table(view, &target)?;
-    if view.temporary(&source)?.is_some() || view.temporary(&target)?.is_some() {
+    if (source.snapshot.is_none() && view.temporary(&source_name)?.is_some())
+        || view.temporary(&target)?.is_some()
+    {
         return Err(Error::unsupported(
             "data branches of temporary tables are not implemented",
         ));
     }
-    let source_schema = view.schema(&source)?;
+    let (source_view, source, parent, snapshot_order) = if let Some(snapshot) = &source.snapshot {
+        let (internal, id, order) =
+            bind_branch_snapshot(view, context.tenant, &source_name, snapshot)?;
+        (view.with_tenant(INTERNAL_TENANT), internal, id, Some(order))
+    } else {
+        let id = view
+            .schema(&source_name)?
+            .id
+            .ok_or_else(|| storage("source table has no identity"))?;
+        (view.with_tenant(context.tenant), source_name, id, None)
+    };
+    let source_schema = source_view.schema(&source)?;
     if source_schema.view
         || source_schema.primary.is_empty()
         || !source_schema.foreign_keys.is_empty()
@@ -631,23 +753,27 @@ fn create_branch(
             "data branch target already exists",
         ));
     }
-    let parent = source_schema
-        .id
-        .ok_or_else(|| storage("source table has no identity"))?;
     let created_time = creation_time(context)?;
     initialize_format(tx, crate::storage::FormatFeature::BranchMetadata)?;
     {
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let format = tx.open_table(FORMAT).map_err(storage)?;
         let version = format
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value());
+        std::mem::drop(format);
+        upgrade_branch_orders(tx, version)?;
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format
-            .insert("version", version.max(BRANCH_FORMAT_VERSION))
+            .insert("version", version.max(SNAPSHOT_BRANCH_FORMAT_VERSION))
             .map_err(storage)?;
     }
+    let clone_order = match snapshot_order {
+        Some(order) => order,
+        None => crate::object_ids::reserve_snapshot_order(tx)?,
+    };
     clone_table(
-        view,
+        &source_view,
         &source,
         view,
         &target,
@@ -668,7 +794,7 @@ fn create_branch(
     let protection = format!("{database}.base");
     let internal = View::Write(tx, INTERNAL_TENANT, None);
     clone_table(
-        view,
+        &source_view,
         &source,
         &internal,
         &protection,
@@ -690,6 +816,7 @@ fn create_branch(
         child,
         created_time,
         protection_id,
+        clone_order: Some(clone_order),
     };
     let bytes = serde_json::to_vec(&record).map_err(storage)?;
     tx.open_table(BRANCHES)
@@ -756,14 +883,14 @@ fn branch_rows(
 fn compare_branches(
     view: &View<'_>,
     context: EvalContext<'_>,
-    source: &str,
-    target: &str,
+    source: &crate::sql::BranchRelation,
+    target: &crate::sql::BranchRelation,
     cancel: &AtomicBool,
 ) -> Result<BranchComparison> {
-    let source_name = format!("{}.{source}", context.database);
-    let target_name = format!("{}.{target}", context.database);
-    if view.temporary(&source_name)?.is_some()
-        || view.temporary(&target_name)?.is_some()
+    let source_name = format!("{}.{}", context.database, source.name);
+    let target_name = format!("{}.{}", context.database, target.name);
+    if (source.snapshot.is_none() && view.temporary(&source_name)?.is_some())
+        || (target.snapshot.is_none() && view.temporary(&target_name)?.is_some())
         || view
             .subscription(context.tenant, context.database)?
             .is_some()
@@ -772,14 +899,22 @@ fn compare_branches(
             "data branch requires ordinary persistent tables",
         ));
     }
-    let src = view.schema(&source_name)?;
-    let dst = view.schema(&target_name)?;
-    let source_id = src
-        .id
-        .ok_or_else(|| storage("source table has no identity"))?;
-    let target_id = dst
-        .id
-        .ok_or_else(|| storage("target table has no identity"))?;
+    let resolve = |relation: &crate::sql::BranchRelation, name: &str| -> Result<_> {
+        if let Some(snapshot) = &relation.snapshot {
+            let (name, id, order) = bind_branch_snapshot(view, context.tenant, name, snapshot)?;
+            Ok((view.with_tenant(INTERNAL_TENANT), name, id, Some(order)))
+        } else {
+            let id = view
+                .schema(name)?
+                .id
+                .ok_or_else(|| storage("table has no identity"))?;
+            Ok((view.with_tenant(context.tenant), name.to_owned(), id, None))
+        }
+    };
+    let (source_view, source_name, source_id, source_order) = resolve(source, &source_name)?;
+    let (target_view, target_name, target_id, target_order) = resolve(target, &target_name)?;
+    let src = source_view.schema(&source_name)?;
+    let dst = target_view.schema(&target_name)?;
     if src.view
         || dst.view
         || src.primary.is_empty()
@@ -870,30 +1005,42 @@ fn compare_branches(
             }
             let rows = branch_rows(&internal, &name, &src, cancel)?;
             if side == 0 && Some(edge.child) == source_edges.last().map(|e| e.child) {
-                source_anchor = Some((edge.child, rows));
+                source_anchor = Some((edge.clone_order.unwrap_or(edge.child), rows));
             } else if side == 1 && Some(edge.child) == target_edges.last().map(|e| e.child) {
-                target_anchor = Some((edge.child, rows));
+                target_anchor = Some((edge.clone_order.unwrap_or(edge.child), rows));
             }
         }
-        // Branch IDs are allocated with their protection copy in the same
-        // single-writer transaction, so the lower first-child ID is the
-        // earlier LCA state. Intermediate copies can legitimately differ:
-        // their parent may have changed before the next clone.
-        match (source_anchor, target_anchor) {
-            (Some(source), Some(target)) => Some(if source.0 < target.0 {
-                source.1
-            } else {
-                target.1
-            }),
-            (Some((_, rows)), None) | (None, Some((_, rows))) => Some(rows),
-            (None, None) => None,
+        let mut anchors = Vec::new();
+        anchors.extend(source_anchor);
+        anchors.extend(target_anchor);
+        // An endpoint which is itself the LCA may be an earlier named
+        // snapshot than the opposite fork.
+        if source_edges.is_empty() {
+            if let Some(order) = source_order {
+                anchors.push((
+                    order,
+                    branch_rows(&source_view, &source_name, &src, cancel)?,
+                ));
+            }
         }
+        if target_edges.is_empty() {
+            if let Some(order) = target_order {
+                anchors.push((
+                    order,
+                    branch_rows(&target_view, &target_name, &src, cancel)?,
+                ));
+            }
+        }
+        anchors
+            .into_iter()
+            .min_by_key(|(order, _)| *order)
+            .map(|(_, rows)| rows)
     } else {
         None
     };
     Ok(BranchComparison {
-        source: branch_rows(view, &source_name, &src, cancel)?,
-        target: branch_rows(view, &target_name, &src, cancel)?,
+        source: branch_rows(&source_view, &source_name, &src, cancel)?,
+        target: branch_rows(&target_view, &target_name, &src, cancel)?,
         schema: dst,
         base,
     })
@@ -902,8 +1049,8 @@ fn compare_branches(
 pub(crate) fn diff_branch(
     view: &View<'_>,
     context: EvalContext<'_>,
-    source: &str,
-    target: &str,
+    source: &crate::sql::BranchRelation,
+    target: &crate::sql::BranchRelation,
     columns: Option<Vec<String>>,
     output_mode: crate::sql::BranchOutput,
     cancel: &AtomicBool,
@@ -911,6 +1058,14 @@ pub(crate) fn diff_branch(
     authorize(context)?;
     view.check_tenant()?;
     let comparison = compare_branches(view, context, source, target, cancel)?;
+    let display = |relation: &crate::sql::BranchRelation| match &relation.snapshot {
+        Some(snapshot) => format!("{}{{snapshot = '{}'}}", relation.name, snapshot),
+        None => relation.name.clone(),
+    };
+    let source_display = display(source);
+    let target_display = display(target);
+    let source = source.name.as_str();
+    let target = target.name.as_str();
     let projected = columns
         .map(|names| {
             let mut indices = Vec::new();
@@ -989,8 +1144,8 @@ pub(crate) fn diff_branch(
             return Ok(Reply {
                 columns: vec![
                     branch_result_column("metric".into(), &Kind::Varchar(65535)),
-                    branch_result_column(source.into(), &Kind::Int),
-                    branch_result_column(target.into(), &Kind::Int),
+                    branch_result_column(source_display, &Kind::Int),
+                    branch_result_column(target_display, &Kind::Int),
                 ],
                 rows: ["INSERTED", "DELETED", "UPDATED"]
                     .into_iter()
@@ -1074,7 +1229,19 @@ fn merge_branch(
             "data branch merge requires distinct tables",
         ));
     }
-    let comparison = compare_branches(view, context, &source, &target, cancel)?;
+    let comparison = compare_branches(
+        view,
+        context,
+        &crate::sql::BranchRelation {
+            name: source.clone(),
+            snapshot: None,
+        },
+        &crate::sql::BranchRelation {
+            name: target.clone(),
+            snapshot: None,
+        },
+        cancel,
+    )?;
     let empty = BranchRows::new();
     let base = comparison.base.as_ref().unwrap_or(&empty);
     let keys = base
@@ -1245,13 +1412,19 @@ fn create(
     }
 
     initialize_format(tx, crate::storage::FormatFeature::SnapshotMetadata)?;
-    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let format = tx.open_table(FORMAT).map_err(storage)?;
     let version = format
         .get("version")
         .map_err(storage)?
         .map_or(1, |value| value.value());
-    format.insert("version", version.max(79)).map_err(storage)?;
     std::mem::drop(format);
+    upgrade_branch_orders(tx, version)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    format
+        .insert("version", version.max(SNAPSHOT_BRANCH_FORMAT_VERSION))
+        .map_err(storage)?;
+    std::mem::drop(format);
+    let snapshot_order = crate::object_ids::reserve_snapshot_order(tx)?;
     let id = next_id(tx)?;
     let mut records = Vec::new();
     for (tenant, database, tables) in plan {
@@ -1260,7 +1433,13 @@ fn create(
         let internal = internal_database(id, ordinal);
         crate::object_ids::create_database(tx, &tenant_key(INTERNAL_TENANT, &internal))?;
         let target_view = View::Write(tx, INTERNAL_TENANT, None);
+        let mut source_ids = BTreeMap::new();
         for table in tables {
+            let id = source_view
+                .schema(&format!("{database}.{table}"))?
+                .id
+                .ok_or_else(|| storage("snapshot source table has no identity"))?;
+            source_ids.insert(table.clone(), id);
             clone_table(
                 &source_view,
                 &format!("{database}.{table}"),
@@ -1277,6 +1456,7 @@ fn create(
             tenant,
             name: database,
             internal,
+            source_ids: Some(source_ids),
         });
     }
     let record = Record {
@@ -1293,6 +1473,7 @@ fn create(
         },
         database: object.as_ref().map(|(database, _)| database.clone()),
         table: object.map(|(_, table)| table),
+        snapshot_order: Some(snapshot_order),
     };
     let data = serde_json::to_vec(&record).map_err(storage)?;
     tx.open_table(SNAPSHOTS)

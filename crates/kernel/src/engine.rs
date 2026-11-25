@@ -293,7 +293,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !(1..=crate::views::BOUND_FORMAT_VERSION).contains(&version) {
+            if !(1..=crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION).contains(&version) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -848,7 +848,10 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
         role_rules::initialize(tx)?;
         publication::initialize(tx)?;
     }
-    if matches!(feature, FormatFeature::BranchMetadata) {
+    if matches!(
+        feature,
+        FormatFeature::SnapshotMetadata | FormatFeature::BranchMetadata
+    ) {
         crate::fulltext::postings::initialize(tx)?;
         crate::snapshots::initialize_branches(tx)?;
     }
@@ -2674,8 +2677,11 @@ mod data_branch_tests {
         drop(key);
         drop(branches);
         assert!(
-            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
-                .is_ok()
+            crate::snapshots::validate_branches(
+                &tx,
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            )
+            .is_ok()
         );
         assert!(crate::snapshots::validate_branches(&tx, 80).is_err());
         record["parent"] = child.into();
@@ -2685,9 +2691,136 @@ mod data_branch_tests {
             .insert(child, bytes.as_slice())
             .unwrap();
         assert!(
-            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
+            crate::snapshots::validate_branches(
+                &tx,
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            )
+            .is_err()
+        );
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        assert!(Engine::open(&path).is_err());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_select_but_cannot_supply_branch_identity() {
+        const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
+        let path = std::env::temp_dir().join(format!(
+            "mors-legacy-branch-snapshot-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE src(id INT PRIMARY KEY, val INT)",
+            "INSERT INTO src VALUES(1,10)",
+            "CREATE SNAPSHOT saved FOR TABLE default src",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let tx = engine.db.begin_write().unwrap();
+        let mut table = tx.open_table(SNAPSHOTS).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(table.get("saved").unwrap().unwrap().value()).unwrap();
+        record.as_object_mut().unwrap().remove("snapshot_order");
+        for database in record["databases"].as_array_mut().unwrap() {
+            database.as_object_mut().unwrap().remove("source_ids");
+        }
+        let bytes = serde_json::to_vec(&record).unwrap();
+        table.insert("saved", bytes.as_slice()).unwrap();
+        drop(table);
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 81)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            session
+                .execute("SELECT val FROM src{snapshot='saved'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        assert!(
+            session
+                .execute(
+                    "DATA BRANCH CREATE TABLE dst FROM src{snapshot='saved'}",
+                    &[],
+                    false
+                )
                 .is_err()
         );
+        assert!(
+            session
+                .execute(
+                    "DATA BRANCH DIFF src AGAINST src{snapshot='saved'}",
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_branch_order_is_migrated_and_v83_missing_order_is_rejected() {
+        const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
+        let path =
+            std::env::temp_dir().join(format!("mors-legacy-branch-order-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE src(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session
+            .execute("DATA BRANCH CREATE TABLE dst FROM src", &[], false)
+            .unwrap();
+        let tx = engine.db.begin_write().unwrap();
+        let mut branches = tx.open_table(BRANCHES).unwrap();
+        let (child, mut record) = {
+            let (key, value) = branches.iter().unwrap().next().unwrap().unwrap();
+            (
+                key.value(),
+                serde_json::from_slice::<serde_json::Value>(value.value()).unwrap(),
+            )
+        };
+        record.as_object_mut().unwrap().remove("clone_order");
+        branches
+            .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
+            .unwrap();
+        drop(branches);
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 81)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE SNAPSHOT saved FOR TABLE default src", &[], false)
+            .unwrap();
+        let tx = engine.db.begin_write().unwrap();
+        let mut branches = tx.open_table(BRANCHES).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(branches.get(child).unwrap().unwrap().value()).unwrap();
+        assert_eq!(record["clone_order"].as_u64(), Some(child));
+        record.as_object_mut().unwrap().remove("clone_order");
+        branches
+            .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
+            .unwrap();
+        drop(branches);
         tx.commit().unwrap();
         drop(session);
         drop(engine);
