@@ -13,16 +13,19 @@ const VERSION: &[u8] = b"\x02pitr-version/";
 const POLICY: &[u8] = b"\x02pitr-policy/";
 const CLOCK: &[u8] = b"\x02pitr-clock";
 const HLC: &[u8] = b"\x02pitr-hlc";
+const LIFECYCLE: &[u8] = b"\x02pitr-lifecycle/";
 const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
 const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
 pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
 const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
 const LAYOUT_SUFFIX_V3: &[u8] = b"+pitr-v3";
 const LAYOUT_SUFFIX_V4: &[u8] = b"+pitr-v4";
+const LAYOUT_SUFFIX_V5: &[u8] = b"+pitr-v5";
 
 pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
     marker
-        .strip_suffix(LAYOUT_SUFFIX_V4)
+        .strip_suffix(LAYOUT_SUFFIX_V5)
+        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V4))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V3))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V2))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX))
@@ -33,13 +36,16 @@ pub(super) fn protected_layout(marker: &[u8]) -> bool {
         || marker.ends_with(LAYOUT_SUFFIX_V2)
         || marker.ends_with(LAYOUT_SUFFIX_V3)
         || marker.ends_with(LAYOUT_SUFFIX_V4)
+        || marker.ends_with(LAYOUT_SUFFIX_V5)
 }
 pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
     protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
 }
 
 pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V4)) {
+    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V5)) {
+        [layout, LAYOUT_SUFFIX_V5].concat()
+    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V4)) {
         [layout, LAYOUT_SUFFIX_V4].concat()
     } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V3)) {
         [layout, LAYOUT_SUFFIX_V3].concat()
@@ -52,13 +58,26 @@ pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Rule {
     id: u64,
     baseline: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline_logical: Option<u32>,
     schema: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Lifecycle {
+    table: String,
+    rule: Rule,
+    end_physical: u64,
+    end_logical: u32,
+}
+
+pub(crate) struct DroppedTable {
+    pub(crate) schema: Schema,
+    pub(crate) rows: Vec<(String, Vec<u8>)>,
 }
 
 impl Rule {
@@ -164,14 +183,28 @@ fn range_start(stamp: u64, length: u32, unit: &str) -> Result<u64> {
 
 type RowPreimages = BTreeMap<(u64, Vec<u8>), Option<Vec<u8>>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Pending {
     enabled: Cell<Option<bool>>,
     registrations: RefCell<Vec<Vec<u8>>>,
     policies: RefCell<Vec<Vec<u8>>>,
     rows: RefCell<RowPreimages>,
+    dropped: RefCell<Vec<Vec<u8>>>,
     #[cfg(test)]
     clock: Cell<Option<u64>>,
+}
+
+impl Pending {
+    pub(super) fn restore(&self, saved: &Self) {
+        self.enabled.set(saved.enabled.get());
+        self.registrations
+            .replace(saved.registrations.borrow().clone());
+        self.policies.replace(saved.policies.borrow().clone());
+        self.rows.replace(saved.rows.borrow().clone());
+        self.dropped.replace(saved.dropped.borrow().clone());
+        #[cfg(test)]
+        self.clock.set(saved.clock.get());
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -360,6 +393,184 @@ impl ReadTransaction {
 }
 
 impl WriteTransaction {
+    pub(crate) fn history_reject_replaced_target(
+        &self,
+        table: &str,
+        current_id: u64,
+        at: u64,
+    ) -> Result<()> {
+        let prefix = [LIFECYCLE, table.as_bytes(), b"\0"].concat();
+        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let point = HistoryTime {
+            physical: at,
+            logical: 0,
+        };
+        let mut total = 0usize;
+        for entry in snapshot
+            .snapshot
+            .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+        {
+            let (key, value) = entry.map_err(io::Error::other)?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            total = total.saturating_add(key.len() + value.len());
+            if total > crate::types::MAX_SCAN || key.len() != prefix.len() + 8 {
+                return Err(io::Error::other(
+                    "invalid or oversized PITR lifecycle directory",
+                ));
+            }
+            let lifecycle: Lifecycle = serde_json::from_slice(&value).map_err(io::Error::other)?;
+            let id = u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+            if lifecycle.table != table || lifecycle.rule.id != id || lifecycle.end_physical == 0 {
+                return Err(io::Error::other("invalid PITR lifecycle identity"));
+            }
+            let end = HistoryTime {
+                physical: lifecycle.end_physical,
+                logical: lifecycle.end_logical,
+            };
+            if id != current_id && lifecycle.rule.contains_time(point) && point < end {
+                return Err(io::Error::other(
+                    "PITR target name belongs to a different table identity",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve one deleted lifecycle under its original database policy and
+    /// return its rows before any new catalog entry is created.
+    pub(crate) fn history_dropped_table(
+        &self,
+        policy_key: &str,
+        table: &str,
+        database_id: u64,
+        at: u64,
+    ) -> Result<DroppedTable> {
+        let bytes = self
+            .tx
+            .get(key(POLICY, policy_key.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("PITR policy does not exist"))?;
+        let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if policy.level != "database"
+            || policy.id != database_id
+            || namespace(&policy.table)?.0 != namespace(table)?.0
+        {
+            return Err(io::Error::other("PITR policy target or range mismatch"));
+        }
+        if at <= policy.created.unwrap_or(0)
+            || at < range_start(now()?, policy.range_length()?, &policy.unit)?
+            || at > now()?
+        {
+            return Err(io::Error::other("PITR time outside policy range"));
+        }
+        if self
+            .tx
+            .get(key(CATALOG_PREFIX, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .is_some()
+        {
+            return Err(io::Error::other("PITR target name is already occupied"));
+        }
+        let point = HistoryTime {
+            physical: at,
+            logical: 0,
+        };
+        let prefix = [LIFECYCLE, table.as_bytes(), b"\0"].concat();
+        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let mut selected = None;
+        let mut lifecycle_bytes = 0usize;
+        for entry in snapshot
+            .snapshot
+            .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+        {
+            let (key, value) = entry.map_err(io::Error::other)?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            lifecycle_bytes = lifecycle_bytes.saturating_add(key.len() + value.len());
+            if key.len() != prefix.len() + 8 || lifecycle_bytes > crate::types::MAX_SCAN {
+                return Err(io::Error::other("invalid PITR lifecycle key"));
+            }
+            let lifecycle: Lifecycle = serde_json::from_slice(&value).map_err(io::Error::other)?;
+            let id = u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+            let schema: Schema =
+                serde_json::from_slice(&lifecycle.rule.schema).map_err(io::Error::other)?;
+            if lifecycle.table != table
+                || lifecycle.rule.id != id
+                || schema.id != Some(id)
+                || schema.database_id.is_none()
+                || lifecycle.end_physical == 0
+            {
+                return Err(io::Error::other("invalid PITR lifecycle identity"));
+            }
+            if schema.database_id != Some(database_id) {
+                continue;
+            }
+            let end = HistoryTime {
+                physical: lifecycle.end_physical,
+                logical: lifecycle.end_logical,
+            };
+            if lifecycle.rule.contains_time(point) && point < end {
+                if selected.is_some() {
+                    return Err(io::Error::other("ambiguous PITR lifecycle"));
+                }
+                selected = Some((id, schema));
+            }
+        }
+        let (id, schema) = selected
+            .ok_or_else(|| io::Error::other("PITR table does not exist at requested time"))?;
+        validate_shape(self, table, &schema)?;
+        let prefix = [VERSION, &id.to_be_bytes()].concat();
+        let mut keys = BTreeSet::new();
+        for entry in snapshot
+            .snapshot
+            .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+        {
+            let (key, _) = entry.map_err(io::Error::other)?;
+            let Some(suffix) = key.strip_prefix(prefix.as_slice()) else {
+                break;
+            };
+            let separator = suffix
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or_else(|| io::Error::other("invalid history version key"))?;
+            if suffix.len() != separator + 17 {
+                return Err(io::Error::other("invalid history version key"));
+            }
+            let row = std::str::from_utf8(&suffix[..separator]).map_err(io::Error::other)?;
+            if !row.starts_with(&format!("{table}/")) {
+                return Err(io::Error::other("history row table mismatch"));
+            }
+            keys.insert(row.to_owned());
+            if keys.len() > crate::types::MAX_SCAN / 64 {
+                return Err(io::Error::other("PITR restore exceeds row budget"));
+            }
+        }
+        let mut rows = Vec::new();
+        let mut total = 0usize;
+        for row in keys {
+            let value = snapshot.history_preimage(id, &row, point)?.flatten();
+            if let Some(bytes) = value {
+                total = total.saturating_add(row.len() + bytes.len());
+                if total > crate::types::MAX_SCAN {
+                    return Err(io::Error::other("PITR restore exceeds byte budget"));
+                }
+                let decoded: crate::types::Row =
+                    serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                if decoded.len() != schema.fields.len()
+                    || crate::storage::primary_row_key(table, &schema, &decoded)
+                        .map_err(|e| io::Error::other(e.message))?
+                        != row
+                {
+                    return Err(io::Error::other("invalid historical row identity"));
+                }
+                rows.push((row, bytes));
+            }
+        }
+        Ok(DroppedTable { schema, rows })
+    }
     pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
         policies(table::Source::Write(self))
     }
@@ -434,7 +645,9 @@ impl WriteTransaction {
                 b"\0rows_v1",
                 [
                     base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                    if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                        LAYOUT_SUFFIX_V5
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
                         LAYOUT_SUFFIX_V4
                     } else {
                         LAYOUT_SUFFIX_V3
@@ -530,6 +743,26 @@ impl WriteTransaction {
                     HistoryProtectedDdl,
                 ));
             }
+            if target == tenant && policy.level == "table" {
+                let schema = self
+                    .tx
+                    .get(key(CATALOG_PREFIX, policy.table.as_bytes()))
+                    .map_err(io::Error::other)?;
+                let protected_database = match schema {
+                    Some(bytes) => {
+                        let schema: Schema =
+                            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                        schema.database_id.is_none() || schema.database_id == Some(database_id)
+                    }
+                    None => true,
+                };
+                if protected_database {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        HistoryProtectedDdl,
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -564,7 +797,9 @@ impl WriteTransaction {
                 b"\0rows_v1",
                 [
                     base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V4) {
+                    if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                        LAYOUT_SUFFIX_V5
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
                         LAYOUT_SUFFIX_V4
                     } else if marker.ends_with(LAYOUT_SUFFIX_V3) {
                         LAYOUT_SUFFIX_V3
@@ -583,11 +818,125 @@ impl WriteTransaction {
             .map_err(io::Error::other)
     }
 
-    pub(super) fn history_registered(&self, table: &str) -> Result<bool> {
+    pub(crate) fn history_registered(&self, table: &str) -> Result<bool> {
         self.tx
             .get(key(RULE, table.as_bytes()))
             .map(|rule| rule.is_some())
             .map_err(io::Error::other)
+    }
+
+    pub(crate) fn history_check_drop(&self, table: &str) -> Result<()> {
+        let Some(bytes) = self
+            .tx
+            .get(key(CATALOG_PREFIX, table.as_bytes()))
+            .map_err(io::Error::other)?
+        else {
+            return Ok(());
+        };
+        let schema: Schema = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let registered = self.history_registered(table)?;
+        for (_, policy) in policy_entries(table::Source::Write(self))? {
+            if covers(&policy, table, &schema)? && !registered {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "PITR cannot drop a covered table without supported history",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Called only by the ordinary DROP owner after its row cleanup. Returns
+    /// false for unregistered tables so the normal catalog owner handles them.
+    pub(crate) fn history_drop_catalog(&self, table: &str, database_id: u64) -> Result<bool> {
+        let rule_key = key(RULE, table.as_bytes());
+        let Some(bytes) = self.tx.get(&rule_key).map_err(io::Error::other)? else {
+            return Ok(false);
+        };
+        if self.history.registrations.borrow().contains(&rule_key) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PITR cannot drop a table registered in the same transaction",
+            ));
+        }
+        let rule = decode_rule(&bytes)?;
+        let catalog_key = key(CATALOG_PREFIX, table.as_bytes());
+        let current = self
+            .tx
+            .get(&catalog_key)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("history table missing"))?;
+        if current.as_slice() != rule.schema.as_slice() {
+            return Err(io::Error::other("history table identity or schema changed"));
+        }
+        let schema: Schema = serde_json::from_slice(&rule.schema).map_err(io::Error::other)?;
+        if schema.id != Some(rule.id) || schema.database_id != Some(database_id) {
+            return Err(io::Error::other("history database identity mismatch"));
+        }
+        validate_shape(self, table, &schema)?;
+        if generation::published(self, table)? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PITR cannot drop a table with a published generation",
+            ));
+        }
+        let mut database_policy = false;
+        for (_, policy) in policy_entries(table::Source::Write(self))? {
+            if covers(&policy, table, &schema)? {
+                if policy.level == "table" {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        HistoryProtectedDdl,
+                    ));
+                }
+                database_policy |= policy.level == "database";
+            }
+        }
+        if !database_policy {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                HistoryProtectedDdl,
+            ));
+        }
+        let lifecycle_key = [LIFECYCLE, table.as_bytes(), b"\0", &rule.id.to_be_bytes()].concat();
+        if self
+            .tx
+            .get(&lifecycle_key)
+            .map_err(io::Error::other)?
+            .is_some()
+        {
+            return Err(io::Error::other("duplicate PITR lifecycle identity"));
+        }
+        let lifecycle = Lifecycle {
+            table: table.to_owned(),
+            rule,
+            end_physical: 0,
+            end_logical: 0,
+        };
+        self.tx
+            .put(
+                &lifecycle_key,
+                serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
+            )
+            .map_err(io::Error::other)?;
+        self.tx.delete(rule_key).map_err(io::Error::other)?;
+        self.tx.delete(catalog_key).map_err(io::Error::other)?;
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        self.tx
+            .put(
+                b"\0rows_v1",
+                [base_layout(&marker), LAYOUT_SUFFIX_V5].concat(),
+            )
+            .map_err(io::Error::other)?;
+        self.history.dropped.borrow_mut().push(lifecycle_key);
+        #[cfg(test)]
+        crate::ownership::checkpoint("pitr_drop_lifecycle")
+            .map_err(|e| io::Error::other(e.message))?;
+        Ok(true)
     }
 
     /// Register the catalog's exact physical table identity in this transaction.
@@ -1048,7 +1397,9 @@ impl WriteTransaction {
         let registrations = self.history.registrations.borrow();
         let policies = self.history.policies.borrow();
         let rows = self.history.rows.borrow();
-        if registrations.is_empty() && policies.is_empty() && rows.is_empty() {
+        let dropped = self.history.dropped.borrow();
+        if registrations.is_empty() && policies.is_empty() && rows.is_empty() && dropped.is_empty()
+        {
             return Ok(());
         }
         #[cfg(test)]
@@ -1116,7 +1467,15 @@ impl WriteTransaction {
             self.tx
                 .put(
                     b"\0rows_v1",
-                    [base_layout(&marker), LAYOUT_SUFFIX_V4].concat(),
+                    [
+                        base_layout(&marker),
+                        if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                            LAYOUT_SUFFIX_V5
+                        } else {
+                            LAYOUT_SUFFIX_V4
+                        },
+                    ]
+                    .concat(),
                 )
                 .map_err(io::Error::other)?;
             hlc
@@ -1136,6 +1495,28 @@ impl WriteTransaction {
                     serde_json::to_vec(&rule).map_err(io::Error::other)?,
                 )
                 .map_err(io::Error::other)?;
+        }
+        for lifecycle_key in dropped.iter() {
+            let bytes = self
+                .tx
+                .get(lifecycle_key)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing PITR lifecycle"))?;
+            let mut lifecycle: Lifecycle =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            lifecycle.end_physical = hlc.physical;
+            lifecycle.end_logical = hlc.logical;
+            self.tx
+                .put(
+                    lifecycle_key,
+                    serde_json::to_vec(&lifecycle).map_err(io::Error::other)?,
+                )
+                .map_err(io::Error::other)?;
+        }
+        #[cfg(test)]
+        if !dropped.is_empty() {
+            crate::ownership::checkpoint("pitr_lifecycle_staged")
+                .map_err(|e| io::Error::other(e.message))?;
         }
         #[cfg(test)]
         if !registrations.is_empty() {
@@ -1243,6 +1624,20 @@ impl ReadTransaction {
         if !rule.contains_time(at) || at.physical > now()? {
             return Err(io::Error::other("history time outside available baseline"));
         }
+        if let Some(old) = self.history_preimage(id, row, at)? {
+            return Ok(old);
+        }
+        self.snapshot
+            .get(key(ROW_PREFIX, row.as_bytes()))
+            .map_err(io::Error::other)
+    }
+
+    fn history_preimage(
+        &self,
+        id: u64,
+        row: &str,
+        at: HistoryTime,
+    ) -> Result<Option<Option<Vec<u8>>>> {
         let prefix = [VERSION, &id.to_be_bytes(), row.as_bytes(), b"\0"].concat();
         for item in self
             .snapshot
@@ -1276,12 +1671,10 @@ impl ReadTransaction {
                 logical,
             }) > at
             {
-                return Ok(old.map(<[u8]>::to_vec));
+                return Ok(Some(old.map(<[u8]>::to_vec)));
             }
         }
-        self.snapshot
-            .get(key(ROW_PREFIX, row.as_bytes()))
-            .map_err(io::Error::other)
+        Ok(None)
     }
 }
 

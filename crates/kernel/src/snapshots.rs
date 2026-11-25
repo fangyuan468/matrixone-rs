@@ -1,4 +1,5 @@
 //! Durable relation snapshots in an internal namespace outside account catalogs.
+use crate::branch_metadata::{BRANCHES, Branch};
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::sequences::Sequences;
@@ -12,22 +13,11 @@ use std::sync::atomic::AtomicBool;
 
 const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
 const LAST_ID: &str = "last_snapshot_id";
-const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
 pub(crate) const BRANCH_FORMAT_VERSION: u64 = 81;
 pub(crate) const INTERNAL_TENANT: u64 = u64::MAX;
 
 // Creation semantics follow MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
 // pkg/frontend/{data_branch.go,clone.go,data_branch_snapshot.go} (Apache-2.0).
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Branch {
-    tenant: u64,
-    parent: u64,
-    child: u64,
-    created_time: String,
-    protection_id: u64,
-}
-
 fn branch_database(child: u64) -> String {
     format!("__mors_b{child:x}")
 }

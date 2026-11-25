@@ -12,6 +12,8 @@
 
 数据库 ID 仍存在且数据库策略覆盖时，计划在 DROP 的既有写事务中把表规则、持久表 ID、原 schema、生命周期边界和删行前像交给 Rocks 历史 owner，之后普通同名建表取得新的对象 ID；不得在其他目录构造整库快照。恢复先在同一写事务验证创建账户、目标租户、策略、当前数据库 ID、历史表生命周期与时点；恢复到空目标时应通过正常目录及对象 ID owner 创建新的活表，再写历史行。活目标若与历史 ID 不同，在尚未实现事务化替换前必须拒绝，不能误读或覆盖同名新表。恢复失败、故障与崩溃不得留下半张表。表级策略独占、复杂表、已删除数据库、恢复权限及对象 owner 重建边界须明确验证；此设计不表示能力已经实现。
 
+本次候选限定在已登记行历史、受数据库策略覆盖且没有表级策略的普通表。DROP 保留旧规则及 schema、表 ID 和同一提交 HLC 终点，行删除前像仍由现有行 owner 捕获；新建同名表使用新规则和 ID。生命周期记录以独立版本标记保护，旧 reader 必须拒绝。恢复时以时点选择唯一的旧生命周期，核对策略、当前数据库 ID 和租户；仅目标名称空缺时由对象 ID 和目录 owner 建立新表。历史读不能回退到同名活表，历史数据和目录在恢复事务中原子发布。显式事务内的 DROP 失败必须撤销本语句的 Rocks 写入和历史暂存，整个事务回滚不得发布生命周期。历史 GC、跨账户或整库恢复、库删除以及共享 RC 合流不在此候选范围。设计须以正常 SQL、格式升级、故障及重启测试验收，不以此段表示能力已完成。
+
 参考 MatrixOne 固定版本 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/frontend/pitr.go`、`pkg/vm/engine/tae/logtail/snapshot.go`、`pkg/vm/engine/tae/db/gc/v3/checkpoint.go` 和 `test/distributed/cases/pitr`。这些文件的版权及 Apache-2.0 许可归原作者，本提案未复制其代码。
 
 MO 创建表策略使用 `CREATE PITR name FOR TABLE db table RANGE n 'h'`，恢复使用 `RESTORE ACCOUNT account DATABASE db TABLE table FROM PITR name 'YYYY-MM-DD HH:MM:SS'`。策略绑定租户与表身份；仅对应管理员角色可创建，恢复需匹配账户和目标。时刻严格晚于策略创建时间、不早于窗口下界且不晚于当前时间；长度为 1–100，单位为 `h`、`d`、`mo`、`y`，月年按日历计算；输入按服务本地时区解释。MO 的 GC 按对象 ID 汇总最早保留水位。

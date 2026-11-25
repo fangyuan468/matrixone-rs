@@ -31,7 +31,7 @@ pub(crate) fn bucket(key: &str) -> Option<&str> {
     Some(&key[..name.len() + 1 + prefix.len()])
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ColumnWrites {
     // Consecutive changes usually share a bucket. Sealing resets this hint.
     last_invalidated: RefCell<String>,
@@ -39,6 +39,18 @@ pub(super) struct ColumnWrites {
     last_range: RefCell<Option<(String, String)>>,
     enabled: Cell<Option<bool>>,
     staged_bytes: Cell<usize>,
+}
+
+impl ColumnWrites {
+    pub(super) fn restore(&self, saved: &Self) {
+        self.last_invalidated
+            .replace(saved.last_invalidated.borrow().clone());
+        self.range_layout.set(saved.range_layout.get());
+        self.last_range.replace(saved.last_range.borrow().clone());
+        self.enabled.set(saved.enabled.get());
+        self.staged_bytes
+            .set(self.staged_bytes.get().max(saved.staged_bytes.get()));
+    }
 }
 
 impl WriteTransaction {

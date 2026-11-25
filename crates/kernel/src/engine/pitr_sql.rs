@@ -608,8 +608,52 @@ pub(super) fn execute(
     }
     let physical = crate::storage::tenant_key(session.tenant, &logical);
     let policy_key = crate::storage::tenant_key(session.tenant, &name);
-    tx.restore_history_policy(&policy_key, &physical, timestamp(&at)?)
-        .map_err(invalid)?;
+    let at = timestamp(&at)?;
+    match view.schema(&logical) {
+        Ok(schema) => {
+            let current_id = schema
+                .id
+                .ok_or_else(|| storage("missing relation identity"))?;
+            tx.history_reject_replaced_target(&physical, current_id, at)
+                .map_err(invalid)?;
+            tx.restore_history_policy(&policy_key, &physical, at)
+                .map_err(invalid)?;
+        }
+        Err(error) if error.code == 1146 => {
+            view.database_exists(&database)?;
+            let database_id = crate::object_ids::database_id(&tx, &view.key(&database))?;
+            let saved = tx
+                .history_dropped_table(&policy_key, &physical, database_id, at)
+                .map_err(invalid)?;
+            let mut schema = saved.schema;
+            schema.id = None;
+            schema.primary_id = None;
+            crate::object_ids::initialize_schema(&tx, &view.key(&database), &mut schema)?;
+            let bytes = serde_json::to_vec(&schema).map_err(storage)?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .insert(physical.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+            crate::ownership::record(
+                &tx,
+                session.tenant,
+                &logical,
+                session.principal.as_ref().map(|p| p.role_id),
+                initialize_format,
+            )?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("pitr_restore_dropped_catalog")?;
+            let mut rows = tx.open_table(ROWS).map_err(storage)?;
+            for (row, bytes) in saved.rows {
+                check_cancel(&session.cancel)?;
+                rows.insert(row.as_str(), bytes.as_slice())
+                    .map_err(storage)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("pitr_restore_dropped_row")?;
+            }
+        }
+        Err(error) => return Err(error),
+    }
     check_cancel(&session.cancel)?;
     tx.commit()
         .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
@@ -631,6 +675,383 @@ mod tests {
             .unwrap()
             .format("%Y-%m-%d %H:%M:%S%.9f")
             .to_string()
+    }
+    #[test]
+    fn database_policy_restores_dropped_identity_after_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-dropped-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cut;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE PITR a RANGE 1 'h'");
+            sql(&mut s, "CREATE PITR p FOR DATABASE default RANGE 1 'h'");
+            sql(&mut s, "CREATE TABLE complex(v INT)");
+            sql(&mut s, "INSERT INTO complex VALUES(7)");
+            sql(
+                &mut s,
+                "CREATE VIEW protected_view AS SELECT v FROM complex",
+            );
+            sql(&mut s, "DROP TABLE IF EXISTS protected_view, missing_table");
+            let error = s
+                .execute("DROP VIEW protected_view", &[], false)
+                .unwrap_err();
+            assert_eq!(error.code, 1235);
+            let error = s.execute("DROP TABLE complex", &[], false).unwrap_err();
+            assert_eq!(error.code, 1235);
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM complex").rows,
+                vec![vec![Cell::Int(7)]]
+            );
+            sql(&mut s, "BEGIN");
+            sql(&mut s, "CREATE TABLE new_in_tx(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO new_in_tx VALUES(1,5)");
+            let error = s.execute("DROP TABLE new_in_tx", &[], false).unwrap_err();
+            assert_eq!(error.code, 1235);
+            sql(&mut s, "COMMIT");
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM new_in_tx").rows,
+                vec![vec![Cell::Int(5)]]
+            );
+            sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20)");
+            cut = stamp();
+            sql(&mut s, "BEGIN");
+            sql(&mut s, "UPDATE t SET v=99 WHERE id=1");
+            sql(&mut s, "DROP TABLE t");
+            sql(&mut s, "ROLLBACK");
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t WHERE id=1").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "UPDATE t SET v=30 WHERE id=1");
+            sql(&mut s, "DELETE FROM t WHERE id=2");
+            sql(&mut s, "DROP PITR a");
+            sql(&mut s, "DROP TABLE t");
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            let restore =
+                format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'");
+            sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO t VALUES(8,80)");
+            let err = s.execute(&restore, &[], false).unwrap_err();
+            assert!(err.message.contains("different table identity"), "{err:?}");
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t").rows,
+                vec![vec![Cell::Int(80)]]
+            );
+            sql(&mut s, "DROP TABLE t");
+            sql(&mut s, &restore);
+            assert_eq!(
+                sql(&mut s, "SELECT id,v FROM t ORDER BY id").rows,
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(20)]
+                ]
+            );
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            assert_eq!(sql(&mut s, "SELECT id,v FROM t ORDER BY id").rows.len(), 2);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn dropped_lifecycle_fault_child() {
+        let Ok(root) = std::env::var("MORS_TEST_DROPPED_ROOT") else {
+            return;
+        };
+        let operation = std::env::var("MORS_TEST_DROPPED_OPERATION").unwrap();
+        let engine = Engine::open(std::path::Path::new(&root)).unwrap();
+        let mut s = engine.session();
+        let result = if operation == "drop-statement" {
+            sql(&mut s, "BEGIN");
+            let result = s.execute("DROP TABLE t", &[], false);
+            assert!(result.is_err());
+            if let Err(error) = s.execute("COMMIT", &[], false) {
+                assert!(error.fatal && error.message.contains("reopen"), "{error:?}");
+            }
+            result
+        } else if operation == "drop-commit" {
+            s.execute("DROP TABLE t", &[], false)
+        } else {
+            let cut = std::env::var("MORS_TEST_DROPPED_CUT").unwrap();
+            s.execute(
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"),
+                &[],
+                false,
+            )
+        };
+        assert!(
+            result
+                .unwrap_err()
+                .message
+                .contains("injected ownership failure")
+        );
+    }
+
+    #[test]
+    fn dropped_lifecycle_is_tenant_scoped() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-dropped-tenant-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sys = engine.session();
+            sql(
+                &mut sys,
+                "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic-a'",
+            );
+            let tenant = engine
+                .internal_account_admin("a", "admin")
+                .unwrap()
+                .unwrap()
+                .tenant;
+            let mut account = engine.session_for_tenant(tenant).unwrap();
+            sql(
+                &mut account,
+                "CREATE PITR p FOR DATABASE default RANGE 1 'h'",
+            );
+            sql(&mut account, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut account, "INSERT INTO t VALUES(1,10)");
+            let cut = stamp();
+            sql(&mut account, "DROP TABLE t");
+            sql(&mut sys, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut sys, "INSERT INTO t VALUES(2,20)");
+            assert!(
+                sys.execute(
+                    &format!("RESTORE ACCOUNT a DATABASE default TABLE t FROM PITR p '{cut}'"),
+                    &[],
+                    false
+                )
+                .is_err()
+            );
+            assert!(
+                account
+                    .execute(
+                        &format!(
+                            "RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"
+                        ),
+                        &[],
+                        false
+                    )
+                    .is_err()
+            );
+            sql(
+                &mut account,
+                &format!("RESTORE ACCOUNT a DATABASE default TABLE t FROM PITR p '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut account, "SELECT v FROM t").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            assert_eq!(
+                sql(&mut sys, "SELECT v FROM t").rows,
+                vec![vec![Cell::Int(20)]]
+            );
+            sql(&mut sys, "CREATE DATABASE d");
+            sql(&mut sys, "CREATE PITR dp FOR DATABASE d RANGE 1 'h'");
+            sql(&mut sys, "CREATE TABLE d.t(id INT PRIMARY KEY, v INT)");
+            sql(&mut sys, "INSERT INTO d.t VALUES(1,30)");
+            let old_database_cut = stamp();
+            sql(&mut sys, "DROP TABLE d.t");
+            sql(&mut sys, "DROP PITR dp");
+            sql(&mut sys, "DROP DATABASE d");
+            sql(&mut sys, "CREATE DATABASE d");
+            sql(&mut sys, "CREATE PITR dp FOR DATABASE d RANGE 1 'h'");
+            assert!(
+                sys.execute(
+                    &format!(
+                        "RESTORE ACCOUNT sys DATABASE d TABLE t FROM PITR dp '{old_database_cut}'"
+                    ),
+                    &[],
+                    false
+                )
+                .is_err()
+            );
+            sql(&mut sys, "CREATE TABLE d.t(id INT PRIMARY KEY, v INT)");
+            sql(&mut sys, "INSERT INTO d.t VALUES(1,40)");
+            let new_database_cut = stamp();
+            sql(&mut sys, "DROP TABLE d.t");
+            sql(
+                &mut sys,
+                &format!(
+                    "RESTORE ACCOUNT sys DATABASE d TABLE t FROM PITR dp '{new_database_cut}'"
+                ),
+            );
+            assert_eq!(
+                sql(&mut sys, "SELECT v FROM d.t").rows,
+                vec![vec![Cell::Int(40)]]
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dropped_lifecycle_preserves_snapshot_and_rejects_branch_reference() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-dropped-refs-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE PITR p FOR DATABASE default RANGE 1 'h'");
+            sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO t VALUES(1,10)");
+            sql(&mut s, "CREATE SNAPSHOT saved FOR TABLE default t");
+            let cut = stamp();
+            sql(&mut s, "DROP TABLE t");
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t{snapshot=saved}").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "DATA BRANCH CREATE TABLE child FROM t");
+            let error = s.execute("DROP TABLE t", &[], false).unwrap_err();
+            assert!(
+                error.message.contains("referenced by a data branch"),
+                "{error:?}"
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM child").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dropped_lifecycle_faults_and_kills_are_atomic() {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        for (operation, stage) in [
+            ("drop-statement", "pitr_drop_lifecycle"),
+            ("drop-commit", "pitr_lifecycle_staged"),
+            ("restore", "pitr_restore_dropped_catalog"),
+            ("restore", "pitr_restore_dropped_row"),
+        ] {
+            for mode in ["fail", "crash"] {
+                let root = std::env::temp_dir().join(format!(
+                    "mors-pitr-life-{stage}-{mode}-{}-{}",
+                    std::process::id(),
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                let cut;
+                {
+                    let engine = Engine::open(&root).unwrap();
+                    let mut s = engine.session();
+                    sql(&mut s, "CREATE PITR p FOR DATABASE default RANGE 1 'h'");
+                    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+                    sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20)");
+                    cut = stamp();
+                    if operation == "restore" {
+                        sql(&mut s, "DROP TABLE t");
+                    }
+                }
+                let log = root.join("child.log");
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "engine::pitr_sql::tests::dropped_lifecycle_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_DROPPED_ROOT", &root)
+                    .env("MORS_TEST_DROPPED_OPERATION", operation)
+                    .env("MORS_TEST_DROPPED_CUT", &cut)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(std::fs::File::create(&log).unwrap()))
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    if mode == "crash"
+                        && std::fs::read_to_string(&log)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                        break;
+                    }
+                    if let Some(status) = child.try_wait().unwrap() {
+                        assert!(
+                            mode == "fail" && status.success(),
+                            "{operation} {stage} {mode}: {status}"
+                        );
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("fault child timed out: {stage}");
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                println!(
+                    "{operation} {stage} {mode}: {}",
+                    std::fs::read_to_string(&log).unwrap()
+                );
+                {
+                    let engine = Engine::open(&root).unwrap();
+                    let mut s = engine.session();
+                    if operation == "restore" {
+                        assert!(s.execute("SELECT * FROM t", &[], false).is_err());
+                        sql(
+                            &mut s,
+                            &format!(
+                                "RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"
+                            ),
+                        );
+                    }
+                    assert_eq!(
+                        sql(&mut s, "SELECT id,v FROM t ORDER BY id").rows,
+                        vec![
+                            vec![Cell::Int(1), Cell::Int(10)],
+                            vec![Cell::Int(2), Cell::Int(20)]
+                        ]
+                    );
+                }
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
     }
     #[test]
     fn inherited_rules_capture_future_tables_and_survive_overlapping_drop() {
@@ -753,6 +1174,23 @@ mod tests {
             );
             sql(&mut sys, "DROP PITR dbp");
             sql(&mut sys, "DROP DATABASE d");
+            sql(&mut sys, "CREATE DATABASE guarded");
+            sql(
+                &mut sys,
+                "CREATE TABLE guarded.t(id INT PRIMARY KEY, v INT)",
+            );
+            sql(&mut sys, "INSERT INTO guarded.t VALUES(1,10)");
+            sql(&mut sys, "CREATE PITR tp FOR TABLE guarded t RANGE 1 'h'");
+            sql(&mut sys, "BEGIN");
+            let error = sys
+                .execute("DROP DATABASE guarded", &[], false)
+                .unwrap_err();
+            assert_eq!(error.code, 1235);
+            sql(&mut sys, "COMMIT");
+            assert_eq!(
+                sql(&mut sys, "SELECT v FROM guarded.t").rows,
+                vec![vec![Cell::Int(10)]]
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -119,6 +119,8 @@ impl Database {
             columns: Default::default(),
             private_generation: None,
             history: Default::default(),
+            history_drop_savepoints: std::cell::Cell::new(0),
+            poisoned: std::cell::Cell::new(false),
         })
     }
 }
@@ -168,15 +170,59 @@ pub(crate) struct WriteTransaction {
     columns: columns::ColumnWrites,
     private_generation: Option<generation::Reference>,
     history: history::Pending,
+    history_drop_savepoints: std::cell::Cell<usize>,
+    poisoned: std::cell::Cell<bool>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 impl WriteTransaction {
     pub(crate) fn commit(self) -> Result<()> {
+        if self.poisoned.get() {
+            return Err(io::Error::other(
+                "transaction cannot commit after failed statement rollback",
+            ));
+        }
         self.finish_history()?;
         self.tx.commit().map_err(io::Error::other)
     }
     pub(crate) fn abort(self) -> Result<()> {
         self.tx.rollback().map_err(io::Error::other)
+    }
+
+    pub(crate) fn history_drop_statement<T>(
+        &self,
+        table: &str,
+        operation: impl FnOnce() -> crate::types::Result<T>,
+    ) -> crate::types::Result<T> {
+        if !self
+            .history_registered(table)
+            .map_err(crate::types::storage)?
+        {
+            return operation();
+        }
+        let count = self.history_drop_savepoints.get();
+        if count >= 64 {
+            return Err(crate::types::Error::resource(
+                "too many protected table drops in one transaction",
+            ));
+        }
+        self.history_drop_savepoints.set(count + 1);
+        let history = self.history.clone();
+        let columns = self.columns.clone();
+        self.tx.set_savepoint();
+        match operation() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if let Err(rollback) = self.tx.rollback_to_savepoint() {
+                    self.poisoned.set(true);
+                    return Err(crate::types::storage(format!(
+                        "protected DROP rollback failed: {rollback}"
+                    )));
+                }
+                self.history.restore(&history);
+                self.columns.restore(&columns);
+                Err(error)
+            }
+        }
     }
     fn put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
         let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;

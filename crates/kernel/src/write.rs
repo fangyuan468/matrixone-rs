@@ -14,6 +14,15 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+#[cfg(feature = "rocks-sql")]
+fn history_drop_error(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        Error::unsupported(error.to_string())
+    } else {
+        storage(error)
+    }
+}
+
 fn protect_system_database(view: &View<'_>, database: &str) -> Result<()> {
     if view.virtual_system_database(database)? {
         return Err(Error::new(
@@ -3525,6 +3534,9 @@ fn execute_with_columns(
             if crate::views::definition(&view, &name)?.is_none() {
                 return Err(storage("missing view definition"));
             }
+            #[cfg(feature = "rocks-sql")]
+            tx.history_check_drop(&view.key(&name))
+                .map_err(history_drop_error)?;
             check_cancel(cancel)?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
@@ -3539,38 +3551,96 @@ fn execute_with_columns(
         Command::Drop(name, if_exists) => {
             let name = table_name(&name, database)?;
             protect_system_table(&view, &name)?;
-            match view.schema(&name) {
-                Ok(schema) if schema.view && if_exists => return Ok(Reply::default()),
-                Ok(schema) if schema.view => {
-                    return Err(Error::new(1146, "42S02", format!("no such table {name}")));
+            let drop_table = || -> Result<Reply> {
+                let schema = match view.schema(&name) {
+                    Ok(schema) if schema.view && if_exists => return Ok(Reply::default()),
+                    Ok(schema) if schema.view => {
+                        return Err(Error::new(1146, "42S02", format!("no such table {name}")));
+                    }
+                    Ok(schema) => schema,
+                    Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
+                    Err(e) => return Err(e),
+                };
+                crate::foreign_keys::reject_drop(&view, &name)?;
+                #[cfg(feature = "rocks-sql")]
+                tx.history_check_drop(&view.key(&name))
+                    .map_err(history_drop_error)?;
+                let start = format!("{}/", view.key(&name));
+                let end = format!("{}0", view.key(&name));
+                #[cfg(feature = "rocks-sql")]
+                if tx.history_registered(&view.key(&name)).map_err(storage)? {
+                    crate::branch_metadata::reject_history_drop_with_branch(
+                        tx,
+                        context.tenant,
+                        schema
+                            .id
+                            .ok_or_else(|| storage("missing relation identity"))?,
+                    )?;
+                    let mut total = 0usize;
+                    let mut count = 0usize;
+                    for row in tx
+                        .open_table(ROWS)
+                        .map_err(storage)?
+                        .range(start.as_str()..end.as_str())
+                        .map_err(storage)?
+                    {
+                        let (key, value) = row.map_err(storage)?;
+                        count += 1;
+                        total = total
+                            .saturating_add(key.value().len())
+                            .saturating_add(value.value().len());
+                        if count > crate::types::MAX_SCAN / 64 || total > crate::types::MAX_SCAN {
+                            return Err(Error::resource(
+                                "PITR protected DROP exceeds history budget",
+                            ));
+                        }
+                    }
                 }
-                Ok(_) => (),
-                Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
-                Err(e) => return Err(e),
+                #[cfg(not(feature = "rocks-sql"))]
+                let _ = schema;
+                check_cancel(cancel)?;
+                tx.open_table(ROWS)
+                    .map_err(storage)?
+                    .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                    .map_err(storage)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("cleanup_rows_removed")?;
+                crate::indexes::cleanup_range(tx, &start, &end)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("cleanup_indexes_removed")?;
+                #[cfg(feature = "rocks-sql")]
+                let archived = {
+                    let db = name
+                        .split_once('.')
+                        .ok_or_else(|| storage("invalid relation name"))?
+                        .0;
+                    let db_id = crate::object_ids::database_id(tx, &view.key(db))?;
+                    tx.history_drop_catalog(&view.key(&name), db_id)
+                        .map_err(history_drop_error)?
+                };
+                #[cfg(not(feature = "rocks-sql"))]
+                let archived = false;
+                if !archived {
+                    tx.open_table(CATALOG)
+                        .map_err(storage)?
+                        .remove(view.key(&name).as_str())
+                        .map_err(storage)?;
+                }
+                let finish_cleanup = AtomicBool::new(false);
+                crate::ownership::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
+                crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("table_grants_removed")?;
+                Ok(Reply::default())
+            };
+            #[cfg(feature = "rocks-sql")]
+            {
+                tx.history_drop_statement(&view.key(&name), drop_table)
             }
-            crate::foreign_keys::reject_drop(&view, &name)?;
-            let start = format!("{}/", view.key(&name));
-            let end = format!("{}0", view.key(&name));
-            check_cancel(cancel)?;
-            tx.open_table(ROWS)
-                .map_err(storage)?
-                .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                .map_err(storage)?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("cleanup_rows_removed")?;
-            crate::indexes::cleanup_range(tx, &start, &end)?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("cleanup_indexes_removed")?;
-            tx.open_table(CATALOG)
-                .map_err(storage)?
-                .remove(view.key(&name).as_str())
-                .map_err(storage)?;
-            let finish_cleanup = AtomicBool::new(false);
-            crate::ownership::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
-            crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("table_grants_removed")?;
-            Ok(Reply::default())
+            #[cfg(not(feature = "rocks-sql"))]
+            {
+                drop_table()
+            }
         }
         Command::DropMany(names, if_exists) => {
             let mut tables = Vec::with_capacity(names.len());
@@ -3581,9 +3651,26 @@ fn execute_with_columns(
                     Ok(schema) if schema.view && !if_exists => {
                         return Err(Error::new(1146, "42S02", format!("no such table {name}")));
                     }
+                    Ok(schema) if schema.view => {
+                        tables.push(object);
+                        continue;
+                    }
                     Ok(_) => (),
-                    Err(error) if if_exists && error.code == 1146 => (),
+                    Err(error) if if_exists && error.code == 1146 => {
+                        tables.push(object);
+                        continue;
+                    }
                     Err(error) => return Err(error),
+                }
+                #[cfg(feature = "rocks-sql")]
+                {
+                    tx.history_check_drop(&view.key(&name))
+                        .map_err(history_drop_error)?;
+                    if tx.history_registered(&view.key(&name)).map_err(storage)? {
+                        return Err(Error::unsupported(
+                            "multiple DROP involving a history-protected table is not implemented",
+                        ));
+                    }
                 }
                 tables.push(object);
             }
