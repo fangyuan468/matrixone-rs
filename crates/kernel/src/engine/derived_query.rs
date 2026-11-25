@@ -555,6 +555,82 @@ fn execute_uncached(
                     charge_result,
                     sink,
                     |_, _, emit, precheck| {
+                        let filter = select.selection.as_ref().map(|selection| {
+                            crate::expr::CompiledFilter::compile(selection, Some(&schema), context)
+                        });
+                        if !prepare
+                            && matches!(view, View::Read(..))
+                            && context.outer.is_none()
+                            && crate::sql::is_multi(inner)
+                            && plan.has_groups()
+                            && plan.batch_support(&schema)
+                            && filter.as_ref().is_none_or(|filter| filter.batch_support())
+                        {
+                            let result = plan.execute_group_batches(
+                                |consume| {
+                                    let execute_system = |name: &str| {
+                                        virtual_system_rows(
+                                            view,
+                                            name,
+                                            &session.engine.sequences,
+                                            &session.cancel,
+                                        )
+                                    };
+                                    crate::join::projected_batches(
+                                        inner,
+                                        view,
+                                        EvalContext {
+                                            exists_only: false,
+                                            outer: None,
+                                            scope_columns: None,
+                                            ..context
+                                        },
+                                        &session.cancel,
+                                        depth + 1,
+                                        &execute_system,
+                                        &schema,
+                                        &mut |batch| {
+                                            let selected = if let Some(filter) = &filter {
+                                                filter.select_batch(
+                                                    batch,
+                                                    Some(&schema),
+                                                    context,
+                                                )?
+                                            } else {
+                                                (0..batch.rows() as u32).collect()
+                                            };
+                                            consume(batch, &selected)
+                                        },
+                                    )
+                                },
+                                &schema,
+                                context,
+                                &session.cancel,
+                            );
+                            match result {
+                                Ok(rows) => {
+                                    #[cfg(test)]
+                                    crate::join::BATCH_DERIVED_TRACE
+                                        .with(|trace| trace.borrow_mut().3 += 1);
+                                    precheck(&rows)?;
+                                    for row in rows {
+                                        if !emit(row)? {
+                                            break;
+                                        }
+                                    }
+                                    return Ok(());
+                                }
+                                Err(error) if error.code == 1037 => {
+                                    #[cfg(test)]
+                                    crate::join::BATCH_DERIVED_FALLBACK_TRACE
+                                        .with(|trace| trace.set(trace.get() + 1));
+                                    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                                        eprintln!("batch_derived_group_fallback");
+                                    }
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
                         let rows = plan.execute_with(
                             |source| {
                                 let mut inner_sink = |row| source((String::new(), row));

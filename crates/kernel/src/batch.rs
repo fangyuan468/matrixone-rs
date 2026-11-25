@@ -489,6 +489,37 @@ impl DataBatch {
         Ok(())
     }
 
+    // Projection evaluates directly into the destination vectors. A failed
+    // expression discards the entire unfinished batch in the caller.
+    pub(crate) fn push_projected_value(&mut self, column: usize, value: &Cell) -> Result<()> {
+        let value = match value {
+            Cell::Null => StoredValue::Null,
+            Cell::Int(v) => StoredValue::Int(*v),
+            Cell::UInt(v) => StoredValue::UInt(*v),
+            Cell::Float(v) => StoredValue::Float(*v),
+            Cell::Decimal(v) => StoredValue::Decimal(StoredDecimal(
+                FixedDecimal::parse(v)
+                    .map(DecimalValue::Fixed)
+                    .unwrap_or_else(|| DecimalValue::Wide(v.clone())),
+            )),
+            Cell::Date(v) => StoredValue::Date(v.clone()),
+            Cell::DateTime(v) => StoredValue::DateTime(v.clone()),
+            Cell::Timestamp(v) => StoredValue::Timestamp(v.clone()),
+            Cell::Time(v) => StoredValue::Time(*v),
+            Cell::Text(v) => StoredValue::Text(v.clone()),
+            _ => return Err(bad("unsupported projected batch value")),
+        };
+        self.columns
+            .get_mut(column)
+            .ok_or_else(|| bad("invalid projected batch column"))?
+            .push(value)
+            .map_err(storage)
+    }
+
+    pub(crate) fn finish_projected_row(&mut self) {
+        self.rows += 1;
+    }
+
     pub(crate) fn rows(&self) -> usize {
         self.rows
     }

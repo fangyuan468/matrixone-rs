@@ -2,6 +2,92 @@ use super::*;
 use crate::engine::Engine;
 
 #[test]
+fn derived_group_consumes_join_chain_batches() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-derived-join-group-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE dj_probe(k INT, d DATE, a DECIMAL(12,2))",
+        "INSERT INTO dj_probe SELECT result,CAST('1996-02-03' AS DATE),CAST(10 AS DECIMAL(12,2)) FROM generate_series(1,2500,1) g",
+        "CREATE TABLE dj_build(k INT, f INT, label TEXT)",
+        "INSERT INTO dj_build VALUES(1,1,'x'),(1,1,'x'),(2,1,NULL),(2,1,NULL),(3,2,'x'),(NULL,1,'unused')",
+        "CREATE TABLE dj_dim(f INT)",
+        "INSERT INTO dj_dim VALUES(1),(2)",
+    ] {
+        run(&mut session, sql);
+    }
+    let query = "SELECT q.label,q.yr,COUNT(*),COUNT(DISTINCT q.value),SUM(q.value) FROM (SELECT b.label,EXTRACT(YEAR FROM p.d) AS yr,p.a*2 AS value FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.k>=b.f JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label,q.yr ORDER BY q.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, query).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    let actual = run(&mut session, query).rows;
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 2);
+    assert_eq!(actual[0][0], Cell::Null);
+    assert_eq!(actual[0][2], Cell::Int(2));
+    let trace = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
+    assert!(trace.1 > 0 && trace.2 > 0 && trace.3 > 0, "{trace:?}");
+    run(&mut session, "BEGIN");
+    run(&mut session, "INSERT INTO dj_build VALUES(4,1,'x')");
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(run(&mut session, query).rows[1][2], Cell::Int(2));
+    assert_eq!(
+        BATCH_DERIVED_TRACE.with(|trace| *trace.borrow()),
+        (0, 0, 0, 0)
+    );
+    run(&mut session, "ROLLBACK");
+    let unsupported = "SELECT q.label,COUNT(*) FROM (SELECT UPPER(b.label) AS label FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label ORDER BY q.label";
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, unsupported).rows.len(), 2);
+    assert_eq!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2), 0);
+    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    let overflow = "SELECT q.label,SUM(q.v) FROM (SELECT b.label,p.k+9223372036854775807 AS v FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected_error = session.execute(overflow, &[], false).unwrap_err();
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    let actual_error = session.execute(overflow, &[], false).unwrap_err();
+    assert_eq!(actual_error.code, expected_error.code);
+    run(&mut session, "CREATE TABLE dj_budget(k INT,v INT)");
+    run(
+        &mut session,
+        "INSERT INTO dj_budget SELECT 1,result FROM generate_series(1,10000,1) g",
+    );
+    run(&mut session, "CREATE TABLE dj_one(k INT)");
+    run(&mut session, "INSERT INTO dj_one VALUES(1)");
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let groups = run(&mut session, "SELECT q.v,COUNT(DISTINCT q.v) FROM (SELECT p.v FROM dj_budget p JOIN dj_one b ON p.k=b.k) q GROUP BY q.v").rows;
+    assert_eq!(groups.len(), 10000);
+    assert!(groups.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2) > 0);
+    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
     let path = std::env::temp_dir().join(format!(
         "mors-join-group-{}-{}",
