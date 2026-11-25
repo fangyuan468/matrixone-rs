@@ -15,19 +15,25 @@ const CLOCK: &[u8] = b"\x02pitr-clock";
 const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
 const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
 pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
+const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
 
 pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
-    marker.strip_suffix(LAYOUT_SUFFIX).unwrap_or(marker)
+    marker
+        .strip_suffix(LAYOUT_SUFFIX_V2)
+        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX))
+        .unwrap_or(marker)
 }
 pub(super) fn protected_layout(marker: &[u8]) -> bool {
-    marker.ends_with(LAYOUT_SUFFIX)
+    marker.ends_with(LAYOUT_SUFFIX) || marker.ends_with(LAYOUT_SUFFIX_V2)
 }
 pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
     protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
 }
 
 pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(protected_layout) {
+    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V2)) {
+        [layout, LAYOUT_SUFFIX_V2].concat()
+    } else if marker.is_some_and(protected_layout) {
         [layout, LAYOUT_SUFFIX].concat()
     } else {
         layout.to_vec()
@@ -50,6 +56,14 @@ struct Policy {
     unit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_name: Option<String>,
 }
 
 fn hour_unit() -> String {
@@ -117,6 +131,7 @@ type RowPreimages = BTreeMap<(u64, Vec<u8>), Option<Vec<u8>>>;
 pub(super) struct Pending {
     enabled: Cell<Option<bool>>,
     registrations: RefCell<Vec<Vec<u8>>>,
+    policies: RefCell<Vec<Vec<u8>>>,
     rows: RefCell<RowPreimages>,
 }
 
@@ -132,6 +147,94 @@ fn key(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 }
 fn decode_rule(bytes: &[u8]) -> Result<Rule> {
     serde_json::from_slice(bytes).map_err(io::Error::other)
+}
+
+pub(crate) struct PolicyInfo {
+    pub(crate) name: String,
+    pub(crate) owner: u64,
+    pub(crate) account_name: Option<String>,
+    pub(crate) database: String,
+    pub(crate) table: String,
+    pub(crate) object_id: u64,
+    pub(crate) uuid: Option<String>,
+    pub(crate) created: u64,
+    pub(crate) modified: Option<u64>,
+    pub(crate) length: u32,
+    pub(crate) unit: String,
+}
+
+fn namespace(key: &str) -> Result<(u64, &str)> {
+    if let Some(key) = key.strip_prefix('\x01') {
+        let (id, name) = key
+            .split_once('/')
+            .ok_or_else(|| io::Error::other("invalid policy namespace"))?;
+        if id.len() != 16 {
+            return Err(io::Error::other("invalid policy namespace"));
+        }
+        Ok((u64::from_str_radix(id, 16).map_err(io::Error::other)?, name))
+    } else {
+        Ok((0, key))
+    }
+}
+
+fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
+    let mut end = POLICY.to_vec();
+    *end.last_mut().unwrap() += 1;
+    let mut output = Vec::new();
+    let mut total_bytes = 0usize;
+    for item in source.raw_iter_page(POLICY.to_vec(), end, IteratorMode::Start, 64) {
+        let (row_key, bytes) = item?;
+        total_bytes = total_bytes
+            .saturating_add(row_key.len())
+            .saturating_add(bytes.len());
+        if total_bytes > crate::types::MAX_SCAN {
+            return Err(io::Error::other("PITR directory exceeds scan budget"));
+        }
+        let name = std::str::from_utf8(&row_key[POLICY.len()..]).map_err(io::Error::other)?;
+        let (owner, name) = namespace(name)?;
+        let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let (target, logical) = namespace(&policy.table)?;
+        if target != owner {
+            return Err(io::Error::other("PITR policy tenant mismatch"));
+        }
+        let (database, table) = logical
+            .split_once('.')
+            .ok_or_else(|| io::Error::other("invalid PITR table name"))?;
+        let rule = source
+            .raw_get(&key(RULE, policy.table.as_bytes()))?
+            .ok_or_else(|| io::Error::other("missing history rule"))?;
+        let rule = decode_rule(&rule)?;
+        if rule.id != policy.id {
+            return Err(io::Error::other("history table identity mismatch"));
+        }
+        let length = policy.range_length()?;
+        output.push(PolicyInfo {
+            name: name.to_owned(),
+            owner,
+            account_name: policy.account_name,
+            database: database.to_owned(),
+            table: table.to_owned(),
+            object_id: policy.id,
+            uuid: policy.uuid,
+            created: policy.created.unwrap_or(rule.baseline),
+            modified: policy.modified,
+            length,
+            unit: policy.unit,
+        });
+    }
+    Ok(output)
+}
+
+impl ReadTransaction {
+    pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
+        policies(table::Source::Read(self))
+    }
+}
+
+impl WriteTransaction {
+    pub(crate) fn history_policies(&self) -> Result<Vec<PolicyInfo>> {
+        policies(table::Source::Write(self))
+    }
 }
 
 fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result<()> {
@@ -185,6 +288,25 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
+    fn enable_policy_directory(&self) -> Result<()> {
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        if marker.as_slice() != b"&str:&[u8]"
+            && !plain_row_layout(&marker)
+            && !columns::column_layout(&marker)
+        {
+            return Err(io::Error::other("unsupported row layout for PITR"));
+        }
+        self.tx
+            .put(
+                b"\0rows_v1",
+                [base_layout(&marker), LAYOUT_SUFFIX_V2].concat(),
+            )
+            .map_err(io::Error::other)
+    }
     pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
         self.tx
             .get(key(POLICY, policy.as_bytes()))
@@ -263,6 +385,7 @@ impl WriteTransaction {
         hours: u32,
         unit: &str,
         if_not_exists: bool,
+        account_name: &str,
     ) -> Result<()> {
         let policy_key = key(POLICY, policy_key.as_bytes());
         if self
@@ -281,14 +404,20 @@ impl WriteTransaction {
             return Err(io::Error::other("invalid PITR range"));
         }
         self.register_history(table, id)?;
+        self.enable_policy_directory()?;
         let mut policy = Policy {
             table: table.to_owned(),
             id,
             hours,
             unit: hour_unit(),
             length: None,
+            uuid: None,
+            created: None,
+            modified: None,
+            account_name: Some(account_name.to_owned()),
         };
         policy.set_range(hours, unit);
+        self.history.policies.borrow_mut().push(policy_key.clone());
         self.tx
             .put(
                 policy_key,
@@ -316,7 +445,9 @@ impl WriteTransaction {
             };
         };
         let mut value: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        self.enable_policy_directory()?;
         value.set_range(hours, unit);
+        self.history.policies.borrow_mut().push(policy_key.clone());
         self.tx
             .put(
                 policy_key,
@@ -552,8 +683,9 @@ impl WriteTransaction {
 
     pub(super) fn finish_history(&self) -> Result<()> {
         let registrations = self.history.registrations.borrow();
+        let policies = self.history.policies.borrow();
         let rows = self.history.rows.borrow();
-        if registrations.is_empty() && rows.is_empty() {
+        if registrations.is_empty() && policies.is_empty() && rows.is_empty() {
             return Ok(());
         }
         let stamp = now()?;
@@ -592,6 +724,41 @@ impl WriteTransaction {
                     serde_json::to_vec(&rule).map_err(io::Error::other)?,
                 )
                 .map_err(io::Error::other)?;
+        }
+        for policy_key in policies.iter() {
+            let bytes = self
+                .tx
+                .get(policy_key)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing PITR policy"))?;
+            let mut policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            if policy.created.is_none() && policy.account_name.is_some() {
+                policy.created = Some(stamp);
+                let ms = stamp / 1_000_000;
+                if ms >= 1 << 48 {
+                    return Err(io::Error::other("PITR clock exceeds UUID range"));
+                }
+                policy.uuid = Some(format!(
+                    "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+                    ms >> 16,
+                    ms & 0xffff,
+                    sequence >> 52,
+                    0x8000 | ((sequence >> 48) & 0xf),
+                    sequence & 0xffff_ffff_ffff
+                ));
+            }
+            policy.modified = Some(stamp);
+            self.tx
+                .put(
+                    policy_key,
+                    serde_json::to_vec(&policy).map_err(io::Error::other)?,
+                )
+                .map_err(io::Error::other)?;
+        }
+        #[cfg(test)]
+        if !policies.is_empty() {
+            crate::ownership::checkpoint("pitr_directory_staged")
+                .map_err(|err| io::Error::other(err.message))?;
         }
         for ((id, row), old) in rows.iter() {
             let version = [
@@ -716,6 +883,86 @@ mod tests {
             ns("2024-01-01T12:00:00Z")
         );
         assert!(range_start(ns("2024-01-01T12:00:00Z"), 1, "invalid").is_err());
+    }
+
+    #[test]
+    fn legacy_policy_directory_remains_readable_after_upgrade() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-legacy-{}-{}",
+            std::process::id(),
+            now()?
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                .unwrap();
+            session
+                .execute("CREATE PITR p FOR TABLE default t RANGE 1 'h'", &[], false)
+                .unwrap();
+        }
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let tx = db.begin_write()?;
+            let policy_key = key(POLICY, b"p");
+            let bytes = tx.tx.get(&policy_key).unwrap().unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for field in [
+                "unit",
+                "length",
+                "uuid",
+                "created",
+                "modified",
+                "account_name",
+            ] {
+                value.as_object_mut().unwrap().remove(field);
+            }
+            tx.tx
+                .put(&policy_key, serde_json::to_vec(&value).unwrap())
+                .unwrap();
+            tx.tx.put(b"\0rows_v1", b"&str:&[u8]+pitr-v1").unwrap();
+            tx.commit()?;
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            let before = session
+                .execute(
+                    "SELECT pitr_id, modified_time, pitr_unit FROM mo_catalog.mo_pitr",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(
+                before.rows,
+                vec![vec![Cell::Null, Cell::Null, Cell::Text("h".into())]]
+            );
+            session
+                .execute("ALTER PITR p RANGE 2 'd'", &[], false)
+                .unwrap();
+            let after = session
+                .execute(
+                    "SELECT pitr_id, pitr_length, pitr_unit FROM mo_catalog.mo_pitr",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            assert_eq!(
+                after.rows,
+                vec![vec![Cell::Null, Cell::Int(2), Cell::Text("d".into())]]
+            );
+        }
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let tx = db.begin_read()?;
+            assert_eq!(
+                tx.snapshot.get(b"\0rows_v1").unwrap().unwrap().as_slice(),
+                b"&str:&[u8]+pitr-v2"
+            );
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

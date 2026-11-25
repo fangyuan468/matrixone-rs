@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — Rocks PITR 表策略目录
+
+- Added：`SHOW PITR` 和 `mo_catalog.mo_pitr` 从持久表策略读取，SHOW 支持普通 WHERE 及范围单位换算；按创建账户限制 SHOW，系统目录只允许系统账户读取。
+- Changed：新策略在原子提交中保存创建、修改时间与身份，旧策略缺失字段保持未知；写入目录新字段时升级历史布局标记，避免旧实现改写新记录。
+- Validation：定向测试覆盖重启、旧记录升级、目录创建与修改的故障注入和提交前强杀；官方 SQL、真实客户端与旧 reader 验证见本轮 RESULT。
+- Limitations：仅支持现有表策略，账户、数据库和集群策略、继承及其恢复均未实现；目录旧记录无法补出原先未保存的身份与修改时间。
+
 ### 2026-11-26 — 表 PITR 等价语法
 
 - Added：普通 SQL 入口支持 `CREATE PITR ... FOR DATABASE db TABLE t`，与已有 `FOR TABLE db t` 使用同一表策略和恢复路径。

@@ -1443,6 +1443,16 @@ fn validate_expr_uncached(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "cast_range_value_unit" if values.len() == 2 => {
+                    if (!kinds[0].is_integer() && !matches!(values[0], Expr::Value(Value::Null)))
+                        || (!kinds[1].is_text() && !matches!(values[1], Expr::Value(Value::Null)))
+                    {
+                        return Err(Error::unsupported(
+                            "CAST_RANGE_VALUE_UNIT requires an integer and a string",
+                        ));
+                    }
+                    Ok(Kind::Int)
+                }
                 name if crate::scalar_math::supports(name) => {
                     crate::scalar_math::validate(name, &values, &kinds)
                 }

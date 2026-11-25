@@ -686,6 +686,8 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::RoleRule => role_rules::rows(view, cancel)?,
         crate::storage::SystemTable::Publications => publication::catalog_publications(view)?,
         crate::storage::SystemTable::Subscriptions => publication::catalog_subscriptions(view)?,
+        #[cfg(feature = "rocks-sql")]
+        crate::storage::SystemTable::Pitr => pitr_sql::catalog(view, cancel)?,
         crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
             view,
             relation_catalog::Relation::InformationColumns,
@@ -1032,10 +1034,15 @@ impl Session {
         if let Some(reply) = publication_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        if let Some(reply) = query_result::execute(self, sql, params, prepare)? {
+        #[cfg(feature = "rocks-sql")]
+        let pitr_show = pitr_sql::is_show(sql);
+        #[cfg(not(feature = "rocks-sql"))]
+        let pitr_show = false;
+        if !pitr_show && let Some(reply) = query_result::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        if let Some(reply) = protected_databases::execute(self, sql, params, prepare)? {
+        if !pitr_show && let Some(reply) = protected_databases::execute(self, sql, params, prepare)?
+        {
             return Ok(reply);
         }
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
@@ -1320,6 +1327,10 @@ impl Session {
             }
             crate::sql::Command::ShowSnapshots => {
                 self.with_view(|view| crate::snapshots::show(&view, context, prepare))
+            }
+            #[cfg(feature = "rocks-sql")]
+            crate::sql::Command::ShowPitr(ref filter) => {
+                self.with_view(|view| pitr_sql::show(&view, context, filter.as_ref(), prepare))
             }
             crate::sql::Command::Show(databases, database, filter) => {
                 let target_database = database.as_deref().unwrap_or(&self.database);

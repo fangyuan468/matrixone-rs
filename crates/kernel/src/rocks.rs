@@ -12,7 +12,7 @@ use std::{
 
 pub(crate) mod columns;
 pub(crate) mod generation;
-mod history;
+pub(crate) mod history;
 mod table;
 pub(crate) use redb::{Durability, TableDefinition, TableHandle};
 pub(crate) use table::*;
