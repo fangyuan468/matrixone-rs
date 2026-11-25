@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Unverified（OUTFILE 导出，2026-11-26）：** 现有解析拒绝 `SELECT INTO OUTFILE`，未实现文件写入；两后端的定向守护验证不同权限、租户及隔离临时路径不会创建或覆盖文件。当前本地 LOAD 读取未提供租户写入根目录或可复用的文件写授权，不能据此开放 OUTFILE。固定 MO 使用 ETL 文件服务，提供 CSV、stage 等不同路径和选项；本树均未验收。干净 tester 的官方 `stage/export_format.sql` 为 22 通过、79 失败、0 忽略，详细失败见 backend-check RESULT。
+
 **Partially confirmed（文本 LOAD，2026-11-26）：** 默认双引号与反斜杠的字段可包含分隔符、换行和引号，`IGNORE n LINES` 按完整记录跳头。字段按目标类型处理：文本保留空串和空白，非文本裁剪空白，空数值在串行模式为 NULL、显式请求并行时为零；显式 `\\N` 和未引用 `NULL` 保持 NULL。两后端验证列映射、约束与批后错误回滚，Rocks 另覆盖原权限与写入路径。干净 tester 的官方 `issue_24211.sql` 为 11/11，`load_data.sql` 为 210 通过、153 失败、2 忽略；完整兼容未验收。非严格模式缺失列、LOCAL、自定义 NULL 映射、独立空数值配置、OUTFILE、多字节终止符及其他 CSV 选项仍未完成，空行和注释行的 MO 处理尚未对齐；TPC-H 原目录无 LOAD 语句。见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
 
 **持久普通视图增量（2026-11-25，部分验证）：** 复用 SELECT／JOIN 绑定列并保存可重绑定义。支持有界单来源聚合、多普通底表的显式列 JOIN，以及视图 WHERE 中的标量、EXISTS、NOT EXISTS、IN 和 NOT IN。标量查询支持多表相关 MIN/MAX。创建与预编译检查查询来源，运行按视图定义者或调用者权限逐来源校验。相关查询仍可能逐行求值。普通非 LATERAL 派生表复用 SELECT 作用域和持久来源授权。支持有界 HAVING 子查询、视图内非递归 WITH 和自动投影列名。完整持久视图、多来源视图对象及通配投影仍受限，官方全量建库待验收。合流候选使用 v82，并初始化 v80/v81 所需的目录。详见 [ADR](adr/persisted-bound-views.md)。

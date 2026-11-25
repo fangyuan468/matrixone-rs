@@ -11,6 +11,97 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn outfile_is_rejected_without_filesystem_side_effects() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE outfile_source(id INT)",
+        "INSERT INTO outfile_source VALUES (1)",
+        "CREATE TABLE outfile_denied(id INT)",
+        "CREATE ROLE outfile_reader",
+        "CREATE USER outfile_user IDENTIFIED BY 'synthetic' DEFAULT ROLE outfile_reader",
+        "GRANT SELECT ON TABLE default.outfile_source TO outfile_reader",
+        "CREATE ACCOUNT outfile_tenant ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut reader = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "outfile_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM outfile_source").rows.len(),
+        1
+    );
+    let tenant = engine
+        .internal_account_admin("outfile_tenant", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut tenant_admin = engine.session_for_tenant(tenant).unwrap();
+    sql(&mut tenant_admin, "CREATE TABLE outfile_source(id INT)");
+    sql(&mut tenant_admin, "INSERT INTO outfile_source VALUES (2)");
+
+    let dir = fixture.path.join("out");
+    std::fs::create_dir(&dir).unwrap();
+    let existing = dir.join("existing.csv");
+    std::fs::write(&existing, b"sentinel").unwrap();
+    let fresh = dir.join("fresh.csv");
+    let traversed = dir.join("..").join("traversed.csv");
+    let mut paths = vec![fresh.clone(), existing.clone(), traversed];
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&fixture.path, &link).unwrap();
+        paths.push(link.join("linked.csv"));
+        let file_link = dir.join("existing-link.csv");
+        std::os::unix::fs::symlink(&existing, &file_link).unwrap();
+        paths.push(file_link);
+    }
+    for session in [&mut admin, &mut reader, &mut tenant_admin] {
+        for path in &paths {
+            for prepare in [false, true] {
+                let statement = format!(
+                    "SELECT id FROM outfile_source INTO OUTFILE '{}'",
+                    path.display()
+                );
+                assert!(session.execute(&statement, &[], prepare).is_err());
+            }
+        }
+    }
+    assert!(
+        reader
+            .execute("SELECT id FROM outfile_denied", &[], false)
+            .is_err()
+    );
+    let denied = dir.join("denied.csv");
+    assert!(
+        reader
+            .execute(
+                &format!(
+                    "SELECT id FROM outfile_denied INTO OUTFILE '{}'",
+                    denied.display()
+                ),
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    assert!(!denied.exists());
+    assert_eq!(std::fs::read(&existing).unwrap(), b"sentinel");
+    assert!(!fresh.exists());
+    assert!(!fixture.path.join("traversed.csv").exists());
+    #[cfg(unix)]
+    assert!(!fixture.path.join("linked.csv").exists());
+}
+
+#[test]
 fn numeric_empty_fields_follow_requested_parallel_mode() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — OUTFILE 拒绝路径守护
+
+- Changed：为尚未实现的 `SELECT INTO OUTFILE` 增加拒绝及文件无副作用测试，覆盖持有 SELECT 权限的用户、无权来源和不同租户，以及现有文件、路径穿越和符号链接。
+- Validation：两种后端的定向测试和 Clippy 结果见 backend-check RESULT；干净 tester 回放官方 `stage/export_format.sql` 为 22 通过、79 失败，0 忽略。
+- Limitations：本树尚无可复用的租户文件写入边界，OUTFILE 仍明确拒绝；没有实现导出、文件权限、CSV 写入或部分文件生命周期。完整门禁未运行。
+
 ### 2026-11-26 — 文本 LOAD 空数值转换
 
 - Fixed：文本 LOAD 按目标列类型裁剪非文本字段，串行空数值转 NULL，显式请求并行时空数值转零；显式 NULL、文本空串及既有赋值、权限和事务约束保持原路径。
