@@ -141,6 +141,8 @@ Confirmed（MOI 身份、隐藏列与关系统计，`0d74c320…`，2026-11-20�
 
 选定官方文件不直接覆盖新函数和字段；`mo_table_size` 不声明等同 MO 对象存储估算或磁盘占用。未修改的 account_directory 格式断言单列排除且不计通过。完整授权目录、pub/sub 和真实 Matrixflow 启动留到后续块；未跑 1009 或 make experiments，真实断电和满盘恢复未验证。未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-20-moi-身份隐藏列与关系统计)。
 
+Confirmed（2026-11-26，当前独立候选）：成功的零行 SELECT 保留无路径的保存元数据并拒绝 `result_scan`；顶层 WITH 后的首个保存标记生效，读取时按展开的真实来源重新授权。Rocks/redb 各 11 项集中测试通过；同一 Rocks 二进制回放未修改的 `benchmark/tpch` 原目录 37 文件、1305/1305，query cache 文件 48/48。官方 `query_result` 两文件各 38 失败、`save_query_result` 16 失败，完整结果和未覆盖范围见本阶段 RESULT；不声明完整结果保存兼容。细节见 [ADR 0163](adr/0163-saved-query-results.md)。
+
 Confirmed（保存查询结果与 result_scan/meta_scan，`78eb708d…`，2026-11-20）：实现账号级 GLOBAL/SESSION 保存开关、大小和超时变量，SET GLOBAL 仅允许管理角色，真实语句 UUID、11 项 `last_query_id()` 历史、原始 Cell/Schema 的 `result_scan` 以及 13 列 `meta_scan`。独立 `query_results.redb` sidecar 原子保存元数据和行，支持事务回滚、重连、过期、DROP ACCOUNT/orphan 清理和格式/损坏校验。当前角色重新复核保存 SQL 来源表及实际嵌套 UUID 依赖，metadata 额外要求保存角色。主库最大格式 v71、sidecar v1；详见 [ADR 0163](adr/0163-saved-query-results.md)。ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `78eb708d199e57edcf2b4bc306665a7059b2cce49c805b2e211609b7b59cf1d8`（mtime `2026-11-20 09:11:38 +0800`，size 29102322）串行回放三份未改官方文件，`metadata_compared=true`：保存结果主文件从 **28/100/0/0** 变为 **42/86/0/0**，query_result 从 **95/101/0/0** 变为 **158/38/0/0**，cloud 从 **91/94/1/0** 变为 **147/38/1/0**。合计新增成功 **133**、丢失成功 **0**、原始及无法配对新增错误行 **0**，共同错误块变化 **60** 处；未执行、未报告、上游跳过、结果解析和基础设施诊断、文件级超时均为 0。27 个最终产物及 27 个基线产物见[逐文件结果](../compatibility/results/2026-11-20-saved-query-results-official-macos-arm64.json)。

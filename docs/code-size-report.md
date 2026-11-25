@@ -52,7 +52,7 @@
 | [crates/kernel/src/engine/protected_databases.rs](../crates/kernel/src/engine/protected_databases.rs) | 562 |
 | [crates/kernel/src/engine/publication.rs](../crates/kernel/src/engine/publication.rs) | 680 |
 | [crates/kernel/src/engine/publication_sql.rs](../crates/kernel/src/engine/publication_sql.rs) | 1014 |
-| [crates/kernel/src/engine/query_result.rs](../crates/kernel/src/engine/query_result.rs) | 1344 |
+| [crates/kernel/src/engine/query_result.rs](../crates/kernel/src/engine/query_result.rs) | 1357 |
 | [crates/kernel/src/engine/relation_catalog.rs](../crates/kernel/src/engine/relation_catalog.rs) | 1874 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 913 |
@@ -227,7 +227,7 @@
 | [crates/kernel/tests/privilege_catalog.rs](../crates/kernel/tests/privilege_catalog.rs) | 588 |
 | [crates/kernel/tests/protected_databases.rs](../crates/kernel/tests/protected_databases.rs) | 410 |
 | [crates/kernel/tests/publication_subscription.rs](../crates/kernel/tests/publication_subscription.rs) | 618 |
-| [crates/kernel/tests/query_results.rs](../crates/kernel/tests/query_results.rs) | 626 |
+| [crates/kernel/tests/query_results.rs](../crates/kernel/tests/query_results.rs) | 884 |
 | [crates/kernel/tests/quoted_roles.rs](../crates/kernel/tests/quoted_roles.rs) | 92 |
 | [crates/kernel/tests/relation_binding.rs](../crates/kernel/tests/relation_binding.rs) | 146 |
 | [crates/kernel/tests/relation_catalog.rs](../crates/kernel/tests/relation_catalog.rs) | 1734 |
@@ -516,6 +516,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 509 个代码文件，185188 行。
+合计 509 个代码文件，185459 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

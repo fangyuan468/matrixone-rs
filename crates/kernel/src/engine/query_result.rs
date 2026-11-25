@@ -335,14 +335,16 @@ impl Store {
         dependencies: Vec<String>,
         column_map: String,
         rows: Vec<Row>,
+        query: bool,
     ) -> Result<()> {
         if !canonical_uuid(query_id) {
             return Err(storage("invalid generated query ID"));
         }
         let query_row_count = rows.len() as u64;
         let row_payload = serde_json::to_vec(&rows).map_err(storage)?;
-        let save_rows =
-            settings.maxsize > 0 && (row_payload.len() as f64 / MIB) <= settings.maxsize as f64;
+        let save_rows = (!query || !rows.is_empty())
+            && settings.maxsize > 0
+            && (row_payload.len() as f64 / MIB) <= settings.maxsize as f64;
         let result_size = if save_rows {
             row_payload.len() as f64 / MIB
         } else {
@@ -609,9 +611,20 @@ fn stored_sources(query: &Query, database: &str) -> Result<Vec<(String, TableFac
     Ok(collect.sources)
 }
 
+fn saved_command(statement: &str) -> Result<crate::sql::Command> {
+    if first_token(statement).is_some_and(
+        |token| matches!(token, Token::Word(word) if word.value.eq_ignore_ascii_case("with")),
+    ) {
+        // The live compiler lowers CTEs to derived sources, exposing their real
+        // tables to the same authorization visitor used for ordinary SELECTs.
+        crate::sql::compile(statement, &[], true)
+    } else {
+        crate::sql::compile_stored(statement, false)
+    }
+}
+
 fn tables(statement: &str, database: &str) -> Vec<String> {
-    let Ok(crate::sql::Command::Select(query, _)) = crate::sql::compile_stored(statement, false)
-    else {
+    let Ok(crate::sql::Command::Select(query, _)) = saved_command(statement) else {
         return Vec::new();
     };
     stored_sources(&query, database)
@@ -646,7 +659,7 @@ impl Reader<'_> {
             let view = View::Read(&tx, self.tenant, None);
             view.check_tenant()?;
             roles::check(&view, identity, false, self.secondary_roles, self.cancel)?;
-            let command = crate::sql::compile_stored(&record.statement, false)?;
+            let command = saved_command(&record.statement)?;
             match command {
                 crate::sql::Command::Select(query, _) => {
                     for (_, factor) in stored_sources(&query, &record.database)? {
@@ -797,33 +810,32 @@ fn generated_uuid() -> Result<String> {
     ))
 }
 
-fn marker(statement: &str) -> (bool, &str) {
-    let statement = statement.trim_start();
-    let Some(rest) = statement.strip_prefix("/*") else {
-        return (false, statement);
-    };
-    let Some(end) = rest.find("*/") else {
-        return (false, statement);
-    };
-    let tag = rest[..end].trim();
-    (
-        tag.eq_ignore_ascii_case("save_result") || tag.eq_ignore_ascii_case("cloud_user"),
-        rest[end + 2..].trim_start(),
-    )
+fn save_requested(statement: &str) -> bool {
+    let marked = statement.find("/*").and_then(|start| {
+        statement[start + 2..].find("*/").map(|end| {
+            let tag = statement[start + 2..start + 2 + end].trim();
+            tag.eq_ignore_ascii_case("save_result") || tag.eq_ignore_ascii_case("cloud_user")
+        })
+    });
+    marked.unwrap_or(false) || !query_statement(statement)
 }
 
-fn save_requested(statement: &str) -> bool {
-    let (marked, statement) = marker(statement);
-    if marked {
-        return true;
+fn first_token(statement: &str) -> Option<Token> {
+    Tokenizer::new(&MySqlDialect {}, statement)
+        .tokenize()
+        .ok()?
+        .into_iter()
+        .find(|token| !matches!(token, Token::Whitespace(_)))
+}
+
+fn query_statement(statement: &str) -> bool {
+    match first_token(statement) {
+        Some(Token::Word(word)) => {
+            word.value.eq_ignore_ascii_case("select") || word.value.eq_ignore_ascii_case("with")
+        }
+        Some(Token::LParen) => true,
+        _ => false,
     }
-    let first = statement
-        .split(|character: char| !character.is_ascii_alphabetic())
-        .find(|part| !part.is_empty())
-        .unwrap_or("");
-    !first.eq_ignore_ascii_case("select")
-        && !statement.starts_with('(')
-        && !first.eq_ignore_ascii_case("with")
 }
 
 fn fallback_kind(column: &Column) -> Kind {
@@ -942,6 +954,7 @@ impl Session {
                 dependencies,
                 column_map,
                 reply.rows.clone(),
+                query_statement(statement),
             )?;
         }
         Ok(())

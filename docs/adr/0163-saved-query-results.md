@@ -5,11 +5,13 @@
 
 ## 参考语义与目标
 
-固定 MO revision `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `save_query_result`、`query_result_maxsize` 和 `query_result_timeout` 是动态 GLOBAL/SESSION 变量，默认分别为 OFF、100 MiB 和 24 小时。`save_result` 与 `cloud_user` 首注释允许 SELECT 保存；其他可返回结果的语句不因缺少 SELECT marker 而被同一条件排除。
+固定 MO revision `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `save_query_result`、`query_result_maxsize` 和 `query_result_timeout` 是动态 GLOBAL/SESSION 变量，默认分别为 OFF、100 MiB 和 24 小时。`save_result` 与 `cloud_user` 首个块注释允许 SELECT 保存，该注释可位于 WITH 子句与主体 SELECT 之间；其他可返回结果的语句不因缺少 SELECT marker 而被同一条件排除。MO 的 `genSqlSourceType` 使用整个输入中的第一个块注释，标签区分大小写；本实现保留此前不区分大小写的标签行为。
 
 每条客户端语句使用新的 UUID。执行中的 `last_query_id()` 读取执行前历史，默认返回上一语句 ID；语句结束后 ID 进入最多 11 项的连接历史。无历史返回 NULL，负偏移从末尾倒数，非负偏移从零开始，越界报错。结果使用当前语句 UUID 保存，事务 ROLLBACK 后仍可读取。
 
 `result_scan` 返回原始 Cell 类型和小写列名，重复列名按 MO 规则增加序号；`meta_scan` 投影 `query_id, statement, account_id, role_id, result_path, create_time, result_size, tables, user_id, expired_time, ColumnMap, savedRowCount, queryRowCount` 13 列。大小限制为 0 时仍保存元数据，但结果路径为空且 result_size 为 0。关闭变量、未知或过期 UUID、空结果路径均显式报错。result_scan 的 prepared 参数拒绝，meta_scan 的 prepared 参数在执行时求值。
+
+MO 的引擎输出算子过滤空 batch，保存元数据时没有结果文件路径，`buildResultScan` 因空路径拒绝；成功的零行 SELECT 因此保存空路径及零行元数据，失败语句则不保存记录。手工生成的 SHOW 等结果沿原处理方式。sidecar 不改格式，也不改写旧记录中已有的路径。
 
 ## 决策
 
@@ -22,6 +24,8 @@ GLOBAL 值按 tenant 持久化，新连接取得快照；SESSION 修改只影响
 `Reply` 增加不进入 ABI/wire 序列化的内部结果 Schema；SELECT 输出现有 owner 填充它，SHOW 等结果由现有 Column 元数据构造读取 Schema。结果在会话时区显示转换前保存，TIMESTAMP 读取后仍由当前会话时区统一显示。
 
 非管理读取按保存 SQL、保存时数据库和当前角色重新调用 `roles::authorize`。执行 result_scan/meta_scan 时记录实际读取的 UUID 依赖，并随新结果持久化；后续读取沿依赖链递归复核，去重且最多检查 64 条记录，避免嵌套保存结果绕过原始表权限或在新连接中重新解释 last_query_id。result_scan 使用当前角色及继承权限复核；固定官方 `query_result.sql` 要求切换角色后的 meta_scan 仍拒绝，因此 meta_scan 额外要求当前角色与保存角色一致。tenant 键隔离先于记录读取，跨 tenant 使用相同 UUID 返回 not found。
+
+顶层 WITH 保存语句使用现有 live 编译器展开 CTE，再按展开后的真实来源复核；普通旧记录继续使用原 stored 编译路径。未声明完整嵌套 WITH、所有 SQL marker 位置或 MO 内部批次格式兼容。
 
 无新增外部依赖、wire、ABI 或 spill；ABI 14、feature bits 31 不变。
 

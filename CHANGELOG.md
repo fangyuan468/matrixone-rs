@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 保存查询结果路径与 CTE
+
+- Fixed：成功的零行 SELECT 保存空结果路径；WITH 后的首个保存标记生效，读取时复核展开后来源表及嵌套结果权限。Rocks 测试直接检查活动 sidecar，保留损坏、版本和租户清理检查。
+- Validation：Rocks 与 redb 的 `query_results` 各 11 项通过；同一 Rocks 候选以官方 tester 回放 `benchmark/tpch` 37 文件 1305/1305。构建与逐文件证据见 backend-check RESULT。
+- Limitations：官方 `query_result` 两文件各 38 项失败，`save_query_result` 文件 16 项失败；未运行完整门禁。未声明所有嵌套 WITH 或 MO 文件格式兼容。
+
 ### 2026-11-26 — 派生表视图测试对齐
 
 - Fixed：依据 MO 原始视图用例，将派生表视图的过时拒绝断言改为创建、读取和列元数据检查；保留其他非法形态的拒绝，并验证定义者与调用者权限及重启。
