@@ -51,8 +51,26 @@ pub(crate) struct TextSource {
 
 pub(crate) struct TextInput {
     pub source: TextSource,
-    pub kinds: Vec<Kind>,
+    pub columns: Vec<TextColumn>,
     pub strict: bool,
+}
+
+pub(crate) struct TextColumn {
+    kind: Kind,
+    ordinary_double: bool,
+}
+
+pub(crate) fn text_columns(schema: &Schema, columns: &[usize]) -> Vec<TextColumn> {
+    columns
+        .iter()
+        .map(|index| {
+            let field = &schema.fields[*index];
+            TextColumn {
+                kind: field.kind.clone(),
+                ordinary_double: field.kind == Kind::Float && field.float_display.is_none(),
+            }
+        })
+        .collect()
 }
 
 pub(crate) struct S3Options {
@@ -936,7 +954,7 @@ struct RawTextBatch {
 }
 
 impl RawTextBatch {
-    fn parse(self, source: &TextSource, kinds: &[Kind], strict: bool) -> Result<Vec<Row>> {
+    fn parse(self, source: &TextSource, columns: &[TextColumn], strict: bool) -> Result<Vec<Row>> {
         self.lines
             .iter()
             .enumerate()
@@ -944,11 +962,12 @@ impl RawTextBatch {
                 let mut row = text_row(
                     line,
                     source.field_terminator,
-                    Some(kinds.len()),
+                    Some(columns.len()),
                     strict,
                     self.first_row + index,
                 )?;
-                for (value, kind) in row.iter_mut().zip(kinds) {
+                for (value, column) in row.iter_mut().zip(columns) {
+                    let kind = &column.kind;
                     let Cell::Text(text) = value else { continue };
                     if kind.is_text() || kind.is_binary() || *kind == Kind::Json {
                         continue;
@@ -959,6 +978,31 @@ impl RawTextBatch {
                             Cell::Int(0)
                         } else {
                             Cell::Null
+                        };
+                    } else if column.ordinary_double {
+                        let valid = trimmed.bytes().all(|byte| {
+                            byte.is_ascii_digit()
+                                || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E')
+                        });
+                        let parsed = trimmed.parse::<f64>().ok().filter(|v| v.is_finite());
+                        // Do not silently turn an unverified underflow into zero.
+                        let underflow = parsed == Some(0.0)
+                            && trimmed
+                                .split(['e', 'E'])
+                                .next()
+                                .unwrap_or("")
+                                .bytes()
+                                .any(|b| (b'1'..=b'9').contains(&b));
+                        *value = if valid && !underflow {
+                            Cell::Float(parsed.ok_or_else(|| {
+                                Error::new(1264, "22003", "invalid LOAD DATA DOUBLE value")
+                            })?)
+                        } else {
+                            return Err(Error::new(
+                                1264,
+                                "22003",
+                                "invalid LOAD DATA DOUBLE value",
+                            ));
                         };
                     } else if trimmed.len() != text.len() {
                         *text = trimmed.to_owned();
@@ -1081,7 +1125,7 @@ fn read_raw_text_batch<R: BufRead>(
 fn read_text<R: BufRead>(
     mut reader: R,
     source: &TextSource,
-    kinds: &[Kind],
+    columns: &[TextColumn],
     strict: bool,
     row_limit: Option<usize>,
     cancel: &AtomicBool,
@@ -1126,13 +1170,13 @@ fn read_text<R: BufRead>(
         let parsing = std::time::Instant::now();
         let parsed = if actual_workers == 1 {
             raw.into_iter()
-                .map(|batch| batch.parse(source, kinds, strict))
+                .map(|batch| batch.parse(source, columns, strict))
                 .collect::<Result<Vec<_>>>()?
         } else {
             std::thread::scope(|scope| {
                 let handles = raw
                     .into_iter()
-                    .map(|batch| scope.spawn(move || batch.parse(source, kinds, strict)))
+                    .map(|batch| scope.spawn(move || batch.parse(source, columns, strict)))
                     .collect::<Vec<_>>();
                 handles
                     .into_iter()
@@ -1180,7 +1224,7 @@ pub(crate) fn stream_text(
     read_text(
         BufReader::new(file),
         &input.source,
-        &input.kinds,
+        &input.columns,
         input.strict,
         None,
         cancel,
@@ -1199,14 +1243,11 @@ pub(crate) fn rows(
         LoadSource::Text(source) => {
             let bytes = bounded_local_read(&source.path, cancel)?;
             let mut rows = Vec::new();
-            let kinds: Vec<_> = columns
-                .iter()
-                .map(|index| schema.fields[*index].kind.clone())
-                .collect();
+            let columns = text_columns(schema, columns);
             read_text(
                 BufReader::new(bytes.as_ref()),
                 source,
-                &kinds,
+                &columns,
                 strict,
                 Some(MAX_ROWS),
                 cancel,

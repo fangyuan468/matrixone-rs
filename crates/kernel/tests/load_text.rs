@@ -11,6 +11,181 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn ordinary_double_text_load_respects_mapping_and_transactions() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("doubles.csv");
+    std::fs::write(
+        &input,
+        "a,1.3,1.3,1.3\nb,-2.5e1,2.5,2.5\nc,\\N,\\N,\\N\nd,\" +1.25e-2 \",1,1\n",
+    )
+    .unwrap();
+    for (table, parallel, transaction) in [
+        ("d_serial", false, false),
+        ("d_parallel", true, false),
+        ("d_tx_serial", false, true),
+        ("d_tx_parallel", true, true),
+    ] {
+        sql(
+            &mut session,
+            &format!(
+                "CREATE TABLE {table}(id INT DEFAULT 9, d DOUBLE, f FLOAT, n DECIMAL(9,2), label VARCHAR(20))"
+            ),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' (label,d,f,n) PARALLEL '{parallel}'",
+            input.display()
+        );
+        if transaction {
+            sql(&mut session, "BEGIN");
+        }
+        assert_eq!(sql(&mut session, &statement).affected, 4);
+        let rows = sql(
+            &mut session,
+            &format!("SELECT id,d,label FROM {table} ORDER BY label"),
+        )
+        .rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![Cell::Int(9), Cell::Float(1.3), Cell::Text("a".into())],
+                vec![Cell::Int(9), Cell::Float(-25.0), Cell::Text("b".into())],
+                vec![Cell::Int(9), Cell::Null, Cell::Text("c".into())],
+                vec![Cell::Int(9), Cell::Float(0.0125), Cell::Text("d".into())],
+            ]
+        );
+        if transaction {
+            sql(&mut session, "ROLLBACK");
+            assert_eq!(
+                sql(&mut session, &format!("SELECT count(*) FROM {table}")).rows,
+                vec![vec![Cell::Int(0)]]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_double_text_load_rejects_invalid_values_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("invalid-double.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE d_errors(id INT PRIMARY KEY, d DOUBLE NOT NULL)",
+    );
+    for parallel in [false, true] {
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE d_errors FIELDS TERMINATED BY ',' PARALLEL '{parallel}'",
+            input.display()
+        );
+        for invalid in [
+            "1.2tail", "NaN", "Inf", "1e9999", "1e-9999", "0x1p0", "1_0", "\\N",
+        ] {
+            let mut data = String::new();
+            for id in 1..=5000 {
+                data.push_str(&format!("{id},1.3\n"));
+            }
+            data.push_str(&format!("5001,{invalid}\n"));
+            std::fs::write(&input, data).unwrap();
+            assert!(
+                session.execute(&statement, &[], false).is_err(),
+                "accepted {invalid}"
+            );
+            assert_eq!(
+                sql(&mut session, "SELECT count(*) FROM d_errors").rows,
+                vec![vec![Cell::Int(0)]]
+            );
+        }
+        std::fs::write(&input, "1,1.3\n1,2.5\n").unwrap();
+        assert!(session.execute(&statement, &[], false).is_err());
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM d_errors").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+    }
+}
+
+#[test]
+fn ordinary_double_text_load_preserves_authorization_and_other_types() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = engine.session();
+    let input = fixture.path.join("double-auth.csv");
+    std::fs::write(&input, "1.3,1.3,1.3,1.3\n").unwrap();
+    sql(
+        &mut session,
+        "CREATE TABLE d_auth(d DOUBLE, f FLOAT, n DECIMAL(9,2), fixed DOUBLE(6,2))",
+    );
+    sql(&mut session, "CREATE ROLE d_loader");
+    sql(
+        &mut session,
+        "CREATE USER d_user IDENTIFIED BY 'synthetic' DEFAULT ROLE d_loader",
+    );
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "d_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE d_auth FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM d_auth").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut session,
+        "GRANT INSERT ON TABLE default.d_auth TO d_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT d,f,n,fixed FROM d_auth").rows,
+        vec![vec![
+            Cell::Float(1.3),
+            Cell::Float(1.3_f32 as f64),
+            Cell::Decimal("1.30".into()),
+            Cell::Float(1.3)
+        ]]
+    );
+}
+
+#[test]
+fn ordinary_double_text_load_crosses_record_buffer_and_transaction_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("double-buffer.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE d_buffer(id INT PRIMARY KEY, label TEXT, d DOUBLE NOT NULL)",
+    );
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE d_buffer FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    let label = "x".repeat(8190);
+    std::fs::write(&input, format!("1,{label},-2.5e1\n")).unwrap();
+    sql(&mut session, "BEGIN");
+    assert_eq!(sql(&mut session, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT d FROM d_buffer").rows,
+        vec![vec![Cell::Float(-25.0)]]
+    );
+    std::fs::write(&input, "2,ok,2.0\n3,bad,3.0tail\n").unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM d_buffer").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn nonstrict_text_load_handles_missing_and_extra_fields() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（普通文本 LOAD DOUBLE，2026-11-26）：** 无精度 DOUBLE 接受有限十进制整字段，包括符号和指数，复用原列映射、权限及事务路径。双后端及真实 MySQL 合成输入通过；原始主文件 222 通过、141 失败、2 忽略，完整兼容未验收。非有限、十六进制、下划线和非零下溢到零明确拒绝；固定 MO 调用的 Go ParseFloat 还支持特殊值、十六进制和下划线，当前 Go 实现对极小值可下溢为零，故不宣称完整一致。固定精度和仅宽度声明的 DOUBLE 沿用原路径；OUTFILE 仍拒绝。详见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
+
 **Partially confirmed（LOAD 尾部列清单，2026-11-26）：** 文本 LOAD 可在字段与行格式及 IGNORE 子句后、PARALLEL 前声明目标列，沿用原列映射、授权、默认值与事务检查；变量列和 SET 仍拒绝，非严格缺失字段未实现。双后端及原始官方文件的范围和退出状态见 backend-check RESULT。
 
 **Unverified（OUTFILE 导出，2026-11-26）：** 现有解析拒绝 `SELECT INTO OUTFILE`，未实现文件写入；两后端的定向守护验证不同权限、租户及隔离临时路径不会创建或覆盖文件。当前本地 LOAD 读取未提供租户写入根目录或可复用的文件写授权，不能据此开放 OUTFILE。固定 MO 使用 ETL 文件服务，提供 CSV、stage 等不同路径和选项；本树均未验收。干净 tester 的官方 `stage/export_format.sql` 为 22 通过、79 失败、0 忽略，详细失败见 backend-check RESULT。

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 普通文本 LOAD DOUBLE
+
+- Fixed：普通无精度 DOUBLE 在文本 LOAD 中按有限十进制整字段解析，沿用既有列映射及写入路径。
+- Validation：双后端文本 LOAD 和批处理守护、严格 Clippy、真实 MySQL 合成输入通过；原始主文件 222 通过、141 失败、2 忽略，详见 backend-check RESULT。
+- Limitations：只接受无精度 DOUBLE 的有限十进制子集；非有限、十六进制、下划线和非零下溢到零明确拒绝，与 Go ParseFloat 支持范围不同。固定精度路径不变，OUTFILE 保持拒绝；完整门禁未运行。
+
 ### 2026-11-26 — 非严格文本 LOAD 字段数
 
 - Fixed：会话不含 STRICT_TRANS_TABLES 时，文本 LOAD 将缺失的映射字段置 NULL、忽略多余字段；显式空字段仍按原类型和并行规则转换。
