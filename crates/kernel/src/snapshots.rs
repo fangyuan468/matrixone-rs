@@ -701,6 +701,260 @@ fn create_branch(
     Ok(Reply::default())
 }
 
+// Compare branch rows by the same primary-key encoding used for writes. All
+// inputs are read through one transaction view; no clone-time is inferred from
+// the wall-clock label stored in the branch metadata.
+type BranchRows = BTreeMap<String, crate::types::Row>;
+
+struct BranchComparison {
+    schema: crate::types::Schema,
+    source: BranchRows,
+    target: BranchRows,
+    base: Option<BranchRows>,
+}
+
+fn branch_compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> Result<bool> {
+    let normalize_indexes = |schema: &crate::types::Schema| {
+        let mut indexes = schema.indexes.clone();
+        for index in &mut indexes {
+            index.id = None;
+            index.ivfflat_catalog_ids = None;
+        }
+        serde_json::to_vec(&indexes).map_err(storage)
+    };
+    Ok(a.primary == b.primary
+        && serde_json::to_vec(&a.fields).map_err(storage)?
+            == serde_json::to_vec(&b.fields).map_err(storage)?
+        && normalize_indexes(a)? == normalize_indexes(b)?)
+}
+
+fn branch_rows(
+    view: &View<'_>,
+    name: &str,
+    schema: &crate::types::Schema,
+    cancel: &AtomicBool,
+) -> Result<BranchRows> {
+    let mut result = BTreeMap::new();
+    for (_, row) in view.rows(name, cancel, None)? {
+        let key = crate::storage::primary_row_key("", schema, &row)?;
+        if result.insert(key, row).is_some() {
+            return Err(storage("duplicate branch primary key"));
+        }
+    }
+    Ok(result)
+}
+
+fn compare_branches(
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    source: &str,
+    target: &str,
+    cancel: &AtomicBool,
+) -> Result<BranchComparison> {
+    let source_name = format!("{}.{source}", context.database);
+    let target_name = format!("{}.{target}", context.database);
+    if view.temporary(&source_name)?.is_some()
+        || view.temporary(&target_name)?.is_some()
+        || view
+            .subscription(context.tenant, context.database)?
+            .is_some()
+    {
+        return Err(Error::unsupported(
+            "data branch requires ordinary persistent tables",
+        ));
+    }
+    let src = view.schema(&source_name)?;
+    let dst = view.schema(&target_name)?;
+    let source_id = src
+        .id
+        .ok_or_else(|| storage("source table has no identity"))?;
+    let target_id = dst
+        .id
+        .ok_or_else(|| storage("target table has no identity"))?;
+    if src.view
+        || dst.view
+        || src.primary.is_empty()
+        || !branch_compatible(&src, &dst)?
+        || [&src, &dst].iter().any(|s| {
+            s.fields.iter().any(|f| {
+                f.auto_increment
+                    || matches!(f.kind, Kind::Json | Kind::Vector(_) | Kind::Vector64(_))
+            }) || s.indexes.iter().any(|i| !i.is_regular())
+                || !s.foreign_keys.is_empty()
+        })
+    {
+        return Err(Error::unsupported(
+            "data branch requires equivalent supported primary-key tables",
+        ));
+    }
+
+    let parent_edge = |child: u64| -> Result<Option<Branch>> {
+        if view.format_version()? < BRANCH_FORMAT_VERSION {
+            return Ok(None);
+        }
+        macro_rules! lookup {
+            ($tx:expr) => {{
+                let table = $tx.open_table(BRANCHES).map_err(storage)?;
+                let value = table.get(child).map_err(storage)?;
+                value
+                    .map(|v| serde_json::from_slice(v.value()).map_err(storage))
+                    .transpose()?
+            }};
+        }
+        let edge: Option<Branch> = match view {
+            View::Read(tx, _, _) => lookup!(tx),
+            View::Write(tx, _, _) => lookup!(tx),
+        };
+        if edge.as_ref().is_some_and(|edge| {
+            edge.tenant != context.tenant || edge.child != child || edge.parent >= child
+        }) {
+            return Err(storage("invalid data branch lineage"));
+        }
+        Ok(edge)
+    };
+    let mut source_ancestors = BTreeMap::new();
+    let mut source_edges = Vec::new();
+    let mut id = source_id;
+    loop {
+        check_cancel(cancel)?;
+        source_ancestors.insert(id, source_edges.len());
+        let Some(edge) = parent_edge(id)? else { break };
+        id = edge.parent;
+        source_edges.push(edge);
+        if source_edges.len() > crate::types::MAX_SCAN / 64 {
+            return Err(Error::resource("data branch lineage exceeds budget"));
+        }
+    }
+    let mut target_edges = Vec::new();
+    id = target_id;
+    let source_depth = loop {
+        check_cancel(cancel)?;
+        if let Some(depth) = source_ancestors.get(&id) {
+            break Some(*depth);
+        }
+        let Some(edge) = parent_edge(id)? else {
+            break None;
+        };
+        id = edge.parent;
+        target_edges.push(edge);
+        if target_edges.len() > crate::types::MAX_SCAN / 64 {
+            return Err(Error::resource("data branch lineage exceeds budget"));
+        }
+    };
+    let base = if let Some(depth) = source_depth {
+        source_edges.truncate(depth);
+        source_edges.extend(target_edges);
+        let internal = view.with_tenant(INTERNAL_TENANT);
+        let mut base: Option<BranchRows> = None;
+        for edge in &source_edges {
+            let name = format!("{}.base", branch_database(edge.child));
+            let schema = internal.schema(&name)?;
+            if schema.id != Some(edge.protection_id) {
+                return Err(storage("invalid data branch protection table"));
+            }
+            if !branch_compatible(&src, &schema)? {
+                return Err(Error::unsupported("data branch protection schema differs"));
+            }
+            let rows = branch_rows(&internal, &name, &src, cancel)?;
+            if base.as_ref().is_some_and(|old| old != &rows) {
+                return Err(Error::unsupported(
+                    "data branch merge requires matching protection copies along both paths",
+                ));
+            }
+            base = Some(rows);
+        }
+        base
+    } else {
+        None
+    };
+    Ok(BranchComparison {
+        source: branch_rows(view, &source_name, &src, cancel)?,
+        target: branch_rows(view, &target_name, &src, cancel)?,
+        schema: dst,
+        base,
+    })
+}
+
+pub(crate) fn diff_branch(
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    source: &str,
+    target: &str,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    authorize(context)?;
+    view.check_tenant()?;
+    let comparison = compare_branches(view, context, source, target, cancel)?;
+    let empty = BranchRows::new();
+    let base = comparison.base.as_ref().unwrap_or(&empty);
+    let keys = base
+        .keys()
+        .chain(comparison.source.keys())
+        .chain(comparison.target.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut output = Vec::new();
+    for key in keys {
+        check_cancel(cancel)?;
+        let old = base.get(&key);
+        let left = comparison.source.get(&key);
+        let right = comparison.target.get(&key);
+        if left == right {
+            continue;
+        }
+        for (name, row) in [(source, left), (target, right)] {
+            if row == old {
+                continue;
+            }
+            let (flag, values) = match (old, row) {
+                (None, Some(values)) => ("INSERT", values),
+                (Some(_), Some(values)) => ("UPDATE", values),
+                (Some(values), None) => ("DELETE", values),
+                (None, None) => continue,
+            };
+            let mut result = vec![Cell::Text(name.to_owned()), Cell::Text(flag.to_owned())];
+            result.extend(values.iter().cloned());
+            output.push(result);
+        }
+    }
+    let mut sort_error = None;
+    output.sort_by(|a, b| {
+        for &index in &comparison.schema.primary {
+            match crate::expr::compare(&a[index + 2], &b[index + 2]) {
+                Ok(std::cmp::Ordering::Equal) => (),
+                Ok(order) => return order,
+                Err(error) => {
+                    sort_error = Some(error);
+                    return std::cmp::Ordering::Equal;
+                }
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    if let Some(error) = sort_error {
+        return Err(error);
+    }
+    let mut columns = vec![
+        Column::new(
+            format!("diff {source} against {target}"),
+            &Kind::Varchar(65535),
+        ),
+        Column::new("flag".into(), &Kind::Varchar(65535)),
+    ];
+    columns.extend(
+        comparison
+            .schema
+            .fields
+            .iter()
+            .map(|field| field.result_column(field.name.clone())),
+    );
+    Ok(Reply {
+        columns,
+        rows: output,
+        ..Default::default()
+    })
+}
+
 fn merge_branch(
     tx: &WriteTransaction,
     view: &View<'_>,
@@ -709,119 +963,32 @@ fn merge_branch(
     target: String,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    let source = format!("{}.{source}", context.database);
-    let target = format!("{}.{target}", context.database);
-    crate::write::protect_system_table(view, &target)?;
-    if view.temporary(&source)?.is_some()
-        || view.temporary(&target)?.is_some()
-        || view
-            .subscription(context.tenant, context.database)?
-            .is_some()
-    {
+    let target_name = format!("{}.{target}", context.database);
+    crate::write::protect_system_table(view, &target_name)?;
+    if source == target {
         return Err(Error::unsupported(
-            "data branch merge requires ordinary persistent tables",
+            "data branch merge requires distinct tables",
         ));
     }
-    let src = view.schema(&source)?;
-    let dst = view.schema(&target)?;
-    let source_id = src
-        .id
-        .ok_or_else(|| storage("source table has no identity"))?;
-    let target_id = dst
-        .id
-        .ok_or_else(|| storage("target table has no identity"))?;
-    let branches = tx.open_table(BRANCHES).map_err(storage)?;
-    let child = source_id.max(target_id);
-    let branch: Branch = branches
-        .get(child)
-        .map_err(storage)?
-        .map(|v| serde_json::from_slice(v.value()).map_err(storage))
-        .transpose()?
-        .ok_or_else(|| Error::unsupported("data branch merge requires direct parent and child"))?;
-    if branch.tenant != context.tenant
-        || branch.child != child
-        || !((branch.parent == source_id && branch.child == target_id)
-            || (branch.parent == target_id && branch.child == source_id))
-    {
-        return Err(Error::unsupported(
-            "data branch merge requires direct parent and child",
-        ));
-    }
-    let base_name = format!("{}.base", branch_database(branch.child));
-    let base_view = View::Write(tx, INTERNAL_TENANT, None);
-    let base = base_view.schema(&base_name)?;
-    if base.id != Some(branch.protection_id) {
-        return Err(storage("invalid data branch protection table"));
-    }
-    fn compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> Result<bool> {
-        let normalize_indexes = |schema: &crate::types::Schema| {
-            let mut indexes = schema.indexes.clone();
-            for index in &mut indexes {
-                index.id = None;
-                index.ivfflat_catalog_ids = None;
-            }
-            serde_json::to_vec(&indexes).map_err(storage)
-        };
-        Ok(a.primary == b.primary
-            && serde_json::to_vec(&a.fields).map_err(storage)?
-                == serde_json::to_vec(&b.fields).map_err(storage)?
-            && normalize_indexes(a)? == normalize_indexes(b)?)
-    }
-    if src.view
-        || dst.view
-        || src.single_primary().is_none()
-        || !src.fields[src.primary[0]].kind.is_integer()
-        || !compatible(&src, &dst)?
-        || !compatible(&src, &base)?
-        || [&src, &dst].iter().any(|s| {
-            s.fields
-                .iter()
-                .any(|f| f.auto_increment || !(f.kind.is_integer() || f.kind.is_text()))
-                || s.indexes.iter().any(|i| !i.is_regular())
-                || !s.foreign_keys.is_empty()
-        })
-    {
-        return Err(Error::unsupported(
-            "data branch merge requires equivalent integer/text tables with one integer primary key",
-        ));
-    }
-    fn rows(
-        view: &View<'_>,
-        name: &str,
-        pk: usize,
-        cancel: &AtomicBool,
-    ) -> Result<BTreeMap<i128, crate::types::Row>> {
-        let mut result = BTreeMap::new();
-        for (_, row) in view.rows(name, cancel, None)? {
-            let key = match row.get(pk) {
-                Some(Cell::Int(v)) => i128::from(*v),
-                Some(Cell::UInt(v)) => i128::from(*v),
-                _ => return Err(storage("invalid integer branch primary key")),
-            };
-            if result.insert(key, row).is_some() {
-                return Err(storage("duplicate branch primary key"));
-            }
-        }
-        Ok(result)
-    }
-    let pk = src.primary[0];
-    let original = rows(&base_view, &base_name, pk, cancel)?;
-    let source_rows = rows(view, &source, pk, cancel)?;
-    let target_rows = rows(view, &target, pk, cancel)?;
-    let keys = original
+    let comparison = compare_branches(view, context, &source, &target, cancel)?;
+    let base = comparison
+        .base
+        .as_ref()
+        .ok_or_else(|| Error::unsupported("data branch merge requires a common ancestor"))?;
+    let keys = base
         .keys()
-        .chain(source_rows.keys())
-        .chain(target_rows.keys())
-        .copied()
+        .chain(comparison.source.keys())
+        .chain(comparison.target.keys())
+        .cloned()
         .collect::<BTreeSet<_>>();
     let mut changes = Vec::new();
-    let table_key = view.key(&target);
+    let table_key = view.key(&target_name);
     let mut bytes = 0usize;
     for key in keys {
         check_cancel(cancel)?;
-        let base_row = original.get(&key);
-        let source_row = source_rows.get(&key);
-        let target_row = target_rows.get(&key);
+        let base_row = base.get(&key);
+        let source_row = comparison.source.get(&key);
+        let target_row = comparison.target.get(&key);
         if source_row == base_row || source_row == target_row {
             continue;
         }
@@ -835,7 +1002,7 @@ fn merge_branch(
         let row = source_row
             .or(target_row)
             .ok_or_else(|| storage("missing branch delta row"))?;
-        let row_key = crate::storage::primary_row_key(&table_key, &dst, row)?;
+        let row_key = crate::storage::primary_row_key(&table_key, &comparison.schema, row)?;
         let value = source_row
             .map(|row| serde_json::to_vec(row).map_err(storage))
             .transpose()?;
@@ -845,7 +1012,7 @@ fn merge_branch(
         }
         changes.push((row_key, value));
     }
-    crate::write::apply_branch_delta(tx, view, target, dst, changes, cancel)?;
+    crate::write::apply_branch_delta(tx, view, target_name, comparison.schema, changes, cancel)?;
     Ok(Reply::default())
 }
 

@@ -735,6 +735,7 @@ pub(super) fn authorize(
             }
             crate::sql::Command::CreateDataBranch { .. }
             | crate::sql::Command::MergeDataBranch { .. }
+            | crate::sql::Command::DiffDataBranch { .. }
             | crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::ShowSnapshots

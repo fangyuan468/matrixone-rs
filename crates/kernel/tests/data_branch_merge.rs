@@ -211,3 +211,186 @@ fn non_admin_is_rejected() {
             .is_err()
     );
 }
+
+#[test]
+fn multi_level_siblings_merge_after_restart_and_conflicts_are_atomic() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
+    sql(&mut s, "INSERT INTO root VALUES(1,10),(2,20)");
+    sql(&mut s, "DATA BRANCH CREATE TABLE left_branch FROM root");
+    sql(&mut s, "DATA BRANCH CREATE TABLE right_branch FROM root");
+    sql(&mut s, "DATA BRANCH CREATE TABLE leaf FROM left_branch");
+    sql(&mut s, "UPDATE leaf SET value=11 WHERE id=1");
+    sql(&mut s, "UPDATE right_branch SET value=21 WHERE id=2");
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    sql(&mut s, "DATA BRANCH MERGE leaf INTO right_branch");
+    assert_eq!(
+        rows(&mut s, "right_branch"),
+        vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(2), Cell::Int(21)],
+        ]
+    );
+    sql(&mut s, "UPDATE leaf SET value=12 WHERE id=1");
+    let before = rows(&mut s, "right_branch");
+    assert!(
+        s.execute("DATA BRANCH MERGE leaf INTO right_branch", &[], false)
+            .is_err()
+    );
+    assert_eq!(rows(&mut s, "right_branch"), before);
+}
+
+#[test]
+fn changed_fork_baselines_and_unrelated_tables_are_rejected() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
+    sql(&mut s, "INSERT INTO root VALUES(1,10)");
+    sql(&mut s, "DATA BRANCH CREATE TABLE early FROM root");
+    sql(&mut s, "UPDATE root SET value=11 WHERE id=1");
+    sql(&mut s, "DATA BRANCH CREATE TABLE late FROM root");
+    let before = rows(&mut s, "late");
+    assert!(
+        s.execute("DATA BRANCH MERGE early INTO late", &[], false)
+            .is_err()
+    );
+    assert_eq!(rows(&mut s, "late"), before);
+    sql(&mut s, "DATA BRANCH CREATE TABLE leaf FROM early");
+    sql(
+        &mut s,
+        "CREATE TABLE unrelated(id INT PRIMARY KEY, value INT)",
+    );
+    assert!(
+        s.execute("DATA BRANCH MERGE leaf INTO unrelated", &[], false)
+            .is_err()
+    );
+    assert!(rows(&mut s, "unrelated").is_empty());
+}
+
+#[test]
+fn ancestor_merge_traverses_deleted_intermediate_identity() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
+    sql(&mut s, "INSERT INTO root VALUES(1,10)");
+    sql(&mut s, "DATA BRANCH CREATE TABLE middle FROM root");
+    sql(&mut s, "DATA BRANCH CREATE TABLE leaf FROM middle");
+    sql(&mut s, "DROP TABLE middle");
+    sql(&mut s, "INSERT INTO leaf VALUES(2,20)");
+    sql(&mut s, "DATA BRANCH MERGE leaf INTO root");
+    assert_eq!(
+        rows(&mut s, "root"),
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+        ]
+    );
+}
+
+#[test]
+fn composite_keys_diff_and_merge_mixed_rows() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE parent(a INT, b INT, v DECIMAL(10,2), note TEXT, active BOOL, PRIMARY KEY(a,b))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO parent VALUES(1,1,10.00,'old',true),(1,2,20.00,NULL,false),(2,1,30.00,'x',true)",
+    );
+    sql(&mut s, "DATA BRANCH CREATE TABLE child FROM parent");
+    sql(
+        &mut s,
+        "UPDATE child SET v=11.00,note=NULL WHERE a=1 AND b=1",
+    );
+    sql(&mut s, "DELETE FROM child WHERE a=2 AND b=1");
+    sql(&mut s, "INSERT INTO child VALUES(3,3,99.99,'new',true)");
+    let result = sql(&mut s, "DATA BRANCH DIFF child AGAINST parent");
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "diff child against parent",
+            "flag",
+            "a",
+            "b",
+            "v",
+            "note",
+            "active"
+        ]
+    );
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .map(|r| (&r[1], &r[2], &r[3]))
+            .collect::<Vec<_>>(),
+        [
+            (&Cell::Text("UPDATE".into()), &Cell::Int(1), &Cell::Int(1)),
+            (&Cell::Text("DELETE".into()), &Cell::Int(2), &Cell::Int(1)),
+            (&Cell::Text("INSERT".into()), &Cell::Int(3), &Cell::Int(3))
+        ]
+    );
+    sql(&mut s, "DATA BRANCH MERGE child INTO parent");
+    assert!(
+        sql(&mut s, "DATA BRANCH DIFF child AGAINST parent")
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT * FROM parent ORDER BY a,b").rows,
+        sql(&mut s, "SELECT * FROM child ORDER BY a,b").rows
+    );
+}
+
+#[test]
+fn diff_unrelated_tables_returns_both_conflicting_rows() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for table in ["a", "b"] {
+        sql(
+            &mut s,
+            &format!("CREATE TABLE {table}(id INT PRIMARY KEY, value INT)"),
+        );
+    }
+    sql(&mut s, "INSERT INTO a VALUES(1,10),(2,20)");
+    sql(&mut s, "INSERT INTO b VALUES(1,11),(3,30)");
+    let result = sql(&mut s, "DATA BRANCH DIFF a AGAINST b");
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(1),
+                Cell::Int(10)
+            ],
+            vec![
+                Cell::Text("b".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(1),
+                Cell::Int(11)
+            ],
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(2),
+                Cell::Int(20)
+            ],
+            vec![
+                Cell::Text("b".into()),
+                Cell::Text("INSERT".into()),
+                Cell::Int(3),
+                Cell::Int(30)
+            ],
+        ]
+    );
+}

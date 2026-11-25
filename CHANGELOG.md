@@ -1,5 +1,17 @@
 # Changelog
 
+### 2026-11-26 — 复合主键分支比较候选
+
+- Added：分支合并和默认 `DATA BRANCH DIFF` 共用表身份、主键编码和受保护基点比较；支持复合主键以及现有普通字段子集，无共同祖先的 DIFF 比较两侧当前行。
+- Validation：固定 MO 原始 `merge_7.sql` 17/17、`diff_2.sql` 67/67；`merge_1.sql` 75/81，其他 DIFF 文件未全部通过。Rocks 定向测试 11/11；产物及限制见本任务 RESULT。
+- Limitations：按最终状态比较，不能代替 MO 历史事件；不同克隆点的保护副本不一致、无祖先合并、快照限定符和 DIFF 输出选项仍不支持。管理员、同库和普通表等边界见 ADR。
+
+### 2026-11-26 — 分支图保守合并候选
+
+- Added：按持久表 ID 查找最近共同祖先，在两条路径保护副本均一致时允许多层和兄弟表沿用现有三方合并。
+- Validation：Rocks 和 redb 聚焦测试各 9/9；官方 `merge_1.sql` 为 63/81（固定基线 61/81），全部 27 份 PITR、merge、diff 原文件均未通过，详见本任务 RESULT。`make inventory` 通过，候选尚未完成验收。
+- Limitations：不同 clone 点副本不一致及无共同祖先时拒绝；基于最终行状态，不等价于 MO 变更流；历史回收、DIFF 和通用 PITR 仍未实现。
+
 ### 2026-11-25 — 持久普通视图绑定增量
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。

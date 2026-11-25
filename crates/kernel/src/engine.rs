@@ -1321,6 +1321,16 @@ impl Session {
             crate::sql::Command::ShowSnapshots => {
                 self.with_view(|view| crate::snapshots::show(&view, context, prepare))
             }
+            crate::sql::Command::DiffDataBranch { source, target } => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "prepared DATA BRANCH DIFF is not implemented",
+                    ));
+                }
+                self.with_view(|view| {
+                    crate::snapshots::diff_branch(&view, context, &source, &target, &self.cancel)
+                })
+            }
             crate::sql::Command::Show(databases, database, filter) => {
                 let target_database = database.as_deref().unwrap_or(&self.database);
                 let names = self.with_view(|v| {

@@ -2814,6 +2814,7 @@ fn execute_with_columns(
     match command {
         Command::CreateDataBranch { .. }
         | Command::MergeDataBranch { .. }
+        | Command::DiffDataBranch { .. }
         | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
         | Command::RestoreAccount { .. }

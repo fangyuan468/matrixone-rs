@@ -1154,6 +1154,10 @@ pub(crate) enum Command {
         source: String,
         target: String,
     },
+    DiffDataBranch {
+        source: String,
+        target: String,
+    },
     CreateDataBranch {
         target: String,
         source: String,
@@ -3540,6 +3544,14 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
     }
     if snapshot_word(&tokens, 0, "data") && snapshot_word(&tokens, 1, "branch") {
         let mut index = 2;
+        if snapshot_word(&tokens, index, "diff") {
+            index += 1;
+            let source = snapshot_identifier(&tokens, &mut index, false)?;
+            snapshot_expect_word(&tokens, &mut index, "against")?;
+            let target = snapshot_identifier(&tokens, &mut index, false)?;
+            snapshot_finish(&tokens, index)?;
+            return Ok(Some(Command::DiffDataBranch { source, target }));
+        }
         if snapshot_word(&tokens, index, "merge") {
             index += 1;
             let source = snapshot_identifier(&tokens, &mut index, false)?;

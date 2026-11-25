@@ -15,3 +15,15 @@
 当前限制：仅当前数据库、管理员、自动提交、直接父子、完全相同的字段与普通索引、单整数主键及整数／文本字段；明确拒绝临时表、订阅、外键及被外键引用、自增、特殊索引、预备语句、其他冲突选项和复杂类型。自增计数器位于自治 sidecar，不能与主存储一同回滚。尚无多层或兄弟 LCA、无 LCA、DIFF 和历史变更流语义；按最终状态比较可能不同于 MO 对中间写入／删除事件的处理。使用分支已有的 v81，未新增格式版本。
 
 对照固定 MO `pkg/frontend/data_branch.go::handleBranchMerge` 默认 `CONFLICT_FAIL`、`diffMergeAgency`、`decideLCABranchTSFromBranchDAG`，及 `data_branch_hashdiff.go::diffDataHelper` 和官方 `test/distributed/cases/git4data/branch/merge/merge_1.sql` 直接父子用例；非完整 MO 兼容。
+
+## 多层路径的保守合并（实现中，2026-11-26）
+
+沿持久表 ID 的父边寻找最近共同祖先；仅在两条路径上的所有边保护表具有相同字段、普通索引定义和逐行内容时，以该共同内容作为基点执行现有三方合并。沿途任一保护副本不同则拒绝，因为祖先在不同 clone 点的变化不能由单一基点安全表达；无共同祖先也仍拒绝。该限制包括某些 MO 能合并的分支。保护表继续保留，未新增格式或回收；调用现有事务及行写 owner，不单独提交。逐行最终状态比较仍不能证明与 MO 变更流完全等价。
+
+依据固定 MO `pkg/frontend/databranchutils/branch_dag.go::FindLCA`、`pkg/frontend/data_branch.go::decideLCABranchTSFromBranchDAG` 与 `pkg/frontend/data_branch_types.go::tarLCASnapshot`/`baseLCASnapshot`（Apache-2.0）；MO 对两条路径分别使用 LCA 的 clone 时间，不能将较晚 clone 的内容当作两侧共同基点。
+
+## 复合键和 DIFF 候选（实现中）
+
+合并与差异共用目录校验、主键编码、共同祖先和受保护基点的行比较；复合主键按已有 `primary_row_key` 生成身份，写回仍使用既有写事务与索引 owner。DIFF 走同一读视图，按主键输出两侧 INSERT/UPDATE/DELETE；无共同祖先按双方现存行做 INSERT 差异。仅支持可安全按现存行比较的相同表结构；历史事件、不同 clone 基点、快照限定符、其他输出选项和不支持的类型明确拒绝。该最终状态子集并不覆盖 MO CollectChanges 的所有历史事件或冲突语义。
+
+参考固定 MO `pkg/frontend/data_branch.go::handleBranchDiff`、`data_branch_hashdiff.go::hashDiff`/`hashDiffIfHasLCA`/`hashDiffIfNoLCA`、`data_branch_output.go::satisfyDiffOutputOpt`（Apache-2.0）。
