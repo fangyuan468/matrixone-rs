@@ -80,6 +80,12 @@ OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关�
 
 ## 依据
 
+### 2026-11-26 匹配组与普通表达式入口接续
+
+固定 MO `flatten_subquery.go::flattenSubquery/insertMarkJoin` 提取相关条件并将可空关联谓词按 TRUE 匹配；`colexec/hashjoin/join.go::container.probe/evalNonEqCondition` 在等值键匹配的同一组内对每行复验不等残余。参考文件按 Apache-2.0 授权；本实现适配现有行式执行器，不复制向量算子。
+
+单普通内表、一个或多个整数等值相关键、简单整数比较及同类型时间列的本地比较可建立有界匹配组。按键查找后逐条以现有表达式 owner 执行完整谓词，只有 TRUE 成立；NULL 键不进入组，NULL 残余不是匹配，重复行仍按同一外行的存在性处理。单键且无相关残余继续使用去重键集合；每组行及键保守计入既有子查询预算，不足时回退。JOIN、聚合和 OR 的普通表达式调用路径按查询及作用域缓存可用计划；内侧视图、深层相关、复杂表达式及不安全类型仍回退。内侧独立过滤保留事务视图与原来源鉴权。IN/NOT IN 继续走原 MARK 三值逻辑；不存在通用 MARK 去关联、spill 或 MO 计划树的声明。具体测试与官方结果以交付记录为准。
+
 2026-11-26 括号入口接续：`engine/subquery.rs` 在现有子查询作用域内去除不带查询子句的 `SetExpr::Query` 包装，再按原 owner 验证和执行被包裹的 SELECT/UNION；带任何子句的包装不被消除。固定 MO `mysql_sql.y::select_with_parens` 构造可嵌套的 `ParenSelect`。此处不改变事务、鉴权或资源所有权，也不实现通用去关联；最终官方回放及权限复测以本轮交付记录为准。
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

@@ -305,6 +305,7 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         "CREATE DATABASE semi_security",
         "CREATE TABLE semi_security.a(id INT)",
         "CREATE TABLE semi_security.b(id INT)",
+        "CREATE VIEW semi_security.v AS SELECT id FROM semi_security.b",
         "INSERT INTO semi_security.a VALUES(1),(2)",
         "CREATE ROLE semi_reader",
         "CREATE USER semi_user IDENTIFIED BY 'synthetic' DEFAULT ROLE semi_reader",
@@ -319,10 +320,12 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         .session;
     let mut user = engine.session_for_user(identity).unwrap();
     let statement = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id)";
+    let joined = "SELECT a.id FROM semi_security.a a JOIN semi_security.a x ON x.id=a.id WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id AND b.id<>x.id)";
+    let inner_view = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.v b WHERE b.id=a.id)";
     let parenthesized = "SELECT a.id FROM semi_security.a a WHERE EXISTS ((SELECT 1 FROM semi_security.b b WHERE b.id=a.id))";
     let union =
         "SELECT EXISTS (((SELECT id FROM semi_security.a) UNION (SELECT id FROM semi_security.b)))";
-    for query in [statement, parenthesized, union] {
+    for query in [statement, parenthesized, joined, union] {
         assert!(user.execute(query, &[], true).is_err());
         assert!(user.execute(query, &[], false).is_err());
     }
@@ -330,7 +333,7 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         &mut admin,
         "GRANT SELECT ON TABLE semi_security.b TO semi_reader",
     );
-    for query in [statement, parenthesized] {
+    for query in [statement, parenthesized, joined] {
         let prepared = user.execute(query, &[], true);
         assert!(prepared.is_ok(), "{query}: {prepared:?}");
         assert!(sql(&mut user, query).rows.is_empty());
@@ -341,7 +344,7 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.a FROM semi_reader",
     );
-    for query in [statement, parenthesized, union] {
+    for query in [statement, parenthesized, joined, union] {
         assert!(user.execute(query, &[], false).is_err());
     }
     sql(
@@ -352,7 +355,7 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.b FROM semi_reader",
     );
-    for query in [statement, parenthesized, union] {
+    for query in [statement, parenthesized, joined, union] {
         assert!(user.execute(query, &[], false).is_err());
     }
     sql(&mut admin, "BEGIN");
@@ -360,10 +363,13 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
     for query in [statement, parenthesized] {
         assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(1)]]);
     }
+    assert!(sql(&mut admin, joined).rows.is_empty());
+    assert_eq!(sql(&mut admin, inner_view).rows, vec![vec![Cell::Int(1)]]);
     sql(&mut admin, "ROLLBACK");
     for query in [statement, parenthesized] {
         assert!(sql(&mut admin, query).rows.is_empty());
     }
+    assert!(sql(&mut admin, inner_view).rows.is_empty());
 }
 
 #[test]
