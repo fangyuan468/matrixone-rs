@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，IVFFLAT post/force）：** 根单表 `mode=post` 按 probe 和过滤扩量生成有限 ANN 候选，再复验关系条件；`mode=force` 禁用 IVF 计划。对无法证明排除 NULL 向量的 nullable 列回退 SQL 扫描；固定 MO 中 `fudge_factor` 不参与扩量，本树接受该选项但不赋予额外行为。近似候选不保证召回；复杂查询、auto 和其他选项未支持，GLOBAL ScopeBoth 持久配置仍欠缺。官方文件和真实客户端结果见检索模块 RESULT。
+
 **Partially confirmed（2026-11-26，全文关系 JOIN）：** 受限普通持久表 JOIN 的 MATCH 按真实来源绑定并使用原表语料评分；安全的布尔、短语 posting 候选进入对应叶，完整 WHERE 和 ON 仍在原作用域复验。外连接 ON 只筛非保留侧。JOIN WHERE/ON 中 MATCH 的标量比较、嵌套 JOIN ON 的 MATCH、聚合或 UPDATE JOIN 与单表限定 MATCH 未覆盖；官方完整结果和真实客户端验证范围见检索模块 RESULT。不代表完整 MO 全文兼容。
 
 

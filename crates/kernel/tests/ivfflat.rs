@@ -159,13 +159,100 @@ fn rank_pre_uses_relational_keys_and_configured_centroid_probes() {
     sql(&mut session, "ROLLBACK");
     assert_eq!(ids(sql(&mut session, query)), narrow);
     assert!(session.execute("SET probe_limit=0", &[], false).is_err());
+    assert_eq!(
+        ids(sql(
+            &mut session,
+            "SELECT id FROM ranked ORDER BY id LIMIT 2 BY RANK WITH OPTION 'mode=post'"
+        )),
+        vec![1, 2]
+    );
+}
+
+#[test]
+fn rank_post_filters_after_bounded_ann_and_force_scans() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranked_post(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 20)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO ranked_post VALUES {values},(241,1,NULL)"),
+    );
+    sql(
+        &mut session,
+        "CREATE INDEX ranked_post_ivf USING ivfflat ON ranked_post(embedding) LISTS=8",
+    );
+    sql(&mut session, "SET probe_limit=8");
+    let base = "SELECT id FROM ranked_post WHERE cohort=1 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    let post = format!("{base}'mode=post'");
+    let force = format!("{base}'mode=force'");
+    assert_eq!(ids(sql(&mut session, &post)), vec![21, 22, 23, 24, 25]);
+    assert_eq!(ids(sql(&mut session, &force)), vec![21, 22, 23, 24, 25]);
+    let nulls = "SELECT id FROM ranked_post WHERE embedding IS NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    assert_eq!(
+        ids(sql(&mut session, &format!("{nulls}'mode=post'"))),
+        vec![241]
+    );
+    assert_eq!(
+        ids(sql(&mut session, &format!("{nulls}'mode=force'"))),
+        vec![241]
+    );
+    let prepared = "SELECT id FROM ranked_post WHERE cohort=? AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        ids(session.execute(prepared, &[Cell::Int(1)], false).unwrap()),
+        vec![21, 22, 23, 24, 25]
+    );
+    let late = "SELECT id FROM ranked_post WHERE id>100 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    assert!(ids(sql(&mut session, &format!("{late}'mode=post'"))).is_empty());
+    assert_eq!(
+        ids(sql(&mut session, &format!("{late}'mode=force'"))),
+        vec![101, 102, 103, 104, 105]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut session,
+            &format!("{late}'mode=post','fudge_factor=1000'")
+        )),
+        Vec::<i64>::new()
+    );
+    let range = "SELECT id FROM ranked_post WHERE cohort=1 AND l2_distance(embedding,'[0]') >= 100 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert_eq!(ids(sql(&mut session, range)), vec![100, 101, 102, 103, 104]);
+    let bad_dimension = "SELECT id FROM ranked_post WHERE cohort=1 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0,1]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert!(session.execute(bad_dimension, &[], false).is_err());
+    sql(&mut session, "SET probe_limit=1");
+    assert!(ids(sql(&mut session, range)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    let mut old_reader = fixture.session();
+    sql(&mut old_reader, "SET probe_limit=8");
+    sql(&mut old_reader, "BEGIN");
+    assert_eq!(ids(sql(&mut old_reader, &post)), vec![21, 22, 23, 24, 25]);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE ranked_post SET cohort=1 WHERE id=1");
+    sql(&mut session, "DELETE FROM ranked_post WHERE id=21");
+    sql(
+        &mut session,
+        "INSERT INTO ranked_post VALUES (242,1,'[0.5]')",
+    );
+    assert_eq!(ids(sql(&mut session, &post)), vec![242, 1, 22, 23, 24]);
+    assert_eq!(ids(sql(&mut old_reader, &post)), vec![21, 22, 23, 24, 25]);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut old_reader, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, &post)), vec![21, 22, 23, 24, 25]);
     assert!(
         session
-            .execute(
-                "SELECT id FROM ranked ORDER BY id LIMIT 2 BY RANK WITH OPTION 'mode=post'",
-                &[],
-                false
-            )
+            .execute(&format!("{base}'mode=auto'"), &[], false)
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(&format!("{base}'mode=post','unknown=1'"), &[], false)
             .is_err()
     );
 }

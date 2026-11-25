@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — IVFFLAT post 与 force
+
+- Added：根单表 rank post 按 probe、距离范围与固定版本的过滤扩量产生 ANN 候选后复验关系条件；force 禁用 IVF 计划。接受固定 MO 不读取的 `fudge_factor`，不赋予它扩量效果。
+- Validation：redb 定向套件及独立 Rocks MySQL 验证候选、probe、NULL、快照和权限；固定 tester 原版 advanced 41/41、pre 33/33、membership 20/20，mode 63/87，其余结果见检索模块 RESULT。
+- Limitations：ANN 不保证完整召回；nullable 向量未证明排除 NULL 时回退 SQL。auto、复杂 rank 形状和其他选项未支持，持久 GLOBAL 向量配置尚未实现。
+
 ### 2026-11-26 — 全文 JOIN 标量过滤边界
 
 - Fixed：JOIN 的 WHERE/ON 中仅将布尔位置的 MATCH 视作命中；暂不支持的分数比较等标量过滤明确拒绝，避免将匹配布尔值误当分数。

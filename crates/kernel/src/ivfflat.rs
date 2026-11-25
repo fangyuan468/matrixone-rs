@@ -1409,6 +1409,21 @@ fn indexed_column(expression: &Expr, schema: &Schema) -> Option<usize> {
         .position(|field| crate::schema::name_eq(&field.name, name))
 }
 
+fn excludes_null_vector(expression: &Expr, schema: &Schema, column: usize) -> bool {
+    match crate::bind::unparenthesized(expression) {
+        Expr::IsNotNull(value) => indexed_column(value, schema) == Some(column),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            excludes_null_vector(left, schema, column)
+                || excludes_null_vector(right, schema, column)
+        }
+        _ => false,
+    }
+}
+
 // Only a literal integer IN list can prove a complete, bounded set without
 // changing SQL coercion or evaluating an arbitrary predicate early.
 fn restricted_primary_keys(
@@ -1489,8 +1504,10 @@ fn plan_search(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Search>> {
-    // A fixed ANN candidate set cannot guarantee enough matches for WHERE.
-    // Let the ordinary executor filter before its streaming exact Top-N.
+    let rank = crate::sql::rank_mode(query);
+    if rank == Some(crate::sql::RankMode::Force) {
+        return Ok(None);
+    }
     if select.distinct.is_some()
         || crate::aggregate::needed(query)
         || view.temporary(name)?.is_some()
@@ -1563,7 +1580,7 @@ fn plan_search(
     {
         return Ok(None);
     }
-    let prefilter = if crate::sql::rank_pre(query) {
+    let prefilter = if rank == Some(crate::sql::RankMode::Pre) {
         if let Some(selection) = &remaining {
             let Some(keys) = relational_keys(selection, schema, view, name, context, cancel)?
             else {
@@ -1578,6 +1595,8 @@ fn plan_search(
     };
     let restricted_keys = if let Some(keys) = &prefilter {
         (keys.len() <= 100).then(|| keys.iter().cloned().collect())
+    } else if rank == Some(crate::sql::RankMode::Post) {
+        None
     } else if let Some(selection) = &remaining {
         let Some(keys) = restricted_primary_keys(selection, schema, view, name, context, cancel)?
         else {
@@ -1588,6 +1607,18 @@ fn plan_search(
         None
     };
     let field = &schema.fields[index.columns[0]];
+    // NULL vectors have no IVF entry. Retain SQL's NULL rows when a post
+    // predicate is not known to exclude them, rather than silently lose them.
+    if rank == Some(crate::sql::RankMode::Post)
+        && field.nullable
+        && ranges.is_empty()
+        && !select
+            .selection
+            .as_ref()
+            .is_some_and(|selection| excludes_null_vector(selection, schema, index.columns[0]))
+    {
+        return Ok(None);
+    }
     let (dimension, wide) = match field.kind {
         Kind::Vector(dimension) => (dimension, false),
         Kind::Vector64(dimension) => (dimension, true),
@@ -1627,7 +1658,32 @@ fn plan_search(
     let offset = query.offset.as_ref().map_or(Ok(0), |offset| {
         crate::expr::row_count(&offset.value, limit_context, "OFFSET")
     })?;
-    let limit = limit.saturating_add(offset);
+    // MO's vector planner picks the SORT node's count; its OFFSET remains on
+    // the outer sort. Other local paths retain their existing LIMIT+OFFSET.
+    let limit = if rank == Some(crate::sql::RankMode::Post) {
+        limit
+    } else {
+        limit.saturating_add(offset)
+    };
+    // Fixed MO's filtered post planner uses LIMIT buckets, not fudge_factor.
+    // Dynamic limits are not literals in that planner and are not expanded.
+    let limit = if rank == Some(crate::sql::RankMode::Post)
+        && remaining.is_some()
+        && matches!(query.limit, Some(Expr::Value(Value::Number(..))))
+    {
+        let factor = if limit < 50 {
+            5.0
+        } else if limit < 100 {
+            2.0
+        } else if limit < 200 {
+            1.5
+        } else {
+            1.3
+        };
+        ((limit as f64 * factor) as u64).max(limit.saturating_add(10))
+    } else {
+        limit
+    };
     if limit == 0 || limit > MAX_CANDIDATE_LIMIT {
         return Ok(None);
     }
@@ -1758,11 +1814,12 @@ fn plan_search(
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
     if crate::batch::telemetry_enabled() {
         eprintln!(
-            "mors_ivfflat_ann probes={} selected_lists={} membership_keys={} range_predicates={} candidates={}",
+            "mors_ivfflat_ann mode={rank:?} probes={} selected_lists={} membership_keys={} range_predicates={} candidate_limit={} candidates={}",
             probes,
             selected.len(),
             prefilter.as_ref().map_or(0, BTreeSet::len),
             ranges.len(),
+            limit,
             candidates.len()
         );
     }

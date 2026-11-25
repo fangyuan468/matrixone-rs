@@ -39,7 +39,15 @@ const INDEX_HINT_MARKER_PREFIX: &str = "__mors_mysql_index_hint_";
 
 // sqlparser has no MO rank option field. Admit the supported root form at the
 // token boundary and preserve its meaning on the query AST; do not discard it.
-fn normalize_rank_pre(tokens: &mut Vec<TokenWithSpan>) -> Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RankMode {
+    Default,
+    Pre,
+    Post,
+    Force,
+}
+
+fn normalize_rank(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<RankMode>> {
     let positions = tokens
         .iter()
         .enumerate()
@@ -74,7 +82,7 @@ fn normalize_rank_pre(tokens: &mut Vec<TokenWithSpan>) -> Result<bool> {
         }
     }
     let Some(n) = rank else {
-        return Ok(false);
+        return Ok(None);
     };
     let end = if positions
         .last()
@@ -84,20 +92,58 @@ fn normalize_rank_pre(tokens: &mut Vec<TokenWithSpan>) -> Result<bool> {
     } else {
         positions.len()
     };
-    if n + 5 != end
-        || !matches!(&tokens[positions[n + 4]].token,
-        Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) if value.eq_ignore_ascii_case("mode=pre"))
-    {
-        return Err(Error::unsupported(
-            "BY RANK currently requires the single option 'mode=pre'",
-        ));
+    let mut mode = RankMode::Default;
+    let mut i = n + 4;
+    while i < end {
+        let value = match &tokens[positions[i]].token {
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value,
+            _ => return Err(Error::unsupported("BY RANK requires string options")),
+        };
+        let Some((key, value)) = value.split_once('=') else {
+            return Err(Error::unsupported("invalid BY RANK option"));
+        };
+        if value.contains('=') {
+            return Err(Error::unsupported("invalid BY RANK option"));
+        }
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mode" => {
+                mode = match value.trim().to_ascii_lowercase().as_str() {
+                    "pre" => RankMode::Pre,
+                    "post" => RankMode::Post,
+                    "force" => RankMode::Force,
+                    _ => return Err(Error::unsupported("unsupported BY RANK mode")),
+                };
+            }
+            // The fixed MO revision parses this option but its planner does not read it.
+            "fudge_factor" => {}
+            _ => return Err(Error::unsupported("unsupported BY RANK option")),
+        }
+        i += 1;
+        if i < end {
+            if tokens[positions[i]].token != Token::Comma || i + 1 == end {
+                return Err(Error::unsupported("invalid BY RANK option list"));
+            }
+            i += 1;
+        }
     }
-    tokens.drain(positions[n]..positions[n + 4] + 1);
-    Ok(true)
+    if i == n + 4 {
+        return Err(Error::unsupported("BY RANK requires options"));
+    }
+    tokens.drain(positions[n]..positions[end - 1] + 1);
+    Ok(Some(mode))
 }
 
-pub(crate) fn rank_pre(query: &Query) -> bool {
-    matches!(query.limit_by.as_slice(), [Expr::Value(Value::Number(value, false))] if value == "0")
+pub(crate) fn rank_mode(query: &Query) -> Option<RankMode> {
+    match query.limit_by.as_slice() {
+        [Expr::Value(Value::Number(value, false))] => match value.as_str() {
+            "0" => Some(RankMode::Pre),
+            "1" => Some(RankMode::Post),
+            "2" => Some(RankMode::Force),
+            "3" => Some(RankMode::Default),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
@@ -1573,10 +1619,10 @@ fn parse_details_with_dialect(
     let mut wide_auto_increment_start = None;
     let mut duplicate_key_ignore = false;
     let mut snapshot_name = None;
-    let mut rank_pre = false;
+    let mut rank = None;
     if !legacy {
         normalize_fulltext_columns(&mut tokens, canonical)?;
-        rank_pre = normalize_rank_pre(&mut tokens)?;
+        rank = normalize_rank(&mut tokens)?;
         snapshot_name = normalize_snapshot_tokens(&mut tokens)?;
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
@@ -1652,7 +1698,7 @@ fn parse_details_with_dialect(
     if let ControlFlow::Break(error) = statement.visit(&mut RejectLimitBy) {
         return Err(error);
     }
-    if rank_pre {
+    if let Some(rank) = rank {
         let Statement::Query(query) = &mut statement else {
             return Err(Error::unsupported("BY RANK requires a root SELECT"));
         };
@@ -1671,9 +1717,16 @@ fn parse_details_with_dialect(
                 "BY RANK currently requires one base table",
             ));
         }
-        query
-            .limit_by
-            .push(Expr::Value(Value::Number("0".into(), false)));
+        query.limit_by.push(Expr::Value(Value::Number(
+            match rank {
+                RankMode::Pre => "0",
+                RankMode::Post => "1",
+                RankMode::Force => "2",
+                RankMode::Default => "3",
+            }
+            .into(),
+            false,
+        )));
     }
     if duplicate_key_ignore {
         let Statement::Insert(insert) = &mut statement else {
@@ -5471,7 +5524,7 @@ fn classify_with_index_options(
             }
             let mut supported_statement = statement.clone();
             if let Statement::Query(supported_query) = &mut supported_statement {
-                if rank_pre(supported_query) {
+                if rank_mode(supported_query).is_some() {
                     supported_query.limit_by.clear();
                 }
                 if let SetExpr::Select(supported_select) = supported_query.body.as_mut() {
