@@ -971,10 +971,8 @@ fn merge_branch(
         ));
     }
     let comparison = compare_branches(view, context, &source, &target, cancel)?;
-    let base = comparison
-        .base
-        .as_ref()
-        .ok_or_else(|| Error::unsupported("data branch merge requires a common ancestor"))?;
+    let empty = BranchRows::new();
+    let base = comparison.base.as_ref().unwrap_or(&empty);
     let keys = base
         .keys()
         .chain(comparison.source.keys())

@@ -27,3 +27,7 @@
 合并与差异共用目录校验、主键编码、共同祖先和受保护基点的行比较；复合主键按已有 `primary_row_key` 生成身份，写回仍使用既有写事务与索引 owner。DIFF 走同一读视图，按主键输出两侧 INSERT/UPDATE/DELETE；无共同祖先按双方现存行做 INSERT 差异。仅支持可安全按现存行比较的相同表结构；历史事件、不同 clone 基点、快照限定符、其他输出选项和不支持的类型明确拒绝。该最终状态子集并不覆盖 MO CollectChanges 的所有历史事件或冲突语义。
 
 参考固定 MO `pkg/frontend/data_branch.go::handleBranchDiff`、`data_branch_hashdiff.go::hashDiff`/`hashDiffIfHasLCA`/`hashDiffIfNoLCA`、`data_branch_output.go::satisfyDiffOutputOpt`（Apache-2.0）。
+
+## 无共同祖先的合并（实现中）
+
+无共同祖先时沿用空基点比较：源表独有行插入目标，相同行不重复写，目标独有行保留；同主键不同值按照默认冲突策略整笔拒绝。删表重建后的新表按新身份处理，不沿用旧表的分支关系。源和目标均无可用共同保护基点时，此规则对应固定 MO `data_branch_hashdiff.go::hashDiffIfNoLCA` 和 `checkConflictAndAppendToBat` 的默认 `CONFLICT_FAIL`；沿用当前最终状态与类型边界，不能推断完整历史流等价。所有写入仍由既有单事务 owner 执行。

@@ -98,11 +98,8 @@ fn reverse_merge_and_identity_checks() {
     assert_eq!(rows(&mut s, "child").len(), 3);
     sql(&mut s, "DROP TABLE parent");
     sql(&mut s, "CREATE TABLE parent(id INT PRIMARY KEY, value INT)");
-    assert!(
-        s.execute("DATA BRANCH MERGE child INTO parent", &[], false)
-            .is_err()
-    );
-    assert!(rows(&mut s, "parent").is_empty());
+    sql(&mut s, "DATA BRANCH MERGE child INTO parent");
+    assert_eq!(rows(&mut s, "parent"), rows(&mut s, "child"));
     sql(&mut s, "BEGIN");
     assert!(
         s.execute("DATA BRANCH MERGE parent INTO child", &[], false)
@@ -210,6 +207,10 @@ fn non_admin_is_rejected() {
         user.execute("DATA BRANCH MERGE child INTO parent", &[], false)
             .is_err()
     );
+    assert!(
+        user.execute("DATA BRANCH DIFF child AGAINST parent", &[], false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -245,7 +246,7 @@ fn multi_level_siblings_merge_after_restart_and_conflicts_are_atomic() {
 }
 
 #[test]
-fn changed_fork_baselines_and_unrelated_tables_are_rejected() {
+fn changed_fork_baselines_are_rejected() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
@@ -259,16 +260,37 @@ fn changed_fork_baselines_and_unrelated_tables_are_rejected() {
             .is_err()
     );
     assert_eq!(rows(&mut s, "late"), before);
-    sql(&mut s, "DATA BRANCH CREATE TABLE leaf FROM early");
-    sql(
-        &mut s,
-        "CREATE TABLE unrelated(id INT PRIMARY KEY, value INT)",
-    );
+}
+
+#[test]
+fn unrelated_merge_preserves_target_and_rejects_conflicts_atomically() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for table in ["source", "target"] {
+        sql(
+            &mut s,
+            &format!("CREATE TABLE {table}(id INT PRIMARY KEY, value INT)"),
+        );
+    }
+    sql(&mut s, "INSERT INTO source VALUES(1,10),(2,20),(3,30)");
+    sql(&mut s, "INSERT INTO target VALUES(1,10),(3,31),(4,40)");
+    let before = rows(&mut s, "target");
     assert!(
-        s.execute("DATA BRANCH MERGE leaf INTO unrelated", &[], false)
+        s.execute("DATA BRANCH MERGE source INTO target", &[], false)
             .is_err()
     );
-    assert!(rows(&mut s, "unrelated").is_empty());
+    assert_eq!(rows(&mut s, "target"), before);
+    sql(&mut s, "UPDATE target SET value=30 WHERE id=3");
+    sql(&mut s, "DATA BRANCH MERGE source INTO target");
+    assert_eq!(
+        rows(&mut s, "target"),
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+            vec![Cell::Int(3), Cell::Int(30)],
+            vec![Cell::Int(4), Cell::Int(40)],
+        ]
+    );
 }
 
 #[test]
