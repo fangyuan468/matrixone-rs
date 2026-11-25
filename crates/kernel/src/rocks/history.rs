@@ -761,6 +761,82 @@ mod tests {
     }
 
     #[test]
+    fn branch_merge_delta_is_recorded_by_existing_history_owner() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mors-history-branch-{}-{}",
+            std::process::id(),
+            now()?
+        ));
+        let cut;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sql = engine.session();
+            for query in [
+                "CREATE TABLE parent(id INT PRIMARY KEY, v INT)",
+                "INSERT INTO parent VALUES(1,10),(2,20)",
+                "DATA BRANCH CREATE TABLE child FROM parent",
+                "UPDATE child SET v=11 WHERE id=1",
+                "DELETE FROM child WHERE id=2",
+                "INSERT INTO child VALUES(3,30)",
+                "CREATE PITR p FOR TABLE default parent RANGE 1 'h'",
+            ] {
+                sql.execute(query, &[], false).unwrap();
+            }
+            cut = now()?;
+            sql.execute("DATA BRANCH MERGE child INTO parent", &[], false)
+                .unwrap();
+        }
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let read = db.begin_read()?;
+            let name = "default.parent";
+            let schema = read
+                .open_table(CATALOG)?
+                .get(name)?
+                .unwrap()
+                .value()
+                .to_vec();
+            let id = serde_json::from_slice::<Schema>(&schema)
+                .unwrap()
+                .id
+                .unwrap();
+            let decode = |bytes: Vec<u8>| serde_json::from_slice::<Vec<Cell>>(&bytes).unwrap();
+            assert_eq!(
+                decode(read.history_row(name, id, &row_key(name, 1), cut)?.unwrap()),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
+            assert_eq!(
+                decode(read.history_row(name, id, &row_key(name, 2), cut)?.unwrap()),
+                vec![Cell::Int(2), Cell::Int(20)]
+            );
+            assert!(
+                read.history_row(name, id, &row_key(name, 3), cut)?
+                    .is_none()
+            );
+            assert_eq!(
+                decode(
+                    read.history_row(name, id, &row_key(name, 1), now()?)?
+                        .unwrap()
+                ),
+                vec![Cell::Int(1), Cell::Int(11)]
+            );
+            assert!(
+                read.history_row(name, id, &row_key(name, 2), now()?)?
+                    .is_none()
+            );
+            assert_eq!(
+                decode(
+                    read.history_row(name, id, &row_key(name, 3), now()?)?
+                        .unwrap()
+                ),
+                vec![Cell::Int(3), Cell::Int(30)]
+            );
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn sql_history_survives_restart_and_tracks_only_committed_changes() -> Result<()> {
         let root =
             std::env::temp_dir().join(format!("mors-history-{}-{}", std::process::id(), now()?));

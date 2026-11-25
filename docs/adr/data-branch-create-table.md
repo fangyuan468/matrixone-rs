@@ -37,3 +37,9 @@
 在已有同一事务视图的有界最终状态差分上，对双方均有不同变化的主键按默认 FAIL、SKIP 保留目标、ACCEPT 应用源端变化处理；其余键继续处理，所有 delta 仍先计算后由现有写 owner 在同一事务提交。冲突信息使用表名、行操作和主键值，复用存储键类型的值格式；不将内部编码暴露给 SQL。快照时点不同、更新后还原和重复写入等历史事件仍无法由最终状态判定，维持拒绝或限制说明，不能声称完整 MO 事件冲突兼容。
 
 DIFF 的 COLUMNS、OUTPUT COUNT、SUMMARY 和 LIMIT 使用同一次行比较的结果，SUMMARY 按来源侧而非表名计数；投影保留所选列顺序并去重，排序使用完整主键。LIMIT 当前排序后截断，固定 MO 在流式收集时截断后排序，子集选择与零值行为仍有差异。非管理员逐表权限尚未接入，继续拒绝。未支持的文件输出仍显式拒绝。按固定 MO `pkg/frontend/data_branch_hashdiff.go::hashDiffIfHasLCA`、`checkConflictAndAppendToBat` 及 `data_branch_output.go::satisfyDiffOutputOpt`、`resolveProjectedIdxes`（Apache-2.0）核对；无新增持久格式或事务 owner。
+
+## 各分叉点的有界状态比较（实现中）
+
+沿表身份分别寻找从最近共同祖先到两个端点的第一条边；各边的保护表分别是对应侧 LCA 克隆点状态。若一侧就是 LCA，两侧均使用另一侧第一条边；若两条边不同，按边子表持久 ID 确定先后并以较早副本作为共享前缀，分别读取并校验两个副本后，当前比较只保留较早的共享前缀；尚未保留 MO 按侧的 tombstone 历史探针。此顺序仅适用于 v81 当前创建契约：子表 ID 由主存储写事务分配，目标、保护表及边在同一单写者事务提交，既有对象 ID 不重用；不使用墙钟推测顺序。所有沿途保护表仍在同一视图内按 ID、schema 检查，缺失或损坏直接失败。端点与共享前缀的最终状态比较覆盖可观察的继承变化，但不是逐事务事件流，不能判定中间修改后还原或重写等事件。不可证明这些条件的其他历史格式仍需拒绝；不引入新存储版本或 GC。
+
+参照固定 MO `data_branch_types.go::{tarLCASnapshot,baseLCASnapshot}`、`data_branch.go::{decideCollectRange,buildSideCollectRange}` 与 `data_branch_hashdiff.go::hashDiffIfHasLCA`（Apache-2.0）。现有行写、索引、提交与历史捕获 owner 不变；命名快照需要源表身份和时点绑定，另行验证。

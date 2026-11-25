@@ -341,20 +341,104 @@ fn multi_level_siblings_merge_after_restart_and_conflicts_are_atomic() {
 }
 
 #[test]
-fn changed_fork_baselines_are_rejected() {
-    let fixture = Fixture::new();
+fn changed_fork_baselines_survive_restart_and_preserve_inherited_changes() {
+    let mut fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE root(id INT PRIMARY KEY, value INT)");
     sql(&mut s, "INSERT INTO root VALUES(1,10)");
     sql(&mut s, "DATA BRANCH CREATE TABLE early FROM root");
     sql(&mut s, "UPDATE root SET value=11 WHERE id=1");
     sql(&mut s, "DATA BRANCH CREATE TABLE late FROM root");
-    let before = rows(&mut s, "late");
+    sql(&mut s, "INSERT INTO early VALUES(2,20)");
+    sql(&mut s, "INSERT INTO late VALUES(3,30)");
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    let diff = sql(&mut s, "DATA BRANCH DIFF late AGAINST early");
+    assert_eq!(diff.rows.len(), 3);
+    sql(&mut s, "DATA BRANCH MERGE late INTO early");
+    assert_eq!(
+        rows(&mut s, "early"),
+        vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(2), Cell::Int(20)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+}
+
+#[test]
+fn multi_level_fork_points_preserve_intermediate_writes_and_conflicts() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for query in [
+        "CREATE TABLE root(id INT PRIMARY KEY, value INT)",
+        "INSERT INTO root VALUES(1,10),(2,20)",
+        "DATA BRANCH CREATE TABLE left_branch FROM root",
+        "UPDATE left_branch SET value=11 WHERE id=1",
+        "DATA BRANCH CREATE TABLE leaf FROM left_branch",
+        "UPDATE root SET value=21 WHERE id=2",
+        "DATA BRANCH CREATE TABLE right_branch FROM root",
+        "UPDATE right_branch SET value=12 WHERE id=1",
+    ] {
+        sql(&mut s, query);
+    }
+    let before = rows(&mut s, "right_branch");
     assert!(
-        s.execute("DATA BRANCH MERGE early INTO late", &[], false)
+        s.execute("DATA BRANCH MERGE leaf INTO right_branch", &[], false)
             .is_err()
     );
-    assert_eq!(rows(&mut s, "late"), before);
+    assert_eq!(rows(&mut s, "right_branch"), before);
+    sql(
+        &mut s,
+        "DATA BRANCH MERGE leaf INTO right_branch WHEN CONFLICT ACCEPT",
+    );
+    assert_eq!(
+        rows(&mut s, "right_branch"),
+        vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(2), Cell::Int(21)],
+        ]
+    );
+}
+
+#[test]
+fn branch_diff_uses_one_transaction_snapshot_and_named_snapshot_stays_readable() {
+    let fixture = Fixture::new();
+    let mut reader = fixture.session();
+    let mut writer = fixture.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE root(id INT PRIMARY KEY, value INT)",
+    );
+    sql(&mut writer, "INSERT INTO root VALUES(1,10)");
+    sql(&mut writer, "DATA BRANCH CREATE TABLE child FROM root");
+    sql(&mut writer, "CREATE SNAPSHOT kept FOR TABLE default root");
+    sql(&mut reader, "BEGIN");
+    assert!(
+        sql(&mut reader, "DATA BRANCH DIFF child AGAINST root")
+            .rows
+            .is_empty()
+    );
+    sql(&mut writer, "UPDATE root SET value=12 WHERE id=1");
+    sql(&mut writer, "UPDATE child SET value=11 WHERE id=1");
+    assert!(
+        sql(&mut reader, "DATA BRANCH DIFF child AGAINST root")
+            .rows
+            .is_empty()
+    );
+    sql(&mut reader, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "DATA BRANCH DIFF child AGAINST root")
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT value FROM root {snapshot='kept'}").rows,
+        vec![vec![Cell::Int(10)]]
+    );
 }
 
 #[test]

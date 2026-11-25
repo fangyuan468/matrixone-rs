@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 分支各克隆点的有界状态比较
+
+- Changed：沿两侧分支身份读取并校验保护副本，以各自 LCA 第一子边定位克隆点，支持多层分支及不同克隆状态的最终行比较与合并。
+- Validation：Rocks 聚焦 15/15、分支 delta 历史捕获与重启测试通过；官方 merge_1/2/3/7、diff_2 整份通过，diff_13 136/137、merge_8 141/172；具体失败和构件见本任务 RESULT。
+- Limitations：最终状态共享基点不等同按侧历史事件及 tombstone 探针；命名快照分支、完整权限及其他分支能力仍未对齐。
+
 ### 2026-11-26 — 分支冲突与差异输出候选
 
 - Added：在已有事务和最终状态差分路径接入冲突 FAIL/SKIP/ACCEPT 及 DIFF 的 COLUMNS、COUNT、SUMMARY、LIMIT；冲突诊断使用主键值。

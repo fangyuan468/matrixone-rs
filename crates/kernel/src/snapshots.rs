@@ -852,10 +852,14 @@ fn compare_branches(
     };
     let base = if let Some(depth) = source_depth {
         source_edges.truncate(depth);
-        source_edges.extend(target_edges);
         let internal = view.with_tenant(INTERNAL_TENANT);
-        let mut base: Option<BranchRows> = None;
-        for edge in &source_edges {
+        let mut source_anchor = None;
+        let mut target_anchor = None;
+        for (side, edge) in source_edges
+            .iter()
+            .map(|edge| (0, edge))
+            .chain(target_edges.iter().map(|edge| (1, edge)))
+        {
             let name = format!("{}.base", branch_database(edge.child));
             let schema = internal.schema(&name)?;
             if schema.id != Some(edge.protection_id) {
@@ -865,14 +869,25 @@ fn compare_branches(
                 return Err(Error::unsupported("data branch protection schema differs"));
             }
             let rows = branch_rows(&internal, &name, &src, cancel)?;
-            if base.as_ref().is_some_and(|old| old != &rows) {
-                return Err(Error::unsupported(
-                    "data branch merge requires matching protection copies along both paths",
-                ));
+            if side == 0 && Some(edge.child) == source_edges.last().map(|e| e.child) {
+                source_anchor = Some((edge.child, rows));
+            } else if side == 1 && Some(edge.child) == target_edges.last().map(|e| e.child) {
+                target_anchor = Some((edge.child, rows));
             }
-            base = Some(rows);
         }
-        base
+        // Branch IDs are allocated with their protection copy in the same
+        // single-writer transaction, so the lower first-child ID is the
+        // earlier LCA state. Intermediate copies can legitimately differ:
+        // their parent may have changed before the next clone.
+        match (source_anchor, target_anchor) {
+            (Some(source), Some(target)) => Some(if source.0 < target.0 {
+                source.1
+            } else {
+                target.1
+            }),
+            (Some((_, rows)), None) | (None, Some((_, rows))) => Some(rows),
+            (None, None) => None,
+        }
     } else {
         None
     };
