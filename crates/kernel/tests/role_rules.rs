@@ -215,6 +215,14 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
         vec![vec![text("primary_role")]]
     );
     assert_eq!(
+        sql(
+            &mut app,
+            "WITH c AS (SELECT current_role() AS r) SELECT r FROM c"
+        )
+        .rows,
+        vec![vec![text("primary_role")]]
+    );
+    assert_eq!(
         sql(&mut app, "SELECT * FROM d1.t1 ORDER BY a").rows.len(),
         3
     );
@@ -226,6 +234,14 @@ fn remap_filters_rows_and_merges_primary_secondary_and_inherited_roles() {
     assert_eq!(
         sql(&mut app, "SELECT x.a,x.age FROM d1.t1 AS x ORDER BY x.a").rows,
         vec![vec![int(100), int(30)]]
+    );
+    assert_eq!(
+        sql(&mut app, "WITH c AS (SELECT a FROM d1.t1) SELECT a FROM c").rows,
+        vec![vec![int(100)]]
+    );
+    assert_eq!(
+        sql(&mut app, "WITH c AS (SELECT a FROM d1.t1) SELECT 1").rows,
+        vec![vec![int(1)]]
     );
     sql(&mut app, "SET SECONDARY ROLE ALL");
     assert_eq!(

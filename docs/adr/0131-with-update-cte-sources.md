@@ -21,4 +21,10 @@ sqlparser 0.53 已把 `WITH ... UPDATE` 表示为 `Query/SetExpr::Update`，但�
 
 MO 使用计划树、CTE binding context 和向量 batch；Rust 将非递归 CTE 内联为行式派生来源，沿用 4 MiB 内部 SELECT/JOIN 物化预算和多目标 16 MiB 写集预算，不移植计划树、向量执行器或 spill。无新增依赖、存储格式、ABI 或 wire 变化，最大格式保持 v68，ABI 14，feature bits 31。
 
-本块接受 UPDATE 目标树和 FROM 中的非递归 CTE 只读来源，不扩展通用 WITH SELECT、递归 CTE、INSERT/DELETE CTE、CTE 写入、物化 hint 或完整子查询。未使用 CTE 只做支持形状校验，其目录存在性和权限仍由实际执行的来源检查，未接受 MO 的未使用声明语义预绑定。普通单表 UPDATE 的标量子查询既有拒绝保持。生成列、外键、FROM 后 ORDER BY/LIMIT 执行、临时关系或视图目标、完整事务锁及分布式能力不在本块范围。
+本块接受 UPDATE 目标树和 FROM 中的非递归 CTE 只读来源，不扩展完整 WITH SELECT、递归 CTE、INSERT/DELETE CTE、CTE 写入、物化 hint 或完整子查询。普通单表 UPDATE 的标量子查询既有拒绝保持。生成列、外键、FROM 后 ORDER BY/LIMIT 执行、临时关系或视图目标、完整事务锁及分布式能力不在本块范围。
+
+## 2026-11-26：未引用声明的绑定和授权
+
+原决策只对未使用声明校验形状，导致可跳过目录和权限检查。现按固定 MO `preprocessCte` 的逐声明 check-only 绑定，保留按顺序展开的声明 AST；SELECT、UPDATE 和 CREATE VIEW 以所在执行的同一事务 View 走现有派生查询绑定和来源鉴权，PREPARE 与执行分别检查。视图使用持久来源和原 DEFINER/INVOKER 身份，读取时依据保存的原始 DDL 重新检查。无原始 DDL 的旧视图不能恢复此前已丢弃的声明。递归、嵌套 WITH 等不支持形状仍拒绝。
+
+降级会消除、复制或重排某些占位符；对检测到此类变化的查询返回不支持，而不是执行错误参数。单次引用且顺序保持的已有参数路径继续使用原编译绑定。此检查不是完整的 CTE 参数身份绑定，其他已有参数限制及视图绑定限制仍在。

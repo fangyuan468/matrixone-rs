@@ -36,7 +36,7 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1685 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 102 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 2785 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 2861 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 213 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 782 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
@@ -71,7 +71,7 @@
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 335 |
 | [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 340 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
-| [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 1581 |
+| [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 1608 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 2966 |
 | [crates/kernel/src/foreign_key_write_tests.rs](../crates/kernel/src/foreign_key_write_tests.rs) | 214 |
 | [crates/kernel/src/foreign_keys.rs](../crates/kernel/src/foreign_keys.rs) | 428 |
@@ -111,7 +111,7 @@
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 956 |
 | [crates/kernel/src/snapshots.rs](../crates/kernel/src/snapshots.rs) | 1712 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 60 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5327 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5460 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 2098 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 685 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
@@ -239,12 +239,12 @@
 | [crates/kernel/tests/role_inheritance.rs](../crates/kernel/tests/role_inheritance.rs) | 285 |
 | [crates/kernel/tests/role_login.rs](../crates/kernel/tests/role_login.rs) | 277 |
 | [crates/kernel/tests/role_membership.rs](../crates/kernel/tests/role_membership.rs) | 502 |
-| [crates/kernel/tests/role_rules.rs](../crates/kernel/tests/role_rules.rs) | 560 |
+| [crates/kernel/tests/role_rules.rs](../crates/kernel/tests/role_rules.rs) | 576 |
 | [crates/kernel/tests/row_locking.rs](../crates/kernel/tests/row_locking.rs) | 327 |
 | [crates/kernel/tests/scalar_division.rs](../crates/kernel/tests/scalar_division.rs) | 371 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 277 |
 | [crates/kernel/tests/secondary_indexes.rs](../crates/kernel/tests/secondary_indexes.rs) | 409 |
-| [crates/kernel/tests/select_cte.rs](../crates/kernel/tests/select_cte.rs) | 52 |
+| [crates/kernel/tests/select_cte.rs](../crates/kernel/tests/select_cte.rs) | 292 |
 | [crates/kernel/tests/select_distinct.rs](../crates/kernel/tests/select_distinct.rs) | 220 |
 | [crates/kernel/tests/select_for_update.rs](../crates/kernel/tests/select_for_update.rs) | 280 |
 | [crates/kernel/tests/sequence_column_positions.rs](../crates/kernel/tests/sequence_column_positions.rs) | 192 |
@@ -372,7 +372,7 @@
 | [internal/gateway/result.go](../internal/gateway/result.go) | 547 |
 | [internal/gateway/rocks_load_crash_test.go](../internal/gateway/rocks_load_crash_test.go) | 279 |
 | [internal/gateway/rocks_load_snapshot_test.go](../internal/gateway/rocks_load_snapshot_test.go) | 79 |
-| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 232 |
+| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 254 |
 | [internal/gateway/runtime_filter_test.go](../internal/gateway/runtime_filter_test.go) | 58 |
 | [internal/gateway/scalar_division_test.go](../internal/gateway/scalar_division_test.go) | 52 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 154 |
@@ -517,6 +517,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 510 个代码文件，186072 行。
+合计 510 个代码文件，186586 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

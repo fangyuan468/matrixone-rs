@@ -50,3 +50,243 @@ fn ordinary_cte_preparation_and_execution_keep_parameters() {
         vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
     );
 }
+
+#[test]
+fn cte_parameter_expansion_rejects_lost_duplicated_or_reordered_values() {
+    let fixture = Fixture::new();
+    let mut session = fixture.engine.as_ref().unwrap().session();
+    for query in [
+        "WITH c AS (SELECT ? AS n) SELECT 1",
+        "WITH c AS (SELECT ? AS n) SELECT a.n FROM c a, c b",
+        "WITH a AS (SELECT ? AS n), b AS (SELECT ? AS n) SELECT b.n,a.n FROM b,a",
+    ] {
+        assert!(session.execute(query, &[], true).is_err(), "{query}");
+    }
+    let query = "WITH c AS (SELECT ? AS n) SELECT n FROM c";
+    session.execute(query, &[], true).unwrap();
+    assert_eq!(
+        session.execute(query, &[Cell::Int(9)], false).unwrap().rows,
+        vec![vec![Cell::Int(9)]]
+    );
+}
+
+#[test]
+fn cte_declarations_bind_and_reauthorize_even_when_unreferenced() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE cte_auth",
+        "CREATE TABLE cte_auth.secret(id INT)",
+        "CREATE TABLE default.secret(id INT)",
+        "INSERT INTO cte_auth.secret VALUES (7)",
+        "CREATE TABLE cte_auth.dst(id INT)",
+        "INSERT INTO cte_auth.dst VALUES (1)",
+        "CREATE ROLE cte_reader",
+        "CREATE ROLE cte_consumer",
+        "CREATE USER cte_user IDENTIFIED BY 'synthetic' DEFAULT ROLE cte_reader",
+        "CREATE USER cte_other IDENTIFIED BY 'synthetic' DEFAULT ROLE cte_consumer",
+        "GRANT CREATE VIEW ON DATABASE cte_auth TO cte_reader",
+        "GRANT UPDATE ON TABLE cte_auth.dst TO cte_reader",
+        "GRANT SELECT ON TABLE cte_auth.dst TO cte_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "cte_user", None)
+        .unwrap()
+        .unwrap();
+    let mut reader = engine.session_for_user(identity.session).unwrap();
+    let identity = engine
+        .internal_account_user("sys", "cte_other", None)
+        .unwrap()
+        .unwrap();
+    let mut consumer = engine.session_for_user(identity.session).unwrap();
+    let unused = "WITH x AS (SELECT id FROM cte_auth.secret) SELECT 1";
+    let used = "WITH x AS (SELECT id FROM cte_auth.secret) SELECT id FROM x";
+    let chain = "WITH x AS (SELECT id FROM cte_auth.secret), y AS (SELECT id FROM x) SELECT 1";
+    let nested = "WITH x AS (SELECT (SELECT id FROM cte_auth.secret) AS n) SELECT 1";
+    let update = "WITH x AS (SELECT id FROM cte_auth.secret) UPDATE cte_auth.dst SET id=2";
+    // A preceding CTE shadows the table with the same name. A later CTE is
+    // not visible early, so its missing relation must still fail binding.
+    assert_eq!(
+        sql(
+            &mut reader,
+            "WITH secret AS (SELECT 1 AS id), y AS (SELECT id FROM secret) SELECT id FROM y"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert!(
+        reader
+            .execute(
+                "WITH x AS (SELECT id FROM later), later AS (SELECT 1 AS id) SELECT 1",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    for query in [unused, used, chain, nested, update] {
+        for prepare in [false, true] {
+            assert!(reader.execute(query, &[], prepare).is_err(), "{query}");
+        }
+    }
+    assert!(
+        reader
+            .execute(&format!("PREPARE p FROM '{unused}'"), &[], false)
+            .is_err()
+    );
+    let create =
+        "CREATE VIEW cte_auth.v AS WITH x AS (SELECT id FROM cte_auth.secret) SELECT 1 AS value";
+    assert!(reader.execute(create, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE cte_auth.secret TO cte_reader",
+    );
+    for query in [unused, used, chain, nested] {
+        reader.execute(query, &[], true).unwrap();
+        assert_eq!(sql(&mut reader, query).rows.len(), 1);
+    }
+    sql(&mut reader, update);
+    assert_eq!(
+        sql(&mut admin, "SELECT id FROM cte_auth.dst").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut reader, &format!("PREPARE p FROM '{unused}'"));
+    sql(&mut reader, create);
+    sql(&mut admin, "GRANT SELECT ON VIEW cte_auth.v TO cte_reader");
+    sql(
+        &mut admin,
+        "GRANT SELECT ON VIEW cte_auth.v TO cte_consumer",
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT * FROM cte_auth.v").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut consumer, "SELECT * FROM cte_auth.v").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut reader, "SET view_security_type = 'INVOKER'");
+    sql(
+        &mut reader,
+        "CREATE VIEW cte_auth.vi AS WITH x AS (SELECT id FROM cte_auth.secret) SELECT 1 AS value",
+    );
+    sql(
+        &mut admin,
+        "GRANT SELECT ON VIEW cte_auth.vi TO cte_consumer",
+    );
+    assert!(
+        consumer
+            .execute("SELECT * FROM cte_auth.vi", &[], false)
+            .is_err()
+    );
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE cte_auth.secret TO cte_consumer",
+    );
+    assert_eq!(
+        sql(&mut consumer, "SELECT * FROM cte_auth.vi").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE cte_auth.secret FROM cte_consumer",
+    );
+    assert!(
+        consumer
+            .execute("SELECT * FROM cte_auth.vi", &[], false)
+            .is_err()
+    );
+    for query in [
+        "WITH x AS (SELECT id FROM cte_auth.missing) SELECT 1",
+        "WITH x AS (SELECT missing FROM cte_auth.secret) SELECT 1",
+        "WITH x AS (SELECT SUM(true) AS v FROM cte_auth.secret) SELECT 1",
+        "WITH RECURSIVE x AS (SELECT id FROM cte_auth.secret) SELECT 1",
+        "WITH x AS (SELECT id FROM cte_auth.secret), x AS (SELECT 1) SELECT 1",
+        "WITH x AS (SELECT 1) SELECT * FROM (WITH x AS (SELECT id FROM cte_auth.secret) SELECT * FROM x) q",
+    ] {
+        assert!(reader.execute(query, &[], false).is_err(), "{query}");
+        assert!(reader.execute(query, &[], true).is_err(), "{query}");
+    }
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE cte_auth.secret FROM cte_reader",
+    );
+    for query in [
+        unused,
+        used,
+        chain,
+        nested,
+        update,
+        "EXECUTE p",
+        "SELECT * FROM cte_auth.v",
+    ] {
+        assert!(reader.execute(query, &[], false).is_err(), "{query}");
+    }
+    assert!(
+        consumer
+            .execute("SELECT * FROM cte_auth.v", &[], false)
+            .is_err()
+    );
+
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "CREATE TABLE cte_auth.tx_only (id INT)");
+    let transaction_query = "WITH c AS (SELECT id FROM cte_auth.tx_only) SELECT 1";
+    assert_eq!(
+        sql(&mut admin, transaction_query).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut admin, "ROLLBACK");
+    assert!(admin.execute(transaction_query, &[], false).is_err());
+}
+
+#[test]
+fn cte_declaration_authorization_is_scoped_to_the_tenant() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut system = engine.session();
+    for account in ["cte_a", "cte_b"] {
+        sql(
+            &mut system,
+            &format!("CREATE ACCOUNT {account} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+    }
+    let session = |account: &str| {
+        let tenant = engine
+            .internal_account_admin(account, "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        engine.session_for_tenant(tenant).unwrap()
+    };
+    let mut a = session("cte_a");
+    let mut b = session("cte_b");
+    for admin in [&mut a, &mut b] {
+        for statement in [
+            "CREATE TABLE default.t(id INT)",
+            "CREATE ROLE reader",
+            "CREATE USER reader_user IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+        ] {
+            sql(admin, statement);
+        }
+    }
+    sql(&mut a, "GRANT SELECT ON TABLE default.t TO reader");
+    let reader = |account: &str| {
+        let identity = engine
+            .internal_account_user(account, "reader_user", None)
+            .unwrap()
+            .unwrap();
+        engine.session_for_user(identity.session).unwrap()
+    };
+    let mut reader_a = reader("cte_a");
+    let mut reader_b = reader("cte_b");
+    let query = "WITH c AS (SELECT id FROM default.t) SELECT 1";
+    assert_eq!(sql(&mut reader_a, query).rows, vec![vec![Cell::Int(1)]]);
+    assert!(reader_b.execute(query, &[], false).is_err());
+    sql(&mut b, "GRANT SELECT ON TABLE default.t TO reader");
+    assert_eq!(sql(&mut reader_b, query).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut a, "REVOKE SELECT ON TABLE default.t FROM reader");
+    assert!(reader_a.execute(query, &[], false).is_err());
+    assert_eq!(sql(&mut reader_b, query).rows, vec![vec![Cell::Int(1)]]);
+}

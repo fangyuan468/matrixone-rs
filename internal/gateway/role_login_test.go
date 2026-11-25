@@ -84,6 +84,28 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 		t.Fatalf("ungranted role login returned %v", err)
 	}
 	member := connect("a:member:r1", "synthetic-user", "")
+	cteQuery := "WITH hidden AS (SELECT id FROM default.private_t) SELECT 1"
+	var cteValue int
+	if err := member.QueryRow(cteQuery).Scan(&cteValue); err == nil {
+		t.Fatal("unreferenced CTE bypassed SELECT permission")
+	}
+	if statement, err := member.Prepare(cteQuery); err == nil {
+		statement.Close()
+		t.Fatal("unreferenced CTE bypassed prepare permission")
+	}
+	execSQL(t, admin, "GRANT SELECT ON TABLE default.private_t TO r1")
+	preparedCTE, err := member.Prepare(cteQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preparedCTE.QueryRow().Scan(&cteValue); err != nil || cteValue != 1 {
+		t.Fatalf("authorized CTE: value=%d error=%v", cteValue, err)
+	}
+	execSQL(t, admin, "REVOKE SELECT ON TABLE default.private_t FROM r1")
+	if err := preparedCTE.QueryRow().Scan(&cteValue); err == nil {
+		t.Fatal("prepared CTE bypassed permission revocation")
+	}
+	preparedCTE.Close()
 	// The virtual user catalog reads the same tenant-scoped identity and lock
 	// records as authentication, and checks grants on every execution.
 	execSQL(t, system, "CREATE ACCOUNT b ADMIN_NAME admin IDENTIFIED BY 'synthetic-admin'")

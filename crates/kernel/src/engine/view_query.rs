@@ -264,6 +264,33 @@ fn execute(
                     .role
                     .map_or(SecurityContext::Administrator, SecurityContext::Definer)
             };
+            if let Some(source) = &definition.source {
+                let checks = crate::sql::cte_check_queries(source)
+                    .map_err(|_| storage("invalid stored view CTE declaration"))?;
+                if !checks.is_empty() {
+                    let cte_subqueries = subquery::Execution::for_view_security(
+                        session,
+                        view,
+                        inner_context,
+                        security,
+                    );
+                    let cte_context = EvalContext {
+                        subqueries: Some(&cte_subqueries),
+                        ..inner_context
+                    };
+                    for check in &checks {
+                        authorize_derived_sources(
+                            view,
+                            check,
+                            cte_context,
+                            cancel,
+                            security,
+                            &mut HashSet::new(),
+                        )?;
+                        derived_query::select(session, check, view, cte_context, true)?;
+                    }
+                }
+            }
             let inner_command = crate::sql::Command::Select(inner.clone(), 0);
             if crate::sql::has_derived(&inner) {
                 authorize_derived_sources(

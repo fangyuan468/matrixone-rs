@@ -727,13 +727,17 @@ impl VisitorMut for ExpandCtes<'_> {
     }
 }
 
-fn lower_nonrecursive_with(statement: &mut Statement) -> Result<()> {
+fn lower_nonrecursive_with(
+    statement: &mut Statement,
+    checks: &mut Vec<(Query, TableAlias)>,
+    validate: bool,
+) -> Result<()> {
     // A view's query has the same declaration scope as a top-level SELECT.
     // Keep the CREATE VIEW wrapper for its own shape check and source text;
     // the stored executable query is the lowered, self-contained form.
     if let Statement::CreateView { query, .. } = statement {
         let mut inner = Statement::Query(query.clone());
-        lower_nonrecursive_with(&mut inner)?;
+        lower_nonrecursive_with(&mut inner, checks, validate)?;
         let Statement::Query(lowered) = inner else {
             return Err(Error::unsupported("view query is not implemented"));
         };
@@ -794,10 +798,13 @@ fn lower_nonrecursive_with(statement: &mut Statement) -> Result<()> {
         }
         // Validate every declaration, including an unused one, before the WITH
         // wrapper is removed. Catalog binding still occurs when a source runs.
-        match classify(Statement::Query(Box::new(query.clone())), 0, true)? {
-            Command::Select(..) => (),
-            _ => return Err(Error::unsupported("CTE query is not implemented")),
+        if validate {
+            match classify(Statement::Query(Box::new(query.clone())), 0, true)? {
+                Command::Select(..) => (),
+                _ => return Err(Error::unsupported("CTE query is not implemented")),
+            }
         }
+        checks.push((query.clone(), cte.alias.clone()));
         sources.insert(
             key,
             CteSource {
@@ -825,6 +832,126 @@ fn lower_nonrecursive_with(statement: &mut Statement) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Inlining can remove, duplicate or reorder placeholders. Until parameters are
+// bound to declaration identities, reject only those transformations rather
+// than execute a statement with the wrong values or parameter count.
+fn validate_cte_parameter_order(statement: &Statement) -> Result<()> {
+    let query = match statement {
+        Statement::Query(query) | Statement::CreateView { query, .. } => query,
+        _ => return Ok(()),
+    };
+    if query.with.is_none() {
+        return Ok(());
+    }
+    struct Mark(Vec<String>);
+    impl VisitorMut for Mark {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            let value = match expr {
+                Expr::Value(Value::Placeholder(value)) => Some(value),
+                Expr::MatchAgainst {
+                    match_value: Value::Placeholder(value),
+                    ..
+                } => Some(value),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let marker = format!("__mors_cte_parameter_{}", self.0.len());
+                *value = marker.clone();
+                self.0.push(marker);
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    struct Read(Vec<String>);
+    impl Visitor for Read {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match expr {
+                Expr::Value(Value::Placeholder(value))
+                | Expr::MatchAgainst {
+                    match_value: Value::Placeholder(value),
+                    ..
+                } => self.0.push(value.clone()),
+                _ => (),
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut marked = statement.clone();
+    let mut before = Mark(Vec::new());
+    let _ = VisitMut::visit(&mut marked, &mut before);
+    if before.0.is_empty() {
+        return Ok(());
+    }
+    lower_nonrecursive_with(&mut marked, &mut Vec::new(), false)?;
+    let mut after = Read(Vec::new());
+    let _ = marked.visit(&mut after);
+    if before.0 != after.0 {
+        return Err(Error::unsupported(
+            "CTE parameter expansion changes parameter order or count",
+        ));
+    }
+    Ok(())
+}
+
+// MatrixOne preprocessCte binds every declaration in declaration order, even
+// when no outer relation references it (query_builder.go, Apache-2.0). Keep
+// these checks separate from the inlined executable tree so their binding runs
+// against the same catalog view and security context as the enclosing query.
+pub(crate) fn cte_check_queries(sql: &str) -> Result<Vec<Query>> {
+    let (mut statement, _, _, _) = parse_details(sql, false)?;
+    let mut checks = Vec::new();
+    lower_nonrecursive_with(&mut statement, &mut checks, true)?;
+    checks
+        .into_iter()
+        .map(|(query, alias)| {
+            let mut select = empty_select();
+            select
+                .projection
+                .push(SelectItem::Wildcard(Default::default()));
+            select.from.push(TableWithJoins {
+                relation: TableFactor::Derived {
+                    lateral: false,
+                    subquery: Box::new(query),
+                    alias: Some(alias),
+                },
+                joins: Vec::new(),
+            });
+            let mut statement =
+                Statement::Query(Box::new(bare_query(SetExpr::Select(Box::new(select)))));
+            let mut shape = statement.clone();
+            let mut shape_bind = Bind {
+                params: &[],
+                count: 0,
+                prepare: true,
+                shape: true,
+                cte_check: true,
+            };
+            if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut shape_bind) {
+                return Err(error);
+            }
+            classify(shape, shape_bind.count, true)?;
+            normalize_dual(&mut statement)?;
+            crate::labels::preserve_parameter_headings(&mut statement);
+            let mut bind = Bind {
+                params: &[],
+                count: 0,
+                prepare: true,
+                shape: false,
+                cte_check: true,
+            };
+            if let ControlFlow::Break(error) = VisitMut::visit(&mut statement, &mut bind) {
+                return Err(error);
+            }
+            match classify(statement, bind.count, false)? {
+                Command::Select(query, _) => Ok(query),
+                _ => Err(Error::unsupported("CTE declaration is not a SELECT")),
+            }
+        })
+        .collect()
 }
 
 impl Dialect for MoDialect {
@@ -3324,6 +3451,7 @@ struct Bind<'a> {
     count: usize,
     prepare: bool,
     shape: bool,
+    cte_check: bool,
 }
 impl VisitorMut for Bind<'_> {
     type Break = Error;
@@ -3391,6 +3519,7 @@ impl VisitorMut for Bind<'_> {
         // owner retains that value, reject it rather than return a live role.
         if self.prepare
             && !self.shape
+            && !self.cte_check
             && matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("current_role"))
         {
             return ControlFlow::Break(Error::unsupported(
@@ -3687,7 +3816,7 @@ pub(crate) fn compile_remapped(
     compile_with_legacy_strings(sql, params, prepare, false, Some((database, rules)))
 }
 
-fn apply_rewrites(
+pub(crate) fn apply_rewrites(
     statement: &mut Statement,
     database: &str,
     rules: &BTreeMap<String, Query>,
@@ -3759,6 +3888,7 @@ pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
         count: 0,
         prepare: true,
         shape: true,
+        cte_check: false,
     };
     if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut bind) {
         return Err(error);
@@ -3814,7 +3944,8 @@ fn compile_with_legacy_strings(
     }
     validate_select_locks(&statement)?;
     if !legacy {
-        lower_nonrecursive_with(&mut statement)?;
+        validate_cte_parameter_order(&statement)?;
+        lower_nonrecursive_with(&mut statement, &mut Vec::new(), true)?;
     }
     if !matches!(statement, Statement::Query(_)) {
         struct IndexHints;
@@ -3966,6 +4097,7 @@ fn compile_with_legacy_strings(
         count: 0,
         prepare: true,
         shape: true,
+        cte_check: false,
     };
     if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut shape_bind) {
         return Err(error);
@@ -3988,6 +4120,7 @@ fn compile_with_legacy_strings(
         count: 0,
         prepare,
         shape: false,
+        cte_check: false,
     };
     if let ControlFlow::Break(error) = VisitMut::visit(&mut statement, &mut bind) {
         return Err(error);
