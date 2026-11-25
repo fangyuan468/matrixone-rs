@@ -46,6 +46,69 @@ struct Policy {
     table: String,
     id: u64,
     hours: u32,
+    #[serde(default = "hour_unit")]
+    unit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    length: Option<u32>,
+}
+
+fn hour_unit() -> String {
+    "h".to_owned()
+}
+
+impl Policy {
+    fn set_range(&mut self, length: u32, unit: &str) {
+        self.unit = unit.to_owned();
+        // Old readers reject values over 100 instead of interpreting days,
+        // months or years as hours.
+        self.hours = if unit == "h" { length } else { 101 };
+        self.length = if unit == "h" { None } else { Some(length) };
+    }
+
+    fn range_length(&self) -> Result<u32> {
+        let length = if self.unit == "h" && self.length.is_none() {
+            self.hours
+        } else if self.unit != "h" && self.hours == 101 {
+            self.length
+                .ok_or_else(|| io::Error::other("invalid PITR range"))?
+        } else {
+            return Err(io::Error::other("invalid PITR range"));
+        };
+        if length > 100 {
+            return Err(io::Error::other("invalid PITR range"));
+        }
+        Ok(length)
+    }
+}
+
+// Match MO addTimeSpan: calendar subtraction normalizes an overflowing day
+// into the following month (e.g. March 31 minus one month).
+fn range_start(stamp: u64, length: u32, unit: &str) -> Result<u64> {
+    use chrono::{Datelike, Duration, TimeZone, Utc};
+    let date = Utc
+        .timestamp_opt(
+            (stamp / 1_000_000_000) as i64,
+            (stamp % 1_000_000_000) as u32,
+        )
+        .single()
+        .ok_or_else(|| io::Error::other("invalid PITR clock"))?;
+    let start = match unit {
+        "h" => date.checked_sub_signed(Duration::hours(i64::from(length))),
+        "d" => date.checked_sub_signed(Duration::days(i64::from(length))),
+        "mo" | "y" => {
+            let months = i64::from(length) * if unit == "y" { 12 } else { 1 };
+            let month = i64::from(date.year()) * 12 + i64::from(date.month0()) - months;
+            let year = i32::try_from(month.div_euclid(12)).map_err(io::Error::other)?;
+            let first = date
+                .with_day(1)
+                .and_then(|v| v.with_year(year))
+                .and_then(|v| v.with_month(month.rem_euclid(12) as u32 + 1));
+            first.and_then(|v| v.checked_add_signed(Duration::days(i64::from(date.day() - 1))))
+        }
+        _ => return Err(io::Error::other("invalid PITR unit")),
+    }
+    .ok_or_else(|| io::Error::other("invalid PITR range"))?;
+    Ok(start.timestamp_nanos_opt().unwrap_or(i64::MIN).max(0) as u64)
 }
 
 type RowPreimages = BTreeMap<(u64, Vec<u8>), Option<Vec<u8>>>;
@@ -122,6 +185,13 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
+    pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
+        self.tx
+            .get(key(POLICY, policy.as_bytes()))
+            .map(|v| v.is_some())
+            .map_err(io::Error::other)
+    }
+
     pub(super) fn history_registered(&self, table: &str) -> Result<bool> {
         self.tx
             .get(key(RULE, table.as_bytes()))
@@ -191,6 +261,7 @@ impl WriteTransaction {
         table: &str,
         id: u64,
         hours: u32,
+        unit: &str,
         if_not_exists: bool,
     ) -> Result<()> {
         let policy_key = key(POLICY, policy_key.as_bytes());
@@ -206,21 +277,77 @@ impl WriteTransaction {
                 Err(io::Error::other("PITR policy already exists"))
             };
         }
-        if !(1..=100).contains(&hours) {
+        if !(1..=100).contains(&hours) || !["h", "d", "mo", "y"].contains(&unit) {
             return Err(io::Error::other("invalid PITR range"));
         }
         self.register_history(table, id)?;
-        let policy = Policy {
+        let mut policy = Policy {
             table: table.to_owned(),
             id,
             hours,
+            unit: hour_unit(),
+            length: None,
         };
+        policy.set_range(hours, unit);
         self.tx
             .put(
                 policy_key,
                 serde_json::to_vec(&policy).map_err(io::Error::other)?,
             )
             .map_err(io::Error::other)
+    }
+
+    pub(crate) fn alter_history_policy(
+        &self,
+        policy: &str,
+        hours: u32,
+        unit: &str,
+        if_exists: bool,
+    ) -> Result<()> {
+        if hours > 100 || !["h", "d", "mo", "y"].contains(&unit) {
+            return Err(io::Error::other("invalid PITR range"));
+        }
+        let policy_key = key(POLICY, policy.as_bytes());
+        let Some(bytes) = self.tx.get(&policy_key).map_err(io::Error::other)? else {
+            return if if_exists {
+                Ok(())
+            } else {
+                Err(io::Error::other("PITR policy does not exist"))
+            };
+        };
+        let mut value: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        value.set_range(hours, unit);
+        self.tx
+            .put(
+                policy_key,
+                serde_json::to_vec(&value).map_err(io::Error::other)?,
+            )
+            .map_err(io::Error::other)
+    }
+
+    pub(crate) fn drop_history_policy(&self, policy: &str, if_exists: bool) -> Result<()> {
+        let policy_key = key(POLICY, policy.as_bytes());
+        let Some(bytes) = self.tx.get(&policy_key).map_err(io::Error::other)? else {
+            return if if_exists {
+                Ok(())
+            } else {
+                Err(io::Error::other("PITR policy does not exist"))
+            };
+        };
+        let value: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let rule_key = key(RULE, value.table.as_bytes());
+        let rule = self
+            .tx
+            .get(&rule_key)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing history rule"))?;
+        if decode_rule(&rule)?.id != value.id {
+            return Err(io::Error::other("history table identity mismatch"));
+        }
+        self.tx.delete(rule_key).map_err(io::Error::other)?;
+        #[cfg(test)]
+        crate::ownership::checkpoint("pitr_drop_rule").map_err(|e| io::Error::other(e.message))?;
+        self.tx.delete(policy_key).map_err(io::Error::other)
     }
 
     pub(crate) fn restore_history_policy(
@@ -235,10 +362,10 @@ impl WriteTransaction {
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("PITR policy does not exist"))?;
         let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if policy.table != table || !(1..=100).contains(&policy.hours) {
+        if policy.table != table {
             return Err(io::Error::other("PITR policy target or range mismatch"));
         }
-        let minimum = now()?.saturating_sub(u64::from(policy.hours) * 3600 * 1_000_000_000);
+        let minimum = range_start(now()?, policy.range_length()?, &policy.unit)?;
         if at < minimum {
             return Err(io::Error::other("PITR time outside policy range"));
         }
@@ -548,6 +675,48 @@ mod tests {
         storage::{CATALOG, row_key},
         types::Cell,
     };
+
+    #[test]
+    fn policy_range_calendar_and_legacy_encoding() {
+        let old: Policy =
+            serde_json::from_str(r#"{"table":"default.t","id":1,"hours":2}"#).unwrap();
+        assert_eq!(old.unit, "h");
+        assert_eq!(old.range_length().unwrap(), 2);
+        let mut newer = old;
+        newer.set_range(2, "mo");
+        let encoded = serde_json::to_value(&newer).unwrap();
+        assert_eq!(encoded["hours"], 101); // Existing readers reject this range.
+        assert_eq!(
+            serde_json::from_value::<Policy>(encoded)
+                .unwrap()
+                .range_length()
+                .unwrap(),
+            2
+        );
+        let ns = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap() as u64
+        };
+        assert_eq!(
+            range_start(ns("2024-03-31T12:00:00Z"), 1, "mo").unwrap(),
+            ns("2024-03-02T12:00:00Z")
+        );
+        assert_eq!(
+            range_start(ns("2024-02-29T12:00:00Z"), 1, "y").unwrap(),
+            ns("2023-03-01T12:00:00Z")
+        );
+        assert_eq!(
+            range_start(ns("2024-01-01T12:00:00Z"), 1, "d").unwrap(),
+            ns("2023-12-31T12:00:00Z")
+        );
+        assert_eq!(
+            range_start(ns("2024-01-01T12:00:00Z"), 0, "h").unwrap(),
+            ns("2024-01-01T12:00:00Z")
+        );
+        assert!(range_start(ns("2024-01-01T12:00:00Z"), 1, "invalid").is_err());
+    }
 
     #[test]
     fn unknown_or_segmented_layout_cannot_be_registered_or_overwritten() -> Result<()> {
