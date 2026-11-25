@@ -1,8 +1,12 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::{ReadableTable, TableDefinition};
 
 #[test]
 fn varchar_and_composite_primary_keys_share_write_and_catalog_semantics() {
@@ -476,17 +480,7 @@ fn alter_drop_composite_primary_supports_prepare_and_atomic_readd() {
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let version = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value();
-    drop(tx);
-    drop(db);
+    let version = physical::format_version(&fixture.path);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     version
 }
@@ -508,47 +502,70 @@ fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
     assert_eq!(version(&mut fixture), 67);
 
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
-    let entries = tx
-        .open_table(catalog)
-        .unwrap()
-        .iter()
-        .unwrap()
-        .map(|entry| {
-            let (key, value) = entry.unwrap();
-            (key.value().to_owned(), value.value().to_vec())
-        })
-        .collect::<Vec<_>>();
-    let mut table = tx.open_table(catalog).unwrap();
-    for (key, value) in entries {
-        let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
-        schema.as_object_mut().unwrap().remove("created_time");
-        table
-            .insert(
-                key.as_str(),
-                serde_json::to_vec(&schema).unwrap().as_slice(),
-            )
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
+        let entries = tx
+            .open_table(catalog)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_owned(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        let mut table = tx.open_table(catalog).unwrap();
+        for (key, value) in entries {
+            let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
+            schema.as_object_mut().unwrap().remove("created_time");
+            table
+                .insert(
+                    key.as_str(),
+                    serde_json::to_vec(&schema).unwrap().as_slice(),
+                )
+                .unwrap();
+        }
+        drop(table);
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .insert("version", 64)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    physical::downgrade_v67_metadata(&fixture.path, 64);
+    let error = match Engine::open(&fixture.path) {
+        Ok(_) => panic!("v64 extended primary key unexpectedly opened"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .message
+            .contains("primary key requires storage format v65"),
+        "{error:?}"
+    );
+
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .insert("version", 65)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        db.put(physical::key("format", b"version"), 65u64.to_le_bytes())
             .unwrap();
     }
-    drop(table);
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .insert("version", 64)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
-    assert!(Engine::open(&fixture.path).is_err());
-
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .insert("version", 65)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(

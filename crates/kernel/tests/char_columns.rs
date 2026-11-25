@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn char_values_metadata_transactions_and_restart() {
@@ -105,15 +107,7 @@ fn char_values_metadata_transactions_and_restart() {
     sql(&mut session, "UPDATE chars SET d='abc' WHERE id=1");
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
-    drop(format);
-    drop(tx);
-    drop(db);
+    assert_eq!(physical::format_version(&fixture.path), 67);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -141,12 +135,7 @@ fn invalid_and_noop_char_ddl_does_not_upgrade_format() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
+    assert_eq!(physical::format_version(&fixture.path), 67);
 }
 
 #[test]

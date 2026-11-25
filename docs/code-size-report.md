@@ -127,7 +127,7 @@
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 110 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 79 |
 | [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 471 |
-| [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 182 |
+| [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 208 |
 | [crates/kernel/src/unnest.rs](../crates/kernel/src/unnest.rs) | 264 |
 | [crates/kernel/src/user_variable.rs](../crates/kernel/src/user_variable.rs) | 63 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 345 |
@@ -145,35 +145,35 @@
 | [crates/kernel/tests/account_management_options.rs](../crates/kernel/tests/account_management_options.rs) | 306 |
 | [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 1014 |
 | [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 445 |
-| [crates/kernel/tests/alter_modify_column.rs](../crates/kernel/tests/alter_modify_column.rs) | 724 |
+| [crates/kernel/tests/alter_modify_column.rs](../crates/kernel/tests/alter_modify_column.rs) | 738 |
 | [crates/kernel/tests/alter_multi_operation.rs](../crates/kernel/tests/alter_multi_operation.rs) | 215 |
-| [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 253 |
+| [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 268 |
 | [crates/kernel/tests/auto_increment_create_start.rs](../crates/kernel/tests/auto_increment_create_start.rs) | 169 |
 | [crates/kernel/tests/auto_increment_exhaustion.rs](../crates/kernel/tests/auto_increment_exhaustion.rs) | 158 |
 | [crates/kernel/tests/auto_increment_offset.rs](../crates/kernel/tests/auto_increment_offset.rs) | 159 |
 | [crates/kernel/tests/auto_increment_update.rs](../crates/kernel/tests/auto_increment_update.rs) | 202 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 256 |
-| [crates/kernel/tests/automatic_timestamp_columns.rs](../crates/kernel/tests/automatic_timestamp_columns.rs) | 304 |
+| [crates/kernel/tests/automatic_timestamp_columns.rs](../crates/kernel/tests/automatic_timestamp_columns.rs) | 301 |
 | [crates/kernel/tests/batch_plane.rs](../crates/kernel/tests/batch_plane.rs) | 355 |
 | [crates/kernel/tests/batch_roles.rs](../crates/kernel/tests/batch_roles.rs) | 76 |
 | [crates/kernel/tests/batch_users.rs](../crates/kernel/tests/batch_users.rs) | 102 |
 | [crates/kernel/tests/between.rs](../crates/kernel/tests/between.rs) | 118 |
-| [crates/kernel/tests/binary_columns.rs](../crates/kernel/tests/binary_columns.rs) | 752 |
-| [crates/kernel/tests/boolean_columns.rs](../crates/kernel/tests/boolean_columns.rs) | 217 |
-| [crates/kernel/tests/bootstrap.rs](../crates/kernel/tests/bootstrap.rs) | 176 |
+| [crates/kernel/tests/binary_columns.rs](../crates/kernel/tests/binary_columns.rs) | 759 |
+| [crates/kernel/tests/boolean_columns.rs](../crates/kernel/tests/boolean_columns.rs) | 214 |
+| [crates/kernel/tests/bootstrap.rs](../crates/kernel/tests/bootstrap.rs) | 205 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
-| [crates/kernel/tests/char_columns.rs](../crates/kernel/tests/char_columns.rs) | 175 |
+| [crates/kernel/tests/char_columns.rs](../crates/kernel/tests/char_columns.rs) | 164 |
 | [crates/kernel/tests/charset_collation.rs](../crates/kernel/tests/charset_collation.rs) | 89 |
-| [crates/kernel/tests/column_defaults.rs](../crates/kernel/tests/column_defaults.rs) | 374 |
+| [crates/kernel/tests/column_defaults.rs](../crates/kernel/tests/column_defaults.rs) | 371 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 117 |
-| [crates/kernel/tests/common/physical.rs](../crates/kernel/tests/common/physical.rs) | 56 |
-| [crates/kernel/tests/composite_primary_key.rs](../crates/kernel/tests/composite_primary_key.rs) | 558 |
+| [crates/kernel/tests/common/physical.rs](../crates/kernel/tests/common/physical.rs) | 151 |
+| [crates/kernel/tests/composite_primary_key.rs](../crates/kernel/tests/composite_primary_key.rs) | 575 |
 | [crates/kernel/tests/conditional.rs](../crates/kernel/tests/conditional.rs) | 491 |
 | [crates/kernel/tests/control_barriers.rs](../crates/kernel/tests/control_barriers.rs) | 210 |
 | [crates/kernel/tests/create_index.rs](../crates/kernel/tests/create_index.rs) | 371 |
-| [crates/kernel/tests/create_table_clone.rs](../crates/kernel/tests/create_table_clone.rs) | 537 |
-| [crates/kernel/tests/create_table_grant_option.rs](../crates/kernel/tests/create_table_grant_option.rs) | 200 |
-| [crates/kernel/tests/create_table_like.rs](../crates/kernel/tests/create_table_like.rs) | 453 |
+| [crates/kernel/tests/create_table_clone.rs](../crates/kernel/tests/create_table_clone.rs) | 525 |
+| [crates/kernel/tests/create_table_grant_option.rs](../crates/kernel/tests/create_table_grant_option.rs) | 216 |
+| [crates/kernel/tests/create_table_like.rs](../crates/kernel/tests/create_table_like.rs) | 441 |
 | [crates/kernel/tests/data_branch_create.rs](../crates/kernel/tests/data_branch_create.rs) | 207 |
 | [crates/kernel/tests/data_branch_merge.rs](../crates/kernel/tests/data_branch_merge.rs) | 213 |
 | [crates/kernel/tests/database_all.rs](../crates/kernel/tests/database_all.rs) | 232 |
@@ -209,7 +209,7 @@
 | [crates/kernel/tests/limit.rs](../crates/kernel/tests/limit.rs) | 255 |
 | [crates/kernel/tests/load_parquet.rs](../crates/kernel/tests/load_parquet.rs) | 471 |
 | [crates/kernel/tests/load_text.rs](../crates/kernel/tests/load_text.rs) | 357 |
-| [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 1093 |
+| [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 1173 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
 | [crates/kernel/tests/multi_table_update.rs](../crates/kernel/tests/multi_table_update.rs) | 681 |
@@ -516,6 +516,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 509 个代码文件，184577 行。
+合计 509 个代码文件，184832 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

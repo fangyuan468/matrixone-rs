@@ -100,6 +100,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                 }
                 drop((s, engine));
                 let log = path.join("child.log");
+                let stderr = path.join("child.stderr.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
@@ -117,6 +118,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                         stage,
                     )
                     .stdout(Stdio::from(fs::File::create(&log).unwrap()))
+                    .stderr(Stdio::from(fs::File::create(&stderr).unwrap()))
                     .spawn()
                     .unwrap();
                 let deadline = Instant::now() + Duration::from_secs(15);
@@ -127,21 +129,40 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                             .contains(&format!("ownership-checkpoint:{stage}"))
                     {
                         child.kill().unwrap();
-                        child.wait().unwrap();
+                        let status = child.wait().unwrap();
+                        if case == 4 && stage == "transaction_before_commit" {
+                            eprintln!(
+                                "Unicode case {case} {stage} {mode}: {status}; stdout: {:?}; stderr: {:?}",
+                                fs::read_to_string(&log).unwrap(),
+                                fs::read_to_string(&stderr).unwrap()
+                            );
+                        }
                         break;
                     }
                     if let Some(status) = child.try_wait().unwrap() {
+                        if case == 4 && stage == "transaction_before_commit" {
+                            eprintln!(
+                                "Unicode case {case} {stage} {mode}: {status}; stdout: {:?}; stderr: {:?}",
+                                fs::read_to_string(&log).unwrap(),
+                                fs::read_to_string(&stderr).unwrap()
+                            );
+                        }
                         assert!(
                             mode == "fail" && status.success(),
-                            "{case} {stage}: {}",
-                            fs::read_to_string(&log).unwrap()
+                            "{case} {stage} {mode}: {status}; stdout: {}; stderr: {}",
+                            fs::read_to_string(&log).unwrap(),
+                            fs::read_to_string(&stderr).unwrap()
                         );
                         break;
                     }
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
-                        panic!("Unicode checkpoint timeout: {case} {stage}");
+                        panic!(
+                            "Unicode checkpoint timeout: {case} {stage} {mode}; stdout: {}; stderr: {}",
+                            fs::read_to_string(&log).unwrap(),
+                            fs::read_to_string(&stderr).unwrap()
+                        );
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -175,6 +196,11 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                 if !setup.is_empty() {
                     let rows = s.execute("SELECT * FROM t", &[], false).unwrap().rows;
                     assert_eq!(rows[0].first(), Some(&crate::types::Cell::Int(42)));
+                }
+                if case == 4 && stage == "transaction_before_commit" {
+                    eprintln!(
+                        "Unicode case {case} {stage} {mode}: recovered format 67, renamed-column probe rejected, original row 42 retained"
+                    );
                 }
             }
         }

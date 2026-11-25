@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -18,22 +20,8 @@ fn ddl(session: &mut mors_kernel::engine::Session, table: &str) -> String {
 }
 
 fn catalog_schemas(fixture: &mut Fixture) -> BTreeMap<String, Value> {
-    const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
     fixture.engine.take();
-    let database = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let transaction = database.begin_read().unwrap();
-    let catalog = transaction.open_table(CATALOG).unwrap();
-    catalog
-        .iter()
-        .unwrap()
-        .map(|entry| {
-            let (key, value) = entry.unwrap();
-            (
-                key.value().to_owned(),
-                serde_json::from_slice(value.value()).unwrap(),
-            )
-        })
-        .collect()
+    physical::catalog_schemas(&fixture.path)
 }
 
 #[test]

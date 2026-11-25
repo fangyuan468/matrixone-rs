@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 fn bytes(value: &[u8]) -> Cell {
     Cell::Binary(value.to_vec())
@@ -271,14 +273,7 @@ fn temporal_literals_share_functions_conversion_precision_and_session_zone() {
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]
@@ -708,13 +703,25 @@ fn binary_schema_with_downgraded_format_is_rejected() {
     sql(&mut s, "CREATE TABLE t(b BINARY(2))");
     drop(s);
     f.engine.take();
+    #[cfg(not(feature = "rocks-sql"))]
     {
         let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
         let tx = db.begin_write().unwrap();
         common::downgrade_v67_metadata(&tx, 60);
         tx.commit().unwrap();
     }
-    assert!(Engine::open(&f.path).is_err());
+    #[cfg(feature = "rocks-sql")]
+    physical::downgrade_v67_metadata(&f.path, 60);
+    let error = match Engine::open(&f.path) {
+        Ok(_) => panic!("binary schema with v60 format must be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .message
+            .contains("binary schema requires storage format v61"),
+        "{error:?}"
+    );
 }
 
 #[test]
