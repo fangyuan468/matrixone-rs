@@ -1,4 +1,5 @@
 //! MO-compatible default/ngram tokenization and statement-scoped MATCH evaluation.
+pub(crate) mod postings;
 use crate::context::EvalContext;
 use crate::storage::View;
 use crate::types::{Cell, Error, Kind, Result, Schema, check_cancel};

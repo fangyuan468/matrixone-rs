@@ -1,12 +1,12 @@
 use crate::context::{EvalContext, OuterColumn, OuterScope};
 use crate::expr::{eval, truth};
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{AlterOperation, Command, relation};
 use crate::storage::{
     CATALOG, DATABASES, FORMAT, FormatFeature, ROWS, RowIdLane, View, next_row_id, row_key,
 };
 use crate::types::*;
-use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -416,11 +416,13 @@ fn insert_value_columns(schema: &Schema) -> Vec<OuterColumn> {
         .iter()
         .enumerate()
         .map(|(index, field)| OuterColumn {
+            origin: None,
             qualifier: Some(INSERT_VALUES_QUALIFIER.into()),
             name: field.name.clone(),
             storage_name: field.name.clone(),
             index,
             correlation_filter: None,
+            join_correlation_filter: None,
         })
         .collect()
 }
@@ -802,6 +804,217 @@ fn insert_assignments(
     Ok(columns)
 }
 
+fn prepare_selected_insert_row(
+    values: Row,
+    indices: &[usize],
+    selected: &HashSet<usize>,
+    schema: &Schema,
+    context: EvalContext<'_>,
+    row_index: usize,
+    empty_columns: bool,
+) -> Result<Row> {
+    let count = values.len();
+    if count != indices.len() && !(count == 0 && empty_columns) {
+        return Err(value_count(row_index + 1));
+    }
+    let mut row = vec![Cell::Null; schema.fields.len()];
+    for (index, field) in schema.fields.iter().enumerate() {
+        if count == 0 || !selected.contains(&index) {
+            row[index] = default_assignment(field, context)?;
+        }
+    }
+    for (value, index) in values.into_iter().zip(indices) {
+        row[*index] = value;
+    }
+    row.into_iter()
+        .zip(&schema.fields)
+        .map(|(value, field)| {
+            if field.auto_increment && matches!(value, Cell::Null) {
+                Ok(value)
+            } else {
+                coerce_in_session(value, field, context)
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "rocks-sql")]
+pub(crate) struct GenerationLoad {
+    schema: Schema,
+    key: String,
+    scope: Vec<OuterColumn>,
+}
+
+#[cfg(feature = "rocks-sql")]
+pub(crate) fn generation_load_candidate(
+    command: &Command,
+    input: &Option<WriteInput>,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<GenerationLoad>> {
+    if !matches!(input, Some(WriteInput::TextLoad(_))) {
+        return Ok(None);
+    }
+    let Command::Insert(insert, _) = command else {
+        return Ok(None);
+    };
+    if insert.ignore || insert.on.is_some() || insert.replace_into {
+        return Ok(None);
+    }
+    let (name, schema, _, scope) = dml_schema(command, view, context)?;
+    if schema
+        .fields
+        .iter()
+        .any(|f| matches!(f.kind, Kind::Vector(_) | Kind::Vector64(_)))
+    {
+        return Ok(None);
+    }
+    let key = view.key(&name);
+    if !crate::storage::generation_candidate(tx, &key).map_err(storage)? {
+        return Ok(None);
+    }
+    Ok(Some(GenerationLoad { schema, key, scope }))
+}
+
+#[cfg(feature = "rocks-sql")]
+pub(crate) fn execute_generation_load(
+    plan: GenerationLoad,
+    command: Command,
+    input: WriteInput,
+    tx: WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    use crate::rocks::generation::{Change, Family};
+    let Command::Insert(insert, _) = command else {
+        return Err(storage("invalid generation command"));
+    };
+    let WriteInput::TextLoad(input) = input else {
+        return Err(storage("invalid generation input"));
+    };
+    let context = EvalContext {
+        scope_columns: Some(&plan.scope),
+        ..context
+    };
+    let indices = insert_assignments(&insert, &plan.schema, context)?;
+    duplicate_assignments(&insert, &plan.schema, context)?;
+    let selected: HashSet<_> = indices.iter().copied().collect();
+    let mut generation = tx.begin_generation(&plan.key).map_err(storage)?;
+    let mut affected = 0u64;
+    let mut hidden = 1i64;
+    let mut overlay: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut bytes = 0usize;
+    let mut sealed = 0usize;
+    // Only successfully sealed keys contribute to this bound. Keys above it
+    // cannot be in the private generation, even if later input is unordered.
+    let mut sealed_max: Option<String> = None;
+    let flush = |generation: &mut crate::rocks::generation::Generation,
+                 overlay: &mut BTreeMap<String, Vec<u8>>,
+                 bytes: &mut usize,
+                 sealed: &mut usize,
+                 sealed_max: &mut Option<String>|
+     -> Result<()> {
+        if !overlay.is_empty() {
+            let changes = overlay
+                .iter()
+                .map(|(key, value)| Change {
+                    family: Family::Rows,
+                    key,
+                    value: Some(value),
+                })
+                .collect::<Vec<_>>();
+            *sealed += generation.seal(&changes).map_err(storage)?;
+            if let Some((last, _)) = overlay.last_key_value()
+                && sealed_max.as_ref().is_none_or(|max| last > max)
+            {
+                *sealed_max = Some(last.clone());
+            }
+            overlay.clear();
+            *bytes = 0;
+        }
+        Ok(())
+    };
+    crate::load::stream_text(&input, cancel, |rows| {
+        for (index, values) in rows.into_iter().enumerate() {
+            check_cancel(cancel)?;
+            let row = prepare_selected_insert_row(
+                values,
+                &indices,
+                &selected,
+                &plan.schema,
+                context,
+                index,
+                insert.columns.is_empty(),
+            )?;
+            let key = if plan.schema.primary.is_empty() {
+                let key = row_key(&plan.key, hidden);
+                hidden = RowIdLane::Append.advance(hidden)?;
+                key
+            } else {
+                primary_row_key(&plan.key, &plan.schema, &row)?
+            };
+            if overlay.contains_key(&key)
+                || (sealed_max.as_ref().is_some_and(|max| &key <= max)
+                    && generation
+                        .get(Family::Rows, &key)
+                        .map_err(storage)?
+                        .is_some())
+            {
+                if plan.schema.primary.is_empty() {
+                    return Err(Error::new(1062, "23000", "duplicate primary key"));
+                }
+                return Err(duplicate_primary(&plan.schema, &row)?);
+            }
+            let value = serde_json::to_vec(&row).map_err(storage)?;
+            // Keep enough headroom for the physical prefix and Rocks batch framing.
+            let entry = key.len().saturating_add(value.len()).saturating_add(128);
+            if entry > 1024 * 1024 {
+                return Err(Error::resource("generation row exceeds 1 MiB"));
+            }
+            if bytes.saturating_add(entry) > 512 * 1024 {
+                flush(
+                    &mut generation,
+                    &mut overlay,
+                    &mut bytes,
+                    &mut sealed,
+                    &mut sealed_max,
+                )?;
+            }
+            bytes += entry;
+            overlay.insert(key, value);
+            affected += 1;
+        }
+        flush(
+            &mut generation,
+            &mut overlay,
+            &mut bytes,
+            &mut sealed,
+            &mut sealed_max,
+        )
+    })?;
+    check_cancel(cancel)?;
+    crate::storage::column_blocks::seal_generation(
+        &mut generation,
+        &plan.key,
+        &plan.schema,
+        cancel,
+    )?;
+    check_cancel(cancel)?;
+    generation
+        .publish()
+        .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+    if crate::batch::telemetry_enabled() {
+        eprintln!(
+            "{{\"event\":\"load_generation\",\"rows\":{affected},\"sealed_bytes\":{sealed}}}"
+        );
+    }
+    Ok(Reply {
+        affected,
+        ..Default::default()
+    })
+}
+
 /// Bind prepared DML without evaluating values, scanning rows or opening a write transaction.
 /// Qualified names must already have passed relation_bind::write.
 pub(crate) fn validate_prepare(
@@ -920,10 +1133,7 @@ mod foreign_key_tests;
 #[path = "write_tests.rs"]
 mod tests;
 
-fn require_hyphen_format(
-    tx: &WriteTransaction,
-    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
-) -> Result<()> {
+fn require_hyphen_format(tx: &WriteTransaction, initialize_format: InitializeFormat) -> Result<()> {
     initialize_format(tx, FormatFeature::PersistedType)?;
     let mut format = tx.open_table(FORMAT).map_err(storage)?;
     let version = format
@@ -1760,6 +1970,15 @@ fn alter(
             crate::indexes::cleanup_index(tx, &view.key(&name), index)?;
         }
     }
+    if rows_changed || !dropped_indexes.is_empty() {
+        for index in old_schema
+            .indexes
+            .iter()
+            .filter(|index| index.is_fulltext())
+        {
+            crate::fulltext::postings::cleanup_index(tx, &view.key(&name), index)?;
+        }
+    }
     if dropped_column || primary_changed || reshape_indexes || !dropped_indexes.is_empty() {
         #[cfg(test)]
         crate::ownership::checkpoint("alter_indexes_written")?;
@@ -2200,28 +2419,48 @@ fn prepare_referential_writes(
     Ok(prepared)
 }
 
+#[derive(Default)]
+struct PendingColumns {
+    #[cfg(feature = "rocks-sql")]
+    inner: crate::storage::column_blocks::Pending,
+}
+
 fn apply_referential_writes(
     tx: &WriteTransaction,
     view: &View<'_>,
     roots: Vec<ReferentialRoot>,
     cancel: &AtomicBool,
+    mut pending: Option<&mut PendingColumns>,
 ) -> Result<u64> {
     let writes = prepare_referential_writes(view, roots, cancel)?;
     let mut prepared = Vec::with_capacity(writes.len());
+    #[cfg(feature = "rocks-sql")]
+    let mut blocks = Vec::new();
     for write in writes {
         let table_key = view.key(&write.name);
+        let postings = crate::fulltext::postings::prepare(
+            tx,
+            &table_key,
+            &write.schema,
+            &write.changes,
+            cancel,
+        )?;
         let indexes =
             crate::indexes::prepare(tx, &table_key, &write.schema, &write.changes, cancel)?;
-        prepared.push((table_key, write.changes, indexes));
+        #[cfg(feature = "rocks-sql")]
+        if let Some(prefixes) = crate::storage::column_blocks::dense_prefixes(&write.changes) {
+            blocks.push((write.schema, prefixes));
+        }
+        prepared.push((table_key, write.changes, indexes, postings));
     }
     check_cancel(cancel)?;
-    let batched_indexes = prepared.iter().any(|(_, _, indexes)| {
+    let batched_indexes = prepared.iter().any(|(_, _, indexes, _)| {
         indexes
             .as_ref()
             .is_some_and(crate::indexes::PreparedWrite::is_batched)
     });
     if batched_indexes {
-        for (_, changes, indexes) in &prepared {
+        for (_, changes, indexes, _) in &prepared {
             if indexes
                 .as_ref()
                 .is_some_and(crate::indexes::PreparedWrite::is_batched)
@@ -2234,7 +2473,7 @@ fn apply_referential_writes(
     }
     {
         let mut data = tx.open_table(ROWS).map_err(storage)?;
-        for (_, changes, _) in &prepared {
+        for (_, changes, _, _) in &prepared {
             for (key, value) in changes {
                 if let Some(bytes) = value {
                     data.insert(key.as_str(), bytes.as_slice())
@@ -2247,22 +2486,70 @@ fn apply_referential_writes(
     }
     #[cfg(test)]
     crate::ownership::checkpoint("index_rows_written")?;
-    for (_, changes, indexes) in &prepared {
+    for (_, changes, indexes, postings) in &prepared {
         if !indexes
             .as_ref()
             .is_some_and(crate::indexes::PreparedWrite::is_batched)
         {
             crate::indexes::apply_prepared(tx, indexes.as_ref(), changes)?;
         }
+        crate::fulltext::postings::apply(tx, postings.as_ref())?;
     }
+    #[cfg(test)]
+    crate::ownership::checkpoint("fulltext_postings_written")?;
     if !batched_indexes {
         #[cfg(test)]
         crate::ownership::checkpoint("index_entries_written")?;
     }
+    #[cfg(feature = "rocks-sql")]
+    for (schema, prefixes) in blocks {
+        if let Some(pending) = pending.as_deref_mut() {
+            pending.inner.add(tx, schema, prefixes, cancel)?;
+        } else {
+            let mut pending = crate::storage::column_blocks::Pending::default();
+            pending.add(tx, schema, prefixes, cancel)?;
+            pending.flush(tx, cancel)?;
+        }
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    let _ = &mut pending;
     Ok(prepared
         .iter()
-        .map(|(_, changes, _)| changes.iter().filter(|(_, value)| value.is_none()).count() as u64)
+        .map(|(_, changes, _, _)| {
+            changes.iter().filter(|(_, value)| value.is_none()).count() as u64
+        })
         .sum())
+}
+
+/// Apply an already checked branch delta through the normal row/index owner.
+pub(crate) fn apply_branch_delta(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    name: String,
+    schema: Schema,
+    changes: Vec<(String, Option<Vec<u8>>)>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if !schema.foreign_keys.is_empty() || !crate::foreign_keys::dependents(view, &name)?.is_empty()
+    {
+        return Err(Error::unsupported(
+            "data branch merge with foreign keys is not implemented",
+        ));
+    }
+    apply_referential_writes(
+        tx,
+        view,
+        vec![ReferentialRoot {
+            name,
+            schema,
+            changes,
+            operation: ReferentialOperation::Insert,
+            lineage: HashMap::new(),
+        }],
+        cancel,
+        None,
+    )?;
+    Ok(())
 }
 
 fn execute_multi_update(
@@ -2412,12 +2699,14 @@ fn execute_multi_update(
             .map_or(1, |value| value.value());
         format.insert("version", version.max(5)).map_err(storage)?;
     }
-    apply_referential_writes(tx, &view, roots, cancel)?;
+    apply_referential_writes(tx, &view, roots, cancel, None)?;
     Ok(Reply {
         affected,
         ..Default::default()
     })
 }
+
+type InitializeFormat = fn(&WriteTransaction, FormatFeature) -> Result<()>;
 
 pub(crate) fn execute(
     (command, selected_rows): (Command, Option<WriteInput>),
@@ -2427,6 +2716,26 @@ pub(crate) fn execute(
     sequences: &crate::sequences::Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
+) -> Result<Reply> {
+    execute_with_columns(
+        (command, selected_rows),
+        (tx, source_view),
+        context,
+        cancel,
+        sequences,
+        (creator, initialize_format),
+        None,
+    )
+}
+
+fn execute_with_columns(
+    (command, selected_rows): (Command, Option<WriteInput>),
+    (tx, source_view): (&WriteTransaction, &View<'_>),
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
+    (creator, initialize_format): (&crate::views::Creator, InitializeFormat),
+    pending: Option<&mut PendingColumns>,
 ) -> Result<Reply> {
     let database = context.database;
     let role = creator.role;
@@ -2444,9 +2753,10 @@ pub(crate) fn execute(
             };
             let mut reply = Reply::default();
             let mut batches = 0usize;
+            let mut columns = PendingColumns::default();
             crate::load::stream_text(&input, cancel, |rows| {
                 batches += 1;
-                let batch = execute(
+                let batch = execute_with_columns(
                     (
                         Command::Insert(insert.clone(), *parameters),
                         Some(WriteInput::Load(rows)),
@@ -2455,8 +2765,8 @@ pub(crate) fn execute(
                     context,
                     cancel,
                     sequences,
-                    creator,
-                    initialize_format,
+                    (creator, initialize_format),
+                    Some(&mut columns),
                 )?;
                 reply.affected = reply.affected.saturating_add(batch.affected);
                 if batch.insert_id != 0 {
@@ -2464,6 +2774,8 @@ pub(crate) fn execute(
                 }
                 Ok(())
             })?;
+            #[cfg(feature = "rocks-sql")]
+            columns.inner.flush(tx, cancel)?;
             if batches == 0 {
                 return execute(
                     (command, Some(WriteInput::Load(Vec::new()))),
@@ -2500,16 +2812,16 @@ pub(crate) fn execute(
         }
     };
     match command {
-        Command::CreateSnapshot { .. }
+        Command::CreateDataBranch { .. }
+        | Command::MergeDataBranch { .. }
+        | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
         | Command::RestoreAccount { .. }
         | Command::RestoreDatabase { .. }
         | Command::RestoreTable { .. }
-        | Command::RestoreCluster { .. } => {
-            return Err(storage(
-                "snapshot command bypassed persistent write dispatch",
-            ));
-        }
+        | Command::RestoreCluster { .. } => Err(storage(
+            "snapshot command bypassed persistent write dispatch",
+        )),
         Command::DropDatabase(name, if_exists) => {
             if name == "default" {
                 return Err(Error::unsupported(
@@ -2952,6 +3264,19 @@ pub(crate) fn execute(
                 .iter()
                 .find(|index| index.name == index_name)
                 .ok_or_else(|| storage("new index definition is missing"))?;
+            let posting_changes = if crate::fulltext::postings::eligible(index)
+                && view.temporary(&table)?.is_none()
+            {
+                let rows = view.rows(&table, cancel, None)?;
+                Some(crate::fulltext::postings::backfill(
+                    &view.key(&table),
+                    index,
+                    &rows,
+                    cancel,
+                )?)
+            } else {
+                None
+            };
             let changes = if index.is_fulltext() {
                 None
             } else if index.is_ivfflat() {
@@ -2988,6 +3313,10 @@ pub(crate) fn execute(
                 format.insert("version", version.max(76)).map_err(storage)?;
             }
             crate::indexes::initialize(tx)?;
+            if posting_changes.is_some() {
+                initialize_format(tx, FormatFeature::TableMetadata)?;
+                crate::fulltext::postings::initialize(tx)?;
+            }
             if index.is_ivfflat() {
                 crate::ivfflat::initialize(tx)?;
             }
@@ -2995,6 +3324,7 @@ pub(crate) fn execute(
                 require_unicode_name_format(tx, initialize_format)?;
             }
             crate::indexes::apply(tx, changes)?;
+            crate::fulltext::postings::apply(tx, posting_changes.as_ref())?;
             #[cfg(test)]
             crate::ownership::checkpoint("index_backfill_entries_written")?;
             tx.open_table(CATALOG)
@@ -3047,6 +3377,7 @@ pub(crate) fn execute(
             initialize_format,
         ),
         Command::CreateView(object, query, source) => {
+            crate::relation_bind::validate_view_aliases(&query)?;
             let name = table_name(&object, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -3064,9 +3395,28 @@ pub(crate) fn execute(
                     format!("table {} already exists", name.rsplit('.').next().unwrap()),
                 ));
             }
-            let query = crate::relation_bind::query(&query, true)?;
-            crate::views::ensure_legacy_readable(&query)?;
-            let mut schema = crate::views::schema(&query, &view, context, cancel)?;
+            let expanded_relations = crate::sql::is_multi(&query)
+                || crate::query::has_subquery(&query)
+                || crate::sql::has_derived(&query);
+            let query = if expanded_relations {
+                query
+            } else {
+                crate::relation_bind::query(&query, true)?
+            };
+            crate::views::validate_dependencies(&query, &view, database, &name, cancel)?;
+            let bound = expanded_relations || crate::aggregate::needed(&query);
+            let mut schema = if bound {
+                crate::views::bound_schema(&query, &view, context, cancel)?
+            } else {
+                crate::views::ensure_legacy_readable(&query)?;
+                crate::views::schema(&query, &view, context, cancel)?
+            };
+            if bound
+                && !matches!(crate::sql::compile_stored(&query.to_string(), false),
+                    Ok(crate::sql::Command::Select(ref parsed, 0)) if parsed == &query)
+            {
+                return Err(Error::unsupported("view definition cannot be rebound"));
+            }
             schema.created_time = Some(creation_time(context)?);
             crate::object_ids::initialize_schema(
                 tx,
@@ -3085,11 +3435,16 @@ pub(crate) fn execute(
                 source: Some(source),
                 creator: creator.user,
                 definer: creator.definer.clone(),
+                bound,
             };
             check_cancel(cancel)?;
             initialize_format(tx, FormatFeature::PersistedType)?;
             crate::indexes::initialize(tx)?;
             crate::views::require_metadata_format(tx)?;
+            if definition.bound {
+                initialize_format(tx, FormatFeature::BranchMetadata)?;
+                crate::views::require_bound_format(tx)?;
+            }
             if definition.invoker {
                 crate::views::require_invoker_format(tx)?;
             }
@@ -3349,21 +3704,29 @@ pub(crate) fn execute(
                         };
                     for (row_index, values) in input_rows.enumerate() {
                         check_cancel(cancel)?;
-                        let count = match &values {
-                            InputRow::Values(values) => values.len(),
-                            InputRow::Selected(values) => values.len(),
-                        };
-                        if count != indices.len() && !(count == 0 && insert.columns.is_empty()) {
-                            return Err(value_count(row_index + 1));
-                        }
-                        let mut row = vec![Cell::Null; schema.fields.len()];
-                        for (index, field) in schema.fields.iter().enumerate() {
-                            if count == 0 || !selected.contains(&index) {
-                                row[index] = default_assignment(field, context)?;
-                            }
-                        }
-                        match values {
+                        let row = match values {
+                            InputRow::Selected(values) => prepare_selected_insert_row(
+                                values,
+                                &indices,
+                                &selected,
+                                &schema,
+                                context,
+                                row_index,
+                                insert.columns.is_empty(),
+                            )?,
                             InputRow::Values(values) => {
+                                let count = values.len();
+                                if count != indices.len()
+                                    && !(count == 0 && insert.columns.is_empty())
+                                {
+                                    return Err(value_count(row_index + 1));
+                                }
+                                let mut row = vec![Cell::Null; schema.fields.len()];
+                                for (index, field) in schema.fields.iter().enumerate() {
+                                    if count == 0 || !selected.contains(&index) {
+                                        row[index] = default_assignment(field, context)?;
+                                    }
+                                }
                                 for (expr, index) in values.iter().zip(&indices) {
                                     row[*index] = assignment(
                                         expr,
@@ -3373,24 +3736,18 @@ pub(crate) fn execute(
                                         context,
                                     )?;
                                 }
+                                row.into_iter()
+                                    .zip(&schema.fields)
+                                    .map(|(v, f)| {
+                                        if f.auto_increment && matches!(v, Cell::Null) {
+                                            Ok(v)
+                                        } else {
+                                            coerce_in_session(v, f, context)
+                                        }
+                                    })
+                                    .collect::<Result<Row>>()?
                             }
-                            InputRow::Selected(values) => {
-                                for (value, index) in values.into_iter().zip(&indices) {
-                                    row[*index] = value;
-                                }
-                            }
-                        }
-                        let row = row
-                            .into_iter()
-                            .zip(&schema.fields)
-                            .map(|(v, f)| {
-                                if f.auto_increment && matches!(v, Cell::Null) {
-                                    Ok(v)
-                                } else {
-                                    coerce_in_session(v, f, context)
-                                }
-                            })
-                            .collect::<Result<Row>>()?;
+                        };
                         if bounded_input {
                             input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
                             if input_bytes > MAX_SCAN {
@@ -3618,6 +3975,7 @@ pub(crate) fn execute(
                     lineage: update_lineage,
                 }],
                 cancel,
+                pending,
             )?;
             let affected = if operation == ReferentialOperation::Delete {
                 referential_affected

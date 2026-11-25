@@ -1,7 +1,7 @@
 //! Transaction-local persistent identities for databases, relations and indexes.
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::storage::{CATALOG, DATABASE_IDS, DATABASES, FORMAT};
 use crate::types::{Result, Schema, storage};
-use redb::{ReadableTable, WriteTransaction};
 use std::collections::BTreeSet;
 
 const FIRST_USER_ID: u64 = 100;

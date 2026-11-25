@@ -1,5 +1,5 @@
 use crate::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
+use crate::kv::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 use std::{
     fs,
     path::Path,
@@ -142,7 +142,7 @@ fn foreign_key_cascades_recover_atomically_after_fault_or_kill() {
                         );
                     }
                     drop((session, engine));
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let db = crate::storage::open_test_database(&path);
                     let read = db.begin_read().unwrap();
                     let entries = read
                         .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))

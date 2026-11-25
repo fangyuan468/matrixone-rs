@@ -1,8 +1,8 @@
 //! Table data privileges, tied to tenant, role, object and original grant level.
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::schema::ident;
 use crate::storage::{CATALOG, DATABASES, FORMAT, View, tenant_key};
 use crate::types::{Result, check_cancel, storage};
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");

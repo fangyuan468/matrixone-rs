@@ -18,6 +18,28 @@ mod external;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
+// MO's default non-primary-key IN filter cardinality limit.
+const RUNTIME_FILTER_MAX_KEYS: usize = 10_000;
+
+#[cfg(test)]
+thread_local! {
+    // DROP operators, IN operators, unfiltered hash operators, rows reaching probe.
+    static RUNTIME_FILTER_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0, 0)) };
+    // Input batches, input rows, rows materialized after the hash lookup.
+    static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
+    static BATCH_PROBE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn batch_probe_enabled() -> bool {
+    #[cfg(test)]
+    {
+        BATCH_PROBE_DISABLED.with(|disabled| !disabled.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
 
 fn stored_stats(
     view: &View<'_>,
@@ -35,6 +57,7 @@ fn stored_stats(
 }
 
 struct Source {
+    origin: std::rc::Rc<TableFactor>,
     alias: String,
     fields: Vec<Field>,
     primary: Vec<usize>,
@@ -259,11 +282,13 @@ fn outer_columns(sources: &[Source]) -> Vec<OuterColumn> {
             .zip(offset..)
         {
             columns.push(OuterColumn {
+                origin: Some(source.origin.clone()),
                 qualifier: Some(source.alias.clone()),
                 name: field.name.clone(),
                 storage_name: format!("__mors_join_{index}"),
                 index,
                 correlation_filter: None,
+                join_correlation_filter: None,
             });
         }
         offset += source.fields.len();
@@ -271,6 +296,77 @@ fn outer_columns(sources: &[Source]) -> Vec<OuterColumn> {
     columns
 }
 
+// Uncorrelated predicate subqueries depend only on the statement snapshot.
+// Their first evaluation would otherwise run nested inside per-row leaf or
+// probe streams; resolving them before the join starts keeps the subquery
+// caches warm and lets derived/CTE bodies referenced from those predicates
+// register in the statement's shared-body memo before same-body FROM
+// references stream, so both positions replay one execution instead of
+// rescanning the base tables twice. Only the statement's own predicate
+// expressions are collected — subquery-owned scopes resolve where they
+// belong — and correlated subqueries keep their per-row evaluation.
+fn prime_predicates(query: &Query, joined: &Schema, context: EvalContext<'_>) -> Result<()> {
+    let Some(executor) = context.subqueries else {
+        return Ok(());
+    };
+    enum SubqueryUse {
+        Rows(Query),
+        Exists(Query),
+    }
+    struct Collect {
+        queries: usize,
+        uses: Vec<SubqueryUse>,
+    }
+    impl Visitor for Collect {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.queries += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.queries = self.queries.saturating_sub(1);
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if self.queries <= 1 {
+                match expr {
+                    Expr::Subquery(inner) => {
+                        self.uses.push(SubqueryUse::Rows(inner.as_ref().clone()));
+                    }
+                    Expr::InSubquery { subquery, .. } => {
+                        self.uses.push(SubqueryUse::Rows(subquery.as_ref().clone()));
+                    }
+                    Expr::Exists { subquery, .. } => {
+                        self.uses
+                            .push(SubqueryUse::Exists(subquery.as_ref().clone()));
+                    }
+                    _ => {}
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut collect = Collect {
+        queries: 0,
+        uses: Vec::new(),
+    };
+    let _ = query.visit(&mut collect);
+    for entry in collect.uses {
+        match entry {
+            SubqueryUse::Rows(inner) => {
+                if !executor.is_correlated(&inner, context, Some(joined))? {
+                    executor.rows(&inner, context, Some(joined), &[])?;
+                }
+            }
+            SubqueryUse::Exists(inner) => {
+                if !executor.is_correlated(&inner, context, Some(joined))? {
+                    executor.exists(&inner, context, Some(joined), &[])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 #[derive(Clone, Copy)]
 enum Mode {
     Inner,
@@ -603,6 +699,8 @@ fn reorder_comma_sources(
     cancel: &AtomicBool,
     scan_stats: &mut Vec<Option<ScanStats>>,
 ) -> Result<()> {
+    let correlated_candidates =
+        context.candidate_primary_in.is_some() || crate::query::has_subquery(query);
     let SetExpr::Select(select) = query.body.as_mut() else {
         return Ok(());
     };
@@ -806,14 +904,14 @@ fn reorder_comma_sources(
                 predicates
             })
             .collect::<Vec<_>>();
-        for index in 0..sources.len() {
+        for (index, score) in scores.iter_mut().enumerate() {
             let source = 1u64 << index;
             if branches.iter().all(|branch| {
                 branch
                     .iter()
                     .any(|predicate| mask(predicate, &aliases, sources) == Some(source))
             }) {
-                scores[index] = 2;
+                *score = 2;
             }
         }
     }
@@ -893,13 +991,35 @@ fn reorder_comma_sources(
             order = Some(candidate);
         }
     }
+    // A complete primary-lookup chain can start with a large unfiltered scan.
+    // Let the connected hash fallback start at a locally filtered source when
+    // the chain cannot do so; its actual build remains subject to the budget.
+    let prefer_filtered = order.as_ref().is_some_and(|candidate| {
+        let first = candidate[0];
+        (scores[first] == 0
+            && scores.iter().any(|&score| score > 0)
+            && !scores.iter().enumerate().any(|(index, &score)| {
+                score > 0 && scan_stats[index].is_some_and(|stats| stats.complete)
+            }))
+            || (correlated_candidates
+                && scan_stats[first].is_some_and(|stats| !stats.complete)
+                && scores.iter().enumerate().any(|(index, &score)| {
+                    score > 0
+                        && scan_stats[index]
+                            .is_some_and(|stats| stats.complete && stats.rows <= 256)
+                }))
+    });
+    if prefer_filtered {
+        order = None;
+    }
     let order = order.unwrap_or_else(|| {
         // No complete primary lookup order exists. Retain the bounded hash
         // fallback and its filtered-small-first ordering.
         let mut first = 0usize;
-        if scan_stats
-            .iter()
-            .all(|stats| stats.is_some_and(|stats| stats.complete))
+        if prefer_filtered
+            || scan_stats
+                .iter()
+                .all(|stats| stats.is_some_and(|stats| stats.complete))
         {
             for candidate in 1..aliases.len() {
                 let ordering = scores[candidate]
@@ -1034,7 +1154,7 @@ fn unfold_star(
     }
 }
 
-fn row_size(row: &Row) -> usize {
+pub(crate) fn row_size(row: &Row) -> usize {
     let payload: usize = row
         .iter()
         .map(|cell| match cell {
@@ -1078,8 +1198,7 @@ fn scan_with(
     input: &Input<'_>,
     projection: Option<&[bool]>,
     cancel: &AtomicBool,
-    depth: usize,
-    execute_derived: Option<&DerivedExecutor<'_>>,
+    (depth, execute_derived): (usize, Option<&DerivedExecutor<'_>>),
     execute_system: &SystemExecutor<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
@@ -1170,8 +1289,7 @@ fn scan(
         input,
         None,
         cancel,
-        depth,
-        execute_derived,
+        (depth, execute_derived),
         execute_system,
         &mut |(_, row)| {
             push(&mut result, row, &mut bytes)?;
@@ -1211,7 +1329,7 @@ fn hash_kind(kind: &Kind) -> Option<HashKind> {
     }
 }
 
-fn hash_compatible(left: &Kind, right: &Kind) -> bool {
+pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
     let (Some(left_family), Some(right_family)) = (hash_kind(left), hash_kind(right)) else {
         return false;
     };
@@ -1633,6 +1751,65 @@ fn attach_correlation_filters(
     }
 }
 
+// A second pass over an inner join can supply a superset of its eventual
+// correlated probes. Only copy simple deterministic conjuncts; the original
+// predicate remains responsible for deciding which rows are returned.
+fn join_correlation_filter(query: &Query, inputs: &[Input<'_>]) -> Option<Rc<Query>> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    if query.with.is_some()
+        || select.from.len() < 2
+        || select.from.iter().any(|table| {
+            !table.joins.is_empty()
+                || !matches!(table.relation, TableFactor::Table { args: None, .. })
+        })
+        || inputs
+            .iter()
+            .any(|input| !matches!(input, Input::Stored(_, false)))
+    {
+        return None;
+    }
+    struct Simple;
+    impl Visitor for Simple {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match expr {
+                Expr::Identifier(_)
+                | Expr::CompoundIdentifier(_)
+                | Expr::Value(_)
+                | Expr::Nested(_) => ControlFlow::Continue(()),
+                Expr::BinaryOp {
+                    op:
+                        BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq,
+                    ..
+                } => ControlFlow::Continue(()),
+                _ => ControlFlow::Break(()),
+            }
+        }
+    }
+    let mut predicates = Vec::new();
+    conjuncts(select.selection.as_ref()?, &mut predicates);
+    let mut selection = None;
+    for predicate in predicates {
+        if predicate.visit(&mut Simple).is_continue() {
+            append_predicate(&mut selection, predicate.clone());
+        }
+    }
+    let mut candidate = crate::sql::empty_select();
+    candidate.from = select.from.clone();
+    candidate.projection = vec![SelectItem::Wildcard(WildcardAdditionalOptions::default())];
+    candidate.selection = selection.map(|expr| *expr);
+    Some(Rc::new(crate::sql::bare_query(SetExpr::Select(Box::new(
+        candidate,
+    )))))
+}
+
 fn prune_columns(query: &mut Query, tree: &mut Node, sources: &mut [Source]) {
     fn flat(node: &Node) -> bool {
         match &node.kind {
@@ -1978,18 +2155,18 @@ fn hash_plan(condition: Option<&Expr>, left_width: usize, schema: &Schema) -> Op
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-enum HashKey {
-    Scalar(crate::aggregate::Key),
-    Row(Vec<crate::aggregate::Key>),
+pub(crate) enum HashKey {
+    Scalar(crate::keys::EqualityKey),
+    Row(Vec<crate::keys::EqualityKey>),
 }
 
-fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
+pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let cell = &row[*column];
         if *cell == Cell::Null {
             return Ok(None);
         }
-        return Ok(Some(HashKey::Scalar(crate::aggregate::key(cell)?)));
+        return Ok(Some(HashKey::Scalar(crate::keys::equality_key(cell)?)));
     }
     let mut key = Vec::with_capacity(columns.len());
     for &column in columns {
@@ -1997,7 +2174,7 @@ fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
         if *cell == Cell::Null {
             return Ok(None);
         }
-        key.push(crate::aggregate::key(cell)?);
+        key.push(crate::keys::equality_key(cell)?);
     }
     Ok(Some(HashKey::Row(key)))
 }
@@ -2017,12 +2194,12 @@ fn build_hash(
         // Charge an upper bound for each entry and bucket index. Duplicate keys
         // conservatively retain the charge for their transient lookup key.
         bytes = bytes
-            .saturating_add(std::mem::size_of::<Vec<crate::aggregate::Key>>())
+            .saturating_add(std::mem::size_of::<Vec<crate::keys::EqualityKey>>())
             .saturating_add(std::mem::size_of::<Vec<usize>>())
             .saturating_add(std::mem::size_of::<usize>());
         for &column in columns {
             bytes = bytes
-                .saturating_add(std::mem::size_of::<crate::aggregate::Key>())
+                .saturating_add(std::mem::size_of::<crate::keys::EqualityKey>())
                 .saturating_add(crate::aggregate::payload(&row[column]));
         }
         if bytes > MAX_RESULT {
@@ -2055,7 +2232,6 @@ fn filtered_stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<bool> {
 fn prepare_hash_join_stats(
     node: &Node,
     view: &View<'_>,
-    context: EvalContext<'_>,
     cancel: &AtomicBool,
     inputs: &[Input<'_>],
     sources: &[Source],
@@ -2102,8 +2278,8 @@ fn prepare_hash_join_stats(
             }
         }
     }
-    prepare_hash_join_stats(left, view, context, cancel, inputs, sources, stats)?;
-    prepare_hash_join_stats(right, view, context, cancel, inputs, sources, stats)
+    prepare_hash_join_stats(left, view, cancel, inputs, sources, stats)?;
+    prepare_hash_join_stats(right, view, cancel, inputs, sources, stats)
 }
 
 fn build_within_budget(
@@ -2227,9 +2403,6 @@ fn join_probe_prefilter<'a>(
     let width = storage_projection
         .as_ref()
         .map_or(sources[*index].fields.len(), Vec::len);
-    let output_columns = storage_projection.as_ref().map_or(width, |projection| {
-        projection.iter().filter(|&&selected| selected).count()
-    });
     let mut projection = vec![false; width];
     let mut storage_columns = Vec::with_capacity(probe_columns.len());
     for &column in probe_columns {
@@ -2242,13 +2415,11 @@ fn join_probe_prefilter<'a>(
         projection[column] = true;
         storage_columns.push(column);
     }
-    if storage_columns.len() == output_columns {
-        return None;
-    }
-    let nullable = storage_columns
+    // sources contains the compacted schema; storage_columns addresses persisted rows.
+    let nullable = probe_columns
         .iter()
         .any(|&column| sources[*index].fields[column].nullable);
-    let kinds = storage_columns
+    let kinds = probe_columns
         .iter()
         .map(|&column| sources[*index].fields[column].kind.clone())
         .collect::<Vec<_>>();
@@ -2291,6 +2462,14 @@ fn execute_node(
     probe_prefilter: Option<&ProbePrefilter<'_>>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
+    // Each node owns temporary schemas. Their stack addresses can be reused by
+    // another node, so a statement-wide type cache keyed by schema address can
+    // otherwise return a type from a different node's columns.
+    let evaluation_cache = crate::context::EvaluationCache::default();
+    let context = EvalContext {
+        evaluation_cache: Some(&evaluation_cache),
+        ..context
+    };
     let NodeKind::Join {
         left,
         right,
@@ -2369,15 +2548,66 @@ fn execute_node(
             } else {
                 None
             };
-            view.for_each_row_prefiltered(
+            // A hash probe only consumes row values. Scan the stored vectors
+            // in key order, materializing projected SQL cells only on hits.
+            #[cfg(feature = "rocks-sql")]
+            if reuse.is_none()
+                && matches!(view, View::Read(..))
+                && view.temporary(name)?.is_none()
+                && view.has_column_blocks(name)?
+            {
+                let stored = view.schema(name)?;
+                let projection = storage_projection.as_deref();
+                if crate::batch::DataBatch::supports(&stored, projection)
+                    && let [key_column] = prefilter.columns.as_slice()
+                {
+                    view.for_each_batch(
+                        name,
+                        &stored,
+                        cancel,
+                        projection,
+                        &|_| true,
+                        &mut |batch| {
+                            for offset in 0..batch.rows() {
+                                check_cancel(cancel)?;
+                                let row = batch.row(offset);
+                                let value = row.value(*key_column)?;
+                                if value.is_null() {
+                                    continue;
+                                }
+                                let key =
+                                    HashKey::Scalar(crate::keys::equality_key(&value.into_cell())?);
+                                if !prefilter.table.contains_key(&key) {
+                                    continue;
+                                }
+                                let values = (0..stored.fields.len())
+                                    .map(|index| {
+                                        row.value(index).map(crate::batch::BatchValue::into_cell)
+                                    })
+                                    .collect::<Result<Vec<_>>>()?;
+                                if !filtered((String::new(), values))? {
+                                    completed = false;
+                                    return Ok(false);
+                                }
+                            }
+                            Ok(true)
+                        },
+                    )?;
+                    return Ok(completed);
+                }
+            }
+            view.scan_rows(
                 name,
                 cancel,
-                None,
-                None,
-                &prefilter.projection,
-                &mut candidate,
-                storage_projection.as_deref(),
-                reuse,
+                crate::storage::RowScan {
+                    projection: storage_projection.as_deref(),
+                    reuse,
+                    ..Default::default()
+                },
+                Some(crate::storage::ScanPrefilter {
+                    projection: &prefilter.projection,
+                    filter: &mut candidate,
+                }),
                 &mut |item| {
                     if filtered(item)? {
                         Ok(true)
@@ -2431,15 +2661,17 @@ fn execute_node(
                     )
                 };
                 let mut completed = true;
-                view.for_each_row_prefiltered(
+                view.scan_rows(
                     name,
                     cancel,
-                    None,
-                    None,
-                    &projection,
-                    &mut candidate,
-                    storage_projection.as_deref(),
-                    None,
+                    crate::storage::RowScan {
+                        projection: storage_projection.as_deref(),
+                        ..Default::default()
+                    },
+                    Some(crate::storage::ScanPrefilter {
+                        projection: &projection,
+                        filter: &mut candidate,
+                    }),
                     &mut |item| {
                         if filtered(item)? {
                             Ok(true)
@@ -2457,8 +2689,7 @@ fn execute_node(
             &inputs[*index],
             storage_projection.as_deref(),
             cancel,
-            depth,
-            execute_derived,
+            (depth, execute_derived),
             execute_system,
             &mut filtered,
         );
@@ -2476,10 +2707,32 @@ fn execute_node(
         let side_stats =
             |node: &Node| stored_leaf(node, inputs).and_then(|index| scan_stats[index]);
         match (side_stats(left), side_stats(right)) {
+            (Some(left_stats), Some(right_stats))
+                if !left_stats.complete && !right_stats.complete =>
+            {
+                match (
+                    filtered_stored_leaf(left, inputs),
+                    filtered_stored_leaf(right, inputs),
+                ) {
+                    (Some(true), Some(false)) => (false, false),
+                    (Some(false), Some(true)) => (true, true),
+                    _ => (true, false),
+                }
+            }
             (Some(left), Some(right)) if left.complete => {
                 let weighted =
                     |stats: ScanStats| stats.rows as f64 * (stats.bytes as f64).powf(0.1);
                 (weighted(left) >= weighted(right), false)
+            }
+            (None, Some(right_stats))
+                if !right_stats.complete
+                    && matches!(mode, Mode::Inner)
+                    && (cache_candidate_scans || context.candidate_primary_in.is_some()) =>
+            {
+                // A filtered join subtree may fit even when its next stored
+                // input does not. Try the original build first, then the
+                // subtree under the same cap before resorting to spill.
+                (true, true)
             }
             (None, Some(right_stats))
                 if right_stats.complete
@@ -2588,6 +2841,15 @@ fn execute_node(
         let preserve_probe = matches!(mode, Mode::Left | Mode::Right);
         let full_primary = primary.keys.len() == target_schema.primary.len();
         let mut last_lookup: Option<(Vec<Cell>, Option<Row>)> = None;
+        // Repeated integer probes in subquery-bearing plans can otherwise
+        // reread the same primary rows during both candidate and outer scans.
+        // This optional cache is confined to this read view and join operator;
+        // once full, unseen keys keep using the ordinary point-lookup path.
+        let cache_lookups = cache_candidate_scans || context.candidate_primary_in.is_some();
+        let mut lookup_cache: HashMap<(bool, u64), Option<Row>> = HashMap::new();
+        let mut lookup_bytes = 0usize;
+        let mut lookup_probes = 0usize;
+        let mut reader = None;
         return execute_node(
             probe_node,
             view,
@@ -2666,9 +2928,27 @@ fn execute_node(
                 if full_primary && last_lookup.as_ref().is_some_and(|(key, _)| key != &values) {
                     last_lookup = None;
                 }
-                let cached = full_primary
-                    .then(|| last_lookup.as_ref().map(|(_, target)| target.clone()))
-                    .flatten();
+                let cache_key = if cache_lookups && full_primary {
+                    lookup_probes = lookup_probes.saturating_add(1);
+                    if lookup_probes >= 128 {
+                        match values.as_slice() {
+                            [Cell::Int(value)] => Some((false, *value as u64)),
+                            [Cell::UInt(value)] => Some((true, *value)),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let cached = cache_key
+                    .and_then(|key| lookup_cache.get(&key).cloned())
+                    .or_else(|| {
+                        full_primary
+                            .then(|| last_lookup.as_ref().map(|(_, target)| target.clone()))
+                            .flatten()
+                    });
                 if let Some(target) = cached {
                     if let Some(target) = target {
                         visit_target(target)?;
@@ -2677,8 +2957,11 @@ fn execute_node(
                     if full_primary {
                         last_lookup = Some((values.clone(), None));
                     }
-                    view.for_each_primary_prefix(
-                        target_name,
+                    let reader = match &mut reader {
+                        Some(reader) => reader,
+                        slot @ None => slot.insert(view.primary_prefix_reader(target_name)?),
+                    };
+                    reader.visit(
                         &target_schema,
                         &values,
                         cancel,
@@ -2697,10 +2980,10 @@ fn execute_node(
                             if full_primary {
                                 if row_size(&target).saturating_add(row_size(&values)) <= MAX_RESULT
                                 {
-                                    if let Some((key, cached)) = &mut last_lookup {
-                                        if key == &values {
-                                            *cached = Some(target.clone());
-                                        }
+                                    if let Some((key, cached)) = &mut last_lookup
+                                        && key == &values
+                                    {
+                                        *cached = Some(target.clone());
                                     }
                                 } else {
                                     last_lookup = None;
@@ -2709,6 +2992,19 @@ fn execute_node(
                             visit_target(target)
                         },
                     )?;
+                    if let (Some(key), Some((_, target))) = (cache_key, &last_lookup)
+                        && !lookup_cache.contains_key(&key)
+                    {
+                        // Account for hash-table growth as well as the row.
+                        // Three slots per entry cover the load factor and a
+                        // power-of-two resize; misses remain optional.
+                        let bytes = 3 * (std::mem::size_of::<((bool, u64), Option<Row>)>() + 1)
+                            + target.as_ref().map_or(0, row_size);
+                        if bytes <= MAX_RESULT.saturating_sub(lookup_bytes) {
+                            lookup_cache.insert(key, target.clone());
+                            lookup_bytes += bytes;
+                        }
+                    }
                 }
                 if completed && preserve_probe && !matched {
                     return emit((String::new(), null_probe(probe)));
@@ -2838,9 +3134,173 @@ fn execute_node(
             (&plan.left, &plan.right)
         };
         let table = build_hash(&build_rows, build_columns, cancel)?;
-        let probe_prefilter = matches!(mode, Mode::Inner)
+        if matches!(mode, Mode::Inner)
+            && table.is_empty()
+            && let Some(index) = stored_leaf(probe_node, inputs)
+            && let Input::Stored(name, false) = &inputs[index]
+            && view.virtual_system_table(name)?.is_none()
+        {
+            check_cancel(cancel)?;
+            #[cfg(test)]
+            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
+            return Ok(true);
+        }
+        let probe_prefilter = (matches!(mode, Mode::Inner)
+            && table.len() <= RUNTIME_FILTER_MAX_KEYS)
             .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
             .flatten();
+        #[cfg(test)]
+        RUNTIME_FILTER_TRACE.with(|trace| {
+            let mut trace = trace.borrow_mut();
+            if probe_prefilter.is_some() {
+                trace.1 += 1;
+            } else {
+                trace.2 += 1;
+            }
+        });
+        // Batch lookup returns build buckets before materializing probe rows.
+        // Keep primary lookups, cached scans, predicates and row identities on
+        // their existing paths; only signed, directly encoded keys are safe.
+        if batch_probe_enabled()
+            && matches!(mode, Mode::Inner)
+            && matches!(view, View::Read(..))
+            && !cache_candidate_scans
+            && let Some(prefilter) = probe_prefilter.as_ref()
+            && let [probe_column] = probe_columns.as_slice()
+            && let [storage_column] = prefilter.columns.as_slice()
+            && let NodeKind::Leaf {
+                index,
+                predicate: None,
+                columns,
+                storage_projection,
+            } = &probe_node.kind
+            && !sources[*index].row_key
+            && hash_kind(&sources[*index].fields[*probe_column].kind) == Some(HashKind::Signed)
+            && let Input::Stored(name, false) = &inputs[*index]
+            && execute_system(name)?.is_none()
+            && view.temporary(name)?.is_none()
+        {
+            let stored = view.schema(name)?;
+            let projection = storage_projection.as_deref();
+            // Do not decode arbitrarily large variable-width payloads for
+            // nonmatches. Those projections retain the key-only prefilter.
+            let bounded_projection = stored.fields.iter().enumerate().all(|(index, field)| {
+                projection.is_some_and(|projection| !projection[index])
+                    || field.kind.is_integer()
+                    || matches!(
+                        field.kind,
+                        Kind::Bool | Kind::Float | Kind::Float32 | Kind::Time(_)
+                    )
+            });
+            // Reserve a conservative scan allowance before taking this optional
+            // path. Rocks can decode a physical block before splitting it into
+            // execution batches; this is a logical estimate, not an RSS limit.
+            #[cfg(feature = "rocks-sql")]
+            let scan_rows = crate::storage::column_blocks::PHYSICAL_ROWS;
+            #[cfg(not(feature = "rocks-sql"))]
+            let scan_rows = crate::batch::BATCH_ROWS;
+            let selected_columns = projection.map_or(stored.fields.len(), |projection| {
+                projection.iter().filter(|&&selected| selected).count()
+            });
+            let scan_allowance = crate::batch::BATCH_BYTES
+                .saturating_add(
+                    scan_rows
+                        .saturating_mul(selected_columns)
+                        .saturating_mul(24),
+                )
+                .saturating_add(crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>());
+            if bounded_projection
+                && scan_allowance <= MAX_RESULT.saturating_sub(build_bytes)
+                && crate::batch::DataBatch::supports(&stored, projection)
+            {
+                let mut completed = true;
+                let mut batch_count = 0usize;
+                let mut input_rows = 0usize;
+                let mut materialized = 0usize;
+                view.for_each_batch(
+                    name,
+                    &stored,
+                    cancel,
+                    projection,
+                    #[cfg(feature = "rocks-sql")]
+                    &|_| true,
+                    &mut |batch| {
+                        check_cancel(cancel)?;
+                        let (values, valid) = batch.signed_column(*storage_column)?;
+                        // The scanner bounds batches to BATCH_ROWS. Keeping the
+                        // selections on the stack adds no per-row allocation.
+                        let mut selections: [Option<&[usize]>; crate::batch::BATCH_ROWS] =
+                            [None; crate::batch::BATCH_ROWS];
+                        if batch.rows() > selections.len() {
+                            return Err(storage("batch probe exceeds row limit"));
+                        }
+                        batch_count += 1;
+                        input_rows += batch.rows();
+                        for (offset, (&value, &is_valid)) in values.iter().zip(valid).enumerate() {
+                            if is_valid {
+                                let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
+                                selections[offset] = table.get(&key).map(Vec::as_slice);
+                            }
+                        }
+                        for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {
+                            let Some(bucket) = bucket else { continue };
+                            check_cancel(cancel)?;
+                            let batch_row = batch.row(offset);
+                            let probe = if let Some(columns) = columns {
+                                columns
+                                    .iter()
+                                    .map(|&column| {
+                                        batch_row
+                                            .value(column)
+                                            .map(crate::batch::BatchValue::into_cell)
+                                    })
+                                    .collect::<Result<Row>>()?
+                            } else {
+                                (0..stored.fields.len())
+                                    .map(|column| {
+                                        batch_row
+                                            .value(column)
+                                            .map(crate::batch::BatchValue::into_cell)
+                                    })
+                                    .collect::<Result<Row>>()?
+                            };
+                            materialized += 1;
+                            #[cfg(test)]
+                            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                            for &index in *bucket {
+                                let build = &build_rows[index];
+                                let (l, r) = if build_right {
+                                    (&probe, build)
+                                } else {
+                                    (build, &probe)
+                                };
+                                if let Some(row) = pair(l, r, false)?
+                                    && !emit((String::new(), row))?
+                                {
+                                    completed = false;
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        Ok(true)
+                    },
+                )?;
+                #[cfg(test)]
+                BATCH_PROBE_TRACE.with(|trace| {
+                    let mut trace = trace.borrow_mut();
+                    trace.0 += batch_count;
+                    trace.1 += input_rows;
+                    trace.2 += materialized;
+                });
+                if crate::batch::telemetry_enabled() {
+                    let query_id = crate::batch::telemetry_query_id();
+                    eprintln!(
+                        "{{\"event\":\"batch_hash_probe\",\"query_id\":{query_id},\"table\":{name:?},\"batches\":{batch_count},\"input_rows\":{input_rows},\"materialized_rows\":{materialized}}}"
+                    );
+                }
+                return Ok(completed);
+            }
+        }
         if !execute_node(
             probe_node,
             view,
@@ -2859,6 +3319,8 @@ fn execute_node(
             probe_prefilter.as_ref(),
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
+                #[cfg(test)]
+                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
                 let mut any = false;
                 if let Some(key) = hash_key(&probe, probe_columns)?
                     && let Some(bucket) = table.get(&key)
@@ -3085,6 +3547,7 @@ fn select_impl(
             )?;
             let left_schema = crate::sql::aliased_schema(left_schema, alias)?;
             Source {
+                origin: std::rc::Rc::new(left.relation.clone()),
                 alias: alias.map_or_else(String::new, |alias| alias.name.value.clone()),
                 fields: left_schema.fields,
                 primary: vec![],
@@ -3106,6 +3569,7 @@ fn select_impl(
                 .map(|alias| alias.name.value.clone())
                 .unwrap_or_else(|| object.0.last().unwrap().value.clone());
             Source {
+                origin: std::rc::Rc::new(left.relation.clone()),
                 alias,
                 fields: left_schema.fields,
                 primary: vec![],
@@ -3236,6 +3700,7 @@ fn select_impl(
             _ => vec![],
         };
         sources.push(Source {
+            origin: std::rc::Rc::new(original_table.relation.clone()),
             alias,
             fields: source_schema.fields,
             primary,
@@ -3263,6 +3728,10 @@ fn select_impl(
         scope_columns: Some(&scope_columns),
         ..context
     };
+    if !prepare {
+        let joined = schema(&sources);
+        prime_predicates(query, &joined, context)?;
+    }
     let mut rewritten = query.clone();
     let SetExpr::Select(original) = query.body.as_ref() else {
         unreachable!()
@@ -3438,6 +3907,16 @@ fn select_impl(
             &mut correlated_columns,
         );
     }
+    if matches!(view, View::Read(..))
+        && !apply
+        && !update_keys
+        && context.outer.is_none()
+        && let Some(filter) = join_correlation_filter(query, &inputs)
+    {
+        for column in &mut correlated_columns {
+            column.join_correlation_filter = Some(filter.clone());
+        }
+    }
     let context = EvalContext {
         scope_columns: Some(&correlated_columns),
         ..context
@@ -3491,7 +3970,6 @@ fn select_impl(
         prepare_hash_join_stats(
             tree.as_ref().unwrap(),
             view,
-            context,
             cancel,
             &inputs,
             &sources,
@@ -3603,3 +4081,6 @@ fn select_impl(
         ),
     )
 }
+
+#[cfg(test)]
+mod runtime_filter_tests;

@@ -311,7 +311,7 @@ impl Plan {
         for window in &self.windows {
             struct Ranked {
                 index: usize,
-                partition: Vec<crate::aggregate::Key>,
+                partition: Vec<crate::keys::EqualityKey>,
                 order: Row,
             }
             let mut ranked = Vec::with_capacity(rows.len());
@@ -325,7 +325,7 @@ impl Plan {
                 charge(bytes, &partition_values)?;
                 let partition = partition_values
                     .iter()
-                    .map(crate::aggregate::key)
+                    .map(crate::keys::equality_key)
                     .collect::<Result<Vec<_>>>()?;
                 let order = window
                     .order
@@ -366,7 +366,7 @@ impl Plan {
             }
             check_cancel(cancel)?;
             let mut number = 0i64;
-            let mut previous: Option<Vec<crate::aggregate::Key>> = None;
+            let mut previous: Option<Vec<crate::keys::EqualityKey>> = None;
             for item in ranked {
                 if previous.as_deref() != Some(item.partition.as_slice()) {
                     number = 0;

@@ -274,6 +274,8 @@ def run(args):
             created_volumes.append(volumes[kind])
             result["resources"].setdefault("container_ids", {})[kind] = container_id
         forwards = start_loopback_forwards(ports, output)
+        persistence = ("RocksDB TransactionDB with synchronous WAL" if args.mors_storage == "rocks-sql"
+                       else "redb Durability::Immediate")
         config = {
             "run_id": label,
             "client": {"driver": "github.com/go-sql-driver/mysql", "allow_native_passwords": True,
@@ -292,7 +294,7 @@ def run(args):
                                   "workflow_candidate(workspace_id,candidate_id)",
                                   "workflow_list(workspace_id,status,updated_at)"],
             "limitations": ["fresh local image baseline; no existing business database was used",
-                            "MO quickstart DISK-V2 is checksum-free; mo-rust uses redb Durability::Immediate; power-loss and full-disk recovery were not tested",
+                            f"MO quickstart DISK-V2 is checksum-free; mo-rust uses {persistence}; power-loss and full-disk recovery were not tested",
                             "MO image commit 10d204b and pinned source f964de9b have no verified complete source correspondence",
                             "cgroup CPU and I/O are before/after deltas; mean CPU uses the resource observation window including sampler overhead; memory.peak is since container start; storage samples are live and non-atomic",
                             "capability scenarios are representative SQL, not complete feature matrices; cross-account subscription, S3 network IO and the full MOI product suite are outside this run",
@@ -307,7 +309,7 @@ def run(args):
                  "address": f"127.0.0.1:{ports['rust']}", "user": "root", "password_env": "MORS_COMPARE_RUST_PASSWORD",
                  "image": args.mors_image, "image_id": rust_image["id"], "version": rust_version,
                  "cpu_limit": "2", "memory_limit_bytes": 4 * 1024**3, "memory_swap_limit_bytes": 8 * 1024**3,
-                 "persistence": "redb Durability::Immediate; recovery limits unverified"},
+                 "persistence": persistence + "; recovery limits unverified"},
             ],
         }
         write_json(output / "targets.json", config)
@@ -316,6 +318,9 @@ def run(args):
                              "-readiness-only"]
         readiness_exit = run_logged(readiness_command, output / "readiness.log", env=env)
         result["readiness_exit_code"] = readiness_exit
+        if readiness_exit == 0:
+            marker = "mors.rocks/CURRENT" if args.mors_storage == "rocks-sql" else "mors.redb"
+            checked(["docker", "exec", names["rust"], "test", "-f", "/var/lib/mors/" + marker])
         if readiness_exit != 0:
             raise RuntimeError(f"target readiness failed with exit {readiness_exit}; see readiness.log")
         # Run the official lifecycle before workloads leave publications or other custom state.
@@ -344,15 +349,16 @@ def run(args):
                            "-output", str(output / "report.json")]
         compare_exit = run_logged(compare_command, output / "compare.log", env=env)
         result["compare_exit_code"] = compare_exit
-        if compare_exit != 0:
-            raise RuntimeError(f"comparison runner failed with exit {compare_exit}; see compare.log")
-        report = json.loads((output / "report.json").read_text())
-        write_json(output / "derived-summary.json", summarize_report(report))
         for kind in ["mo", "rust"]:
             logs = subprocess.run(["docker", "logs", names[kind]], capture_output=True, text=True)
             (output / f"{kind}-container.log").write_text(logs.stdout + logs.stderr)
             inspected = json.loads(checked(["docker", "container", "inspect", names[kind]]))[0]
+            inspected["Config"].pop("Env", None)
             write_json(output / f"{kind}-container-inspect.json", inspected)
+        if compare_exit != 0:
+            raise RuntimeError(f"comparison runner failed with exit {compare_exit}; see compare.log")
+        report = json.loads((output / "report.json").read_text())
+        write_json(output / "derived-summary.json", summarize_report(report))
         protected_after = [container_state(name) for name in PROTECTED_CONTAINERS]
         write_json(output / "protected-containers-after.json", protected_after)
         if protected_before != protected_after:
@@ -385,6 +391,7 @@ def main():
     parser.add_argument("--workload", type=Path, default=ROOT / "compatibility/workloads/stage103.json")
     parser.add_argument("--compare-binary", type=Path, required=True)
     parser.add_argument("--mors-image", required=True)
+    parser.add_argument("--mors-storage", choices=["redb", "rocks-sql"], default="redb")
     parser.add_argument("--mo-image", default="matrixorigin/matrixone:4.2.8")
     parser.add_argument("--label", required=True)
     parser.add_argument("--output", type=Path, required=True)

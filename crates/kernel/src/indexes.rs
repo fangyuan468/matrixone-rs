@@ -1,7 +1,7 @@
 //! Transactional secondary index entries for supported CREATE TABLE definitions.
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, ROWS};
 use crate::types::*;
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use std::{
     collections::HashSet,
     fmt::Write,
@@ -753,12 +753,13 @@ fn cleanup_range_impl(
         .map_err(storage)?
         .retain_in(start..end, |_, _| false)
         .map_err(storage)?;
-    crate::ivfflat::cleanup_range(tx, start, end, preserve_ivfflat_centroids)
+    crate::ivfflat::cleanup_range(tx, start, end, preserve_ivfflat_centroids)?;
+    crate::fulltext::postings::cleanup_range(tx, start, end)
 }
 
 pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
     if index.is_fulltext() {
-        return Ok(());
+        return crate::fulltext::postings::cleanup_index(tx, table, index);
     }
     if index.is_ivfflat() {
         return crate::ivfflat::cleanup_index(tx, table, index);
@@ -784,5 +785,6 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
         })
         .map_err(storage)?;
     check_cancel(cancel)?;
-    crate::ivfflat::remove_tenant(tx, &start, &end)
+    crate::ivfflat::remove_tenant(tx, &start, &end)?;
+    crate::fulltext::postings::cleanup_range(tx, &start, &end)
 }

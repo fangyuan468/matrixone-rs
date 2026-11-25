@@ -1,4 +1,8 @@
 use crate::context::EvalContext;
+use crate::kv::{
+    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
+    WriteTransaction,
+};
 use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 pub use crate::types::{
@@ -6,10 +10,6 @@ pub use crate::types::{
     MAX_SQL_REQUEST, Reply, Result,
 };
 use crate::types::{Kind, check_cancel, storage};
-use redb::{
-    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
-    WriteTransaction,
-};
 use serde::Deserialize;
 use std::{
     cell::RefCell,
@@ -31,6 +31,8 @@ mod login_control;
 pub(crate) mod multi_update;
 mod password_history;
 mod password_policy;
+#[cfg(feature = "rocks-sql")]
+mod pitr_sql;
 mod privilege_cache;
 mod privilege_catalog;
 pub(crate) mod protected_databases;
@@ -41,6 +43,10 @@ mod relation_catalog;
 mod role_rules;
 mod role_sql;
 mod roles;
+#[cfg(feature = "rocks-sql")]
+mod row_lock_sql;
+#[cfg(feature = "rocks-sql")]
+mod row_locks;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
@@ -72,16 +78,101 @@ impl TransactionIsolation {
 }
 
 const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 31_536_000;
+const DEFAULT_REDB_CACHE_MIB: usize = 8;
+const MAX_REDB_CACHE_MIB: usize = 256;
+const MIB: usize = 1024 * 1024;
+
+fn redb_cache_size(value: Option<std::ffi::OsString>) -> Result<usize> {
+    let mib = match value {
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| (1..=MAX_REDB_CACHE_MIB).contains(value))
+            .ok_or_else(|| {
+                Error::unsupported(format!(
+                    "MORS_REDB_CACHE_MIB must be an integer from 1 through {MAX_REDB_CACHE_MIB}"
+                ))
+            })?,
+        None => DEFAULT_REDB_CACHE_MIB,
+    };
+    mib.checked_mul(MIB)
+        .ok_or_else(|| Error::unsupported("MORS_REDB_CACHE_MIB exceeds the supported size"))
+}
+
+#[cfg(not(feature = "rocks-sql"))]
+#[derive(Clone, Copy)]
+struct CacheSnapshot {
+    read_hits: u64,
+    read_misses: u64,
+    write_hits: u64,
+    write_misses: u64,
+    evictions: u64,
+    used_bytes: usize,
+}
+
+#[cfg(not(feature = "rocks-sql"))]
+impl CacheSnapshot {
+    fn capture(db: &Database) -> Self {
+        let stats = db.cache_stats();
+        Self {
+            read_hits: stats.read_hits(),
+            read_misses: stats.read_misses(),
+            write_hits: stats.write_hits(),
+            write_misses: stats.write_misses(),
+            evictions: stats.evictions(),
+            used_bytes: stats.used_bytes(),
+        }
+    }
+
+    fn delta(self, before: Self) -> Self {
+        Self {
+            read_hits: self.read_hits.saturating_sub(before.read_hits),
+            read_misses: self.read_misses.saturating_sub(before.read_misses),
+            write_hits: self.write_hits.saturating_sub(before.write_hits),
+            write_misses: self.write_misses.saturating_sub(before.write_misses),
+            evictions: self.evictions.saturating_sub(before.evictions),
+            used_bytes: self.used_bytes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod cache_config_tests {
+    #[test]
+    fn redb_cache_is_defaulted_and_bounded() {
+        use super::{DEFAULT_REDB_CACHE_MIB, MAX_REDB_CACHE_MIB, MIB, redb_cache_size};
+        use std::ffi::OsString;
+
+        assert_eq!(redb_cache_size(None).unwrap(), DEFAULT_REDB_CACHE_MIB * MIB);
+        assert_eq!(redb_cache_size(Some(OsString::from("1"))).unwrap(), MIB);
+        assert_eq!(
+            redb_cache_size(Some(OsString::from("256"))).unwrap(),
+            MAX_REDB_CACHE_MIB * MIB
+        );
+        for invalid in ["0", "257", "-1", "8.5", "8 MiB", ""] {
+            assert!(
+                redb_cache_size(Some(OsString::from(invalid))).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+}
 
 pub struct Engine {
     db: Database,
     sequences: Sequences,
+    #[cfg(not(feature = "rocks-sql"))]
+    redb_cache_bytes: usize,
+    #[cfg(not(feature = "rocks-sql"))]
+    redb_page_bytes: usize,
     default_isolation: TransactionIsolation,
     writing: AtomicBool,
     write_gate: Mutex<()>,
+    #[cfg(feature = "rocks-sql")]
+    logical_locks: Arc<row_locks::Owner>,
     write_available: Condvar,
-    // Advances before every write permit is released. Snapshot upgrades use
-    // it to prove that no other writer finished since their read began.
+    // Advances before a potentially publishing write permit is released.
+    // Snapshot upgrades use it to conservatively detect intervening writes.
     write_epoch: AtomicU64,
     cache_epoch: AtomicU64,
     privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
@@ -91,24 +182,36 @@ pub struct Engine {
     temporary_database_versions: RwLock<BTreeMap<String, u64>>,
     stopped: AtomicBool,
 }
-struct Permit(Arc<Engine>);
+struct Permit {
+    engine: Arc<Engine>,
+    #[cfg(feature = "rocks-sql")]
+    may_publish: bool,
+    #[cfg(feature = "rocks-sql")]
+    _logical: Arc<row_locks::Transaction>,
+}
 impl Drop for Permit {
     fn drop(&mut self) {
         let _ = self
-            .0
+            .engine
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
-        let _ = self
-            .0
-            .write_epoch
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        #[cfg(feature = "rocks-sql")]
+        let advance = self.may_publish;
+        #[cfg(not(feature = "rocks-sql"))]
+        let advance = true;
+        if advance {
+            let _ = self
+                .engine
+                .write_epoch
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        }
         let _gate = self
-            .0
+            .engine
             .write_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.0.writing.store(false, Ordering::Release);
-        self.0.write_available.notify_all();
+        self.engine.writing.store(false, Ordering::Release);
+        self.engine.write_available.notify_all();
     }
 }
 
@@ -142,6 +245,8 @@ pub struct Session {
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<(u64, String)>,
     permit: Option<Permit>,
+    #[cfg(feature = "rocks-sql")]
+    logical: Option<Arc<row_locks::Transaction>>,
     autocommit: bool,
     isolation: TransactionIsolation,
     sql_mode: String,
@@ -166,9 +271,17 @@ impl Engine {
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(path).map_err(storage)?;
+        let redb_cache_bytes = redb_cache_size(std::env::var_os("MORS_REDB_CACHE_MIB"))?;
+        if path
+            .join(crate::storage::OTHER_DATABASE_FILE)
+            .try_exists()
+            .map_err(storage)?
+        {
+            return Err(storage("data directory belongs to another storage engine"));
+        }
         let db = Database::builder()
-            .set_cache_size(8 * 1024 * 1024)
-            .create(path.join("mors.redb"))
+            .set_cache_size(redb_cache_bytes)
+            .create(path.join(crate::storage::DATABASE_FILE))
             .map_err(storage)?;
         let mut tx = db.begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
@@ -180,7 +293,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=79) {
+            if !(1..=crate::views::BOUND_FORMAT_VERSION).contains(&version) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -192,6 +305,7 @@ impl Engine {
         crate::views::validate_version(&tx, version)?;
         crate::indexes::validate_version(&tx, version)?;
         crate::ivfflat::validate_version(&tx, version)?;
+        crate::fulltext::postings::validate_version(&tx, version)?;
         if version >= 7 {
             validate_tenant_format(&tx, version)?;
         }
@@ -211,6 +325,7 @@ impl Engine {
         protected_databases::validate(&tx, version)?;
         publication::validate(&tx, version)?;
         crate::snapshots::initialize(&tx)?;
+        crate::snapshots::validate_branches(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         let protected_databases_globals = protected_databases::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
@@ -223,16 +338,26 @@ impl Engine {
             .map_err(storage)?;
         crate::object_ids::migrate(&tx)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
+        #[cfg(not(feature = "rocks-sql"))]
+        let redb_page_bytes = tx.stats().map_err(storage)?.page_size();
+        #[cfg(test)]
+        crate::ownership::checkpoint("ivfflat_layout_before_commit")?;
         tx.commit().map_err(storage)?;
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
         drop(main);
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             db,
             sequences,
+            #[cfg(not(feature = "rocks-sql"))]
+            redb_cache_bytes,
+            #[cfg(not(feature = "rocks-sql"))]
+            redb_page_bytes,
             default_isolation,
             writing: AtomicBool::new(false),
             write_gate: Mutex::new(()),
+            #[cfg(feature = "rocks-sql")]
+            logical_locks: Arc::default(),
             write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
@@ -241,7 +366,17 @@ impl Engine {
             query_results,
             temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped: AtomicBool::new(false),
-        }))
+        });
+        #[cfg(not(feature = "rocks-sql"))]
+        if crate::batch::redb_telemetry_enabled() {
+            eprintln!(
+                "{{\"event\":\"redb_config\",\"cache_bytes\":{},\"cache_limit_bytes\":{},\"page_size\":{}}}",
+                engine.redb_cache_bytes,
+                MAX_REDB_CACHE_MIB * MIB,
+                engine.redb_page_bytes,
+            );
+        }
+        Ok(engine)
     }
     pub fn session(self: &Arc<Self>) -> Session {
         self.new_session(0)
@@ -269,6 +404,8 @@ impl Engine {
             temporary: None,
             dropped_databases: Vec::new(),
             permit: None,
+            #[cfg(feature = "rocks-sql")]
+            logical: None,
             autocommit: true,
             isolation: self.default_isolation,
             sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
@@ -387,13 +524,36 @@ impl Engine {
         cancel: &AtomicBool,
         timeout_seconds: u64,
     ) -> Result<(WriteTransaction, Permit)> {
+        #[cfg(feature = "rocks-sql")]
+        let logical = {
+            let transaction = Arc::new(self.logical_locks.transaction()?);
+            transaction.acquire(
+                row_locks::Lock::Exclusive,
+                cancel,
+                Some(&self.stopped),
+                Duration::from_secs(timeout_seconds),
+                isolation == TransactionIsolation::Snapshot,
+            )?;
+            transaction
+        };
         match isolation {
-            TransactionIsolation::ReadCommitted => self.write_wait(cancel, timeout_seconds),
-            TransactionIsolation::Snapshot => self.write_nowait(),
+            TransactionIsolation::ReadCommitted => self.write_wait(
+                cancel,
+                timeout_seconds,
+                #[cfg(feature = "rocks-sql")]
+                logical,
+            ),
+            TransactionIsolation::Snapshot => self.write_nowait(
+                #[cfg(feature = "rocks-sql")]
+                logical,
+            ),
         }
     }
 
-    fn write_nowait(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
+    fn write_nowait(
+        self: &Arc<Self>,
+        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
+    ) -> Result<(WriteTransaction, Permit)> {
         let gate = self
             .write_gate
             .lock()
@@ -408,13 +568,17 @@ impl Engine {
                 )
             })?;
         drop(gate);
-        self.open_write()
+        self.open_write(
+            #[cfg(feature = "rocks-sql")]
+            logical,
+        )
     }
 
     fn write_wait(
         self: &Arc<Self>,
         cancel: &AtomicBool,
         timeout_seconds: u64,
+        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
     ) -> Result<(WriteTransaction, Permit)> {
         let started = Instant::now();
         let timeout = Duration::from_secs(timeout_seconds);
@@ -433,7 +597,10 @@ impl Engine {
                 .is_ok()
             {
                 drop(gate);
-                return self.open_write();
+                return self.open_write(
+                    #[cfg(feature = "rocks-sql")]
+                    logical,
+                );
             }
             let elapsed = started.elapsed();
             if elapsed >= timeout {
@@ -465,11 +632,20 @@ impl Engine {
         self.write_transaction()
     }
 
-    fn open_write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
+    fn open_write(
+        self: &Arc<Self>,
+        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
+    ) -> Result<(WriteTransaction, Permit)> {
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
-        let permit = Permit(self.clone());
+        let permit = Permit {
+            engine: self.clone(),
+            #[cfg(feature = "rocks-sql")]
+            may_publish: true,
+            #[cfg(feature = "rocks-sql")]
+            _logical: logical,
+        };
         let tx = self.write_transaction()?;
         Ok((tx, permit))
     }
@@ -647,7 +823,10 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
 
     let creator = matches!(
         feature,
-        FormatFeature::Creator | FormatFeature::TableMetadata | FormatFeature::SnapshotMetadata
+        FormatFeature::Creator
+            | FormatFeature::TableMetadata
+            | FormatFeature::SnapshotMetadata
+            | FormatFeature::BranchMetadata
     );
     roles::prepare_view_objects_format(tx)?;
     login_control::initialize(tx)?;
@@ -661,11 +840,17 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
     }
     if matches!(
         feature,
-        FormatFeature::TableMetadata | FormatFeature::SnapshotMetadata
+        FormatFeature::TableMetadata
+            | FormatFeature::SnapshotMetadata
+            | FormatFeature::BranchMetadata
     ) {
         // Backfill v74 grant times before the caller advances FORMAT past v76.
         role_rules::initialize(tx)?;
         publication::initialize(tx)?;
+    }
+    if matches!(feature, FormatFeature::BranchMetadata) {
+        crate::fulltext::postings::initialize(tx)?;
+        crate::snapshots::initialize_branches(tx)?;
     }
     Ok(())
 }
@@ -717,7 +902,9 @@ fn execute_persistent_write(
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     if matches!(
         &command,
-        crate::sql::Command::CreateSnapshot { .. }
+        crate::sql::Command::CreateDataBranch { .. }
+            | crate::sql::Command::MergeDataBranch { .. }
+            | crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::RestoreAccount { .. }
             | crate::sql::Command::RestoreDatabase { .. }
@@ -732,6 +919,12 @@ fn execute_persistent_write(
             tx,
             source_view,
             context,
+            &crate::snapshots::CatalogAccess {
+                account_name: publication::account_name,
+                account_tenant: publication::account_tenant,
+                reject_subscription_write: publication::reject_write,
+                check_protected_database: protected_databases::check,
+            },
             sequences,
             creator,
             initialize_format,
@@ -763,6 +956,10 @@ impl Session {
             ));
         }
         let query_id = self.begin_query_result()?;
+        let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
+        #[cfg(not(feature = "rocks-sql"))]
+        let cache_before = crate::batch::redb_telemetry_enabled()
+            .then(|| (Instant::now(), CacheSnapshot::capture(&self.engine.db)));
         let result = self
             .execute_inner(sql, params, prepare)
             .and_then(|mut reply| {
@@ -779,11 +976,35 @@ impl Session {
                 reply.autocommit = self.autocommit;
                 Ok(reply)
             });
-        self.finish_query_result(query_id);
+        self.finish_query_result(query_id.clone());
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stopped.store(true, Ordering::Release);
             self.transaction.take();
             self.permit.take();
+            #[cfg(feature = "rocks-sql")]
+            self.logical.take();
+        }
+        #[cfg(not(feature = "rocks-sql"))]
+        if let Some((started, before)) = cache_before {
+            let after = CacheSnapshot::capture(&self.engine.db);
+            let delta = after.delta(before);
+            let status = if result.is_ok() { "ok" } else { "error" };
+            let miss_bytes = delta
+                .read_misses
+                .saturating_mul(self.engine.redb_page_bytes as u64);
+            eprintln!(
+                "{{\"event\":\"redb_cache\",\"query_id\":\"{query_id}\",\"status\":\"{status}\",\"cache_bytes\":{},\"page_size\":{},\"read_hits\":{},\"read_misses\":{},\"read_miss_page_bytes\":{},\"write_hits\":{},\"write_misses\":{},\"evictions\":{},\"used_bytes\":{},\"statement_ms\":{:.3}}}",
+                self.engine.redb_cache_bytes,
+                self.engine.redb_page_bytes,
+                delta.read_hits,
+                delta.read_misses,
+                miss_bytes,
+                delta.write_hits,
+                delta.write_misses,
+                delta.evictions,
+                after.used_bytes,
+                started.elapsed().as_secs_f64() * 1000.0,
+            );
         }
         result
     }
@@ -802,6 +1023,10 @@ impl Session {
             return Ok(reply);
         }
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
+        #[cfg(feature = "rocks-sql")]
+        if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
         if let Some(reply) = publication_sql::execute(self, sql, params, prepare)? {
@@ -841,6 +1066,16 @@ impl Session {
         } else {
             crate::sql::compile(sql, params, prepare)?
         };
+        if matches!(
+            command,
+            crate::sql::Command::CreateDataBranch { .. }
+                | crate::sql::Command::MergeDataBranch { .. }
+        ) && (self.transaction.is_some() || !self.autocommit || prepare)
+        {
+            return Err(Error::unsupported(
+                "DATA BRANCH requires autocommit without an explicit transaction or prepared statement",
+            ));
+        }
         if !prepare
             && !self.autocommit
             && !matches!(
@@ -875,6 +1110,8 @@ impl Session {
             }
             self.temporary = Some(temporary);
         }
+        #[cfg(feature = "rocks-sql")]
+        let mut statement_logical = None;
         let write_temporary = if matches!(
             &command,
             crate::sql::Command::Create(..)
@@ -885,6 +1122,8 @@ impl Session {
                 | crate::sql::Command::CreateDatabase(..)
                 | crate::sql::Command::DropDatabase(..)
                 | crate::sql::Command::CreateSnapshot { .. }
+                | crate::sql::Command::CreateDataBranch { .. }
+                | crate::sql::Command::MergeDataBranch { .. }
                 | crate::sql::Command::DropSnapshot { .. }
                 | crate::sql::Command::RestoreAccount { .. }
                 | crate::sql::Command::RestoreDatabase { .. }
@@ -902,6 +1141,15 @@ impl Session {
             let temporary =
                 self.with_view(|view| temporary::target(&command, &view, &self.database))?;
             if !prepare && !temporary {
+                #[cfg(feature = "rocks-sql")]
+                if self.isolation == TransactionIsolation::ReadCommitted {
+                    let logical = self.acquire_sql_lock(&command)?;
+                    if self.transaction.is_some() {
+                        self.logical = Some(logical);
+                    } else {
+                        statement_logical = Some(logical);
+                    }
+                }
                 self.ensure_write_transaction()?;
             }
             Some(temporary)
@@ -921,7 +1169,25 @@ impl Session {
         if finish_select_lock {
             self.begin_transaction(false)?;
         }
-        if select_lock && let Err(error) = self.ensure_select_lock() {
+        #[cfg(feature = "rocks-sql")]
+        let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
+            self.ensure_transaction_writable().and_then(|()| {
+                let logical = self.acquire_sql_lock(&command)?;
+                self.logical = Some(logical);
+                Ok(())
+            })
+        } else if select_lock {
+            self.ensure_select_lock()
+        } else {
+            Ok(())
+        };
+        #[cfg(not(feature = "rocks-sql"))]
+        let lock_result = if select_lock {
+            self.ensure_select_lock()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = lock_result {
             if finish_select_lock {
                 self.finish_transaction(false)?;
             }
@@ -929,7 +1195,7 @@ impl Session {
         }
         let like_patterns = crate::like::Patterns::default();
         let regexp_patterns = crate::regexp::Patterns::default();
-        let spill_budget = crate::aggregate::external::SpillBudget::default();
+        let spill_budget = crate::context::SpillBudget::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
         let query_results = query_result::Reader {
             engine: &self.engine,
@@ -977,6 +1243,7 @@ impl Session {
             like_patterns: &like_patterns,
             regexp_patterns: &regexp_patterns,
             subqueries: None,
+            candidate_primary_in: None,
             outer: None,
             scope_columns: None,
             exists_only: false,
@@ -1414,6 +1681,27 @@ impl Session {
                     }
                     let command = crate::relation_bind::write(command)?;
                     let command = self.with_view(|view| {
+                        if let crate::sql::Command::CreateView(name, query, _) = &command
+                            && (crate::sql::is_multi(query)
+                                || crate::query::has_subquery(query)
+                                || crate::sql::has_derived(query))
+                        {
+                            view_query::authorize_create_subqueries(self, &view, query, context)?;
+                            let target = crate::schema::table_name(name, context.database)?;
+                            crate::views::validate_dependencies(
+                                query,
+                                &view,
+                                context.database,
+                                &target,
+                                &self.cancel,
+                            )?;
+                            let subqueries = subquery::Execution::for_view(self, &view, context);
+                            let context = EvalContext {
+                                subqueries: Some(&subqueries),
+                                ..context
+                            };
+                            crate::views::bound_schema(query, &view, context, &self.cancel)?;
+                        }
                         let subqueries = subquery::Execution::new(self, &view, context);
                         let context = EvalContext {
                             subqueries: matches!(
@@ -1499,11 +1787,20 @@ impl Session {
                         )?;
                     }
                     let view = View::Write(tx, self.tenant, temporary.as_ref());
-                    let subqueries = subquery::Execution::new(self, &view, context);
+                    if let crate::sql::Command::CreateView(_, query, _) = &command {
+                        view_query::authorize_create_subqueries(self, &view, query, context)?;
+                    }
+                    let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
+                        subquery::Execution::for_view(self, &view, context)
+                    } else {
+                        subquery::Execution::new(self, &view, context)
+                    };
                     let context = EvalContext {
                         subqueries: matches!(
                             command,
-                            crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                            crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::CreateView(..)
                         )
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
@@ -1523,6 +1820,18 @@ impl Session {
                     restored_databases = dropped;
                     Ok(reply)
                 } else {
+                    #[cfg(feature = "rocks-sql")]
+                    let (tx, _permit) = if let Some(logical) = statement_logical {
+                        self.engine
+                            .write_wait(&self.cancel, self.lock_wait_timeout, logical)?
+                    } else {
+                        self.engine.write_with_policy(
+                            self.isolation,
+                            &self.cancel,
+                            self.lock_wait_timeout,
+                        )?
+                    };
+                    #[cfg(not(feature = "rocks-sql"))]
                     let (tx, _permit) = self.engine.write_with_policy(
                         self.isolation,
                         &self.cancel,
@@ -1553,11 +1862,22 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
-                    let subqueries = subquery::Execution::new(self, &view, context);
+                    #[cfg(feature = "rocks-sql")]
+                    let generation_context = context;
+                    if let crate::sql::Command::CreateView(_, query, _) = &command {
+                        view_query::authorize_create_subqueries(self, &view, query, context)?;
+                    }
+                    let subqueries = if matches!(command, crate::sql::Command::CreateView(..)) {
+                        subquery::Execution::for_view(self, &view, context)
+                    } else {
+                        subquery::Execution::new(self, &view, context)
+                    };
                     let context = EvalContext {
                         subqueries: matches!(
                             command,
-                            crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                            crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::CreateView(..)
                         )
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
@@ -1565,114 +1885,135 @@ impl Session {
                     let (command, selected_rows) =
                         insert_select::materialize(self, command, &view, context, false)?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                    #[cfg(test)]
-                    let owned_ddl = self.principal.is_some()
-                        && matches!(
+                    'persistent_write: {
+                        #[cfg(feature = "rocks-sql")]
+                        if let Some(plan) = crate::write::generation_load_candidate(
+                            &command,
+                            &selected_rows,
+                            &tx,
+                            &view,
+                            context,
+                        )? {
+                            drop(subqueries);
+                            let reply = crate::write::execute_generation_load(
+                                plan,
+                                command,
+                                selected_rows.expect("generation input"),
+                                tx,
+                                generation_context,
+                                &self.cancel,
+                            )?;
+                            break 'persistent_write Ok(reply);
+                        }
+                        #[cfg(test)]
+                        let owned_ddl = self.principal.is_some()
+                            && matches!(
+                                command,
+                                crate::sql::Command::CreateDatabase(..)
+                                    | crate::sql::Command::Create(..)
+                                    | crate::sql::Command::CreateView(..)
+                                    | crate::sql::Command::Drop(..)
+                                    | crate::sql::Command::DropMany(..)
+                                    | crate::sql::Command::DropView(..)
+                                    | crate::sql::Command::DropDatabase(..)
+                            );
+                        #[cfg(test)]
+                        let truncate = matches!(command, crate::sql::Command::Truncate(_));
+                        #[cfg(test)]
+                        let alter = matches!(command, crate::sql::Command::Alter(..));
+                        #[cfg(test)]
+                        let index_create = matches!(
                             command,
-                            crate::sql::Command::CreateDatabase(..)
-                                | crate::sql::Command::Create(..)
-                                | crate::sql::Command::CreateView(..)
-                                | crate::sql::Command::Drop(..)
-                                | crate::sql::Command::DropMany(..)
-                                | crate::sql::Command::DropView(..)
-                                | crate::sql::Command::DropDatabase(..)
+                            crate::sql::Command::Create(..) | crate::sql::Command::CreateIndex(..)
                         );
-                    #[cfg(test)]
-                    let truncate = matches!(command, crate::sql::Command::Truncate(_));
-                    #[cfg(test)]
-                    let alter = matches!(command, crate::sql::Command::Alter(..));
-                    #[cfg(test)]
-                    let index_create = matches!(
-                        command,
-                        crate::sql::Command::Create(..) | crate::sql::Command::CreateIndex(..)
-                    );
-                    #[cfg(test)]
-                    let index_drop = matches!(command, crate::sql::Command::DropIndex(..));
-                    #[cfg(test)]
-                    let index_dml = matches!(
-                        command,
-                        crate::sql::Command::Insert(..)
-                            | crate::sql::Command::Update(..)
-                            | crate::sql::Command::Delete(..)
-                    );
-                    let (reply, dropped) = execute_persistent_write(
-                        (command, selected_rows),
-                        (&tx, &view),
-                        context,
-                        &self.cancel,
-                        &self.engine.sequences,
-                        &creator,
-                        initialize_format,
-                    )?;
-                    restored_databases = dropped;
-                    #[cfg(test)]
-                    if owned_ddl {
-                        crate::ownership::checkpoint("before_commit")?;
-                    }
-                    #[cfg(test)]
-                    if truncate {
-                        crate::ownership::checkpoint("truncate_before_commit")?;
-                    }
-                    #[cfg(test)]
-                    if alter {
-                        crate::ownership::checkpoint("alter_before_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_dml {
-                        crate::ownership::checkpoint("index_before_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_create {
-                        crate::ownership::checkpoint("index_create_before_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_drop {
-                        crate::ownership::checkpoint("index_drop_before_commit")?;
-                    }
-                    let mut versions = (dropped_database.is_some()
-                        || !restored_databases.is_empty())
-                    .then(|| {
-                        self.engine
-                            .temporary_database_versions
-                            .write()
-                            .map_err(|_| storage("temporary database versions lock poisoned"))
-                    })
-                    .transpose()?;
-                    tx.commit()
-                        .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
-                    if let Some(versions) = &mut versions {
-                        if let Some(name) = &dropped_database {
-                            temporary::record_drop(versions, self.tenant, name)?;
+                        #[cfg(test)]
+                        let index_drop = matches!(command, crate::sql::Command::DropIndex(..));
+                        #[cfg(test)]
+                        let index_dml = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                        );
+                        let (reply, dropped) = execute_persistent_write(
+                            (command, selected_rows),
+                            (&tx, &view),
+                            context,
+                            &self.cancel,
+                            &self.engine.sequences,
+                            &creator,
+                            initialize_format,
+                        )?;
+                        restored_databases = dropped;
+                        #[cfg(test)]
+                        if owned_ddl {
+                            crate::ownership::checkpoint("before_commit")?;
                         }
-                        for (tenant, name) in &restored_databases {
-                            temporary::record_drop(versions, *tenant, name)?;
+                        #[cfg(test)]
+                        if truncate {
+                            crate::ownership::checkpoint("truncate_before_commit")?;
                         }
+                        #[cfg(test)]
+                        if alter {
+                            crate::ownership::checkpoint("alter_before_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_dml {
+                            crate::ownership::checkpoint("index_before_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_create {
+                            crate::ownership::checkpoint("index_create_before_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_drop {
+                            crate::ownership::checkpoint("index_drop_before_commit")?;
+                        }
+                        let mut versions = (dropped_database.is_some()
+                            || !restored_databases.is_empty())
+                        .then(|| {
+                            self.engine
+                                .temporary_database_versions
+                                .write()
+                                .map_err(|_| storage("temporary database versions lock poisoned"))
+                        })
+                        .transpose()?;
+                        tx.commit()
+                            .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                        if let Some(versions) = &mut versions {
+                            if let Some(name) = &dropped_database {
+                                temporary::record_drop(versions, self.tenant, name)?;
+                            }
+                            for (tenant, name) in &restored_databases {
+                                temporary::record_drop(versions, *tenant, name)?;
+                            }
+                        }
+                        #[cfg(test)]
+                        if owned_ddl {
+                            crate::ownership::checkpoint("after_commit")?;
+                        }
+                        #[cfg(test)]
+                        if truncate {
+                            crate::ownership::checkpoint("truncate_after_commit")?;
+                        }
+                        #[cfg(test)]
+                        if alter {
+                            crate::ownership::checkpoint("alter_after_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_dml {
+                            crate::ownership::checkpoint("index_after_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_create {
+                            crate::ownership::checkpoint("index_create_after_commit")?;
+                        }
+                        #[cfg(test)]
+                        if index_drop {
+                            crate::ownership::checkpoint("index_drop_after_commit")?;
+                        }
+                        break 'persistent_write Ok(reply);
                     }
-                    #[cfg(test)]
-                    if owned_ddl {
-                        crate::ownership::checkpoint("after_commit")?;
-                    }
-                    #[cfg(test)]
-                    if truncate {
-                        crate::ownership::checkpoint("truncate_after_commit")?;
-                    }
-                    #[cfg(test)]
-                    if alter {
-                        crate::ownership::checkpoint("alter_after_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_dml {
-                        crate::ownership::checkpoint("index_after_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_create {
-                        crate::ownership::checkpoint("index_create_after_commit")?;
-                    }
-                    #[cfg(test)]
-                    if index_drop {
-                        crate::ownership::checkpoint("index_drop_after_commit")?;
-                    }
-                    Ok(reply)
                 }
             }
         };
@@ -1821,6 +2162,51 @@ impl Session {
         }
     }
 
+    #[cfg(feature = "rocks-sql")]
+    fn acquire_sql_lock(
+        &mut self,
+        command: &crate::sql::Command,
+    ) -> Result<Arc<row_locks::Transaction>> {
+        self.ensure_transaction_writable()?;
+        let candidate = row_lock_sql::point(self, command)?;
+        let lock = candidate
+            .as_ref()
+            .map_or(row_locks::Lock::Exclusive, |key| {
+                row_locks::Lock::Row(key.clone())
+            });
+        let logical = self.acquire_logical_lock(lock)?;
+        // MO advances RC snapshots after lock handoff. Rebind on the latest
+        // view: a concurrent DDL may have changed the identity before acquire.
+        self.refresh_read_committed_snapshot()?;
+        if let Some(key) = candidate
+            && row_lock_sql::point(self, command)?.as_ref() != Some(&key)
+        {
+            return Err(Error::new(
+                1205,
+                "HY000",
+                "table definition changed while acquiring lock; retry transaction",
+            ));
+        }
+        Ok(logical)
+    }
+
+    #[cfg(feature = "rocks-sql")]
+    fn acquire_logical_lock(&self, lock: row_locks::Lock) -> Result<Arc<row_locks::Transaction>> {
+        self.ensure_transaction_writable()?;
+        let logical = match &self.logical {
+            Some(logical) => Arc::clone(logical),
+            None => Arc::new(self.engine.logical_locks.transaction()?),
+        };
+        logical.acquire(
+            lock,
+            &self.cancel,
+            Some(&self.engine.stopped),
+            Duration::from_secs(self.lock_wait_timeout),
+            self.permit.is_some(),
+        )?;
+        Ok(logical)
+    }
+
     fn ensure_select_lock(&mut self) -> Result<()> {
         self.ensure_transaction_writable()?;
         if self.permit.is_some() || matches!(self.transaction, Some(Transaction::Write(_))) {
@@ -1830,9 +2216,15 @@ impl Session {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             Some(Transaction::Write(_)) | None => return Ok(()),
         };
-        let (tx, permit) =
+        #[allow(unused_mut)]
+        let (tx, mut permit) =
             self.engine
                 .write_with_policy(self.isolation, &self.cancel, self.lock_wait_timeout)?;
+        #[cfg(feature = "rocks-sql")]
+        {
+            // This native transaction is discarded without issuing writes.
+            permit.may_publish = false;
+        }
         if self.isolation == TransactionIsolation::Snapshot
             && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
         {
@@ -1863,6 +2255,18 @@ impl Session {
             // A preceding locking read already owns this transaction's permit.
             (self.engine.open_write_transaction()?, None)
         } else {
+            #[cfg(feature = "rocks-sql")]
+            let (tx, permit) = if let Some(logical) = &self.logical {
+                self.engine
+                    .write_wait(&self.cancel, self.lock_wait_timeout, Arc::clone(logical))?
+            } else {
+                self.engine.write_with_policy(
+                    self.isolation,
+                    &self.cancel,
+                    self.lock_wait_timeout,
+                )?
+            };
+            #[cfg(not(feature = "rocks-sql"))]
             let (tx, permit) = self.engine.write_with_policy(
                 self.isolation,
                 &self.cancel,
@@ -1879,6 +2283,10 @@ impl Session {
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
         self.transaction = Some(Transaction::Write(Box::new(tx)));
+        #[cfg(feature = "rocks-sql")]
+        if let Some(permit) = &mut self.permit {
+            permit.may_publish = true;
+        }
         if let Some(permit) = permit {
             self.permit = Some(permit);
         }
@@ -1943,7 +2351,17 @@ impl Session {
             })();
         self.dropped_databases.clear();
         self.transaction_read_only = false;
+        #[cfg(feature = "rocks-sql")]
+        if !commit
+            && result.is_ok()
+            && let Some(permit) = &mut self.permit
+        {
+            // A successful native abort cannot have published the write set.
+            permit.may_publish = false;
+        }
         self.permit.take();
+        #[cfg(feature = "rocks-sql")]
+        self.logical.take();
         if let Some(temporary) = &mut self.temporary {
             temporary.finish(commit && result.is_ok())?;
         }
@@ -1954,6 +2372,8 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.transaction.take();
         self.permit.take();
+        #[cfg(feature = "rocks-sql")]
+        self.logical.take();
     }
 }
 
@@ -1972,6 +2392,284 @@ fn namespace_checkpoint(stage: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod data_branch_tests {
+    use super::*;
+    use crate::kv::{ReadableTable, TableDefinition};
+
+    #[test]
+    fn failure_child() {
+        let Ok(path) = std::env::var("MORS_BRANCH_TEST_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE src(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO src VALUES(1)", &[], false)
+            .unwrap();
+        let result = session.execute("DATA BRANCH CREATE TABLE dst FROM src", &[], false);
+        assert!(result.is_err());
+        assert!(session.execute("SELECT * FROM dst", &[], false).is_err());
+    }
+
+    #[test]
+    fn branch_failures_and_crashes_rollback_every_stage() {
+        use std::{
+            fs,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+        const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
+        let executable = std::env::current_exe().unwrap();
+        for mode in ["FAIL", "CRASH"] {
+            for stage in [
+                "branch_after_target",
+                "branch_after_protection",
+                "branch_after_metadata",
+            ] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-branch-fault-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let log = path.join("child.log");
+                let output = fs::File::create(&log).unwrap();
+                let mut child = Command::new(&executable)
+                    .args([
+                        "--exact",
+                        "engine::data_branch_tests::failure_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_BRANCH_TEST_PATH", &path)
+                    .env(format!("MORS_TEST_OWNERSHIP_{mode}"), stage)
+                    .stdout(Stdio::from(output))
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                if mode == "CRASH" {
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    while !fs::read_to_string(&log)
+                        .unwrap()
+                        .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        assert!(
+                            Instant::now() < deadline && child.try_wait().unwrap().is_none(),
+                            "child did not reach {stage}"
+                        );
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                } else {
+                    assert!(child.wait().unwrap().success());
+                }
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                assert_eq!(
+                    session
+                        .execute("SELECT * FROM src", &[], false)
+                        .unwrap()
+                        .rows
+                        .len(),
+                    1
+                );
+                assert!(session.execute("SELECT * FROM dst", &[], false).is_err());
+                let tx = engine.db.begin_write().unwrap();
+                assert!(
+                    tx.open_table(BRANCHES)
+                        .unwrap()
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .is_none()
+                );
+                drop(tx);
+                drop(session);
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn merge_failure_child() {
+        let Ok(path) = std::env::var("MORS_BRANCH_MERGE_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let mut session = engine.session();
+        assert!(
+            session
+                .execute("DATA BRANCH MERGE child INTO parent", &[], false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn merge_fault_and_process_kill_preserve_rows_and_indexes() {
+        use std::{
+            fs,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+        let executable = std::env::current_exe().unwrap();
+        for mode in ["FAIL", "CRASH"] {
+            for stage in ["index_rows_written", "index_entries_written"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-merge-fault-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                for sql in [
+                    "CREATE TABLE parent(id INT PRIMARY KEY, val INT UNIQUE)",
+                    "INSERT INTO parent VALUES(1,10),(2,20)",
+                    "DATA BRANCH CREATE TABLE child FROM parent",
+                    "UPDATE child SET val=11 WHERE id=1",
+                    "DELETE FROM child WHERE id=2",
+                    "INSERT INTO child VALUES(3,30)",
+                ] {
+                    session.execute(sql, &[], false).unwrap();
+                }
+                drop(session);
+                drop(engine);
+                let log = path.join("child.log");
+                let mut child = Command::new(&executable)
+                    .args([
+                        "--exact",
+                        "engine::data_branch_tests::merge_failure_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_BRANCH_MERGE_PATH", &path)
+                    .env(format!("MORS_TEST_OWNERSHIP_{mode}"), stage)
+                    .stdout(Stdio::from(fs::File::create(&log).unwrap()))
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                if mode == "CRASH" {
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    while !fs::read_to_string(&log)
+                        .unwrap()
+                        .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        assert!(
+                            Instant::now() < deadline && child.try_wait().unwrap().is_none(),
+                            "child did not reach {stage}"
+                        );
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                } else {
+                    assert!(child.wait().unwrap().success());
+                }
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                let actual = session
+                    .execute("SELECT id,val FROM parent ORDER BY id", &[], false)
+                    .unwrap()
+                    .rows;
+                assert_eq!(
+                    actual,
+                    vec![
+                        vec![Cell::Int(1), Cell::Int(10)],
+                        vec![Cell::Int(2), Cell::Int(20)]
+                    ]
+                );
+                assert!(
+                    session
+                        .execute("INSERT INTO parent VALUES(4,10)", &[], false)
+                        .is_err()
+                );
+                session
+                    .execute("DATA BRANCH MERGE child INTO parent", &[], false)
+                    .unwrap();
+                assert_eq!(
+                    session
+                        .execute("SELECT id,val FROM parent ORDER BY id", &[], false)
+                        .unwrap()
+                        .rows,
+                    vec![
+                        vec![Cell::Int(1), Cell::Int(11)],
+                        vec![Cell::Int(3), Cell::Int(30)]
+                    ]
+                );
+                drop(session);
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn protected_base_and_version_validation() {
+        const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
+        let path = std::env::temp_dir().join(format!("mors-branch-base-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE src(id INT PRIMARY KEY, val INT NOT NULL)",
+            "INSERT INTO src VALUES(1,10)",
+            "DATA BRANCH CREATE TABLE dst FROM src",
+            "UPDATE src SET val=20 WHERE id=1",
+            "UPDATE dst SET val=30 WHERE id=1",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let tx = engine.db.begin_write().unwrap();
+        let branches = tx.open_table(BRANCHES).unwrap();
+        let (key, value) = branches.iter().unwrap().next().unwrap().unwrap();
+        let child = key.value();
+        let mut record: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+        let view = View::Write(&tx, 0, None);
+        assert_eq!(
+            record["parent"].as_u64(),
+            view.schema("default.src").unwrap().id
+        );
+        assert_eq!(Some(child), view.schema("default.dst").unwrap().id);
+        let internal = View::Write(&tx, crate::snapshots::INTERNAL_TENANT, None);
+        let base = format!("__mors_b{child:x}.base");
+        assert_eq!(
+            internal.schema(&base).unwrap().id,
+            record["protection_id"].as_u64()
+        );
+        assert_eq!(
+            internal.rows(&base, &AtomicBool::new(false), None).unwrap()[0].1,
+            vec![Cell::Int(1), Cell::Int(10)]
+        );
+        drop(value);
+        drop(key);
+        drop(branches);
+        assert!(
+            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
+                .is_ok()
+        );
+        assert!(crate::snapshots::validate_branches(&tx, 80).is_err());
+        record["parent"] = child.into();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        tx.open_table(BRANCHES)
+            .unwrap()
+            .insert(child, bytes.as_slice())
+            .unwrap();
+        assert!(
+            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
+                .is_err()
+        );
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        assert!(Engine::open(&path).is_err());
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }
 
 #[cfg(test)]

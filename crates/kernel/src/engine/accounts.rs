@@ -1,6 +1,6 @@
 //! Trusted internal account records. These APIs do not authenticate clients.
 use super::*;
-use redb::{ReadableTableMetadata, TableDefinition};
+use crate::kv::{ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 pub(super) const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
@@ -320,7 +320,7 @@ impl Engine {
     }
 }
 
-pub(super) fn account_tenant(tx: &redb::ReadTransaction, name: &str) -> Result<Option<u64>> {
+pub(super) fn account_tenant(tx: &crate::kv::ReadTransaction, name: &str) -> Result<Option<u64>> {
     let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
     accounts
         .get(name)

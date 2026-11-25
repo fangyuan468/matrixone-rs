@@ -459,3 +459,202 @@ fn parameterized_match_reuses_literal_semantics_in_projection_and_filter() {
         );
     }
 }
+
+#[test]
+fn default_postings_follow_sql_transactions_and_restart_like_scan() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE indexed_docs(id INT PRIMARY KEY, body TEXT)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE scanned_docs(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+    );
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES(1,'red blue'),(2,'blue'),(3,'red red'),(4,NULL)"),
+        );
+    }
+    // Both definitions and rows have been committed before v80 is introduced.
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM scanned_docs WHERE MATCH(body) AGAINST('red') ORDER BY id"
+        )),
+        vec![1, 3]
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed_docs(body)");
+    fn compare(s: &mut mors_kernel::engine::Session, word: &str) -> Vec<Vec<Cell>> {
+        let query = |table: &str| {
+            format!(
+                "SELECT id,MATCH(body) AGAINST('{word}') AS score FROM {table} WHERE MATCH(body) AGAINST('{word}') ORDER BY id"
+            )
+        };
+        let indexed = sql(s, &query("indexed_docs")).rows;
+        assert_eq!(indexed, sql(s, &query("scanned_docs")).rows);
+        indexed
+    }
+    assert_eq!(compare(&mut s, "red").len(), 2);
+    sql(&mut s, "BEGIN");
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='green' WHERE id=1"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=3"));
+        sql(&mut s, &format!("INSERT INTO {table} VALUES(5,'red')"));
+    }
+    assert_eq!(compare(&mut s, "red").len(), 1);
+    assert_eq!(compare(&mut s, "green").len(), 1);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(compare(&mut s, "red").len(), 2);
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='green' WHERE id=1"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=3"));
+        sql(&mut s, &format!("INSERT INTO {table} VALUES(5,'red')"));
+    }
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(compare(&mut s, "red").len(), 1);
+    assert_eq!(compare(&mut s, "green").len(), 1);
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(&mut s, &format!("UPDATE {table} SET id=6 WHERE id=5"));
+    }
+    assert_eq!(compare(&mut s, "red")[0][0], Cell::Int(6));
+    sql(&mut s, "CREATE TABLE copied_docs CLONE indexed_docs");
+    sql(&mut s, "UPDATE copied_docs SET body='blue' WHERE id=6");
+    assert!(
+        sql(
+            &mut s,
+            "SELECT id FROM copied_docs WHERE MATCH(body) AGAINST('red')"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(compare(&mut s, "red")[0][0], Cell::Int(6));
+    sql(&mut s, "ALTER TABLE indexed_docs ADD COLUMN extra INT");
+    assert_eq!(compare(&mut s, "red").len(), 1);
+    sql(&mut s, "TRUNCATE TABLE indexed_docs");
+    sql(&mut s, "INSERT INTO indexed_docs(id,body) VALUES(7,'red')");
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed_docs WHERE MATCH(body) AGAINST('red')"
+        )),
+        vec![7]
+    );
+}
+
+#[cfg(not(feature = "rocks-sql"))]
+#[test]
+fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
+    use redb::{ReadableTable, TableDefinition};
+    const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+    sql(&mut s, "INSERT INTO docs VALUES(1,'red'),(2,'blue')");
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    drop(s);
+    drop(fixture.engine.take());
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    let mut postings = tx.open_table(POSTINGS).unwrap();
+    let entries = postings
+        .iter()
+        .unwrap()
+        .map(|item| item.unwrap().0.value().to_owned())
+        .collect::<Vec<_>>();
+    let marker = entries
+        .iter()
+        .find(|key| key.ends_with('!'))
+        .unwrap()
+        .clone();
+    let red = entries
+        .iter()
+        .find(|key| key.contains("/w/726564/"))
+        .unwrap()
+        .clone();
+    postings.remove(red.as_str()).unwrap();
+    drop(postings);
+    tx.commit().unwrap();
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red')"
+        )
+        .rows
+        .is_empty()
+    );
+    drop(s);
+    drop(fixture.engine.take());
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(POSTINGS)
+        .unwrap()
+        .remove(marker.as_str())
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red')"
+        )),
+        vec![1]
+    );
+}
+
+#[cfg(not(feature = "rocks-sql"))]
+#[test]
+fn fulltext_format_gate_rejects_missing_posting_table() {
+    use redb::{ReadableTable, TableDefinition};
+    const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+    const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    drop(s);
+    drop(fixture.engine.take());
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    assert_eq!(
+        tx.open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        80
+    );
+    assert!(tx.delete_table(POSTINGS).unwrap());
+    tx.commit().unwrap();
+    drop(db);
+    let error = match Engine::open(&fixture.path) {
+        Ok(_) => panic!("v80 without posting table must fail closed"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .message
+            .contains("missing or unexpected fulltext posting metadata")
+    );
+}

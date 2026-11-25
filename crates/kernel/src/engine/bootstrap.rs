@@ -1,6 +1,6 @@
 //! System bootstrap verifier, shared by trusted handshakes and ALTER USER.
 use super::*;
-use redb::{ReadableTableMetadata, TableDefinition};
+use crate::kv::{ReadableTableMetadata, TableDefinition};
 
 pub(super) const BOOTSTRAP: TableDefinition<&str, &[u8]> =
     TableDefinition::new("system_bootstrap_v1");

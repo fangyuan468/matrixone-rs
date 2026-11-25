@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -12,8 +13,20 @@ import (
 // ABI or SQL operation. Account creation must eventually own that transaction.
 func seedTenantFixture(t *testing.T, path string) {
 	t.Helper()
-	cmd := exec.Command("cargo", "test", "--locked", "-q", "-p", "mors-bridge", "--lib",
-		"database::tests::seed_tenant_fixture", "--", "--exact", "--ignored")
+	engine, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"test", "--locked", "-q", "-p", "mors-bridge", "--lib"}
+	if _, err = os.Stat(filepath.Join(path, "mors.rocks", "CURRENT")); err == nil {
+		args = append(args, "--features", "rocks-sql")
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cargo", append(args, "database::tests::seed_tenant_fixture", "--", "--exact", "--ignored")...)
 	cmd.Dir = "../.."
 	cmd.Env = append(os.Environ(), "MORS_TEST_TENANT_FIXTURE="+path)
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -1,7 +1,7 @@
 //! Role-scoped SELECT rewrites persisted and evaluated in the caller's snapshot.
 use super::*;
+use crate::kv::TableDefinition;
 use crate::types::{Column, MAX_SCAN, Row};
-use redb::TableDefinition;
 use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, SetOperator, SetQuantifier};
 use std::{
     collections::{BTreeMap, BTreeSet},

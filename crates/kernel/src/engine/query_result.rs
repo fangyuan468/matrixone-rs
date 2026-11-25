@@ -1,8 +1,8 @@
 //! Durable saved query results, session history and their SQL variables.
 use super::*;
 use crate::context::QueryResults;
+use crate::kv::TableDefinition;
 use crate::types::{Field, Row, Schema};
-use redb::TableDefinition;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlparser::{
@@ -203,7 +203,11 @@ impl Store {
         }
         let db = Database::builder()
             .set_cache_size(2 * 1024 * 1024)
-            .create(path.join("query_results.redb"))
+            .create(path.join(if cfg!(feature = "rocks-sql") {
+                "query_results.rocks"
+            } else {
+                "query_results.redb"
+            }))
             .map_err(storage)?;
         let mut tx = db.begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
@@ -1315,7 +1319,13 @@ mod tests {
                         );
                         drop((session, engine));
                     } else {
-                        let db = Database::open(path.join("query_results.redb")).unwrap();
+                        let db = Database::builder()
+                            .open(path.join(if cfg!(feature = "rocks-sql") {
+                                "query_results.rocks"
+                            } else {
+                                "query_results.redb"
+                            }))
+                            .unwrap();
                         let tx = db.begin_read().unwrap();
                         let records = tx.open_table(RECORDS).unwrap();
                         assert_eq!(

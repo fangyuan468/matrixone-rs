@@ -4,6 +4,7 @@ mod account_privileges;
 mod aes_functions;
 mod aggregate;
 mod arithmetic;
+mod batch;
 mod bind;
 mod boolean;
 mod catalog_query;
@@ -80,6 +81,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Feature bits stay zero until the corresponding external contracts pass.
 pub const IMPLEMENTED_FEATURES: u64 = 31; // SQL, f32/f64 vectors, signed auto-increment, VARCHAR
+
+#[cfg(feature = "rocks-sql")]
+mod rocks;
+#[cfg(not(feature = "rocks-sql"))]
+use redb as kv;
+#[cfg(feature = "rocks-sql")]
+use rocks as kv;
 
 #[cfg(test)]
 mod tests {

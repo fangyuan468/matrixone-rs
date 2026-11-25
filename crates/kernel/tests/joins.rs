@@ -4,6 +4,61 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn filtered_small_subtree_retries_when_large_join_build_exceeds_budget() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE retry_dim(id INT PRIMARY KEY,flag INT)",
+        "INSERT INTO retry_dim VALUES(0,0),(1,1)",
+        "CREATE TABLE retry_supplier(id INT PRIMARY KEY,dim INT)",
+        "INSERT INTO retry_supplier SELECT result,result%2 FROM generate_series(0,19,1) g",
+        "CREATE TABLE retry_fact(id INT PRIMARY KEY,s INT,payload VARCHAR(1024))",
+        "INSERT INTO retry_fact SELECT result,result%20,LPAD('x',1024,'x') FROM generate_series(0,5999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(LENGTH(f.payload)) FROM retry_fact f,retry_supplier s,retry_dim d \
+             WHERE f.s=s.id AND s.dim=d.id AND d.flag=1 AND EXISTS(SELECT 1)",
+        )
+        .rows,
+        vec![vec![Cell::Int(3_072_000)]]
+    );
+}
+
+#[test]
+fn repeated_primary_probes_keep_outer_rows_and_recheck_residuals() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE lookup_probe(id INT,k INT,x INT)",
+        "INSERT INTO lookup_probe SELECT result,CASE WHEN result%20=19 THEN 2000 ELSE result%20 END,result%7 FROM generate_series(0,499,1) g",
+        "INSERT INTO lookup_probe VALUES(500,NULL,1)",
+        "CREATE TABLE lookup_target(id INT PRIMARY KEY)",
+        "INSERT INTO lookup_target SELECT result FROM generate_series(0,1499,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(
+        &mut session,
+        "SELECT p.id,p.k,p.x,t.id FROM lookup_probe p LEFT JOIN lookup_target t \
+         ON p.k=t.id AND p.x<>t.id WHERE EXISTS(SELECT 1) ORDER BY p.id",
+    )
+    .rows;
+    assert_eq!(rows.len(), 501);
+    for (id, row) in rows.iter().enumerate() {
+        let expected = if id == 500 || id % 20 == 19 || id % 20 == id % 7 {
+            Cell::Null
+        } else {
+            Cell::Int((id % 20) as i64)
+        };
+        assert_eq!(row[3], expected, "probe {id}");
+    }
+}
+
+#[test]
 fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -166,11 +221,22 @@ fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
         "SELECT l.id FROM l a JOIN r ON a.id=r.id",
         "SELECT a.id FROM l a JOIN r a ON a.id=a.id",
         "SELECT l.id FROM l JOIN r ON x.id=r.id JOIN x ON x.id=r.id",
-        "CREATE VIEW v AS SELECT l.id FROM l JOIN r ON l.id=r.id",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
         assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
     }
+    sql(
+        &mut session,
+        "CREATE VIEW v AS SELECT l.id FROM l JOIN r ON l.id=r.id",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM v ORDER BY id").rows,
+        sql(
+            &mut session,
+            "SELECT l.id FROM l JOIN r ON l.id=r.id ORDER BY l.id",
+        )
+        .rows
+    );
 }
 
 #[test]
@@ -568,6 +634,15 @@ fn join_checks_every_source_and_rechecks_after_revoke_including_prepare() {
     let query = "SELECT l.id FROM (d.l l JOIN d.r r ON l.id=r.id) WHERE r.id=?";
     assert!(user.execute(query, &[Cell::Int(1)], false).is_err());
     assert!(user.execute(query, &[], true).is_err());
+    // An empty build must not bypass authorization of the probe source.
+    assert!(
+        user.execute(
+            "SELECT r.id FROM d.r r JOIN d.l l ON r.id=l.id WHERE l.id=0",
+            &[],
+            false,
+        )
+        .is_err()
+    );
     sql(&mut admin, "GRANT SELECT ON TABLE d.r TO reader");
     assert_eq!(user.execute(query, &[], true).unwrap().parameters, 1);
     assert_eq!(
@@ -889,6 +964,33 @@ fn comma_where_equijoins_reorder_connected_inner_sources() {
 }
 
 #[test]
+fn filtered_comma_join_preserves_duplicates_and_null_keys() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE selected_keys(id INT PRIMARY KEY, enabled INT)",
+        "INSERT INTO selected_keys VALUES(1,1),(2,0),(3,1)",
+        "INSERT INTO selected_keys SELECT result,0 FROM generate_series(100,2200,1) g",
+        "CREATE TABLE events(id INT PRIMARY KEY, key_id INT, owner_id INT)",
+        "INSERT INTO events VALUES(1,1,10),(2,1,10),(3,2,10),(4,NULL,10),(5,3,NULL)",
+        "INSERT INTO events SELECT result,result,10 FROM generate_series(100,2200,1) g",
+        "CREATE TABLE owners(id INT PRIMARY KEY)",
+        "INSERT INTO owners VALUES(10)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM events e, owners o, selected_keys k \
+             WHERE e.key_id=k.id AND e.owner_id=o.id AND k.enabled=1",
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
 fn inner_join_filters_stored_leaves_before_building_inputs() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1144,7 +1246,7 @@ fn necessary_local_filters_precede_unfiltered_comma_sources() {
              filter_supplier,filter_line,filter_orders,filter_customer,filter_nation n1 \
              WHERE s_suppkey=l_suppkey AND o_orderkey=l_orderkey \
              AND c_custkey=o_custkey AND s_nationkey=n1.n_nationkey \
-             AND (n1.n_name='FRANCE' OR n1.n_name='ARGENTINA')",
+             AND (n1.n_name='FRANCE' OR n1.n_name='ARGENTINA') AND l_quantity>0",
         )
         .rows,
         vec![vec![Cell::Int(2_814_000)]]
@@ -1228,6 +1330,7 @@ fn join_enforces_work_budget_even_when_no_pairs_match() {
 #[test]
 fn multi_source_stored_view_is_rejected_on_reopen() {
     use mors_kernel::engine::Engine;
+    #[cfg(not(feature = "rocks-sql"))]
     use redb::{Database, ReadableTable, TableDefinition};
 
     let mut fixture = Fixture::new();
@@ -1242,21 +1345,35 @@ fn multi_source_stored_view_is_rejected_on_reopen() {
     }
     drop(session);
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    {
-        let mut definitions = tx
-            .open_table(TableDefinition::<&str, &[u8]>::new("view_definitions_v1"))
-            .unwrap();
-        let value = definitions.get("d.v").unwrap().unwrap();
-        let mut definition: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
-        drop(value);
+    let alter = |bytes: &[u8]| {
+        let mut definition: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         definition["sql"] = "SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id".into();
-        let encoded = serde_json::to_vec(&definition).unwrap();
-        definitions.insert("d.v", encoded.as_slice()).unwrap();
+        serde_json::to_vec(&definition).unwrap()
+    };
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut definitions = tx
+                .open_table(TableDefinition::<&str, &[u8]>::new("view_definitions_v1"))
+                .unwrap();
+            let encoded = alter(definitions.get("d.v").unwrap().unwrap().value());
+            definitions.insert("d.v", encoded.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
     }
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = rocksdb::DB::open(
+            &rocksdb::Options::default(),
+            fixture.path.join("mors.rocks"),
+        )
+        .unwrap();
+        let key = b"\x01view_definitions_v1\0d.v";
+        let encoded = alter(&db.get(key).unwrap().unwrap());
+        db.put(key, encoded).unwrap();
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 
@@ -1302,4 +1419,41 @@ fn external_join_preserves_outer_rows_nulls_duplicates_and_early_stop() {
         .rows,
         vec![vec![Cell::Int(30000), Cell::Int(30000)]]
     );
+}
+
+#[test]
+fn projected_probe_uses_the_compacted_schema_for_hash_key_types() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE facts(a INT,b INT,c INT,d INT,value INT,lookup_id INT)",
+        "CREATE TABLE dimension(id INT PRIMARY KEY)",
+        "INSERT INTO facts VALUES(0,0,0,0,101,7),(0,0,0,0,102,8),(0,0,0,0,103,9)",
+        "INSERT INTO dimension VALUES(7)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT f.value FROM facts f JOIN dimension d ON f.lookup_id=d.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(101)]]
+    );
+}
+
+#[test]
+fn joined_date_comparison_after_skipped_stored_columns() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE projection_gate(id INT PRIMARY KEY)",
+        "INSERT INTO projection_gate VALUES(1),(2)",
+        "CREATE TABLE projection_fact(k INT,unused INT,s INT,line INT,extra INT,ship DATE,commit_date DATE,receipt_date DATE,PRIMARY KEY(k,line))",
+        "INSERT INTO projection_fact VALUES(1,888,1,2,777,'2020-01-01','2020-01-02','2020-01-03'),(2,888,2,3,777,'2020-01-01','2020-01-03','2020-01-02')",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(sql(&mut session, "SELECT f.k FROM projection_fact f,projection_gate g WHERE f.s=g.id AND f.receipt_date>f.commit_date").rows, vec![vec![Cell::Int(1)]]);
 }

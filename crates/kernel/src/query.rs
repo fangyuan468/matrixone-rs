@@ -275,6 +275,13 @@ fn scan_projection(query: &Query, schema: &Schema) -> Option<Vec<bool>> {
     impl Visitor for Used<'_> {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let Expr::MatchAgainst { columns, .. } = expr {
+                for column in columns {
+                    if let Ok(index) = crate::schema::field_index(self.schema, &column.value) {
+                        self.columns[index] = true;
+                    }
+                }
+            }
             let name = match expr {
                 Expr::Identifier(name) => Some(&name.value),
                 Expr::CompoundIdentifier(parts) => parts.last().map(|part| &part.value),
@@ -380,6 +387,16 @@ where
             cancel,
         )?
     };
+    let fulltext_candidates = if !prepare && ivfflat.is_none() {
+        match (&name, &schema, &select.selection) {
+            (Some(name), Some(schema), Some(selection)) => {
+                crate::fulltext::postings::candidates(view, name, schema, selection, cancel)?
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let input_schema = schema.clone();
     let scan_projection = input_schema
         .as_ref()
@@ -419,12 +436,53 @@ where
     let ordered_storage = ordered_source
         && !prepare
         && ivfflat.is_none()
+        && fulltext_candidates.is_none()
         && !materialize_nested_read
         && if let (Some(name), Some(_)) = (&name, &schema) {
             view.temporary(name)?.is_none()
         } else {
             false
         };
+    let batch_projection = scan_projection.clone();
+    let batch_name = name.clone();
+    let batch_storage = crate::aggregate::needed(query)
+        && match (&name, &schema) {
+            (Some(name), Some(schema))
+                if !prepare
+                    && ivfflat.is_none()
+                    && fulltext_candidates.is_none()
+                    && !materialize_nested_read
+                    && storage_prefilter.is_none()
+                    && !schema.view
+                    && crate::batch::DataBatch::supports(schema, batch_projection.as_deref())
+                    && crate::expr::primary_key(select.selection.as_ref(), schema, context)
+                        .is_none()
+                    && crate::expr::primary_key_prefix(
+                        select.selection.as_ref(),
+                        schema,
+                        context,
+                    )
+                    .is_none() =>
+            {
+                view.temporary(name)?.is_none() && view.virtual_system_table(name)?.is_none()
+            }
+            _ => false,
+        };
+    fn has_candidate_in(expr: &Expr, query: &Query) -> bool {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => has_candidate_in(left, query) || has_candidate_in(right, query),
+            Expr::InSubquery {
+                subquery,
+                negated: false,
+                ..
+            } => subquery.as_ref() == query,
+            _ => false,
+        }
+    }
     let input = move |order: Option<bool>,
                       materialize: bool,
                       emit: &mut RowVisitor<'_>,
@@ -451,8 +509,29 @@ where
         if let Some(name) = &name {
             match virtual_rows(name)? {
                 Some(rows) => batches(rows),
-                None => match &ivfflat {
-                    Some(search) => batches(search.rows(view, name)?),
+                None if fulltext_candidates.is_some() => {
+                    let mut rows = Vec::new();
+                    view.for_each_row_by_key(
+                        name,
+                        fulltext_candidates.clone().unwrap(),
+                        cancel,
+                        &mut |row| {
+                            rows.push(row);
+                            Ok(true)
+                        },
+                    )?;
+                    batches(rows)
+                }
+                None => match ivfflat {
+                    Some(search) if materialize || materialize_nested_read => {
+                        let mut rows = Vec::new();
+                        search.for_each_row(view, name, cancel, &mut |row| {
+                            rows.push(row);
+                            Ok(true)
+                        })?;
+                        batches(rows)
+                    }
+                    Some(search) => search.for_each_row(view, name, cancel, emit),
                     None if materialize || materialize_nested_read => batches(view.rows(
                         name,
                         cancel,
@@ -464,6 +543,50 @@ where
                     )?),
                     None => {
                         let schema = input_schema.as_ref().unwrap();
+                        if let (Some(candidate), Some(subqueries)) =
+                            (context.candidate_primary_in, context.subqueries)
+                            && matches!(view, View::Read(..))
+                            && candidate.table == name
+                            && select.selection.as_ref().is_some_and(|selection| {
+                                has_candidate_in(selection, candidate.query)
+                            })
+                            && view.temporary(name)?.is_none()
+                            && let Some(&primary) = schema.primary.first()
+                        {
+                            let mut stopped = false;
+                            let mut reader = None;
+                            let mut visit = |key: i64| {
+                                let Ok(value) =
+                                    crate::schema::coerce(Cell::Int(key), &schema.fields[primary])
+                                else {
+                                    return Ok(true);
+                                };
+                                let reader = match &mut reader {
+                                    Some(reader) => reader,
+                                    slot @ None => slot.insert(view.primary_prefix_reader(name)?),
+                                };
+                                reader.visit(
+                                    schema,
+                                    &[value],
+                                    cancel,
+                                    scan_projection.as_deref(),
+                                    &mut |row| {
+                                        let more = emit(row)?;
+                                        stopped = !more;
+                                        Ok(more)
+                                    },
+                                )?;
+                                Ok(!stopped)
+                            };
+                            if subqueries.for_each_integer_in_key(
+                                candidate.query,
+                                context,
+                                Some(schema),
+                                &mut visit,
+                            )? {
+                                return Ok(());
+                            }
+                        }
                         let primary = crate::expr::primary_key_prefix(
                             select.selection.as_ref(),
                             schema,
@@ -502,19 +625,23 @@ where
                             } else {
                                 None
                             };
-                            view.for_each_row_prefiltered(
+                            view.scan_rows(
                                 name,
                                 cancel,
-                                crate::expr::primary_key(
-                                    select.selection.as_ref(),
-                                    schema,
-                                    context,
-                                ),
-                                order,
-                                prefilter_projection,
-                                &mut candidate,
-                                scan_projection.as_deref(),
-                                reuse,
+                                crate::storage::RowScan {
+                                    point: crate::expr::primary_key(
+                                        select.selection.as_ref(),
+                                        schema,
+                                        context,
+                                    ),
+                                    ascending: order,
+                                    projection: scan_projection.as_deref(),
+                                    reuse,
+                                },
+                                Some(crate::storage::ScanPrefilter {
+                                    projection: prefilter_projection,
+                                    filter: &mut candidate,
+                                }),
                                 emit,
                             )
                         } else {
@@ -561,6 +688,26 @@ where
             && schema
                 .as_ref()
                 .is_some_and(|schema| plan.groups_follow_primary(schema));
+        let batch_selection = select.selection.as_ref().map(|selection| {
+            crate::expr::CompiledFilter::compile(selection, schema.as_ref(), context)
+        });
+        let plan_batch_support = schema
+            .as_ref()
+            .is_some_and(|schema| plan.batch_support(schema));
+        let selection_batch_support = batch_selection
+            .as_ref()
+            .is_none_or(|selection| selection.batch_support());
+        let batch_enabled = batch_storage
+            && context.candidate_primary_in.is_none()
+            && !ordered_groups
+            && plan_batch_support
+            && selection_batch_support;
+        if crate::batch::telemetry_enabled() && !batch_enabled {
+            let query_id = crate::batch::telemetry_query_id();
+            eprintln!(
+                "{{\"event\":\"batch_fallback\",\"query_id\":{query_id},\"batch_storage\":{batch_storage},\"ordered_groups\":{ordered_groups},\"plan_batch_support\":{plan_batch_support},\"selection_batch_support\":{selection_batch_support}}}"
+            );
+        }
         return json_result_metadata(
             query,
             schema.as_ref(),
@@ -574,6 +721,87 @@ where
                 charge_result,
                 sink,
                 |_, _, emit, precheck| {
+                    if batch_enabled {
+                        let name = batch_name.as_ref().unwrap();
+                        let schema_ref = schema.as_ref().unwrap();
+                        let started = std::time::Instant::now();
+                        let mut filter_time = std::time::Duration::ZERO;
+                        let mut update_time = std::time::Duration::ZERO;
+                        let mut input_batches = 0usize;
+                        let mut input_rows = 0usize;
+                        let mut selected_rows = 0usize;
+                        let rows = plan.execute_batch_with(
+                            |input| {
+                                view.for_each_batch(
+                                    name,
+                                    schema_ref,
+                                    cancel,
+                                    batch_projection.as_deref(),
+                                    #[cfg(feature = "rocks-sql")]
+                                    &|zones| {
+                                        batch_selection.as_ref().is_none_or(|f| {
+                                            f.may_match_block(zones, schema_ref, context)
+                                        })
+                                    },
+                                    &mut |batch| {
+                                        input_batches += 1;
+                                        input_rows += batch.rows();
+                                        let filtering = std::time::Instant::now();
+                                        let selected = if let Some(selection) = &batch_selection {
+                                            let predicate = EvalContext {
+                                                fulltext_filter: true,
+                                                ..context
+                                            };
+                                            selection.select_batch(
+                                                &batch,
+                                                Some(schema_ref),
+                                                predicate,
+                                            )?
+                                        } else {
+                                            (0..batch.rows() as u32).collect()
+                                        };
+                                        filter_time += filtering.elapsed();
+                                        selected_rows += selected.len();
+                                        let updating = std::time::Instant::now();
+                                        let mut accepting = true;
+                                        for row in selected {
+                                            if !input(crate::batch::RowRef::Batch(
+                                                batch.row(row as usize),
+                                            ))? {
+                                                accepting = false;
+                                                break;
+                                            }
+                                        }
+                                        update_time += updating.elapsed();
+                                        if !accepting {
+                                            return Ok(false);
+                                        }
+                                        Ok(true)
+                                    },
+                                )
+                            },
+                            schema.as_ref(),
+                            context,
+                            cancel,
+                        )?;
+                        if crate::batch::telemetry_enabled() {
+                            let query_id = crate::batch::telemetry_query_id();
+                            eprintln!(
+                                "{{\"event\":\"batch_aggregate\",\"query_id\":{query_id},\"table\":{name:?},\"input_batches\":{input_batches},\"input_rows\":{input_rows},\"selected_rows\":{selected_rows},\"output_groups\":{},\"filter_ms\":{:.3},\"aggregate_update_ms\":{:.3},\"aggregate_total_ms\":{:.3}}}",
+                                rows.len(),
+                                filter_time.as_secs_f64() * 1000.0,
+                                update_time.as_secs_f64() * 1000.0,
+                                started.elapsed().as_secs_f64() * 1000.0,
+                            );
+                        }
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
                     if ordered_groups {
                         return plan.for_each_with(
                             |source| input(Some(true), false, source, &|_| Ok(())),
@@ -1050,10 +1278,19 @@ where
             output,
         ));
     }
-    let compiled_selection = select
-        .selection
-        .as_ref()
-        .map(|selection| crate::expr::CompiledFilter::compile(selection, schema.as_ref(), context));
+    let compiled_selection = select.selection.as_ref().map(|selection| {
+        if select.from.len() == 1
+            && select.from[0].joins.is_empty()
+            && matches!(
+                select.from[0].relation,
+                TableFactor::Table { args: None, .. }
+            )
+        {
+            crate::expr::CompiledFilter::compile_where(selection, schema.as_ref(), context)
+        } else {
+            crate::expr::CompiledFilter::compile(selection, schema.as_ref(), context)
+        }
+    });
     // DISTINCT computes its keys; ordinal ordering also retains projection evaluation.
     let output_needed = !context.exists_only
         || distinct
@@ -1165,7 +1402,7 @@ where
             if distinct {
                 let key = row
                     .iter()
-                    .map(crate::aggregate::key)
+                    .map(crate::keys::equality_key)
                     .collect::<Result<Vec<_>>>()?;
                 if seen.contains(&key) {
                     return Ok(true);

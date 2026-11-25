@@ -1,7 +1,7 @@
 //! Tenant-scoped, read-only projections of the existing identity directory.
 use super::*;
+use crate::kv::ReadableTable;
 use crate::types::{MAX_SCAN, Row};
-use redb::ReadableTable;
 use std::collections::BTreeSet;
 
 fn append_names(

@@ -1,8 +1,8 @@
 //! Single-node mo_ctl barriers over synchronously committed redb state.
 use super::*;
+use crate::kv::ReadableTable;
 use crate::storage::{CATALOG, View};
 use crate::types::Schema;
-use redb::ReadableTable;
 use sqlparser::ast::{Expr, Function, Ident, ObjectName, Query, SelectItem, SetExpr, Value};
 
 fn constant_string(expr: &Expr) -> Result<&str> {

@@ -538,10 +538,20 @@ fn fixed_decimal(value: &str) -> Option<(i128, usize)> {
 fn fixed_coefficient(value: &Cell) -> Option<(i128, usize)> {
     match value {
         Cell::Int(value) => Some((i128::from(*value), 0)),
-        Cell::UInt(value) => Some((i128::try_from(*value).ok()?, 0)),
+        Cell::UInt(value) => Some((i128::from(*value), 0)),
         Cell::Decimal(value) => fixed_decimal(value),
         _ => None,
     }
+}
+
+pub(crate) fn compare_fixed(left: FixedDecimal, right: FixedDecimal) -> Option<Ordering> {
+    let scale = left.scale.max(right.scale);
+    let scale = |value: FixedDecimal| {
+        value
+            .coefficient
+            .checked_mul(10i128.checked_pow(u32::try_from(scale - value.scale).ok()?)?)
+    };
+    Some(scale(left)?.cmp(&scale(right)?))
 }
 
 fn fixed_fits(value: i128, precision: usize) -> bool {
@@ -604,13 +614,17 @@ fn fixed_cell(value: i128, scale: usize) -> Cell {
     Cell::Decimal(output)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FixedDecimal {
     pub(crate) coefficient: i128,
     pub(crate) scale: usize,
 }
 
 impl FixedDecimal {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        fixed_decimal(value).map(|(coefficient, scale)| Self { coefficient, scale })
+    }
+
     pub(crate) fn from_cell(value: &Cell) -> Option<Self> {
         if matches!(value, Cell::Text(_)) {
             return None;
@@ -1469,12 +1483,8 @@ pub(crate) fn aggregate_merge(
 // Combine two ordered partial prefixes without replaying the already-valid left
 // segment. The right segment is relative to the final left sum.
 pub(crate) fn aggregate_partial_merge(
-    left_sum: &str,
-    left_minimum: &str,
-    left_maximum: &str,
-    right_sum: &str,
-    right_minimum: &str,
-    right_maximum: &str,
+    (left_sum, left_minimum, left_maximum): (&str, &str, &str),
+    (right_sum, right_minimum, right_maximum): (&str, &str, &str),
     precision: usize,
     scale: usize,
 ) -> Result<Option<(Cell, Cell, Cell)>> {

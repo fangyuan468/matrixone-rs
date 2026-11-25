@@ -1,8 +1,11 @@
 mod common;
+#[path = "common/physical.rs"]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::{ReadableDatabase, ReadableTable};
 
 fn ids(reply: mors_kernel::engine::Reply) -> Vec<i64> {
     reply
@@ -22,6 +25,244 @@ fn nearest(session: &mut Session, table: &str, vector: &str, limit: usize) -> Ve
             "SELECT id,l2_distance(embedding,'{vector}') AS distance FROM {table} ORDER BY distance ASC LIMIT {limit}"
         ),
     ))
+}
+
+#[test]
+fn filtered_search_fills_limit_when_nearest_rows_fail_where() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE filtered(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=65)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 50)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO filtered VALUES {values}"),
+    );
+    let query = "SELECT id FROM filtered WHERE cohort=1
+                 ORDER BY l2_distance(embedding,'[0]') LIMIT 10";
+    let truth = ids(sql(&mut session, query));
+    assert_eq!(truth, (51..=60).collect::<Vec<_>>());
+    sql(
+        &mut session,
+        "CREATE INDEX embedding_ivf USING ivfflat ON filtered(embedding) LISTS=1",
+    );
+    let observed = ids(sql(&mut session, query));
+    eprintln!("expected={truth:?} observed={observed:?}");
+    assert_eq!(observed, truth);
+    assert_eq!(
+        ids(sql(
+            &mut session,
+            "SELECT id FROM filtered WHERE cohort=1
+             ORDER BY l2_distance(embedding,'[0]') LIMIT 10 OFFSET 8"
+        )),
+        (59..=65).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn primary_in_prefilter_preserves_exact_results_and_transaction_visibility() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE selected(id INT PRIMARY KEY, embedding VECF32(1))",
+    );
+    let values = (1..=65)
+        .map(|id| format!("({id},'[{id}]')"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO selected VALUES {values}"),
+    );
+    let query = "SELECT v.id FROM selected AS v WHERE v.id IN (51,52,53,54,54,55,56,57,58,59,60,61,62,63,64,65) ORDER BY l2_distance(v.embedding,'[0]') LIMIT 4 OFFSET 2";
+    let expected = ids(sql(&mut session, query));
+    assert_eq!(expected, [53, 54, 55, 56]);
+    sql(
+        &mut session,
+        "CREATE INDEX selected_ivf USING ivfflat ON selected(embedding) LISTS=2",
+    );
+    assert_eq!(ids(sql(&mut session, query)), expected);
+    let prepared = "SELECT id FROM selected WHERE id IN (?,52,53,54,55,56) ORDER BY l2_distance(embedding,'[0]') LIMIT 2";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        ids(session.execute(prepared, &[Cell::Int(51)], false).unwrap()),
+        [51, 52]
+    );
+    let mut old_reader = fixture.session();
+    sql(&mut old_reader, "BEGIN");
+    assert_eq!(ids(sql(&mut old_reader, query)), expected);
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "UPDATE selected SET embedding='[0]' WHERE id=65",
+    );
+    assert_eq!(ids(sql(&mut session, query)), [52, 53, 54, 55]);
+    assert_eq!(ids(sql(&mut old_reader, query)), expected);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut old_reader, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, query)), expected);
+    let insufficient = "SELECT id FROM selected WHERE id IN (51,52,999) ORDER BY l2_distance(embedding,'[0]') LIMIT 8";
+    assert_eq!(ids(sql(&mut session, insufficient)), [51, 52]);
+    let large_list = (1..=257)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let over_budget = format!(
+        "SELECT id FROM selected WHERE id IN ({large_list}) ORDER BY l2_distance(embedding,'[0]') LIMIT 3"
+    );
+    assert_eq!(ids(sql(&mut session, &over_budget)), [1, 2, 3]);
+    sql(
+        &mut session,
+        "UPDATE selected SET embedding=NULL WHERE id=51",
+    );
+    let null_rows = ids(sql(&mut session, query));
+    sql(&mut session, "DROP INDEX selected_ivf ON selected");
+    assert_eq!(ids(sql(&mut session, query)), null_rows);
+}
+
+#[test]
+fn null_and_mixed_precision_distance_keep_scalar_semantics_with_an_index() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE v(id INT PRIMARY KEY, embedding VECF32(2))",
+    );
+    sql(&mut session, "INSERT INTO v VALUES(1,'[2,1]'),(2,'[1,2]')");
+    let mixed = "SELECT id FROM v
+                 ORDER BY l2_distance(embedding, CAST('[1.00000001,1.00000004]' AS VECF64(2))) LIMIT 1";
+    let null = "SELECT id, l2_distance(embedding,NULL) AS distance
+                FROM v ORDER BY distance LIMIT 2";
+    let exact = ids(sql(&mut session, mixed));
+    let null_rows = sql(&mut session, null).rows;
+    assert_eq!(exact, [2]);
+    assert_eq!(null_rows.len(), 2);
+    assert!(null_rows.iter().all(|row| row[1] == Cell::Null));
+    sql(
+        &mut session,
+        "CREATE INDEX embedding_ivf USING ivfflat ON v(embedding) LISTS=1",
+    );
+    assert_eq!(ids(sql(&mut session, mixed)), exact);
+    assert_eq!(sql(&mut session, null).rows, null_rows);
+}
+
+#[test]
+fn squared_distance_candidate_ranking_distinguishes_equal_f32_roots() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE v(id INT PRIMARY KEY, embedding VECF32(2))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO v VALUES(1,'[1,0.0003]'),(2,'[1,0]')",
+    );
+    let query = "SELECT id FROM v ORDER BY l2_distance_sq(embedding,'[0,0]') LIMIT 1";
+    assert_eq!(ids(sql(&mut session, query)), [2]);
+    sql(
+        &mut session,
+        "CREATE INDEX embedding_ivf USING ivfflat ON v(embedding) LISTS=1",
+    );
+    assert_eq!(ids(sql(&mut session, query)), [2]);
+}
+
+#[test]
+fn indexed_projection_can_read_a_nested_source_in_a_write_transaction() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE v(id INT PRIMARY KEY, embedding VECF32(1), KEY vec USING ivfflat(embedding))",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE notes(id INT PRIMARY KEY, n INT)",
+    );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO v VALUES(1,'[1]'),(2,'[2]')");
+    sql(&mut session, "INSERT INTO notes VALUES(1,10),(2,20)");
+    let reply = sql(
+        &mut session,
+        "SELECT id,(SELECT n FROM notes WHERE notes.id=v.id) FROM v
+         ORDER BY l2_distance(embedding,'[2]') LIMIT 1",
+    );
+    assert_eq!(reply.rows, [vec![Cell::Int(2), Cell::Int(20)]]);
+    sql(&mut session, "ROLLBACK");
+    assert!(nearest(&mut session, "v", "[2]", 1).is_empty());
+}
+
+#[test]
+fn clustered_entries_follow_row_versions_tenant_scope_and_named_snapshots() {
+    let mut fixture = Fixture::new();
+    let mut writer = fixture.session();
+    sql(&mut writer, "CREATE DATABASE app");
+    sql(
+        &mut writer,
+        "CREATE TABLE app.v(id INT PRIMARY KEY, embedding VECF32(1))",
+    );
+    sql(
+        &mut writer,
+        "INSERT INTO app.v VALUES(1,'[1]'),(2,'[100]'),(3,'[2]'),(4,NULL)",
+    );
+    sql(
+        &mut writer,
+        "CREATE INDEX v_ivf USING ivfflat ON app.v(embedding) LISTS=2",
+    );
+    sql(&mut writer, "CREATE SNAPSHOT saved FOR TABLE app v");
+
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(42).unwrap();
+    let mut tenant = engine.session_for_tenant(42).unwrap();
+    sql(&mut tenant, "CREATE DATABASE app");
+    sql(
+        &mut tenant,
+        "CREATE TABLE app.v(id INT PRIMARY KEY, embedding VECF32(1), KEY v_ivf USING ivfflat(embedding))",
+    );
+    sql(&mut tenant, "INSERT INTO app.v VALUES(99,'[0]')");
+    assert_eq!(nearest(&mut tenant, "app.v", "[0]", 2), [99]);
+
+    let mut old_reader = fixture.session();
+    sql(&mut old_reader, "BEGIN");
+    assert_eq!(nearest(&mut old_reader, "app.v", "[0]", 2), [1, 3]);
+
+    for finish in ["ROLLBACK", "COMMIT"] {
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "UPDATE app.v SET embedding='[101]' WHERE id=1");
+        sql(&mut writer, "UPDATE app.v SET embedding=NULL WHERE id=2");
+        sql(&mut writer, "DELETE FROM app.v WHERE id=3");
+        sql(&mut writer, "UPDATE app.v SET embedding='[4]' WHERE id=4");
+        sql(&mut writer, "INSERT INTO app.v VALUES(5,'[0]')");
+        assert_eq!(nearest(&mut writer, "app.v", "[0]", 5), [5, 4, 1]);
+        assert_eq!(nearest(&mut old_reader, "app.v", "[0]", 2), [1, 3]);
+        sql(&mut writer, finish);
+        let expected: &[i64] = if finish == "ROLLBACK" {
+            &[1, 3]
+        } else {
+            &[5, 4]
+        };
+        assert_eq!(nearest(&mut writer, "app.v", "[0]", 2), expected);
+    }
+    assert_eq!(nearest(&mut old_reader, "app.v", "[0]", 2), [1, 3]);
+    assert_eq!(nearest(&mut tenant, "app.v", "[0]", 2), [99]);
+    drop((writer, old_reader, tenant));
+
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut writer = fixture.session();
+    assert_eq!(nearest(&mut writer, "app.v", "[0]", 2), [5, 4]);
+    assert_eq!(
+        nearest(&mut writer, "app.v {snapshot='saved'}", "[0]", 2),
+        [1, 3]
+    );
+    sql(&mut writer, "RESTORE TABLE app.v{snapshot=saved}");
+    assert_eq!(nearest(&mut writer, "app.v", "[0]", 2), [1, 3]);
 }
 
 #[test]
@@ -120,16 +361,8 @@ fn nonempty_backfill_search_catalog_and_restart_use_persistent_entries() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let read = db.begin_read().unwrap();
-    for table in ["ivfflat_entries_v1", "ivfflat_centroids_v1"] {
-        assert_eq!(
-            read.open_table(redb::TableDefinition::<&str, &[u8]>::new(table))
-                .unwrap()
-                .len()
-                .unwrap(),
-            0
-        );
+    for name in ["ivfflat_entries_v2", "ivfflat_centroids_v1"] {
+        assert!(physical::table_keys::<&[u8]>(&fixture.path, name).is_empty());
     }
 }
 
@@ -159,7 +392,7 @@ fn empty_index_tracks_uncommitted_rows_and_rolls_back_with_its_table() {
         rows,
         [2, 3, 4, 5, 1]
             .into_iter()
-            .map(|id| vec![Cell::Int(id), Cell::Float(0.5477225411817617)])
+            .map(|id| vec![Cell::Int(id), Cell::Float(0.5477225184440613)])
             .collect::<Vec<_>>()
     );
     sql(&mut session, "ROLLBACK");
@@ -246,7 +479,7 @@ fn official_large_committed_and_uncommitted_searches_preserve_top_n() {
         rows,
         [2, 3, 4, 5, 1]
             .into_iter()
-            .map(|id| vec![Cell::Int(id), Cell::Float(0.5477225411817617)])
+            .map(|id| vec![Cell::Int(id), Cell::Float(0.5477225184440613)])
             .collect::<Vec<_>>()
     );
     sql(&mut session, "COMMIT");
@@ -340,7 +573,14 @@ fn f64_inner_product_and_cosine_indexes_use_their_declared_metrics() {
 
 #[test]
 fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
-    for corruption in ["missing", "downgraded", "centroids", "entry"] {
+    for corruption in [
+        "missing",
+        "downgraded",
+        "centroids",
+        "entry",
+        "locator",
+        "mixed",
+    ] {
         let mut fixture = Fixture::new();
         let mut session = fixture.session();
         sql(
@@ -354,45 +594,73 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
         );
         drop(session);
         fixture.engine.take();
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        match corruption {
-            "missing" => {
-                tx.delete_table(redb::TableDefinition::<&str, &[u8]>::new(
-                    "ivfflat_entries_v1",
-                ))
-                .unwrap();
-            }
-            "downgraded" => {
-                tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
-                    .unwrap()
-                    .insert("version", 68)
+        #[cfg(feature = "rocks-sql")]
+        corrupt_rocks_index(&fixture.path, corruption);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            match corruption {
+                "missing" => {
+                    tx.delete_table(redb::TableDefinition::<&str, &[u8]>::new(
+                        "ivfflat_entries_v2",
+                    ))
                     .unwrap();
-            }
-            "centroids" | "entry" => {
-                let name = if corruption == "centroids" {
-                    "ivfflat_centroids_v1"
-                } else {
-                    "ivfflat_entries_v1"
-                };
-                let mut table = tx
-                    .open_table(redb::TableDefinition::<&str, &[u8]>::new(name))
+                }
+                "locator" => {
+                    let mut table = tx
+                        .open_table(redb::TableDefinition::<&str, u64>::new(
+                            "ivfflat_locations_v2",
+                        ))
+                        .unwrap();
+                    let key = table
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .value()
+                        .to_owned();
+                    table.insert(key.as_str(), 999).unwrap();
+                }
+                "mixed" => {
+                    tx.open_table(redb::TableDefinition::<&str, &[u8]>::new(
+                        "ivfflat_entries_v1",
+                    ))
                     .unwrap();
-                let key = table
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                table.insert(key.as_str(), &[0u8, 1, 2][..]).unwrap();
+                }
+                "downgraded" => {
+                    tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
+                        .unwrap()
+                        .insert("version", 68)
+                        .unwrap();
+                }
+                "centroids" | "entry" => {
+                    let name = if corruption == "centroids" {
+                        "ivfflat_centroids_v1"
+                    } else {
+                        "ivfflat_entries_v2"
+                    };
+                    let mut table = tx
+                        .open_table(redb::TableDefinition::<&str, &[u8]>::new(name))
+                        .unwrap();
+                    let key = table
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .value()
+                        .to_owned();
+                    table.insert(key.as_str(), &[0u8, 1, 2][..]).unwrap();
+                }
+                _ => unreachable!(),
             }
-            _ => unreachable!(),
+            tx.commit().unwrap();
+            drop(db);
         }
-        tx.commit().unwrap();
-        drop(db);
         let error = match Engine::open(&fixture.path) {
             Ok(_) => panic!("corrupt IVFFLAT storage opened: {corruption}"),
             Err(error) => error,
@@ -413,45 +681,105 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let read = db.begin_read().unwrap();
+    #[cfg(feature = "rocks-sql")]
     assert_eq!(
-        read.open_table(redb::TableDefinition::<&str, u64>::new("format"))
+        physical::open(&fixture.path)
+            .get(physical::key("format", b"version"))
             .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        1
+            .unwrap(),
+        1u64.to_le_bytes()
     );
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let read = db.begin_read().unwrap();
+        assert_eq!(
+            read.open_table(redb::TableDefinition::<&str, u64>::new("format"))
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value(),
+            1
+        );
+    }
 }
 
 #[test]
-#[ignore = "requires MORS_OLD_BINARY pointing at the v68 reader"]
+#[ignore = "requires MORS_OLD_BINARY with an absolute path to a verified v68 reader"]
 fn v68_reader_refuses_ivfflat_format() {
+    assert_old_reader_rejects_v2("MORS_OLD_BINARY", "unsupported storage format");
+}
+
+#[test]
+#[ignore = "requires MORS_IVFFLAT_V1_BINARY with an absolute path to a verified v1-layout reader"]
+fn v1_layout_reader_refuses_ivfflat_v2() {
+    assert_old_reader_rejects_v2(
+        "MORS_IVFFLAT_V1_BINARY",
+        "missing or unexpected IVFFLAT metadata",
+    );
+}
+
+fn assert_old_reader_rejects_v2(binary_env: &str, expected: &str) {
+    use std::{
+        path::PathBuf,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let binary = PathBuf::from(
+        std::env::var_os(binary_env)
+            .unwrap_or_else(|| panic!("set {binary_env} to the old reader")),
+    );
+    assert!(
+        binary.is_absolute() && binary.is_file(),
+        "{binary_env} must name an existing absolute executable path: {}",
+        binary.display()
+    );
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
         &mut session,
         "CREATE TABLE t(id INT PRIMARY KEY,embedding VECF32(2),KEY embedding_ivf USING ivfflat(embedding) LISTS=1)",
     );
+    sql(&mut session, "INSERT INTO t VALUES(1,'[1,2]')");
     drop(session);
     fixture.engine.take();
-    let output = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
-        .args([
-            "serve",
-            "--data",
-            fixture.path.to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-            "--user",
-            "fixture",
-        ])
+    let mut child = Command::new(&binary)
+        .args(["serve", "--data"])
+        .arg(&fixture.path)
+        .args(["--listen", "127.0.0.1:0", "--user", "fixture"])
         .env("MORS_PASSWORD", "synthetic-test-only")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
+        .env_remove("MORS_REDB_CACHE_MIB")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| panic!("launch {}: {error}", binary.display()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "{} did not reject the IVFFLAT v2 fixture in time: stdout={:?}, stderr={:?}",
+                binary.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.code() == Some(1) && stderr.contains(expected),
+        "{} should reject the IVFFLAT v2 fixture with {expected:?}: status={}, stdout={:?}, stderr={stderr:?}",
+        binary.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+    );
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    assert_eq!(nearest(&mut fixture.session(), "t", "[1,2]", 1), [1]);
 }
 
 #[test]
@@ -502,5 +830,37 @@ fn like_truncate_reshape_and_validation_keep_index_invariants() {
             session.execute(statement, &[], false).is_err(),
             "{statement}"
         );
+    }
+}
+
+#[cfg(feature = "rocks-sql")]
+fn corrupt_rocks_index(path: &std::path::Path, corruption: &str) {
+    let db = physical::open(path);
+    match corruption {
+        "missing" => {
+            for suffix in physical::keys_in(&db, "ivfflat_entries_v2") {
+                db.delete(physical::key("ivfflat_entries_v2", suffix.as_bytes()))
+                    .unwrap();
+            }
+            db.delete(b"\0ivfflat_entries_v2").unwrap();
+        }
+        "mixed" => {
+            let marker = db.get(b"\0ivfflat_entries_v2").unwrap().unwrap();
+            db.put(b"\0ivfflat_entries_v1", marker).unwrap();
+        }
+        "downgraded" => db
+            .put(physical::key("format", b"version"), 68u64.to_le_bytes())
+            .unwrap(),
+        "locator" | "centroids" | "entry" => {
+            let (name, bytes) = match corruption {
+                "locator" => ("ivfflat_locations_v2", 999u64.to_le_bytes().to_vec()),
+                "centroids" => ("ivfflat_centroids_v1", vec![0, 1, 2]),
+                _ => ("ivfflat_entries_v2", vec![0, 1, 2]),
+            };
+            let first = physical::keys_in(&db, name).into_iter().next().unwrap();
+            db.put(physical::key(name, first.as_bytes()), bytes)
+                .unwrap();
+        }
+        _ => unreachable!(),
     }
 }

@@ -38,7 +38,25 @@ impl Error {
         Self::new(1037, "HY001", message)
     }
 }
-pub(crate) fn storage(error: impl Display) -> Error {
+#[derive(Debug)]
+pub(crate) struct HistoryProtectedDdl;
+
+impl Display for HistoryProtectedDdl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DDL on a history-protected table is unsupported")
+    }
+}
+
+impl std::error::Error for HistoryProtectedDdl {}
+
+pub(crate) fn storage(error: impl Display + 'static) -> Error {
+    if let Some(error) = (&error as &dyn std::any::Any).downcast_ref::<std::io::Error>()
+        && error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<HistoryProtectedDdl>())
+    {
+        return Error::unsupported(error.to_string());
+    }
     Error {
         fatal: true,
         ..Error::new(1105, "HY000", format!("storage failure: {error}"))

@@ -14,8 +14,8 @@
 2. **先解除连接和租户阻塞。** 基于原始账号与多会话用例，连通持久身份、认证、租户对象隔离和所需权限；覆盖错误密码、跨身份访问、撤销、事务及重启，不能用成功占位解除阻塞。账号失败导致的未执行项单列，修复后再重新分类。
 
    租户密码强度变量及创建/改密校验已有[有限子集](adr/0066-password-validation.md)，失败次数和临时锁已有[单机子集](adr/0067-login-retry.md)；历史次数与重用间隔已有[租户级子集](adr/0069-password-history.md)；敏感历史目录、有效期、完整认证和余下原始密码用例仍需实施和验收。
-3. **补齐 SQL、事务与客户端。** 按原始 case 推进建表、常用类型、SQL PREPARE、过滤、连接/聚合、索引、约束、并发冲突和隔离；覆盖客户端初始化、结果/NULL/metadata、错误、事务可见性和失败原子性。SQL PREPARE 和用户变量已有[会话子集](adr/0018-session-sql-prepare.md)，标量与行值 IN 列表已有[有限子集](adr/0024-in-list.md)，完整能力与权限仍缺失。现在目录未保存标识符原始大小写，需单独解决。
-4. **向量与融合查询并行推进。** 按 MO 对外能力补向量类型精度/维度、函数、标量过滤和事务读写，实现 ANN/全文及组合查询。向量 abs/sqrt 不包含同名标量重载；`subvector` 和空向量的已验证子集已支持，其他转换与错误仍需对齐。验收区分精确结果和 ANN 召回，覆盖过滤、更新/删除、回滚、重启及索引恢复；目前 VECF32/VECF64 仅是精确扫描子集。
+3. **补齐 SQL、事务与客户端。** 以固定 MO 源码的实际调用链为依据，对齐建表、类型、SQL PREPARE、过滤、连接/聚合、索引、约束、并发冲突和隔离；覆盖客户端初始化、结果/NULL/metadata、错误、事务可见性和失败原子性。SQL PREPARE 和用户变量已有[会话子集](adr/0018-session-sql-prepare.md)，标量与行值 IN 列表已有[有限子集](adr/0024-in-list.md)，完整能力与权限仍缺失。现在目录未保存标识符原始大小写，需单独解决。
+4. **向量与融合查询并行推进。** 按 MO 对外能力补向量类型精度/维度、函数、标量过滤和事务读写，实现 ANN/全文及组合查询。向量 abs/sqrt 不包含同名标量重载；`subvector` 和空向量的已验证子集已支持，其他转换与错误仍需对齐。验收区分精确结果和 ANN 召回，覆盖过滤、更新/删除、回滚、重启及索引恢复；已有精确扫描、持久 IVFFlat，以及单词自然语言全文索引和整数主键 IN 预过滤的有限计划。继续扩展全文语法、任意关系谓词的融合计划及 ANN 查询，按固定召回与 MO 对照。
 5. **本地替换门禁。** 对目标镜像运行隔离差分和真实应用的合成/脱敏回放；交付容器启动、健康检查、数据迁移与回退方案，验证故障恢复和数据一致性。用相同语义、持久性、数据量及负载比较冷启动、空闲/峰值 RSS、CPU、延迟与吞吐；没有这些证据不声明更省资源或可替换。
 
 阶段 3 与 4 可和阶段 2 并行，租户隔离是相关权限与索引能力的前置条件；第 5 阶段依赖所需能力、迁移/回退及同负载资源门禁全部满足。后续上游升级按固定 SHA/镜像 → 回归差分 → 更新差异与 CHANGELOG 推进，不自动追 latest。
@@ -39,7 +39,7 @@
 
 已运行：FFI 批量/取消、redb COW 与 SQLite WAL 事务/强杀恢复、USearch 向量召回/过滤/快照组合。
 向量实验提前纳入本地内核选型，不等到 P4 才发现过滤和事务可见性的问题。
-真实 MySQL 驱动/CLI → Rust SQL → redb 事务 → 精确向量查询已接通；
+真实 MySQL 驱动/CLI → Rust SQL → 默认 redb 或可选 RocksDB → 查询已接通，见 [ADR 0173](adr/0173-rocksdb-sql.md)。
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
 当前版本/能力为 ABI 13.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；TIME、JSON、BIGINT UNSIGNED、TIMESTAMP、DATETIME、DATE、DECIMAL、CHAR、FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
@@ -113,9 +113,13 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。
 账号元数据持久化与 Go 策略保持唯一来源；禁止出现绕过租户过滤的管理捷径。
 
+RocksDB 已接入 SQL 同步提交与 RC 语句级快照。按 MO 本地源码对齐行与范围冲突、锁等待与快照刷新，以及大批写有界暂存、统一提交变为可见和失败回收。现有单写者路径需保留可验证的冲突与恢复语义。
+
 后续统一事务目标：同一 MO 体系内，跨数据库及跨显式授权租户的一个事务共享一致快照并整体提交或回滚；授权执行上下文与数据租户身份分离，多连接各自提交或事后补偿不满足目标。当前会话绑定不可变单租户且只有单写许可，没有该实现；单机阶段仅遵守 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 的身份、快照和提交边界，稳定后再按事务历史、授权和故障矩阵专项实现。跨实例 Data Branch 不扩展为跨独立实例分布式事务。
 
 ## P3 — OLAP 与资源控制
+
+对齐 MO 的列块元数据与裁剪、统计与子查询去关联、哈希构建侧运行时过滤、批量探测和受预算控制的溢写。Rust 已有部分 DataBatch 执行、连接与聚合溢写，以及 RocksDB 投影读取和裁剪候选。用真实 SQL 确认共享执行路径、NULL 与重复值语义、扫描量和内存边界，机制交付后再运行同配置容器对比。
 
 普通 SELECT DISTINCT 已有[有界子集](adr/0104-select-distinct.md)，复用分组相等键，支持有限排序、聚合结果和派生来源；完整排序规则、向量/JSON 去重、持久视图和 spill 仍待实现。阶段原文件结果不能代替全量验收。
 
@@ -129,7 +133,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 ## P4 — 向量、全文与融合查询
 
-支持目标向量类型/函数、索引、全文语法/分词/评分，以及标量过滤、关联和事务读写的组合。
+已有[事务性 IVFFlat](adr/0153-transactional-ivfflat.md)的整数主键预过滤和能为单词 MATCH 提供候选的[持久全文倒排](adr/0152-parameterized-fulltext-match.md)。沿 MO 全文索引与向量优化器扩展分词、统计和关系计划组合，统一查询预算、可见性和索引恢复。
 实现索引构建、增量、删除、恢复和追赶水位，统一租户、快照及内存预算。
 
 门禁：精确结果与近似召回分开验证；覆盖提交前后、回滚、更新/删除、索引构建中写入、崩溃恢复和跨租户隔离。
@@ -137,13 +141,13 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 ## P5 — 历史与生态能力
 
-补齐导入导出、外部 Stage、备份/增量恢复、快照、PITR、Data Branch、publication/subscription、所需 CDC、UDF/过程与其余扩展函数；分支合并另行设计和验收，不属于当前分支目标。
-各项可独立立设计，但共享提交事实、权限与保留水位；具体协议与行为尚需补充取证。
+补齐导入导出、外部 Stage、备份/增量恢复、快照、PITR、Data Branch、publication/subscription、所需 CDC、UDF/过程与其余扩展函数；分支保留与合并分别验收，并共享历史保留和权限边界。
+当前同库普通表支持 [Data Branch 创建与直接父子合并](adr/data-branch-create-table.md)。保护表按表 ID 绑定。各项共享提交事实、权限与保留水位。Rocks 已接入[受限表级 PITR 和整表恢复](adr/0176-table-pitr.md)，以及[空表分段文本导入](adr/0175-rocks-load-workspace.md)。符合列块条件时，块头、列负载和行引用随同一次导入发布。待对齐兄弟与多层分支、历史与物理对象回收、复杂依赖恢复及更广的列式执行形状。
 
 固定 MO `f964de9b…` 已有[表/库/账号/集群 snapshot](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/tree/snapshot.go) 与[同层级 clone、跨账号 `TO ACCOUNT`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/tree/clone.go)，Data Branch 也以[保护 snapshot 钉住分支时间点、防止 GC 回收所需 MVCC 历史](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/docs/design/data_branch_protect_snapshot.md)；后续应对齐并复用这些一致点和保留机制，不能将 MO 描述为只有表级分支。
 
 单机稳定后的增强重点是易用的租户级、实例级整体可写分支，尤其跨实例分支：统一一致时间点，覆盖元数据、数据、序号及依赖闭包，保证源写与分支写隔离且源回收不损分支；同时验收源版本保留/GC、权限/凭据/外部任务安全处理、格式兼容、传输加密和恢复验证，不盲目复制生产凭据或定时任务。分支与备份、恢复、复制、合并分别定义，逐表复制不代表整体分支，不对生产数据执行分支操作。
-当前没有 Data Branch、snapshot 或 PITR 实现，redb COW 不代表已具备低成本整体分支；`mors.redb` 与 `sequences.redb` 必须纳入同一分支/恢复点。现在只保留 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 边界，稳定后依次实现隔离环境的一致点与依赖闭包、保留/GC、跨实例传输及恢复验证，不预选技术栈或改动存储底座。
+已有[持久命名快照和恢复](adr/0172-durable-account-cluster-snapshots.md)、[本地发布订阅](adr/0169-publication-subscription.md)和部分导入路径。以 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 的提交与隔离边界为基础，依次对齐历史保留和回收、一致点、分支依赖闭包、合并冲突和故障恢复。主数据与序号必须纳入同一分支或恢复点。
 
 门禁：导入失败恢复、备份一致点、恢复后索引与目录校验、时间线/分支冲突、GC 不越保留水位、位点重放及外部代码权限/资源测试。
 不能用文件复制成功证明备份可用；不能用 MVCC 版本存在证明 PITR、整体分支或分支合并正确。

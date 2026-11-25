@@ -280,8 +280,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view"
                         | "hyphen_view_alias"
                 ) {
-                    use redb::ReadableDatabase;
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    use crate::kv::ReadableDatabase;
+                    #[cfg(feature = "rocks-sql")]
+                    use crate::kv::ReadableTable;
+                    let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
                     format.get("version").unwrap().unwrap().value()
@@ -544,8 +546,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view"
                         | "hyphen_view_alias"
                 ) {
-                    use redb::ReadableDatabase;
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    use crate::kv::ReadableDatabase;
+                    #[cfg(feature = "rocks-sql")]
+                    use crate::kv::ReadableTable;
+                    let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
                     let version = format.get("version").unwrap().unwrap().value();

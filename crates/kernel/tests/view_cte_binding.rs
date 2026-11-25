@@ -1,0 +1,191 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine, Session};
+use std::sync::Arc;
+
+fn user(engine: &Arc<Engine>, name: &str) -> Session {
+    let identity = engine
+        .internal_account_user("sys", name, None)
+        .unwrap()
+        .unwrap();
+    engine.session_for_user(identity.session).unwrap()
+}
+
+#[test]
+fn cte_view_binds_repeated_sources_and_rechecks_access_after_reopen() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.a (id INT, v INT)",
+        "CREATE TABLE d.b (id INT)",
+        "INSERT INTO d.a VALUES (1,10),(2,20),(3,30)",
+        "INSERT INTO d.b VALUES (1),(2),(3)",
+        "CREATE ROLE maker, reader",
+        "CREATE USER m IDENTIFIED BY 'synthetic' DEFAULT ROLE maker",
+        "CREATE USER r IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+        "GRANT CONNECT ON ACCOUNT * TO maker",
+        "GRANT CREATE VIEW ON DATABASE d TO maker",
+        "GRANT SHOW TABLES ON DATABASE d TO maker",
+        "GRANT SELECT ON TABLE d.a TO maker",
+        "GRANT SELECT ON TABLE d.b TO maker",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut maker = user(engine, "m");
+    let mut reader = user(engine, "r");
+    sql(&mut maker, "USE d");
+    let query = "WITH c AS (SELECT id,v FROM a), next_c AS (SELECT id,v FROM c) SELECT b.id,c.v FROM b JOIN next_c c ON b.id=c.id WHERE c.v=(SELECT MAX(v) FROM next_c)";
+    let create = format!("CREATE VIEW d.v AS {query}");
+    maker.execute(&create, &[], true).unwrap();
+    let expected = vec![vec![Cell::Int(3), Cell::Int(30)]];
+    assert_eq!(sql(&mut maker, query).rows, expected);
+    sql(&mut maker, &create);
+    assert_eq!(
+        sql(&mut admin, "SELECT view_definition FROM information_schema.views WHERE table_schema='d' AND table_name='v'").rows,
+        vec![vec![Cell::Text(format!("{create};"))]]
+    );
+    sql(&mut admin, "GRANT SELECT ON VIEW d.v TO reader");
+    assert_eq!(sql(&mut reader, "SELECT * FROM d.v").rows, expected);
+    reader.execute("SELECT * FROM d.v", &[], true).unwrap();
+    for table in ["a", "b"] {
+        sql(
+            &mut admin,
+            &format!("REVOKE SELECT ON TABLE d.{table} FROM maker"),
+        );
+        for prepare in [true, false] {
+            assert_eq!(
+                reader
+                    .execute("SELECT * FROM d.v", &[], prepare)
+                    .unwrap_err()
+                    .code,
+                20101
+            );
+            assert!(
+                maker
+                    .execute(&format!("CREATE VIEW d.denied AS {query}"), &[], prepare)
+                    .is_err()
+            );
+        }
+        sql(
+            &mut admin,
+            &format!("GRANT SELECT ON TABLE d.{table} TO maker"),
+        );
+    }
+    sql(&mut maker, "SET view_security_type = 'INVOKER'");
+    sql(&mut maker, &format!("CREATE VIEW d.vi AS {query}"));
+    sql(&mut admin, "GRANT SELECT ON VIEW d.vi TO reader");
+    assert!(reader.execute("SELECT * FROM d.vi", &[], false).is_err());
+    for table in ["a", "b"] {
+        sql(
+            &mut admin,
+            &format!("GRANT SELECT ON TABLE d.{table} TO reader"),
+        );
+    }
+    assert_eq!(sql(&mut reader, "SELECT * FROM d.vi").rows, expected);
+    for table in ["a", "b"] {
+        sql(
+            &mut admin,
+            &format!("REVOKE SELECT ON TABLE d.{table} FROM reader"),
+        );
+        for prepare in [true, false] {
+            assert_eq!(
+                reader
+                    .execute("SELECT * FROM d.vi", &[], prepare)
+                    .unwrap_err()
+                    .code,
+                20101
+            );
+        }
+        sql(
+            &mut admin,
+            &format!("GRANT SELECT ON TABLE d.{table} TO reader"),
+        );
+    }
+    drop((maker, reader, admin));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut reader = user(engine, "r");
+    assert_eq!(sql(&mut reader, "SELECT * FROM d.v").rows, expected);
+    assert_eq!(sql(&mut reader, "SELECT * FROM d.vi").rows, expected);
+    reader.execute("SELECT * FROM d.v", &[], true).unwrap();
+    let mut admin = engine.session();
+    assert_eq!(
+        sql(&mut admin, "SELECT view_definition FROM information_schema.views WHERE table_schema='d' AND table_name='v'").rows,
+        vec![vec![Cell::Text(format!("{create};"))]]
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.a FROM maker");
+    assert_eq!(
+        reader
+            .execute("SELECT * FROM d.v", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+}
+
+#[test]
+fn cte_declaration_scope_is_the_same_for_views_and_queries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t (id INT)");
+    sql(&mut session, "INSERT INTO t VALUES (1),(2)");
+    sql(&mut session, "CREATE TABLE later (id INT)");
+    sql(&mut session, "INSERT INTO later VALUES (42)");
+    let query = "WITH first_cte AS (SELECT id FROM t), second_cte AS (SELECT id FROM first_cte) SELECT id FROM second_cte WHERE id=(SELECT MAX(id) FROM first_cte)";
+    let expected = vec![vec![Cell::Int(2)]];
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, &format!("CREATE VIEW v AS {query}"));
+    assert_eq!(sql(&mut session, "SELECT * FROM v").rows, expected);
+    let declaration_scope = "WITH earlier AS (SELECT id FROM later), later AS (SELECT id FROM t) SELECT id FROM earlier";
+    assert_eq!(
+        sql(&mut session, declaration_scope).rows,
+        vec![vec![Cell::Int(42)]]
+    );
+    sql(
+        &mut session,
+        &format!("CREATE VIEW scoped AS {declaration_scope}"),
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM scoped").rows,
+        vec![vec![Cell::Int(42)]]
+    );
+    for query in [
+        "WITH c AS (SELECT id FROM t), c AS (SELECT id FROM t) SELECT id FROM c",
+        "WITH RECURSIVE c AS (SELECT id FROM t) SELECT id FROM c",
+    ] {
+        assert!(session.execute(query, &[], false).is_err());
+        assert!(
+            session
+                .execute(&format!("CREATE VIEW bad AS {query}"), &[], false)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn aggregate_cte_view_matches_select_with_join_and_scalar_reference() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE supplier (id INT, name VARCHAR(20))",
+        "CREATE TABLE sales (supplier_id INT, amount INT)",
+        "INSERT INTO supplier VALUES (1,'one'),(2,'two')",
+        "INSERT INTO sales VALUES (1,10),(1,5),(2,12)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query = "WITH totals AS (SELECT supplier_id, SUM(amount) AS total FROM sales GROUP BY supplier_id) SELECT supplier.id,supplier.name,totals.total FROM supplier JOIN totals ON supplier.id=totals.supplier_id WHERE totals.total=(SELECT MAX(total) FROM totals)";
+    let expected = sql(&mut session, query).rows;
+    assert!(!expected.is_empty());
+    sql(&mut session, &format!("CREATE VIEW v AS {query}"));
+    assert_eq!(sql(&mut session, "SELECT * FROM v").rows, expected);
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(sql(&mut session, "SELECT * FROM v").rows, expected);
+}

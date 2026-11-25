@@ -1,0 +1,865 @@
+//! Explicitly registered row preimages, committed with the authoritative rows.
+use super::*;
+use crate::types::{HistoryProtectedDdl, Schema};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const RULE: &[u8] = b"\x02pitr-rule/";
+const VERSION: &[u8] = b"\x02pitr-version/";
+const POLICY: &[u8] = b"\x02pitr-policy/";
+const CLOCK: &[u8] = b"\x02pitr-clock";
+const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
+const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
+pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
+
+pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
+    marker.strip_suffix(LAYOUT_SUFFIX).unwrap_or(marker)
+}
+pub(super) fn protected_layout(marker: &[u8]) -> bool {
+    marker.ends_with(LAYOUT_SUFFIX)
+}
+pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
+    protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
+}
+
+pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
+    if marker.is_some_and(protected_layout) {
+        [layout, LAYOUT_SUFFIX].concat()
+    } else {
+        layout.to_vec()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Rule {
+    id: u64,
+    baseline: u64,
+    schema: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Policy {
+    table: String,
+    id: u64,
+    hours: u32,
+}
+
+type RowPreimages = BTreeMap<(u64, Vec<u8>), Option<Vec<u8>>>;
+
+#[derive(Default)]
+pub(super) struct Pending {
+    enabled: Cell<Option<bool>>,
+    registrations: RefCell<Vec<Vec<u8>>>,
+    rows: RefCell<RowPreimages>,
+}
+
+fn now() -> Result<u64> {
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_nanos();
+    u64::try_from(ns).map_err(io::Error::other)
+}
+fn key(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    [prefix, name].concat()
+}
+fn decode_rule(bytes: &[u8]) -> Result<Rule> {
+    serde_json::from_slice(bytes).map_err(io::Error::other)
+}
+
+fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result<()> {
+    if schema.view
+        || !schema.indexes.is_empty()
+        || !schema.foreign_keys.is_empty()
+        || schema.fields.iter().any(|field| field.auto_increment)
+        || !schema
+            .single_primary()
+            .and_then(|i| schema.fields.get(i))
+            .is_some_and(|field| field.kind.is_integer())
+    {
+        return Err(io::Error::other("unsupported history table shape"));
+    }
+    // Catalog keys of other tenants have a disjoint namespace. Foreign-key
+    // targets are logical db.table names within their own tenant.
+    let (namespace, logical) = if table.starts_with('\x01') {
+        let (prefix, name) = table
+            .split_once('/')
+            .ok_or_else(|| io::Error::other("invalid tenant key"))?;
+        (format!("{prefix}/"), name)
+    } else {
+        (String::new(), table)
+    };
+    for item in tx.tx.iterator(IteratorMode::From(
+        CATALOG_PREFIX,
+        rocksdb::Direction::Forward,
+    )) {
+        let (key, value) = item.map_err(io::Error::other)?;
+        let Some(name) = key.strip_prefix(CATALOG_PREFIX) else {
+            break;
+        };
+        let name = std::str::from_utf8(name).map_err(io::Error::other)?;
+        let same_tenant = if namespace.is_empty() {
+            !name.starts_with('\x01')
+        } else {
+            name.starts_with(&namespace)
+        };
+        if same_tenant {
+            let other: Schema = serde_json::from_slice(&value).map_err(io::Error::other)?;
+            if other
+                .foreign_keys
+                .iter()
+                .any(|fk| fk.foreign_table == logical)
+            {
+                return Err(io::Error::other("history table has an inbound foreign key"));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl WriteTransaction {
+    pub(super) fn history_registered(&self, table: &str) -> Result<bool> {
+        self.tx
+            .get(key(RULE, table.as_bytes()))
+            .map(|rule| rule.is_some())
+            .map_err(io::Error::other)
+    }
+
+    /// Register the catalog's exact physical table identity in this transaction.
+    pub(crate) fn register_history(&self, table: &str, id: u64) -> Result<()> {
+        if table.is_empty() || table.as_bytes().contains(&0) || table.ends_with('/') {
+            return Err(io::Error::other("invalid history table key"));
+        }
+        let rule_key = key(RULE, table.as_bytes());
+        if self.tx.get(&rule_key).map_err(io::Error::other)?.is_some() {
+            return Err(io::Error::other("history already registered"));
+        }
+        if generation::published(self, table)? {
+            return Err(io::Error::other(
+                "PITR requires rows outside a published generation",
+            ));
+        }
+        let schema = self
+            .tx
+            .get(key(CATALOG_PREFIX, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing history table"))?;
+        let parsed: Schema = serde_json::from_slice(&schema).map_err(io::Error::other)?;
+        if parsed.id != Some(id) || id == 0 {
+            return Err(io::Error::other("history table identity mismatch"));
+        }
+        validate_shape(self, table, &parsed)?;
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        if marker.as_slice() != b"&str:&[u8]"
+            && !plain_row_layout(&marker)
+            && !columns::column_layout(&marker)
+        {
+            return Err(io::Error::other("unsupported row layout for PITR"));
+        }
+        if !protected_layout(&marker) {
+            self.tx
+                .put(b"\0rows_v1", [marker.as_ref(), LAYOUT_SUFFIX].concat())
+                .map_err(io::Error::other)?;
+        }
+        let rule = Rule {
+            id,
+            baseline: 0,
+            schema: schema.to_vec(),
+        };
+        self.tx
+            .put(
+                &rule_key,
+                serde_json::to_vec(&rule).map_err(io::Error::other)?,
+            )
+            .map_err(io::Error::other)?;
+        self.history.registrations.borrow_mut().push(rule_key);
+        self.history.enabled.set(Some(true));
+        Ok(())
+    }
+
+    pub(crate) fn create_history_policy(
+        &self,
+        policy_key: &str,
+        table: &str,
+        id: u64,
+        hours: u32,
+        if_not_exists: bool,
+    ) -> Result<()> {
+        let policy_key = key(POLICY, policy_key.as_bytes());
+        if self
+            .tx
+            .get(&policy_key)
+            .map_err(io::Error::other)?
+            .is_some()
+        {
+            return if if_not_exists {
+                Ok(())
+            } else {
+                Err(io::Error::other("PITR policy already exists"))
+            };
+        }
+        if !(1..=100).contains(&hours) {
+            return Err(io::Error::other("invalid PITR range"));
+        }
+        self.register_history(table, id)?;
+        let policy = Policy {
+            table: table.to_owned(),
+            id,
+            hours,
+        };
+        self.tx
+            .put(
+                policy_key,
+                serde_json::to_vec(&policy).map_err(io::Error::other)?,
+            )
+            .map_err(io::Error::other)
+    }
+
+    pub(crate) fn restore_history_policy(
+        &self,
+        policy_key: &str,
+        table: &str,
+        at: u64,
+    ) -> Result<()> {
+        let bytes = self
+            .tx
+            .get(key(POLICY, policy_key.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("PITR policy does not exist"))?;
+        let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if policy.table != table || !(1..=100).contains(&policy.hours) {
+            return Err(io::Error::other("PITR policy target or range mismatch"));
+        }
+        let minimum = now()?.saturating_sub(u64::from(policy.hours) * 3600 * 1_000_000_000);
+        if at < minimum {
+            return Err(io::Error::other("PITR time outside policy range"));
+        }
+        self.restore_history(table, policy.id, at)
+    }
+
+    /// Reconstruct all row identities while holding the same single-writer
+    /// transaction used for publishing the restored rows. Caller must abort on
+    /// any error. This deliberately excludes indexed and dependent tables.
+    pub(crate) fn restore_history(&self, table: &str, id: u64, at: u64) -> Result<()> {
+        let rule_bytes = self
+            .tx
+            .get(key(RULE, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("history table not registered"))?;
+        let rule = decode_rule(&rule_bytes)?;
+        let current_schema = self
+            .tx
+            .get(key(CATALOG_PREFIX, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("history table missing"))?;
+        if rule.id != id || current_schema.as_slice() != rule.schema.as_slice() {
+            return Err(io::Error::other("history table identity or schema changed"));
+        }
+        let schema: Schema = serde_json::from_slice(&current_schema).map_err(io::Error::other)?;
+        validate_shape(self, table, &schema)?;
+        if at <= rule.baseline || at > now()? {
+            return Err(io::Error::other("history time outside available baseline"));
+        }
+        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let mut keys = BTreeSet::new();
+        let row_prefix = format!("{table}/");
+        let physical_prefix = [ROW_PREFIX, row_prefix.as_bytes()].concat();
+        for item in snapshot.snapshot.iterator(IteratorMode::From(
+            &physical_prefix,
+            rocksdb::Direction::Forward,
+        )) {
+            let (key, _) = item.map_err(io::Error::other)?;
+            let Some(row) = key.strip_prefix(ROW_PREFIX) else {
+                break;
+            };
+            if !row.starts_with(row_prefix.as_bytes()) {
+                break;
+            }
+            keys.insert(String::from_utf8(row.to_vec()).map_err(io::Error::other)?);
+            if keys.len() > crate::types::MAX_SCAN / 64 {
+                return Err(io::Error::other("PITR restore exceeds row budget"));
+            }
+        }
+        let version_prefix = [VERSION, &id.to_be_bytes()].concat();
+        for item in snapshot.snapshot.iterator(IteratorMode::From(
+            &version_prefix,
+            rocksdb::Direction::Forward,
+        )) {
+            let (key, _) = item.map_err(io::Error::other)?;
+            let Some(suffix) = key.strip_prefix(version_prefix.as_slice()) else {
+                break;
+            };
+            let Some(separator) = suffix.iter().position(|&b| b == 0) else {
+                return Err(io::Error::other("invalid history version key"));
+            };
+            if suffix.len() != separator + 17 {
+                return Err(io::Error::other("invalid history version key"));
+            }
+            let row = std::str::from_utf8(&suffix[..separator]).map_err(io::Error::other)?;
+            if !row.starts_with(&row_prefix) {
+                return Err(io::Error::other("history row table mismatch"));
+            }
+            let stamp =
+                u64::from_be_bytes(suffix[separator + 1..separator + 9].try_into().unwrap());
+            if stamp > at {
+                keys.insert(row.to_owned());
+                if keys.len() > crate::types::MAX_SCAN / 64 {
+                    return Err(io::Error::other("PITR restore exceeds row budget"));
+                }
+            }
+        }
+        if keys.len() > crate::types::MAX_SCAN / 64 {
+            return Err(io::Error::other("PITR restore exceeds row budget"));
+        }
+        let mut bytes_total = 0usize;
+        let mut desired = Vec::with_capacity(keys.len());
+        for row in keys {
+            let value = snapshot.history_row(table, id, &row, at)?;
+            if let Some(bytes) = &value {
+                bytes_total = bytes_total.saturating_add(bytes.len() + row.len());
+                if bytes_total > crate::types::MAX_SCAN {
+                    return Err(io::Error::other("PITR restore exceeds byte budget"));
+                }
+                let decoded: crate::types::Row =
+                    serde_json::from_slice(bytes).map_err(io::Error::other)?;
+                if decoded.len() != schema.fields.len()
+                    || crate::storage::primary_row_key(table, &schema, &decoded)
+                        .map_err(|e| io::Error::other(e.message))?
+                        != row
+                {
+                    return Err(io::Error::other("invalid historical row identity"));
+                }
+            }
+            desired.push((row, value));
+        }
+        let mut rows = self.open_table(crate::storage::ROWS)?;
+        for (row, value) in desired {
+            match value {
+                Some(bytes) => {
+                    rows.insert(row.as_str(), bytes.as_slice())?;
+                }
+                None => {
+                    rows.remove(row.as_str())?;
+                }
+            }
+            #[cfg(test)]
+            crate::ownership::checkpoint("pitr_restore_row")
+                .map_err(|err| io::Error::other(err.message))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn history_write(
+        &self,
+        rows: bool,
+        prefix: &[u8],
+        key_bytes: &[u8],
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> Result<()> {
+        if !rows && prefix != CATALOG_PREFIX {
+            return Ok(());
+        }
+        let enabled = match self.history.enabled.get() {
+            Some(enabled) => enabled,
+            None => {
+                let enabled = self
+                    .tx
+                    .get(b"\0rows_v1")
+                    .map_err(io::Error::other)?
+                    .as_deref()
+                    .is_some_and(protected_layout);
+                self.history.enabled.set(Some(enabled));
+                enabled
+            }
+        };
+        if !enabled {
+            return Ok(());
+        }
+        if prefix == CATALOG_PREFIX
+            && let Some(bytes) = self
+                .tx
+                .get(key(RULE, key_bytes))
+                .map_err(io::Error::other)?
+        {
+            let rule = decode_rule(&bytes)?;
+            if new != Some(rule.schema.as_slice()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    HistoryProtectedDdl,
+                ));
+            }
+        }
+        if !rows {
+            return Ok(());
+        }
+        let Some(separator) = key_bytes.iter().rposition(|&b| b == b'/') else {
+            return Ok(());
+        };
+        let Some(bytes) = self
+            .tx
+            .get(key(RULE, &key_bytes[..separator]))
+            .map_err(io::Error::other)?
+        else {
+            return Ok(());
+        };
+        if key_bytes.contains(&0) {
+            return Err(io::Error::other("invalid history row key"));
+        }
+        let rule = decode_rule(&bytes)?;
+        self.history
+            .rows
+            .borrow_mut()
+            .entry((rule.id, key_bytes.to_vec()))
+            .or_insert_with(|| old.map(<[u8]>::to_vec));
+        Ok(())
+    }
+
+    pub(super) fn finish_history(&self) -> Result<()> {
+        let registrations = self.history.registrations.borrow();
+        let rows = self.history.rows.borrow();
+        if registrations.is_empty() && rows.is_empty() {
+            return Ok(());
+        }
+        let stamp = now()?;
+        let previous = self.tx.get(CLOCK).map_err(io::Error::other)?;
+        let (last, sequence) = match previous {
+            None => (0, 0),
+            Some(v) if v.len() == 16 => (
+                u64::from_be_bytes(v[..8].try_into().unwrap()),
+                u64::from_be_bytes(v[8..].try_into().unwrap()),
+            ),
+            Some(_) => return Err(io::Error::other("invalid history clock")),
+        };
+        if stamp < last {
+            return Err(io::Error::other("history clock moved backwards"));
+        }
+        let sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("history sequence exhausted"))?;
+        self.tx
+            .put(
+                CLOCK,
+                [stamp.to_be_bytes(), sequence.to_be_bytes()].concat(),
+            )
+            .map_err(io::Error::other)?;
+        for rule_key in registrations.iter() {
+            let bytes = self
+                .tx
+                .get(rule_key)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing history rule"))?;
+            let mut rule = decode_rule(&bytes)?;
+            rule.baseline = stamp;
+            self.tx
+                .put(
+                    rule_key,
+                    serde_json::to_vec(&rule).map_err(io::Error::other)?,
+                )
+                .map_err(io::Error::other)?;
+        }
+        for ((id, row), old) in rows.iter() {
+            let version = [
+                VERSION,
+                &id.to_be_bytes(),
+                row,
+                b"\0",
+                &stamp.to_be_bytes(),
+                &sequence.to_be_bytes(),
+            ]
+            .concat();
+            let mut value = vec![u8::from(old.is_some())];
+            if let Some(old) = old {
+                value.extend_from_slice(old);
+            }
+            self.tx.put(&version, value).map_err(io::Error::other)?;
+        }
+        #[cfg(test)]
+        if !rows.is_empty() {
+            crate::ownership::checkpoint("pitr_staged")
+                .map_err(|err| io::Error::other(err.message))?;
+        }
+        Ok(())
+    }
+}
+
+impl ReadTransaction {
+    /// Read one physical row as of a committed wall-clock nanosecond.
+    #[allow(dead_code)] // Internal owner API until the SQL restore path is implemented.
+    pub(crate) fn history_row(
+        &self,
+        table: &str,
+        id: u64,
+        row: &str,
+        at: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        let bytes = self
+            .snapshot
+            .get(key(RULE, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("history table not registered"))?;
+        let rule = decode_rule(&bytes)?;
+        if id != rule.id || !row.starts_with(&format!("{table}/")) || row.as_bytes().contains(&0) {
+            return Err(io::Error::other("history table identity mismatch"));
+        }
+        if at <= rule.baseline || at > now()? {
+            return Err(io::Error::other("history time outside available baseline"));
+        }
+        let prefix = [VERSION, &id.to_be_bytes(), row.as_bytes(), b"\0"].concat();
+        for item in self
+            .snapshot
+            .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+        {
+            let (key, value) = item.map_err(io::Error::other)?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            if key.len() != prefix.len() + 16 {
+                return Err(io::Error::other("invalid history version key"));
+            }
+            let time = u64::from_be_bytes(key[prefix.len()..prefix.len() + 8].try_into().unwrap());
+            if time > at {
+                return match value.first() {
+                    Some(0) if value.len() == 1 => Ok(None),
+                    Some(1) => Ok(Some(value[1..].to_vec())),
+                    _ => Err(io::Error::other("invalid history version value")),
+                };
+            }
+        }
+        self.snapshot
+            .get(key(ROW_PREFIX, row.as_bytes()))
+            .map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        engine::Engine,
+        storage::{CATALOG, row_key},
+        types::Cell,
+    };
+
+    #[test]
+    fn unknown_or_segmented_layout_cannot_be_registered_or_overwritten() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mors-history-layout-{}-{}",
+            std::process::id(),
+            now()?
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                .unwrap();
+        }
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let tx = db.begin_write()?;
+            let schema = tx
+                .open_table(CATALOG)?
+                .get("default.t")?
+                .unwrap()
+                .value()
+                .to_vec();
+            let id = serde_json::from_slice::<Schema>(&schema)
+                .unwrap()
+                .id
+                .unwrap();
+            let marker = b"&str:&[u8]+sql-columns-v5+future-suffix";
+            tx.tx.put(b"\0rows_v1", marker).unwrap();
+            assert!(tx.register_history("default.t", id).is_err());
+            assert!(tx.enable_column_layout().is_err());
+            assert_eq!(tx.tx.get(b"\0rows_v1").unwrap().unwrap(), marker);
+            tx.abort()?;
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_history_format_is_rejected() -> Result<()> {
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let at = now()?;
+        let tx = db.begin_write()?;
+        let rule = Rule {
+            id: 101,
+            baseline: at - 1,
+            schema: Vec::new(),
+        };
+        tx.tx
+            .put(key(RULE, b"default.t"), serde_json::to_vec(&rule).unwrap())
+            .unwrap();
+        let row = row_key("default.t", 1);
+        let prefix = [VERSION, &101u64.to_be_bytes(), row.as_bytes(), b"\0"].concat();
+        tx.tx
+            .put([prefix.as_slice(), b"bad"].concat(), [0])
+            .unwrap();
+        tx.commit()?;
+        assert!(
+            db.begin_read()?
+                .history_row("default.t", 101, &row, at)
+                .is_err()
+        );
+        let tx = db.begin_write()?;
+        tx.tx.delete([prefix.as_slice(), b"bad"].concat()).unwrap();
+        tx.tx
+            .put(
+                [
+                    prefix.as_slice(),
+                    &(at + 1).to_be_bytes(),
+                    &1u64.to_be_bytes(),
+                ]
+                .concat(),
+                [3],
+            )
+            .unwrap();
+        tx.commit()?;
+        assert!(
+            db.begin_read()?
+                .history_row("default.t", 101, &row, at)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn history_fault_child() {
+        let Ok(path) = std::env::var("MORS_TEST_PITR_PATH") else {
+            return;
+        };
+        let engine = Engine::open(std::path::Path::new(&path)).unwrap();
+        let mut session = engine.session();
+        let error = session
+            .execute("UPDATE t SET v=99 WHERE id=1", &[], false)
+            .unwrap_err();
+        assert!(error.message.contains("injected ownership failure"));
+    }
+
+    #[test]
+    fn history_staged_fault_and_process_kill_leave_no_partial_commit() -> Result<()> {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        for mode in ["fail", "crash", "committed"] {
+            let root = std::env::temp_dir().join(format!(
+                "mors-history-fault-{}-{mode}-{}",
+                std::process::id(),
+                now()?
+            ));
+            {
+                let engine = Engine::open(&root).unwrap();
+                let mut sql = engine.session();
+                sql.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+                    .unwrap();
+                sql.execute("INSERT INTO t VALUES(1,10)", &[], false)
+                    .unwrap();
+            }
+            let data = root.join("mors.rocks");
+            let id;
+            {
+                let db = Database::builder().open(&data)?;
+                let tx = db.begin_write()?;
+                let schema = tx
+                    .open_table(CATALOG)?
+                    .get("default.t")?
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                id = serde_json::from_slice::<Schema>(&schema)
+                    .unwrap()
+                    .id
+                    .unwrap();
+                tx.register_history("default.t", id)?;
+                tx.commit()?;
+            }
+            let cut = now()?;
+            let log = root.join("child.log");
+            let stage = if mode == "committed" {
+                "index_after_commit"
+            } else {
+                "pitr_staged"
+            };
+            let mut child = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "rocks::history::tests::history_fault_child",
+                    "--nocapture",
+                ])
+                .env("MORS_TEST_PITR_PATH", &root)
+                .env(
+                    if mode == "fail" {
+                        "MORS_TEST_OWNERSHIP_FAIL"
+                    } else {
+                        "MORS_TEST_OWNERSHIP_CRASH"
+                    },
+                    stage,
+                )
+                .stdout(Stdio::from(std::fs::File::create(&log)?))
+                .spawn()?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if mode != "fail"
+                    && std::fs::read_to_string(&log)?
+                        .contains(&format!("ownership-checkpoint:{stage}"))
+                {
+                    child.kill()?;
+                    child.wait()?;
+                    break;
+                }
+                if let Some(status) = child.try_wait()? {
+                    assert!(mode == "fail" && status.success());
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("history fault child timed out");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            {
+                let db = Database::builder().open(&data)?;
+                let read = db.begin_read()?;
+                let row = row_key("default.t", 1);
+                let bytes = read.history_row("default.t", id, &row, cut)?.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Vec<Cell>>(&bytes).unwrap(),
+                    vec![Cell::Int(1), Cell::Int(10)]
+                );
+                let current = read.history_row("default.t", id, &row, now()?)?.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Vec<Cell>>(&current).unwrap(),
+                    vec![
+                        Cell::Int(1),
+                        Cell::Int(if mode == "committed" { 99 } else { 10 })
+                    ]
+                );
+                assert_eq!(
+                    read.snapshot
+                        .iterator(IteratorMode::From(VERSION, rocksdb::Direction::Forward))
+                        .map(|x| x.unwrap())
+                        .take_while(|(k, _)| k.starts_with(VERSION))
+                        .count(),
+                    usize::from(mode == "committed")
+                );
+            }
+            std::fs::remove_dir_all(root)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sql_history_survives_restart_and_tracks_only_committed_changes() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("mors-history-{}-{}", std::process::id(), now()?));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sql = engine.session();
+            for query in [
+                "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+                "CREATE TABLE unprotected(id INT PRIMARY KEY, v INT)",
+                "INSERT INTO t VALUES(1,NULL)",
+                "INSERT INTO unprotected VALUES(1,0)",
+            ] {
+                sql.execute(query, &[], false).unwrap();
+            }
+        }
+        let name = "default.t";
+        let data = root.join("mors.rocks");
+        let id;
+        {
+            let db = Database::builder().open(&data)?;
+            let tx = db.begin_write()?;
+            let schema = tx.open_table(CATALOG)?.get(name)?.unwrap().value().to_vec();
+            id = serde_json::from_slice::<Schema>(&schema)
+                .unwrap()
+                .id
+                .unwrap();
+            assert!(tx.register_history(name, id + 1).is_err());
+            tx.register_history(name, id)?;
+            tx.commit()?;
+            let tx = db.begin_write()?;
+            assert!(protected_layout(&tx.tx.get(b"\0rows_v1").unwrap().unwrap()));
+            tx.enable_column_layout()?;
+            assert!(protected_layout(&tx.tx.get(b"\0rows_v1").unwrap().unwrap()));
+            tx.commit()?;
+        }
+        let first;
+        let second;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sql = engine.session();
+            first = now()?;
+            for query in [
+                "BEGIN",
+                "UPDATE t SET v=10 WHERE id=1",
+                "UPDATE t SET v=20 WHERE id=1",
+                "COMMIT",
+                "UPDATE unprotected SET v=1 WHERE id=1",
+            ] {
+                sql.execute(query, &[], false).unwrap();
+            }
+            second = now()?;
+            for query in [
+                "BEGIN",
+                "UPDATE t SET v=30 WHERE id=1",
+                "ROLLBACK",
+                "DELETE FROM t WHERE id=1",
+            ] {
+                sql.execute(query, &[], false).unwrap();
+            }
+            assert!(sql.execute("DROP TABLE t", &[], false).is_err());
+        }
+        {
+            let db = Database::builder().open(&data)?;
+            let read = db.begin_read()?;
+            let row = row_key(name, 1);
+            let decode = |bytes: Vec<u8>| serde_json::from_slice::<Vec<Cell>>(&bytes).unwrap();
+            assert_eq!(
+                decode(read.history_row(name, id, &row, first)?.unwrap()),
+                vec![Cell::Int(1), Cell::Null]
+            );
+            assert_eq!(
+                decode(read.history_row(name, id, &row, second)?.unwrap()),
+                vec![Cell::Int(1), Cell::Int(20)]
+            );
+            assert!(read.history_row(name, id, &row, now()?)?.is_none());
+            assert!(read.history_row(name, id + 1, &row, first).is_err());
+            let rule = decode_rule(
+                &read
+                    .snapshot
+                    .get(key(RULE, name.as_bytes()))
+                    .unwrap()
+                    .unwrap(),
+            )?;
+            assert!(read.history_row(name, id, &row, rule.baseline).is_err());
+            assert!(read.history_row(name, id, &row, 0).is_err());
+            assert!(read.history_row(name, id, &row, u64::MAX).is_err());
+            assert!(
+                read.history_row("default.unprotected", id, &row, first)
+                    .is_err()
+            );
+            let versions = read
+                .snapshot
+                .iterator(IteratorMode::From(VERSION, rocksdb::Direction::Forward))
+                .map(|x| x.unwrap())
+                .take_while(|(k, _)| k.starts_with(VERSION))
+                .count();
+            assert_eq!(versions, 2); // one for the two updates, one for delete
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}

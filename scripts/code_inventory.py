@@ -10,6 +10,33 @@ ROOT = Path(__file__).resolve().parents[1]
 SUFFIXES = {".go", ".rs", ".py", ".h", ".java"}
 
 
+def dependency_cycles(graph):
+    """Report back edges without revisiting every path through a dense DAG."""
+    done = set()
+    active = set()
+    stack = []
+    failures = []
+
+    def visit(module):
+        if module in active:
+            start = stack.index(module)
+            failures.append("kernel dependency cycle: " + " -> ".join([*stack[start:], module]))
+            return
+        if module in done:
+            return
+        active.add(module)
+        stack.append(module)
+        for dependency in sorted(graph.get(module, set())):
+            visit(dependency)
+        stack.pop()
+        active.remove(module)
+        done.add(module)
+
+    for module in sorted(graph):
+        visit(module)
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", type=Path, help="write Markdown inventory")
@@ -38,15 +65,7 @@ def main():
                 failures.append(f"{name}: kernel must not depend on the ABI")
 
     # Direct module references in this codebase; compiler/vet still check real types/imports.
-    def visit(module, stack):
-        if module in stack:
-            failures.append("kernel dependency cycle: " + " -> ".join([*stack, module]))
-            return
-        for dependency in sorted(graph.get(module, set())):
-            visit(dependency, [*stack, module])
-
-    for module in graph:
-        visit(module, [])
+    failures.extend(dependency_cycles(graph))
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:

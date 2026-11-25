@@ -2,6 +2,69 @@ mod common;
 use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
+#[cfg(feature = "rocks-sql")]
+#[test]
+fn rocks_si_snapshot_survives_lock_only_and_aborted_transactions() {
+    let f = Fixture::new();
+    let mut setup = f.session();
+    sql(&mut setup, "CREATE TABLE t(id INT PRIMARY KEY, value INT)");
+    sql(&mut setup, "INSERT INTO t VALUES(1,10),(2,20)");
+
+    for operation in [
+        "SELECT id FROM t WHERE id=1 FOR UPDATE",
+        "BEGIN;SELECT id FROM t WHERE id=1 FOR UPDATE;COMMIT",
+        "BEGIN;SELECT id FROM t WHERE id=1 FOR UPDATE;ROLLBACK",
+        "BEGIN;UPDATE t SET value=11 WHERE id=1;ROLLBACK",
+        "BEGIN;SELECT id FROM t WHERE id=1 FOR UPDATE;UPDATE t SET value=11 WHERE id=1;ROLLBACK",
+    ] {
+        let mut snapshot = f.session();
+        let mut other = f.session();
+        sql(&mut snapshot, "BEGIN");
+        assert_eq!(
+            sql(&mut snapshot, "SELECT value FROM t WHERE id=1").rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        for statement in operation.split(';') {
+            sql(&mut other, statement);
+        }
+        sql(&mut snapshot, "UPDATE t SET value=21 WHERE id=2");
+        sql(&mut snapshot, "COMMIT");
+        sql(&mut setup, "UPDATE t SET value=20 WHERE id=2");
+    }
+    assert_eq!(
+        sql(&mut setup, "SELECT value FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+}
+
+#[cfg(feature = "rocks-sql")]
+#[test]
+fn rocks_si_snapshot_still_conflicts_after_lock_holder_commits_a_write() {
+    let f = Fixture::new();
+    let mut snapshot = f.session();
+    let mut other = f.session();
+    sql(&mut other, "CREATE TABLE t(id INT PRIMARY KEY, value INT)");
+    sql(&mut other, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut snapshot, "BEGIN");
+    sql(&mut snapshot, "SELECT value FROM t WHERE id=1");
+    sql(&mut other, "BEGIN");
+    sql(&mut other, "SELECT id FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut other, "UPDATE t SET value=11 WHERE id=1");
+    sql(&mut other, "COMMIT");
+    let error = snapshot
+        .execute("UPDATE t SET value=21 WHERE id=2", &[], false)
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (20619, "w-w conflict")
+    );
+    sql(&mut snapshot, "ROLLBACK");
+    assert_eq!(
+        sql(&mut other, "SELECT value FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+}
+
 #[test]
 fn read_only_transactions_share_a_stable_snapshot_without_reserving_the_writer() {
     let f = Fixture::new();

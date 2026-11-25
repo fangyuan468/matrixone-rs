@@ -1,0 +1,327 @@
+#![cfg(feature = "rocks-sql")]
+
+#[allow(dead_code)]
+mod common;
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, TransactionIsolation};
+use std::{
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+#[test]
+fn disjoint_update_commits_while_point_lock_is_held() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=2");
+        let result = b.execute("UPDATE t SET v=21 WHERE id=2", &[], false);
+        tx.send(result).unwrap();
+    });
+    let result = rx.recv_timeout(Duration::from_secs(4));
+    sql(&mut a, "ROLLBACK");
+    thread.join().unwrap();
+    result
+        .expect("disjoint write blocked")
+        .expect("disjoint write failed");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(21)]]
+    );
+}
+
+#[test]
+fn conflicting_lock_waits_and_reads_committed_value() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        sql(&mut b, "BEGIN");
+        started_tx.send(()).unwrap();
+        let result = b.execute("SELECT v FROM t WHERE id=1 FOR UPDATE", &[], false);
+        tx.send(result).unwrap();
+        sql(&mut b, "ROLLBACK");
+    });
+    started_rx.recv().unwrap();
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    let waited = matches!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    sql(&mut a, "COMMIT");
+    let result = match early {
+        Ok(result) => result,
+        Err(_) => rx.recv_timeout(Duration::from_secs(4)).unwrap(),
+    };
+    thread.join().unwrap();
+    assert!(waited);
+    assert_eq!(result.unwrap().rows, vec![vec![Cell::Int(11)]]);
+}
+
+#[test]
+fn range_write_and_ddl_wait_until_rollback() {
+    for statement in ["UPDATE t SET v=9 WHERE id >= 1", "DROP TABLE t"] {
+        let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+        let mut a = f.session();
+        sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+        sql(&mut a, "BEGIN");
+        sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+        let engine = Arc::clone(f.engine.as_ref().unwrap());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut b = engine.session();
+            sql(&mut b, "SET lock_wait_timeout=5");
+            started_tx.send(()).unwrap();
+            tx.send(b.execute(statement, &[], false)).unwrap();
+        });
+        started_rx.recv().unwrap();
+        let early = rx.recv_timeout(Duration::from_millis(200));
+        let waited = matches!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        sql(&mut a, "ROLLBACK");
+        let result = match early {
+            Ok(result) => result,
+            Err(_) => rx.recv_timeout(Duration::from_secs(4)).unwrap(),
+        };
+        thread.join().unwrap();
+        assert!(waited, "{statement} bypassed the lock");
+        result.unwrap();
+    }
+}
+
+#[test]
+fn delete_waits_for_same_row_and_rollback_releases_it() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        tx.send(b.execute("DELETE FROM t WHERE id=1", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "ROLLBACK");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+    assert!(sql(&mut a, "SELECT v FROM t WHERE id=1").rows.is_empty());
+}
+
+#[test]
+fn writer_never_waits_for_a_new_logical_lock() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut b, "BEGIN");
+    sql(&mut b, "UPDATE t SET v=21 WHERE id=2");
+    sql(&mut b, "SET lock_wait_timeout=5");
+    let start = std::time::Instant::now();
+    let error = b
+        .execute("UPDATE t SET v=11 WHERE id=1", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1205);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    sql(&mut b, "ROLLBACK");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+}
+
+#[test]
+fn cancelling_a_row_waiter_preserves_the_owner_and_releases_the_waiter() {
+    use std::sync::atomic::Ordering;
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut b, "BEGIN");
+    let cancel = Arc::clone(&b.cancel);
+    let (started_tx, started_rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        b.execute("UPDATE t SET v=11 WHERE id=1", &[], false)
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    cancel.store(true, Ordering::Release);
+    assert_eq!(thread.join().unwrap().unwrap_err().code, 1317);
+    sql(&mut a, "ROLLBACK");
+    sql(&mut a, "UPDATE t SET v=12 WHERE id=1");
+}
+
+#[test]
+fn same_key_update_waits_then_rechecks_latest_value() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=v+1 WHERE id=1");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        tx.send(b.execute("UPDATE t SET v=v+1 WHERE id=1", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "COMMIT");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+}
+
+#[test]
+fn primary_key_change_is_conservatively_exclusive() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=2 FOR UPDATE");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        tx.send(b.execute("UPDATE t SET id=3 WHERE id=1", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "ROLLBACK");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+}
+
+#[test]
+fn waiting_on_recreated_table_rejects_stale_schema_identity() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "DROP TABLE t");
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,50)");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        started_tx.send(()).unwrap();
+        tx.send(b.execute("UPDATE t SET v=v+1 WHERE id=1", &[], false))
+            .unwrap();
+    });
+    started_rx.recv().unwrap();
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "COMMIT");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(4))
+            .unwrap()
+            .unwrap_err()
+            .code,
+        1205
+    );
+    thread.join().unwrap();
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(50)]]
+    );
+    sql(&mut a, "UPDATE t SET v=v+1 WHERE id=1");
+}
+
+#[test]
+fn identical_primary_keys_in_distinct_tenants_do_not_conflict() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    engine.create_tenant_namespace(1).unwrap();
+    let mut a = f.session();
+    let mut b = engine.session_for_tenant(1).unwrap();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut b, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut b, "INSERT INTO t VALUES(1,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    let result = b.execute("UPDATE t SET v=21 WHERE id=1", &[], false);
+    sql(&mut a, "ROLLBACK");
+    result.unwrap();
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(21)]]
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+}
+
+#[test]
+fn publication_write_upgrades_through_exclusive_owner() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE DATABASE source");
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut b, "BEGIN");
+    sql(&mut b, "SELECT v FROM t WHERE id=2 FOR UPDATE");
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        sql(&mut a, "SET lock_wait_timeout=5");
+        let result = a.execute(
+            "CREATE PUBLICATION p DATABASE source ACCOUNT ALL",
+            &[],
+            false,
+        );
+        tx.send(result).unwrap();
+        sql(&mut a, "ROLLBACK");
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut b, "ROLLBACK");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+    assert!(sql(&mut b, "SHOW PUBLICATIONS").rows.is_empty());
+}

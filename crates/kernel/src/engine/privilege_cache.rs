@@ -1,6 +1,6 @@
 //! Tenant global settings and bounded, snapshot-scoped SELECT authorization cache.
 use super::*;
-use redb::ReadableTable;
+use crate::kv::ReadableTable;
 
 const PREFIX: &str = "privilege_cache/";
 const END: &str = "privilege_cache0";

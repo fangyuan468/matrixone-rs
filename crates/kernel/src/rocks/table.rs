@@ -1,0 +1,603 @@
+use super::*;
+use redb::{Key, Value};
+use rocksdb::ReadOptions;
+use std::{
+    borrow::Borrow,
+    marker::PhantomData,
+    ops::{Bound, RangeBounds},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Read(&'a ReadTransaction),
+    Write(&'a WriteTransaction),
+}
+pub(super) type RawItem = Result<(Box<[u8]>, Box<[u8]>)>;
+pub(super) type RawIter<'a> = Box<dyn Iterator<Item = RawItem> + 'a>;
+impl<'a> Source<'a> {
+    pub(super) fn get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let key = super::generation::physical_key(self, key)?;
+        self.raw_get(&key)
+    }
+    pub(super) fn raw_get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Read(tx) => tx.snapshot.get(key),
+            Self::Write(tx) => tx.tx.get(key),
+        }
+        .map_err(io::Error::other)
+    }
+    fn iter(self, low: Vec<u8>, high: Vec<u8>, mode: IteratorMode<'_>) -> RawIter<'a> {
+        self.iter_page(low, high, mode, 64)
+    }
+    pub(super) fn iter_page(
+        self,
+        low: Vec<u8>,
+        high: Vec<u8>,
+        mode: IteratorMode<'_>,
+        page: usize,
+    ) -> RawIter<'a> {
+        super::generation::iter(self, low, high, mode, page)
+    }
+    pub(super) fn raw_iter_page(
+        self,
+        low: Vec<u8>,
+        high: Vec<u8>,
+        mode: IteratorMode<'_>,
+        page: usize,
+    ) -> RawIter<'a> {
+        let options = |lo: &[u8], hi: &[u8]| {
+            let mut opts = ReadOptions::default();
+            opts.set_iterate_lower_bound(lo.to_vec());
+            opts.set_iterate_upper_bound(hi.to_vec());
+            opts
+        };
+        if let Self::Read(tx) = self {
+            return Box::new(
+                tx.snapshot
+                    .iterator_opt(mode, options(&low, &high))
+                    .map(|item| item.map_err(io::Error::other)),
+            );
+        }
+        let Self::Write(tx) = self else {
+            unreachable!()
+        };
+        // RocksDB invalidates write-batch iterator slices when the transaction
+        // is modified. A SQL callback may update another table or this row.
+        // Release native cursors before handing owned records to the caller.
+        let reverse = matches!(mode, IteratorMode::End);
+        let (mut low, mut high) = (low, high);
+        let mut buffered = std::collections::VecDeque::new();
+        let mut done = false;
+        Box::new(std::iter::from_fn(move || {
+            if buffered.is_empty() && !done {
+                let direction = if reverse {
+                    IteratorMode::End
+                } else {
+                    IteratorMode::Start
+                };
+                let mut iter = tx.tx.iterator_opt(direction, options(&low, &high));
+                let mut bytes = 0usize;
+                while buffered.len() < page && bytes < 64 * 1024 {
+                    match iter.next() {
+                        Some(Ok((key, value))) => {
+                            // Enforce bounds on the write-batch overlay too.
+                            if key.as_ref() < low.as_slice() || key.as_ref() >= high.as_slice() {
+                                done = true;
+                                break;
+                            }
+                            bytes = bytes.saturating_add(key.len() + value.len());
+                            buffered.push_back(Ok((key, value)));
+                        }
+                        other => {
+                            if let Some(error) = other {
+                                buffered.push_back(error.map_err(io::Error::other));
+                            }
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(Ok((key, _))) = buffered.back() {
+                    if reverse {
+                        high = key.to_vec();
+                    } else {
+                        low = key.to_vec();
+                        low.push(0);
+                    }
+                }
+            }
+            buffered.pop_front()
+        }))
+    }
+    fn table<K: Key + 'static, V: Value + 'static>(
+        self,
+        def: TableDefinition<K, V>,
+    ) -> Result<Table<'a, K, V>> {
+        // Metadata and user keys occupy disjoint ranges. Table names are
+        // internal static descriptors and cannot contain a NUL.
+        let name = def.name().as_bytes();
+        let marker = [b"\0".as_slice(), name].concat();
+        let types = format!(
+            "{}:{}",
+            std::any::type_name::<K>(),
+            std::any::type_name::<V>()
+        );
+        match self.get(&marker)? {
+            Some(found)
+                if found == types.as_bytes()
+                    || (def.name() == columns::ROW_TABLE
+                        && types == "&str:&[u8]"
+                        && (columns::column_layout(&found)
+                            || history::plain_row_layout(&found))) => {}
+            Some(_) => return Err(io::Error::other(format!("wrong types for {}", def.name()))),
+            None => match self {
+                Self::Read(_) => {
+                    return Err(io::Error::other(format!("missing table {}", def.name())));
+                }
+                Self::Write(tx) => tx.tx.put(marker, types).map_err(io::Error::other)?,
+            },
+        }
+        Ok(Table {
+            source: self,
+            prefix: [b"\x01".as_slice(), name, b"\0"].concat(),
+            rows: def.name() == columns::ROW_TABLE,
+            types: PhantomData,
+        })
+    }
+    fn names(self) -> Result<std::vec::IntoIter<Name>> {
+        self.iter(vec![0], vec![1], IteratorMode::Start)
+            .map(|item| {
+                let (key, _) = item.map_err(io::Error::other)?;
+                Ok(Name(
+                    String::from_utf8(key[1..].to_vec()).map_err(io::Error::other)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Vec::into_iter)
+    }
+}
+pub(crate) struct Name(String);
+impl Name {
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+}
+impl ReadTransaction {
+    pub(crate) fn open_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        def: TableDefinition<K, V>,
+    ) -> Result<Table<'_, K, V>> {
+        Source::Read(self).table(def)
+    }
+}
+impl WriteTransaction {
+    pub(crate) fn open_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        def: TableDefinition<K, V>,
+    ) -> Result<Table<'_, K, V>> {
+        Source::Write(self).table(def)
+    }
+    pub(crate) fn list_tables(&self) -> Result<std::vec::IntoIter<Name>> {
+        Source::Write(self).names()
+    }
+    pub(crate) fn delete_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        def: TableDefinition<K, V>,
+    ) -> Result<bool> {
+        let key = [b"\0".as_slice(), def.name().as_bytes()].concat();
+        if self.tx.get(&key).map_err(io::Error::other)?.is_none() {
+            return Ok(false);
+        }
+        let mut table = self.open_table(def)?;
+        table.retain(|_, _| false)?;
+        self.tx.delete(key).map_err(io::Error::other)?;
+        Ok(true)
+    }
+}
+pub(crate) struct Table<'a, K: 'static, V: 'static> {
+    source: Source<'a>,
+    prefix: Vec<u8>,
+    rows: bool,
+    types: PhantomData<(K, V)>,
+}
+pub(crate) struct AccessGuard<'a, V: 'static> {
+    raw: Vec<u8>,
+    kind: PhantomData<&'a V>,
+}
+impl<V: Value + 'static> AccessGuard<'_, V> {
+    fn new(raw: Vec<u8>) -> Result<Self> {
+        let corrupt = || io::Error::new(io::ErrorKind::InvalidData, "invalid typed table value");
+        if V::fixed_width().is_some_and(|n| raw.len() != n) {
+            return Err(corrupt());
+        }
+        match std::any::type_name::<V>() {
+            "&str" => {
+                std::str::from_utf8(&raw).map_err(|_| corrupt())?;
+            }
+            "bool" if !matches!(raw.as_slice(), [0] | [1]) => return Err(corrupt()),
+            _ => (),
+        }
+        Ok(Self {
+            raw,
+            kind: PhantomData,
+        })
+    }
+    pub(crate) fn value(&self) -> V::SelfType<'_> {
+        V::from_bytes(&self.raw)
+    }
+}
+impl AccessGuard<'_, &[u8]> {
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.raw
+    }
+}
+fn key_bytes<K: Key + 'static>(prefix: &[u8], key: &K::SelfType<'_>) -> Vec<u8> {
+    let raw = K::as_bytes(key);
+    let mut out = Vec::with_capacity(prefix.len() + raw.as_ref().len());
+    out.extend_from_slice(prefix);
+    if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+        out.extend(raw.as_ref().iter().rev());
+    } else {
+        out.extend_from_slice(raw.as_ref());
+    }
+    out
+}
+type Item<K, V> = Result<(AccessGuard<'static, K>, AccessGuard<'static, V>)>;
+pub(crate) struct Range<'a, K, V> {
+    front: RawIter<'a>,
+    back: RawIter<'a>,
+    front_key: Option<Box<[u8]>>,
+    back_key: Option<Box<[u8]>>,
+    prefix_len: usize,
+    finished: bool,
+    types: PhantomData<(K, V)>,
+}
+impl<K: Key + 'static, V: Value + 'static> Range<'_, K, V> {
+    fn take_edge(&mut self, reverse: bool) -> Option<Item<K, V>> {
+        if self.finished {
+            return None;
+        }
+        let item = if reverse {
+            self.back.next()
+        } else {
+            self.front.next()
+        };
+        let (key, value) = match item {
+            Some(Ok(pair)) => pair,
+            Some(Err(err)) => {
+                self.finished = true;
+                return Some(Err(io::Error::other(err)));
+            }
+            None => {
+                self.finished = true;
+                return None;
+            }
+        };
+        if self.back_key.as_ref().is_some_and(|edge| &key >= edge)
+            || self.front_key.as_ref().is_some_and(|edge| &key <= edge)
+        {
+            self.finished = true;
+            return None;
+        }
+        let mut decoded = key[self.prefix_len..].to_vec();
+        if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+            decoded.reverse();
+        }
+        if reverse {
+            self.back_key = Some(key);
+        } else {
+            self.front_key = Some(key);
+        }
+        Some(AccessGuard::new(decoded).and_then(|k| Ok((k, AccessGuard::new(value.into_vec())?))))
+    }
+}
+impl<K: Key + 'static, V: Value + 'static> Iterator for Range<'_, K, V> {
+    type Item = Item<K, V>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.take_edge(false)
+    }
+}
+impl<K: Key + 'static, V: Value + 'static> DoubleEndedIterator for Range<'_, K, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.take_edge(true)
+    }
+}
+pub(crate) trait ReadableTable<K: Key + 'static, V: Value + 'static> {
+    fn inner(&self) -> &Table<'_, K, V>;
+    fn get<'a>(
+        &self,
+        key: impl Borrow<K::SelfType<'a>>,
+    ) -> Result<Option<AccessGuard<'static, V>>> {
+        let t = self.inner();
+        t.source
+            .get(&key_bytes::<K>(&t.prefix, key.borrow()))?
+            .map(AccessGuard::new)
+            .transpose()
+    }
+    /// Last key between the inclusive bounds, including the write overlay.
+    /// A single-item page avoids copying a full write-iterator page for a point lookup.
+    fn predecessor<'a>(
+        &self,
+        low: impl Borrow<K::SelfType<'a>>,
+        high: impl Borrow<K::SelfType<'a>>,
+    ) -> Result<Option<(AccessGuard<'static, K>, AccessGuard<'static, V>)>> {
+        let t = self.inner();
+        let lo = key_bytes::<K>(&t.prefix, low.borrow());
+        let mut hi = key_bytes::<K>(&t.prefix, high.borrow());
+        hi.push(0);
+        if lo >= hi {
+            return Ok(None);
+        }
+        t.source
+            .iter_page(lo, hi, IteratorMode::End, 1)
+            .next()
+            .map(|item| {
+                let (key, value) = item.map_err(io::Error::other)?;
+                let mut decoded = key[t.prefix.len()..].to_vec();
+                if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+                    decoded.reverse();
+                }
+                Ok((
+                    AccessGuard::new(decoded)?,
+                    AccessGuard::new(value.into_vec())?,
+                ))
+            })
+            .transpose()
+    }
+    fn range<'a, KR: Borrow<K::SelfType<'a>> + 'a>(
+        &self,
+        range: impl RangeBounds<KR>,
+    ) -> Result<Range<'_, K, V>> {
+        let t = self.inner();
+        let bound = |key: &KR, after: bool| {
+            let mut k = key_bytes::<K>(&t.prefix, key.borrow());
+            if after {
+                k.push(0)
+            }
+            k
+        };
+        let low = match range.start_bound() {
+            Bound::Included(k) => bound(k, false),
+            Bound::Excluded(k) => bound(k, true),
+            Bound::Unbounded => t.prefix.clone(),
+        };
+        let high = match range.end_bound() {
+            Bound::Included(k) => bound(k, true),
+            Bound::Excluded(k) => bound(k, false),
+            Bound::Unbounded => {
+                let mut end = t.prefix.clone();
+                *end.last_mut().unwrap() = 1;
+                end
+            }
+        };
+        let finished = low >= high;
+        Ok(Range {
+            front: t
+                .source
+                .iter(low.clone(), high.clone(), IteratorMode::Start),
+            back: t.source.iter(low, high, IteratorMode::End),
+            prefix_len: t.prefix.len(),
+            front_key: None,
+            back_key: None,
+            finished,
+            types: PhantomData,
+        })
+    }
+    fn iter(&self) -> Result<Range<'_, K, V>> {
+        self.range::<K::SelfType<'_>>(..)
+    }
+    fn first(&self) -> Result<Option<(AccessGuard<'static, K>, AccessGuard<'static, V>)>> {
+        self.iter()?.next().transpose()
+    }
+}
+impl<K: Key + 'static, V: Value + 'static> ReadableTable<K, V> for Table<'_, K, V> {
+    fn inner(&self) -> &Table<'_, K, V> {
+        self
+    }
+}
+pub(crate) trait ReadableTableMetadata {
+    fn len(&self) -> Result<u64>;
+    fn is_empty(&self) -> Result<bool>;
+}
+impl<K: Key + 'static, V: Value + 'static> ReadableTableMetadata for Table<'_, K, V> {
+    fn len(&self) -> Result<u64> {
+        self.iter()?.try_fold(0, |n, i| i.map(|_| n + 1))
+    }
+    fn is_empty(&self) -> Result<bool> {
+        Ok(self.first()?.is_none())
+    }
+}
+impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
+    fn invalidate_columns(&self, key: &K::SelfType<'_>) -> Result<()> {
+        if self.rows
+            && let Source::Write(tx) = self.source
+        {
+            tx.invalidate_column_block(K::as_bytes(key).as_ref())?;
+        }
+        Ok(())
+    }
+    fn writer(&self) -> Result<&WriteTransaction> {
+        match self.source {
+            Source::Write(w) => Ok(w),
+            Source::Read(_) => Err(io::Error::other("read-only table")),
+        }
+    }
+    pub(crate) fn insert<'a, 'b>(
+        &mut self,
+        key: impl Borrow<K::SelfType<'a>>,
+        val: impl Borrow<V::SelfType<'b>>,
+    ) -> Result<Option<AccessGuard<'static, V>>> {
+        let old = self.get(key.borrow())?;
+        if let Source::Write(tx) = self.source {
+            tx.history_write(
+                self.rows,
+                &self.prefix,
+                K::as_bytes(key.borrow()).as_ref(),
+                old.as_ref().map(|v| v.raw.as_slice()),
+                Some(V::as_bytes(val.borrow()).as_ref()),
+            )?;
+        }
+        self.invalidate_columns(key.borrow())?;
+        self.writer()?.put(
+            key_bytes::<K>(&self.prefix, key.borrow()),
+            V::as_bytes(val.borrow()),
+        )?;
+        Ok(old)
+    }
+    pub(crate) fn remove<'a>(
+        &mut self,
+        key: impl Borrow<K::SelfType<'a>>,
+    ) -> Result<Option<AccessGuard<'static, V>>> {
+        let old = self.get(key.borrow())?;
+        if old.is_some() {
+            if let Source::Write(tx) = self.source {
+                tx.history_write(
+                    self.rows,
+                    &self.prefix,
+                    K::as_bytes(key.borrow()).as_ref(),
+                    old.as_ref().map(|v| v.raw.as_slice()),
+                    None,
+                )?;
+            }
+            self.invalidate_columns(key.borrow())?;
+            self.writer()?
+                .delete(key_bytes::<K>(&self.prefix, key.borrow()))?;
+        }
+        Ok(old)
+    }
+    pub(crate) fn retain_in<'a, KR: Borrow<K::SelfType<'a>> + 'a>(
+        &mut self,
+        bounds: impl RangeBounds<KR>,
+        mut keep: impl FnMut(K::SelfType<'_>, V::SelfType<'_>) -> bool,
+    ) -> Result<()> {
+        let writer = self.writer()?;
+        for row in self.range(bounds)? {
+            let (k, v) = row?;
+            if !keep(k.value(), v.value()) {
+                if let Source::Write(tx) = self.source {
+                    tx.history_write(
+                        self.rows,
+                        &self.prefix,
+                        K::as_bytes(&k.value()).as_ref(),
+                        Some(&v.raw),
+                        None,
+                    )?;
+                }
+                self.invalidate_columns(&k.value())?;
+                writer.delete(key_bytes::<K>(&self.prefix, &k.value()))?;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn retain(
+        &mut self,
+        keep: impl FnMut(K::SelfType<'_>, V::SelfType<'_>) -> bool,
+    ) -> Result<()> {
+        self.retain_in::<K::SelfType<'_>>(.., keep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_predecessor_sees_transaction_overlay_without_crossing_tables() -> Result<()> {
+        const BLOCKS: TableDefinition<&str, &[u8]> = TableDefinition::new("predecessor_test");
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let initial = db.begin_write()?;
+        {
+            let mut table = initial.open_table(BLOCKS)?;
+            for n in 0..128 {
+                let key = format!("a/{n:04}");
+                table.insert(key.as_str(), b"old".as_slice())?;
+            }
+            table.insert("b/0000", b"other".as_slice())?;
+        }
+        initial.commit()?;
+        let old = db.begin_read()?;
+        let tx = db.begin_write()?;
+        let mut table = tx.open_table(BLOCKS)?;
+        table.remove("a/0060")?;
+        table.insert("a/0060x", b"new".as_slice())?;
+        let predecessor = |end: &str| -> Result<Option<(String, Vec<u8>)>> {
+            table
+                .range("a/"..=end)?
+                .next_back()
+                .transpose()
+                .map(|item| {
+                    item.map(|(key, value)| (key.value().to_owned(), value.value().to_vec()))
+                })
+        };
+        assert_eq!(predecessor("a/0060")?.unwrap().0, "a/0059");
+        assert_eq!(predecessor("a/0061")?.unwrap().0, "a/0061");
+        assert_eq!(
+            predecessor("a/0060z")?.unwrap(),
+            ("a/0060x".into(), b"new".to_vec())
+        );
+        assert!(predecessor("a/")?.is_none());
+        assert_eq!(predecessor("a/zzzz")?.unwrap().0, "a/0127");
+        assert_eq!(
+            table.predecessor("a/", "a/0061")?.unwrap().0.value(),
+            "a/0061"
+        );
+        assert_eq!(
+            table.predecessor("a/", "a/0060")?.unwrap().0.value(),
+            "a/0059"
+        );
+        assert_eq!(
+            table.predecessor("a/", "a/0060z")?.unwrap().0.value(),
+            "a/0060x"
+        );
+        assert!(table.predecessor("a/", "a/")?.is_none());
+        assert_eq!(
+            table.predecessor("a/", "a/zzzz")?.unwrap().0.value(),
+            "a/0127"
+        );
+        assert_eq!(
+            old.open_table(BLOCKS)?.get("a/0060")?.unwrap().value(),
+            b"old"
+        );
+        tx.abort()?;
+        assert!(
+            db.begin_read()?
+                .open_table(BLOCKS)?
+                .get("a/0060x")?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_write_pages_and_snapshots_preserve_table_bounds() -> Result<()> {
+        const ROWS: TableDefinition<u64, u64> = TableDefinition::new("rows");
+        const SIDE: TableDefinition<u64, u64> = TableDefinition::new("rows_aux");
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let initial = db.begin_write()?;
+        for n in 0..320 {
+            initial.open_table(ROWS)?.insert(n, n)?;
+        }
+        initial.open_table(SIDE)?.insert(7, 11)?;
+        initial.commit()?;
+        let snapshot = db.begin_read()?;
+        let update = db.begin_write()?;
+        {
+            let mut rows = update.open_table(ROWS)?;
+            rows.retain_in(30..=290, |k, _| k % 2 == 1)?;
+            let mut range = rows.range(245..=265)?;
+            assert_eq!(range.next().transpose()?.unwrap().0.value(), 245);
+            assert_eq!(range.next_back().transpose()?.unwrap().0.value(), 265);
+            let middle = range
+                .rev()
+                .map(|r| r.map(|(k, _)| k.value()))
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(middle, (247..=263).rev().step_by(2).collect::<Vec<_>>());
+        }
+        update.commit()?;
+        assert_eq!(snapshot.open_table(ROWS)?.len()?, 320);
+        let after = db.begin_read()?;
+        assert_eq!(after.open_table(ROWS)?.len()?, 189);
+        assert_eq!(after.open_table(SIDE)?.get(7)?.unwrap().value(), 11);
+        Ok(())
+    }
+}

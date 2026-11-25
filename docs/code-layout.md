@@ -61,6 +61,7 @@ crates/bridge/src/
   experiments.rs                可选 FFI 组件实验
 crates/kernel/src/
   lib.rs                        模块与已验收子集能力位
+  batch.rs                      类型化列批、独立 NULL 有效性、JSON 列化解码与批行引用
   engine.rs                     引擎/会话、事务与内部租户生命周期、用例编排
   engine/accounts.rs            账号目录、创建/删除事务、校验与故障注入
   engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
@@ -79,7 +80,7 @@ crates/kernel/src/
   json.rs                       JSON 赋值校验、路径候选及 MO 可见文本格式
   unnest.rs                     七列 UNNEST Schema、JSON 直接子成员行与 outer/预算边界
   series.rs                     生成行源识别、UNNEST 路由及有界 APPLY 计划
-  expr.rs                       标量求值、NULL/比较、保守主键定位选择
+  expr.rs                       标量/编译批求值、三值选择集、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码
   temporal_extract.rs           EXTRACT 分来源类型绑定与时间/时长格式
@@ -97,9 +98,10 @@ crates/kernel/src/
   query.rs                      过滤、窗口接入、投影、排序、LIMIT 与内部输出类型
   sort.rs                       普通结果与窗口共用的方向、NULLS FIRST/LAST 和标量比较
   window.rs                     有界 ROW_NUMBER 绑定、过滤后物化、分区排序与稳定编号
-  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、分组与 DISTINCT 状态预算
+  aggregate.rs                  标量/列批输入共用组键与聚合状态机、分组/DISTINCT 预算及 spill
   write.rs                      DDL/DML 校验、准备/执行共享目标与赋值绑定、写集合与原子应用
-  storage.rs                    redb 租户键与视图、目录读取、行定位/扫描
+  storage.rs                    redb 租户键与视图、目录读取、行定位、标量扫描与同事务列批扫描
+  load.rs                       文本/Parquet 导入、有序并行文本批解析与原单写事务写回
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配
   vector.rs                     f32/f64 文本解析、向量解码/转换、切片、维度/有限值、abs/sqrt 与 L2/L2²
   vector_metrics.rs             精确指标与归一化、输入精度和数值边界
@@ -107,6 +109,7 @@ crates/kernel/src/
   variables.rs                  当前 alpha 系统变量读取和直接投影命名，未知变量拒绝
   types.rs                      值、schema、错误、预算与取消的共享类型
   bin/*_lab.rs                  可选存储、向量和账号启动实验
+crates/kernel/tests/batch_plane.rs 跨批过滤/聚合与标量对照、点查、极值、文本并行导入和原子回滚
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
 crates/kernel/tests/protected_databases.rs protected_databases 的 MOI 原形状、账号隔离、写保护、重开与格式验收
 crates/kernel/tests/query_results.rs 保存结果、历史、扫描/metadata、依赖权限、损坏/orphan 与重开验收

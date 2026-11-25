@@ -1,6 +1,6 @@
 use super::{Error, MAX_SQL_REQUEST, Reply, Result, Session, View, roles, storage};
+use crate::kv::ReadableDatabase;
 use crate::types::Cell;
-use redb::ReadableDatabase;
 use sqlparser::{
     dialect::MySqlDialect,
     tokenizer::{Token, Tokenizer, Whitespace},

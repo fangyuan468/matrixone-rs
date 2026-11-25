@@ -1,7 +1,7 @@
 //! Account-management privileges keyed by tenant and immutable role ID.
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, View, tenant_key};
 use crate::types::{Result, storage};
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 pub(crate) const GRANTS: TableDefinition<&str, u8> =
     TableDefinition::new("account_management_grants_v1");

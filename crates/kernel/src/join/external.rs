@@ -1,7 +1,7 @@
 use super::*;
+use crate::context::SpillBudget;
 #[cfg(test)]
-use crate::aggregate::Key;
-use crate::aggregate::external::SpillBudget;
+use crate::keys::EqualityKey as Key;
 use std::{
     collections::hash_map::DefaultHasher,
     fs::{File, OpenOptions},
@@ -159,6 +159,8 @@ fn read(
     }
 }
 
+type JoinPair<'a> = dyn Fn(&Row, &Row, bool) -> Result<Option<Row>> + 'a;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     left: &Node,
@@ -177,7 +179,7 @@ pub(super) fn execute(
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
-    pair: &dyn Fn(&Row, &Row, bool) -> Result<Option<Row>>,
+    pair: &JoinPair<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     let budget = context.spill_budget.cloned().unwrap_or_default();

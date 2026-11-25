@@ -9,13 +9,23 @@
 
 Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholder)` 替换为真实参数，但 sqlparser 0.53 的 `Expr::MatchAgainst` 把 search string 直接保存为 `Value`。该位置不会经过普通表达式占位符分支：准备期原先把它推定为 NULL 后被 FULLTEXT 校验拒绝，执行期则漏计并漏绑定该参数。
 
-## 决策
+## 持久倒排的实施决策（2026-11-25）
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/plan/build_ddl.go::buildFullTextIndexTable` 定义以 word 聚簇的 `(doc_id, word, pos)` 隐藏表；`pkg/sql/plan/fulltext.go` 绑定分词和扫描表函数，`pkg/sql/plan/apply_indices_fulltext.go` 把 MATCH 转为索引扫描并按 doc_id 连接原表，`pkg/fulltext` 负责解析和评分。
+
+Rust 首次以独立 `CREATE FULLTEXT INDEX` 或相同的 ALTER ADD 入口创建 default parser 索引时，在同一写事务回填 `fulltext_postings_v1`；键包含租户表键、索引 ID、词项、行身份及字节位置。目录、行、完成标记和 posting 随事务一起发布；DML 先校验和暂存差量，再与原行写入同事务应用。格式提升为 v80，旧 reader 的最大版本为 v79，不能继续打开并写入新格式；v80 缺少 posting 表则拒绝打开。
+
+仅完成标记可见时选择 posting；旧库、内联 CREATE TABLE FULLTEXT、CLONE/快照复制及 ngram 没有标记，继续使用原事务行扫描。重塑行的 ALTER 和 TRUNCATE 会删除完成标记及 posting，随后回退扫描；DROP 清理对应范围。不自动重建旧索引，可删除后通过独立 CREATE 重新建立。初版只对 WHERE 顶层直接 MATCH、自然语言模式且解析为一个词项的形状从 posting 取候选，其余形状走扫描；匹配、语料统计、残差和排序继续交给原 owner。语料统计目前仍扫描完整原表，此设计不声明查询性能收益。回填、写差量和候选均受既有 16 MiB 本地预算约束。
+
+`sqlparser` 的 MATCH 列不是普通表达式节点，投影裁剪必须显式保留这些列，常量判定必须将 MATCH 视作逐行表达式；否则原扫描也会错误返回空结果或重复首行结果。此实现不覆盖倒排布尔组合计划、ngram 持久 posting、在线重建、硬断电、满盘或跨版本二进制实测。
+
+## 参数绑定决策（2026-11-19）
 
 在现有 `Bind::pre_visit_expr` 中显式识别 MATCH 的 `Value::Placeholder`。真实执行复用普通占位符绑定，再把得到的字面量写回 MATCH；准备期保留参数计数并使用非空字符串进行元数据推定，SQL PREPARE 的 EXECUTE 仍重新编译原 SQL。自动列名保留访客同样识别这个 Value 位置，使未命名投影的准备期标题继续显示 `?`。SELECT 投影、WHERE、布尔/自然语言修饰符、语句级统计缓存和 default/ngram 分词继续复用原 FULLTEXT 路径。
 
 共用 `fulltext::search_string` 继续只接受单双引号字符串；NULL、数字及其他非字符串参数与对应字面量一样明确报错。空串按固定 MO 的 `FullTextMatchExpr::Valid` 返回 1064 `SQL syntax error: AGAINST('pattern') pattern is empty.`。非空但分词后没有有效 pattern 的输入仍走原有 empty-pattern 错误，不改变评分或三值行过滤。
 
-本块没有第二套 FULLTEXT 执行器、按语句特例、依赖、存储字段、格式、ABI、wire 或 spill 变化；最大格式 v68，ABI 14，feature bits 31。预编译计划缓存、query expansion 和其他表达式位置的 search string 不在范围内。
+该历史参数绑定交付没有第二套 FULLTEXT 执行器、按语句特例、依赖、存储字段、格式、ABI、wire 或 spill 变化；当时最大格式 v68，ABI 14，feature bits 31。预编译计划缓存、query expansion 和其他表达式位置的 search string 不在范围内。
 
 ## 聚焦验证
 

@@ -1,18 +1,93 @@
 //! Durable relation snapshots in an internal namespace outside account catalogs.
 use crate::context::EvalContext;
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::sql::{Command, SnapshotScope};
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 use crate::types::{Cell, Column, Error, Kind, Reply, Result, check_cancel, storage};
-use redb::{ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{Expr, Ident, ObjectName, Query, SetExpr, TableFactor, TableVersion, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::AtomicBool;
 
 const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
 const LAST_ID: &str = "last_snapshot_id";
+const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
+pub(crate) const BRANCH_FORMAT_VERSION: u64 = 81;
 pub(crate) const INTERNAL_TENANT: u64 = u64::MAX;
+
+// Creation semantics follow MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// pkg/frontend/{data_branch.go,clone.go,data_branch_snapshot.go} (Apache-2.0).
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Branch {
+    tenant: u64,
+    parent: u64,
+    child: u64,
+    created_time: String,
+    protection_id: u64,
+}
+
+fn branch_database(child: u64) -> String {
+    format!("__mors_b{child:x}")
+}
+
+pub(crate) fn initialize_branches(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(BRANCHES).map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn validate_branches(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let present = tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| table.name() == BRANCHES.name());
+    if present != (version >= BRANCH_FORMAT_VERSION) {
+        return Err(storage("missing or unexpected data branch metadata"));
+    }
+    if !present {
+        return Ok(());
+    }
+    let branches = tx.open_table(BRANCHES).map_err(storage)?;
+    let databases = tx.open_table(DATABASES).map_err(storage)?;
+    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    let mut protection_ids = HashSet::new();
+    for entry in branches.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let branch: Branch = serde_json::from_slice(value.value()).map_err(storage)?;
+        let database = branch_database(branch.child);
+        if branch.tenant == INTERNAL_TENANT
+            || branch.parent <= 100
+            || branch.parent >= branch.child
+            || branch.child != key.value()
+            || branch.protection_id <= branch.child
+            || !protection_ids.insert(branch.protection_id)
+            || crate::timestamp::primary(&branch.created_time).is_err()
+            || databases
+                .get(tenant_key(INTERNAL_TENANT, &database).as_str())
+                .map_err(storage)?
+                .map(|v| v.value())
+                != Some(1)
+        {
+            return Err(storage("invalid data branch metadata"));
+        }
+        let relation = tenant_key(INTERNAL_TENANT, &format!("{database}.base"));
+        let schema = catalog
+            .get(relation.as_str())
+            .map_err(storage)?
+            .ok_or_else(|| storage("missing data branch protection table"))?;
+        let schema: crate::types::Schema =
+            serde_json::from_slice(schema.value()).map_err(storage)?;
+        if schema.id != Some(branch.protection_id)
+            || schema.view
+            || schema.primary.is_empty()
+            || !schema.foreign_keys.is_empty()
+        {
+            return Err(storage("invalid data branch protection table"));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 enum Scope {
@@ -506,10 +581,280 @@ fn clone_table(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn create_branch(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    target: String,
+    source: String,
+    sequences: &Sequences,
+    creator: &crate::views::Creator,
+    initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    let database = context.database;
+    let source = format!("{database}.{source}");
+    let target = format!("{database}.{target}");
+    if view.virtual_system_database(database)?
+        || view.subscription(context.tenant, database)?.is_some()
+    {
+        return Err(Error::unsupported(
+            "data branches of system or subscribed databases are not implemented",
+        ));
+    }
+    view.database_exists(database)?;
+    crate::write::protect_system_table(view, &target)?;
+    if view.temporary(&source)?.is_some() || view.temporary(&target)?.is_some() {
+        return Err(Error::unsupported(
+            "data branches of temporary tables are not implemented",
+        ));
+    }
+    let source_schema = view.schema(&source)?;
+    if source_schema.view
+        || source_schema.primary.is_empty()
+        || !source_schema.foreign_keys.is_empty()
+    {
+        return Err(Error::unsupported(
+            "data branch requires a persistent primary-key table without foreign keys",
+        ));
+    }
+    if tx
+        .open_table(CATALOG)
+        .map_err(storage)?
+        .get(view.key(&target).as_str())
+        .map_err(storage)?
+        .is_some()
+    {
+        return Err(Error::new(
+            1050,
+            "42S01",
+            "data branch target already exists",
+        ));
+    }
+    let parent = source_schema
+        .id
+        .ok_or_else(|| storage("source table has no identity"))?;
+    let created_time = creation_time(context)?;
+    initialize_format(tx, crate::storage::FormatFeature::BranchMetadata)?;
+    {
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value());
+        format
+            .insert("version", version.max(BRANCH_FORMAT_VERSION))
+            .map_err(storage)?;
+    }
+    clone_table(
+        view,
+        &source,
+        view,
+        &target,
+        tx,
+        sequences,
+        cancel,
+        creator.role,
+        initialize_format,
+    )?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("branch_after_target")?;
+    let child = view
+        .schema(&target)?
+        .id
+        .ok_or_else(|| storage("branch table has no identity"))?;
+    let database = branch_database(child);
+    crate::object_ids::create_database(tx, &tenant_key(INTERNAL_TENANT, &database))?;
+    let protection = format!("{database}.base");
+    let internal = View::Write(tx, INTERNAL_TENANT, None);
+    clone_table(
+        view,
+        &source,
+        &internal,
+        &protection,
+        tx,
+        sequences,
+        cancel,
+        None,
+        |_, _| Ok(()),
+    )?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("branch_after_protection")?;
+    let protection_id = internal
+        .schema(&protection)?
+        .id
+        .ok_or_else(|| storage("branch protection has no identity"))?;
+    let record = Branch {
+        tenant: context.tenant,
+        parent,
+        child,
+        created_time,
+        protection_id,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(storage)?;
+    tx.open_table(BRANCHES)
+        .map_err(storage)?
+        .insert(child, bytes.as_slice())
+        .map_err(storage)?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("branch_after_metadata")?;
+    Ok(Reply::default())
+}
+
+fn merge_branch(
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    source: String,
+    target: String,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    let source = format!("{}.{source}", context.database);
+    let target = format!("{}.{target}", context.database);
+    crate::write::protect_system_table(view, &target)?;
+    if view.temporary(&source)?.is_some()
+        || view.temporary(&target)?.is_some()
+        || view
+            .subscription(context.tenant, context.database)?
+            .is_some()
+    {
+        return Err(Error::unsupported(
+            "data branch merge requires ordinary persistent tables",
+        ));
+    }
+    let src = view.schema(&source)?;
+    let dst = view.schema(&target)?;
+    let source_id = src
+        .id
+        .ok_or_else(|| storage("source table has no identity"))?;
+    let target_id = dst
+        .id
+        .ok_or_else(|| storage("target table has no identity"))?;
+    let branches = tx.open_table(BRANCHES).map_err(storage)?;
+    let child = source_id.max(target_id);
+    let branch: Branch = branches
+        .get(child)
+        .map_err(storage)?
+        .map(|v| serde_json::from_slice(v.value()).map_err(storage))
+        .transpose()?
+        .ok_or_else(|| Error::unsupported("data branch merge requires direct parent and child"))?;
+    if branch.tenant != context.tenant
+        || branch.child != child
+        || !((branch.parent == source_id && branch.child == target_id)
+            || (branch.parent == target_id && branch.child == source_id))
+    {
+        return Err(Error::unsupported(
+            "data branch merge requires direct parent and child",
+        ));
+    }
+    let base_name = format!("{}.base", branch_database(branch.child));
+    let base_view = View::Write(tx, INTERNAL_TENANT, None);
+    let base = base_view.schema(&base_name)?;
+    if base.id != Some(branch.protection_id) {
+        return Err(storage("invalid data branch protection table"));
+    }
+    fn compatible(a: &crate::types::Schema, b: &crate::types::Schema) -> Result<bool> {
+        let normalize_indexes = |schema: &crate::types::Schema| {
+            let mut indexes = schema.indexes.clone();
+            for index in &mut indexes {
+                index.id = None;
+                index.ivfflat_catalog_ids = None;
+            }
+            serde_json::to_vec(&indexes).map_err(storage)
+        };
+        Ok(a.primary == b.primary
+            && serde_json::to_vec(&a.fields).map_err(storage)?
+                == serde_json::to_vec(&b.fields).map_err(storage)?
+            && normalize_indexes(a)? == normalize_indexes(b)?)
+    }
+    if src.view
+        || dst.view
+        || src.single_primary().is_none()
+        || !src.fields[src.primary[0]].kind.is_integer()
+        || !compatible(&src, &dst)?
+        || !compatible(&src, &base)?
+        || [&src, &dst].iter().any(|s| {
+            s.fields
+                .iter()
+                .any(|f| f.auto_increment || !(f.kind.is_integer() || f.kind.is_text()))
+                || s.indexes.iter().any(|i| !i.is_regular())
+                || !s.foreign_keys.is_empty()
+        })
+    {
+        return Err(Error::unsupported(
+            "data branch merge requires equivalent integer/text tables with one integer primary key",
+        ));
+    }
+    fn rows(
+        view: &View<'_>,
+        name: &str,
+        pk: usize,
+        cancel: &AtomicBool,
+    ) -> Result<BTreeMap<i128, crate::types::Row>> {
+        let mut result = BTreeMap::new();
+        for (_, row) in view.rows(name, cancel, None)? {
+            let key = match row.get(pk) {
+                Some(Cell::Int(v)) => i128::from(*v),
+                Some(Cell::UInt(v)) => i128::from(*v),
+                _ => return Err(storage("invalid integer branch primary key")),
+            };
+            if result.insert(key, row).is_some() {
+                return Err(storage("duplicate branch primary key"));
+            }
+        }
+        Ok(result)
+    }
+    let pk = src.primary[0];
+    let original = rows(&base_view, &base_name, pk, cancel)?;
+    let source_rows = rows(view, &source, pk, cancel)?;
+    let target_rows = rows(view, &target, pk, cancel)?;
+    let keys = original
+        .keys()
+        .chain(source_rows.keys())
+        .chain(target_rows.keys())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut changes = Vec::new();
+    let table_key = view.key(&target);
+    let mut bytes = 0usize;
+    for key in keys {
+        check_cancel(cancel)?;
+        let base_row = original.get(&key);
+        let source_row = source_rows.get(&key);
+        let target_row = target_rows.get(&key);
+        if source_row == base_row || source_row == target_row {
+            continue;
+        }
+        if target_row != base_row {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!("data branch merge conflict on primary key {key}"),
+            ));
+        }
+        let row = source_row
+            .or(target_row)
+            .ok_or_else(|| storage("missing branch delta row"))?;
+        let row_key = crate::storage::primary_row_key(&table_key, &dst, row)?;
+        let value = source_row
+            .map(|row| serde_json::to_vec(row).map_err(storage))
+            .transpose()?;
+        bytes = bytes.saturating_add(row_key.len() + value.as_ref().map_or(0, Vec::len));
+        if bytes > crate::types::MAX_SCAN {
+            return Err(Error::resource("write set exceeds 16 MiB"));
+        }
+        changes.push((row_key, value));
+    }
+    crate::write::apply_branch_delta(tx, view, target, dst, changes, cancel)?;
+    Ok(Reply::default())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn create(
     tx: &WriteTransaction,
     view: &View<'_>,
     context: EvalContext<'_>,
+    catalog: &CatalogAccess,
     name: String,
     account: String,
     scope: Scope,
@@ -529,12 +874,12 @@ fn create(
     let account = if scope == Scope::Cluster || !account.is_empty() {
         account
     } else {
-        crate::engine::publication::account_name(view, context.tenant)?
+        (catalog.account_name)(view, context.tenant)?
     };
     let owner = if account.is_empty() || account == "sys" {
         0
     } else {
-        crate::engine::publication::account_tenant(view, &account)?.ok_or_else(|| {
+        (catalog.account_tenant)(view, &account)?.ok_or_else(|| {
             Error::new(
                 20101,
                 "HY000",
@@ -776,6 +1121,7 @@ fn restore_database(
     tx: &WriteTransaction,
     source_view: &View<'_>,
     context: EvalContext<'_>,
+    catalog: &CatalogAccess,
     account: String,
     database: String,
     snapshot: String,
@@ -784,7 +1130,7 @@ fn restore_database(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    let current_account = (catalog.account_name)(source_view, context.tenant)?;
     let account = if account.is_empty() {
         current_account.clone()
     } else {
@@ -853,6 +1199,7 @@ fn restore_table(
     tx: &WriteTransaction,
     source_view: &View<'_>,
     context: EvalContext<'_>,
+    catalog: &CatalogAccess,
     account: String,
     database: String,
     table: String,
@@ -862,7 +1209,7 @@ fn restore_table(
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
-    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    let current_account = (catalog.account_name)(source_view, context.tenant)?;
     let account = if account.is_empty() {
         current_account.clone()
     } else {
@@ -932,7 +1279,7 @@ fn restore_table(
             "snapshots containing stored views or foreign keys are not implemented",
         ));
     }
-    crate::engine::publication::reject_write(&target, context.tenant, &database)?;
+    (catalog.reject_subscription_write)(&target, context.tenant, &database)?;
     match target.database_exists(&database) {
         Ok(()) => {}
         Err(error) if error.code == 1049 => {
@@ -989,6 +1336,7 @@ fn restore_account(
     tx: &WriteTransaction,
     source_view: &View<'_>,
     context: EvalContext<'_>,
+    catalog: &CatalogAccess,
     account: String,
     to_account: Option<String>,
     snapshot: String,
@@ -1023,7 +1371,7 @@ fn restore_account(
             ),
         ));
     }
-    let current_account = crate::engine::publication::account_name(source_view, context.tenant)?;
+    let current_account = (catalog.account_name)(source_view, context.tenant)?;
     if context.tenant != 0 && account != current_account {
         return Err(Error::new(
             20101,
@@ -1039,8 +1387,8 @@ fn restore_account(
             "internal error: non-sys account's snapshot can't restore to sys account",
         ));
     }
-    let target_tenant = crate::engine::publication::account_tenant(source_view, target_account)?
-        .ok_or_else(|| {
+    let target_tenant =
+        (catalog.account_tenant)(source_view, target_account)?.ok_or_else(|| {
             Error::new(
                 20101,
                 "HY000",
@@ -1050,7 +1398,7 @@ fn restore_account(
     let target = View::Write(tx, target_tenant, None);
     let dropped = restorable_databases(&target)?;
     for database in &dropped {
-        crate::engine::protected_databases::check(&target, database)?;
+        (catalog.check_protected_database)(&target, database)?;
         target.check_drop_database(target_tenant, database)?;
     }
     let saved_view = View::Write(tx, INTERNAL_TENANT, None);
@@ -1229,12 +1577,20 @@ fn authorize(context: EvalContext<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct CatalogAccess {
+    pub account_name: fn(&View<'_>, u64) -> Result<String>,
+    pub account_tenant: fn(&View<'_>, &str) -> Result<Option<u64>>,
+    pub reject_subscription_write: fn(&View<'_>, u64, &str) -> Result<()>,
+    pub check_protected_database: fn(&View<'_>, &str) -> Result<()>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute(
     command: Command,
     tx: &WriteTransaction,
     source_view: &View<'_>,
     context: EvalContext<'_>,
+    catalog: &CatalogAccess,
     sequences: &Sequences,
     creator: &crate::views::Creator,
     initialize_format: fn(&WriteTransaction, crate::storage::FormatFeature) -> Result<()>,
@@ -1242,6 +1598,20 @@ pub(crate) fn execute(
 ) -> Result<(Reply, Vec<(u64, String)>)> {
     authorize(context)?;
     let reply = match command {
+        Command::MergeDataBranch { source, target } => {
+            merge_branch(tx, source_view, context, source, target, cancel)?
+        }
+        Command::CreateDataBranch { target, source } => create_branch(
+            tx,
+            source_view,
+            context,
+            target,
+            source,
+            sequences,
+            creator,
+            initialize_format,
+            cancel,
+        )?,
         Command::CreateSnapshot {
             name,
             account,
@@ -1252,6 +1622,7 @@ pub(crate) fn execute(
             tx,
             source_view,
             context,
+            catalog,
             name,
             account,
             match scope {
@@ -1277,6 +1648,7 @@ pub(crate) fn execute(
                 tx,
                 source_view,
                 context,
+                catalog,
                 account,
                 to_account,
                 snapshot,
@@ -1294,6 +1666,7 @@ pub(crate) fn execute(
             tx,
             source_view,
             context,
+            catalog,
             account,
             database,
             snapshot,
@@ -1311,6 +1684,7 @@ pub(crate) fn execute(
             tx,
             source_view,
             context,
+            catalog,
             account,
             database,
             table,

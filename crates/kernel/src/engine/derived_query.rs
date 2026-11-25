@@ -228,6 +228,19 @@ fn align_union_rows(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    static DERIVED_MEMO_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Same-statement derived/CTE reuse: the first complete execution of a body
+// runs the normal branches below while the memo records its rows; later
+// references of the same Query AST replay them through the caller's own
+// machinery. Depth 0 covers the statement itself and scalar-subquery tops
+// (whose non-correlated results already live in the subquery entries cache),
+// and body call sites always strip the outer scope before recursing — a
+// correlated body fails binding exactly as it does today. An outer that
+// stayed bound would break that invariant, so sharing is refused then too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     session: &Session,
@@ -240,6 +253,138 @@ pub(super) fn execute(
     depth: usize,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
+    let memo = if !prepare && depth >= 1 && context.outer.is_none() {
+        context.subqueries
+    } else {
+        None
+    };
+    let Some(subqueries) = memo else {
+        return execute_uncached(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            sink,
+            depth,
+        );
+    };
+    if let Some((rows, schema)) = subqueries.derived_rows(query)? {
+        #[cfg(test)]
+        DERIVED_MEMO_HITS.with(|hits| hits.set(hits.get() + 1));
+        // A remembered body's rows are final: aggregation, ordering, and row
+        // limits already ran. Replay them through the caller's own sink,
+        // result budget, and reply shape, the same materialized path the
+        // UNION branch uses for its collected branches. The synthetic wrapper
+        // only relays the remembered schema; no user SQL is reconstructed.
+        let sqlparser::ast::Statement::Query(materialized) = crate::sql::parse("SELECT *")? else {
+            unreachable!()
+        };
+        let scope_columns = crate::relation_bind::scope_columns(&materialized, Some(&schema))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope_columns),
+            ..context
+        };
+        let rows = rows
+            .iter()
+            .map(|row| (String::new(), row.clone()))
+            .collect::<Vec<_>>();
+        return crate::query::select_rows_with(
+            &materialized,
+            Some(schema),
+            context,
+            &session.cancel,
+            false,
+            false,
+            charge_result,
+            sink,
+            move |_, _, emit, precheck| {
+                precheck(&rows)?;
+                for row in rows {
+                    if !emit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
+    let Some(sink) = sink else {
+        let (reply, schema) = execute_uncached(
+            session,
+            query,
+            view,
+            context,
+            prepare,
+            charge_result,
+            None,
+            depth,
+        )?;
+        // Sharing is best effort: the shared-materialization budget only
+        // decides whether later references can replay this body; the rows
+        // stay with the caller either way.
+        let _ = subqueries.remember_derived(query, std::rc::Rc::new(reply.rows.clone()), &schema);
+        return Ok((reply, schema));
+    };
+    // Streaming callers: forward every row while teeing into the memo. A sink
+    // that stops early (LIMIT, EXISTS) leaves the recording incomplete and
+    // the body unshared; the join's row metric bounds the transient side.
+    let mut recorded = Vec::new();
+    let mut recording = true;
+    let mut stopped = false;
+    let mut bytes = 0usize;
+    let mut forward = |row: crate::types::Row| {
+        if recording {
+            bytes = bytes.saturating_add(crate::join::row_size(&row));
+            if bytes <= crate::types::MAX_RESULT {
+                recorded.push(row.clone());
+            } else {
+                recording = false;
+                recorded = Vec::new();
+            }
+        }
+        let keep = sink(row)?;
+        if !keep {
+            stopped = true;
+        }
+        Ok(keep)
+    };
+    let result = execute_uncached(
+        session,
+        query,
+        view,
+        context,
+        prepare,
+        charge_result,
+        Some(&mut forward),
+        depth,
+    );
+    if recording
+        && !stopped
+        && let Ok((_, schema)) = &result
+    {
+        let _ = subqueries.remember_derived(
+            query,
+            std::rc::Rc::new(std::mem::take(&mut recorded)),
+            schema,
+        );
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_uncached(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
+    depth: usize,
+) -> Result<(Reply, Schema)> {
+    let view_definition = context.subqueries.is_some_and(|s| s.is_view_definition());
     if let SetExpr::SetOperation {
         left,
         right,
@@ -511,7 +656,7 @@ pub(super) fn execute(
     }
 
     if !crate::sql::is_multi(query) && crate::series::uses(query) {
-        if let Some(principal) = &session.principal {
+        if !view_definition && let Some(principal) = &session.principal {
             roles::check(
                 view,
                 principal,
@@ -605,7 +750,7 @@ pub(super) fn execute(
     }
 
     if crate::sql::is_multi(query) {
-        if let Some(principal) = &session.principal {
+        if !view_definition && let Some(principal) = &session.principal {
             roles::check(
                 view,
                 principal,
@@ -620,15 +765,12 @@ pub(super) fn execute(
             {
                 continue;
             }
-            let name =
-                crate::schema::table_name(crate::sql::relation(&source)?, &session.database)?;
+            let name = crate::schema::table_name(crate::sql::relation(&source)?, context.database)?;
             view.check_system_table_visibility(&name)?;
-            if let Some(principal) = &session.principal {
-                let mut one = query.clone();
-                let SetExpr::Select(select) = one.body.as_mut() else {
-                    unreachable!()
-                };
-                select.from = vec![source];
+            if !view_definition && let Some(principal) = &session.principal {
+                let mut select = crate::sql::empty_select();
+                select.from.push(source);
+                let one = crate::sql::bare_query(SetExpr::Select(Box::new(select)));
                 roles::authorize(
                     view,
                     principal,
@@ -675,6 +817,12 @@ pub(super) fn execute(
             sink,
         );
     }
+    if view_definition {
+        return context
+            .subqueries
+            .expect("view execution context")
+            .select_view_leaf(query, context, prepare, charge_result, sink);
+    }
     let command = crate::sql::Command::Select(query.clone(), 0);
     if let Some((name, _)) = crate::table_privileges::target(&command, &session.database)? {
         view.check_system_table_visibility(&name)?;
@@ -690,6 +838,7 @@ pub(super) fn execute(
         )?;
     }
     view_query::select_stream(
+        session,
         query,
         view,
         &session.engine.sequences,
@@ -701,4 +850,173 @@ pub(super) fn execute(
         session.principal.as_ref(),
         session.secondary_roles,
     )
+}
+
+#[cfg(test)]
+mod derived_reuse_tests {
+    use super::*;
+
+    fn opened(name: &str) -> std::path::PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("mors-derived-reuse-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn sql(session: &mut Session, statement: &str) -> Reply {
+        session.execute(statement, &[], false).unwrap()
+    }
+
+    fn ints(reply: &Reply) -> Vec<Vec<i64>> {
+        let mut rows: Vec<Vec<i64>> = reply
+            .rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| match cell {
+                        crate::types::Cell::Int(value) => *value,
+                        other => panic!("unexpected cell {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn hits() -> usize {
+        DERIVED_MEMO_HITS.with(|count| count.get())
+    }
+
+    fn reset_hits() {
+        DERIVED_MEMO_HITS.with(|count| count.set(0));
+    }
+
+    fn seeded(name: &str) -> (std::path::PathBuf, std::sync::Arc<Engine>, Session) {
+        let path = opened(name);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE d(k INT, v INT)");
+        sql(
+            &mut session,
+            "INSERT INTO d VALUES(1,10),(1,11),(2,20),(3,30)",
+        );
+        (path, engine, session)
+    }
+
+    fn finished(path: std::path::PathBuf, session: Session, engine: std::sync::Arc<Engine>) {
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn shared_cte_body_replays_for_second_reference() {
+        let (path, engine, mut session) = seeded("join");
+        reset_hits();
+        let reply = sql(
+            &mut session,
+            "WITH t AS (SELECT k, sum(v) s FROM d GROUP BY k) \
+             SELECT a.k, a.s, b.s FROM t a JOIN t b ON a.k=b.k",
+        );
+        assert_eq!(
+            ints(&reply),
+            vec![vec![1, 21, 21], vec![2, 20, 20], vec![3, 30, 30]]
+        );
+        assert!(hits() >= 1, "CTE references in one statement must share");
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn distinct_derived_bodies_share_nothing() {
+        let (path, engine, mut session) = seeded("distinct");
+        reset_hits();
+        let reply = sql(
+            &mut session,
+            "SELECT a.k, b.k FROM (SELECT k FROM d WHERE k=1) a \
+             JOIN (SELECT k FROM d WHERE k=2) b ON a.k < b.k",
+        );
+        assert_eq!(ints(&reply), vec![vec![1, 2], vec![1, 2]]);
+        assert_eq!(hits(), 0);
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn cte_body_shared_between_join_and_scalar_predicate() {
+        // Predicate pre-evaluation resolves the scalar reference before the
+        // join streams, so the scalar side registers the body first and the
+        // FROM position replays it: one execution instead of two scans.
+        let (path, engine, mut session) = seeded("q15-like");
+        reset_hits();
+        let reply = sql(
+            &mut session,
+            "WITH t AS (SELECT k, sum(v) s FROM d GROUP BY k) \
+             SELECT a.k FROM d b JOIN t a ON a.k=b.k \
+             WHERE a.s = (SELECT max(s) FROM t)",
+        );
+        assert_eq!(ints(&reply), vec![vec![3]]);
+        assert!(
+            hits() >= 1,
+            "the scalar predicate must replay the join body"
+        );
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn correlated_scalar_reference_stays_correct() {
+        let (path, engine, mut session) = seeded("correlated");
+        let reply = sql(
+            &mut session,
+            "SELECT o.k, (SELECT count(*) FROM (SELECT k FROM d) c WHERE c.k = o.k) FROM d o",
+        );
+        assert_eq!(
+            ints(&reply),
+            vec![vec![1, 2], vec![1, 2], vec![2, 1], vec![3, 1]]
+        );
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn insert_select_shares_derived_body_within_statement() {
+        let (path, engine, mut session) = seeded("insert-select");
+        sql(&mut session, "CREATE TABLE out(k1 INT, k2 INT)");
+        reset_hits();
+        sql(
+            &mut session,
+            "INSERT INTO out SELECT a.k, b.k FROM (SELECT k FROM d) a \
+             JOIN (SELECT k FROM d) b ON a.k=b.k",
+        );
+        assert!(
+            hits() >= 1,
+            "derived references inside INSERT SELECT must share"
+        );
+        let reply = sql(&mut session, "SELECT k1, k2 FROM out");
+        assert_eq!(
+            ints(&reply),
+            vec![
+                vec![1, 1],
+                vec![1, 1],
+                vec![1, 1],
+                vec![1, 1],
+                vec![2, 2],
+                vec![3, 3]
+            ]
+        );
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn ordered_limited_body_replay_keeps_rows() {
+        let (path, engine, mut session) = seeded("ordered");
+        reset_hits();
+        let reply = sql(
+            &mut session,
+            "WITH top AS (SELECT k, v FROM d ORDER BY v DESC LIMIT 2) \
+             SELECT a.v FROM top a JOIN top b ON a.k=b.k",
+        );
+        assert_eq!(ints(&reply), vec![vec![20], vec![30]]);
+        assert!(hits() >= 1);
+        finished(path, session, engine);
+    }
 }

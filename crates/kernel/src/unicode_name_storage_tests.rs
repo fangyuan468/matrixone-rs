@@ -1,6 +1,8 @@
 //! Name metadata and its reader gate must have the same commit boundary.
 use crate::engine::{Engine, Session};
-use redb::ReadableDatabase;
+use crate::kv::ReadableDatabase;
+#[cfg(feature = "rocks-sql")]
+use crate::kv::ReadableTable;
 use std::{
     fs,
     process::{Command, Stdio},
@@ -145,7 +147,7 @@ fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
                 }
                 let committed = stage == "transaction_after_commit";
                 {
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
                     assert_eq!(
                         tx.open_table(crate::storage::FORMAT)

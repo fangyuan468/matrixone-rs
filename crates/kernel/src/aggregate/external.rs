@@ -1,17 +1,15 @@
-use super::{Key, key};
+use crate::context::SpillBudget;
+use crate::keys::{EqualityKey as Key, equality_key as key};
 use crate::types::*;
 use std::{
-    cell::Cell as BudgetCell,
     cmp::Ordering,
     collections::BinaryHeap,
     fs::{File, OpenOptions},
     io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
 };
 
-pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
 pub(crate) type Reduce<'a> = dyn Fn(Record, Record) -> Result<Record> + 'a;
 const MAX_RUNS: usize = 64;
 const REDUCE_RUNS: usize = 24;

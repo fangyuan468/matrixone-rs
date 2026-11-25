@@ -1,9 +1,9 @@
 //! Autonomous sequence commits must survive rollback of the main row transaction.
-use crate::storage::{CATALOG, FORMAT};
-use crate::types::*;
-use redb::{
+use crate::kv::{
     Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
 };
+use crate::storage::{CATALOG, FORMAT};
+use crate::types::*;
 use std::{
     collections::{HashMap, HashSet, hash_map::RandomState},
     hash::BuildHasher,
@@ -42,7 +42,11 @@ pub(crate) struct Sequences {
 impl Sequences {
     pub(crate) fn open(path: &Path, expected: Option<Identity>) -> Result<Self> {
         let sequences = Self {
-            path: Some(path.join("sequences.redb")),
+            path: Some(path.join(if cfg!(feature = "rocks-sql") {
+                "sequences.rocks"
+            } else {
+                "sequences.redb"
+            })),
             db: Mutex::new(None),
         };
         if let Some(expected) = expected {
@@ -64,12 +68,16 @@ impl Sequences {
 
     fn check_memory_budget(&self, tx: &WriteTransaction) -> Result<()> {
         if self.path.is_none() {
-            let stats = tx.stats().map_err(storage)?;
-            if stats
-                .allocated_pages()
-                .saturating_mul(stats.page_size() as u64)
-                > 8 * 1024 * 1024
-            {
+            #[cfg(not(feature = "rocks-sql"))]
+            let used = {
+                let stats = tx.stats().map_err(storage)?;
+                stats
+                    .allocated_pages()
+                    .saturating_mul(stats.page_size() as u64)
+            };
+            #[cfg(feature = "rocks-sql")]
+            let used = tx.logical_bytes().map_err(storage)?;
+            if used > 8 * 1024 * 1024 {
                 return Err(Error::resource(
                     "session temporary sequences exceed 8 MiB page budget",
                 ));
@@ -99,7 +107,7 @@ impl Sequences {
             let db = match &self.path {
                 Some(path) if exists => builder.open(path),
                 Some(path) => builder.create(path),
-                None => builder.create_with_backend(redb::backends::InMemoryBackend::new()),
+                None => builder.create_with_backend(crate::kv::backends::InMemoryBackend::new()),
             }
             .map_err(storage)?;
             let mut tx = db.begin_write().map_err(storage)?;

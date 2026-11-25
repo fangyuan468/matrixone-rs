@@ -1,7 +1,7 @@
 //! Subscription facts needed by the storage read path, without engine dependencies.
 use crate::keys::tenant_key;
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::{Error, MAX_REQUEST, MAX_SCAN, Result, storage};
-use redb::{ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const VERSION: u64 = 75;

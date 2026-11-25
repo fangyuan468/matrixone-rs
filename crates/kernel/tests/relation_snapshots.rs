@@ -14,6 +14,30 @@ fn count(session: &mut mors_kernel::engine::Session, statement: &str) -> i64 {
     }
 }
 
+#[cfg(not(feature = "rocks-sql"))]
+#[test]
+fn pitr_sql_is_rejected_without_changing_the_table_or_snapshot_restore() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE app");
+    sql(&mut session, "CREATE TABLE app.t(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO app.t VALUES (1)");
+    sql(&mut session, "CREATE SNAPSHOT pitr FOR TABLE app t");
+    for statement in [
+        "CREATE PITR p FOR TABLE app t RANGE 1 'h'",
+        "RESTORE ACCOUNT sys DATABASE app TABLE t FROM PITR p '2026-11-25 10:00:00'",
+        "DROP PITR p",
+        "SHOW PITR",
+    ] {
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert!(matches!(error.code, 1064 | 1235), "{error:?}");
+    }
+    assert_eq!(count(&mut session, "SELECT COUNT(*) FROM app.t"), 1);
+    sql(&mut session, "INSERT INTO app.t VALUES (2)");
+    sql(&mut session, "RESTORE TABLE app.t{snapshot=pitr}");
+    assert_eq!(count(&mut session, "SELECT COUNT(*) FROM app.t"), 1);
+}
+
 fn create_account(sys: &mut Session, name: &str) {
     sql(
         sys,

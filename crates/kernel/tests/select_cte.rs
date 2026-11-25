@@ -36,3 +36,17 @@ fn nonrecursive_select_ctes_are_shared_by_joins_and_scalar_subqueries() {
         ]]
     );
 }
+
+#[test]
+fn ordinary_cte_preparation_and_execution_keep_parameters() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE cte_source(id INT)");
+    sql(&mut session, "INSERT INTO cte_source VALUES (1),(2),(3)");
+    let query = "WITH c AS (SELECT id FROM cte_source WHERE id > ?) SELECT id FROM c ORDER BY id";
+    assert_eq!(session.execute(query, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session.execute(query, &[Cell::Int(1)], false).unwrap().rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+}

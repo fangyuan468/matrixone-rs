@@ -59,6 +59,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             like_patterns: &like_patterns,
             regexp_patterns: &regexp_patterns,
             subqueries: None,
+            candidate_primary_in: None,
             outer: None,
             scope_columns: None,
             exists_only: false,

@@ -1,6 +1,8 @@
 //! Exercise the existing transactional fault points with byte-string schemas/rows.
 use crate::engine::{Cell, Engine, Session};
-use redb::ReadableDatabase;
+use crate::kv::ReadableDatabase;
+#[cfg(feature = "rocks-sql")]
+use crate::kv::ReadableTable;
 use std::{
     fs,
     process::{Command, Stdio},
@@ -202,7 +204,7 @@ fn binary_catalog_rows_and_indexes_recover_atomically_after_fault_or_kill() {
                     }
                     drop((s, engine));
                     {
-                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                        let db = crate::storage::open_test_database(&path);
                         let tx = db.begin_read().unwrap();
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         assert_eq!(

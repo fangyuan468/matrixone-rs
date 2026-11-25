@@ -437,7 +437,9 @@ fn extended_user_upgrade_is_atomic_across_failures_and_crashes() {
                 format.get("version").unwrap().unwrap().value(),
                 if committed { 32 } else { 31 }
             );
-            drop((format, tx, engine));
+            drop(format);
+            drop(tx);
+            drop(engine);
             fs::remove_dir_all(path).unwrap();
         }
     }
@@ -1563,7 +1565,9 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                     object.ends_with("revoke") || committed,
                     "{object} {stage} {mode}"
                 );
-                drop((format, tx, engine));
+                drop(format);
+                drop(tx);
+                drop(engine);
                 fs::remove_dir_all(path).unwrap();
             }
         }

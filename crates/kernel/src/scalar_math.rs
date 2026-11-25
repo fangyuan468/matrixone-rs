@@ -351,6 +351,7 @@ pub(crate) fn constant(expr: &Expr) -> bool {
             match expr {
                 Expr::Identifier(_)
                 | Expr::CompoundIdentifier(_)
+                | Expr::MatchAgainst { .. }
                 | Expr::Subquery(_)
                 | Expr::Exists { .. }
                 | Expr::InSubquery { .. }

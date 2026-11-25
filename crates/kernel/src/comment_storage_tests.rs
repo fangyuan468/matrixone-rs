@@ -1,6 +1,8 @@
 //! Column/table metadata and minimum reader version share the DDL transaction.
 use crate::engine::{Cell, Engine, Session};
-use redb::ReadableDatabase;
+use crate::kv::ReadableDatabase;
+#[cfg(feature = "rocks-sql")]
+use crate::kv::ReadableTable;
 use std::{
     fs,
     process::{Command, Stdio},
@@ -231,7 +233,7 @@ fn comments_and_format_recover_together_after_fault_or_kill() {
                         }
                     }
                     drop((s, engine));
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
                     assert_eq!(
                         tx.open_table(crate::storage::FORMAT)

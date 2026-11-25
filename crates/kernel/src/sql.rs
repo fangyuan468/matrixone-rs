@@ -728,6 +728,18 @@ impl VisitorMut for ExpandCtes<'_> {
 }
 
 fn lower_nonrecursive_with(statement: &mut Statement) -> Result<()> {
+    // A view's query has the same declaration scope as a top-level SELECT.
+    // Keep the CREATE VIEW wrapper for its own shape check and source text;
+    // the stored executable query is the lowered, self-contained form.
+    if let Statement::CreateView { query, .. } = statement {
+        let mut inner = Statement::Query(query.clone());
+        lower_nonrecursive_with(&mut inner)?;
+        let Statement::Query(lowered) = inner else {
+            return Err(Error::unsupported("view query is not implemented"));
+        };
+        *query = lowered;
+        return Ok(());
+    }
     let Statement::Query(query) = statement else {
         return Ok(());
     };
@@ -1138,6 +1150,14 @@ pub(crate) enum Command {
     CreateView(ObjectName, Query, String),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
+    MergeDataBranch {
+        source: String,
+        target: String,
+    },
+    CreateDataBranch {
+        target: String,
+        source: String,
+    },
     CreateSnapshot {
         name: String,
         account: String,
@@ -2881,6 +2901,30 @@ pub(crate) fn is_multi(query: &Query) -> bool {
     matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.iter().any(nested))
 }
 
+pub(crate) fn has_derived(query: &Query) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+            if matches!(factor, TableFactor::Derived { .. }) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    query.visit(&mut Find).is_break()
+}
+
+pub(crate) fn has_derived_source(query: &Query) -> bool {
+    matches!(query.body.as_ref(), SetExpr::Select(_))
+        && sources(query).is_ok_and(|sources| {
+            sources
+                .iter()
+                .any(|s| matches!(s.relation, TableFactor::Derived { .. }))
+        })
+}
+
 pub(crate) fn derived(query: &Query) -> Option<(&Query, Option<&TableAlias>)> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
@@ -3493,6 +3537,24 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
         .collect::<Vec<_>>();
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
+    }
+    if snapshot_word(&tokens, 0, "data") && snapshot_word(&tokens, 1, "branch") {
+        let mut index = 2;
+        if snapshot_word(&tokens, index, "merge") {
+            index += 1;
+            let source = snapshot_identifier(&tokens, &mut index, false)?;
+            snapshot_expect_word(&tokens, &mut index, "into")?;
+            let target = snapshot_identifier(&tokens, &mut index, false)?;
+            snapshot_finish(&tokens, index)?;
+            return Ok(Some(Command::MergeDataBranch { source, target }));
+        }
+        snapshot_expect_word(&tokens, &mut index, "create")?;
+        snapshot_expect_word(&tokens, &mut index, "table")?;
+        let target = snapshot_identifier(&tokens, &mut index, false)?;
+        snapshot_expect_word(&tokens, &mut index, "from")?;
+        let source = snapshot_identifier(&tokens, &mut index, false)?;
+        snapshot_finish(&tokens, index)?;
+        return Ok(Some(Command::CreateDataBranch { target, source }));
     }
     let recognized = snapshot_word(&tokens, 0, "create") && snapshot_word(&tokens, 1, "snapshot")
         || snapshot_word(&tokens, 0, "drop") && snapshot_word(&tokens, 1, "snapshot")
@@ -4907,9 +4969,7 @@ fn classify_with_index_options(
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
             match classify(Statement::Query(query.clone()), count, check_shape)? {
                 Command::Select(query, 0)
-                    if !is_multi(&query)
-                        && derived(&query).is_none()
-                        && !crate::series::uses(&query)
+                    if !crate::series::uses(&query)
                         && matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_none()) =>
                 {
                     Ok(Command::CreateView(name.clone(), query, String::new()))

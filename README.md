@@ -3,8 +3,8 @@
 目标：对外替代 MatrixOne（MO），内部采用 **Go 应用层 + Rust 数据库内核**。
 借鉴 MO 及成熟数据库的设计，允许重新设计内部组件、数据结构和存储格式。
 
-**当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL/事务/redb → 精确向量查询。仍不能替代 MO。**
-测试通过的子集与所有差异见能力矩阵；完整对齐、迁移和资源验收仍是最终目标。
+**当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL、事务、存储和查询执行。默认构建用 redb，RocksDB 构建已接入真实 SQL。**
+已有精确向量、事务性 IVFFlat、有限的持久全文倒排、命名快照和本地发布订阅。RocksDB 候选还接入了空表分段文本导入、表级时间点恢复和同库直接父子分支合并。能力范围、验证证据和替换门禁见[兼容矩阵](docs/compatibility.md)。完整功能、性能和迁移验收仍待完成。
 
 ## 设计入口
 
@@ -48,7 +48,7 @@ Rust：SQL → 绑定/优化 → 执行 → 事务/MVCC → 存储/恢复
 ## 本地构建
 
 需要 Go 1.25.7、Rust 1.97.1、Python 3.11+、C 链接工具链与 Make；启用 cgo。
-正式路径依赖 redb、sqlparser、serde、bigdecimal 与 Go MySQL 协议库；无需外部数据库进程。
+默认构建使用嵌入式 redb。使用 `make build STORAGE=rocks-sql` 构建嵌入式 RocksDB 版本，并使用独立数据目录。RocksDB 私有布局和迁移边界见 [ADR 0173](docs/adr/0173-rocksdb-sql.md)。
 SQLite 和 USearch 仅可选组件实验，需要 C/C++ 编译工具链。
 
 ```sh
@@ -56,11 +56,7 @@ make check
 ./bin/mors version
 ```
 
-当前输出：
-
-```json
-{"kernel_version":"0.0.1","abi_major":7,"abi_minor":0,"feature_bits":31,"stage":"local-alpha"}
-```
+`version` 报告当前构建的内核版本、ABI 和能力位。能力位的范围见[原生接口](docs/native-api.md)。
 
 启动独立本地服务（不要使用 MO 数据目录或占用现有 6001 端口）：
 
@@ -80,15 +76,15 @@ SELECT id,l2_distance(embedding,'[0,0]') AS distance
 FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 ```
 
-服务默认只监听 loopback；显式 `--allow-non-loopback` 仅开放地址限制，所有模式仍要求认证。Linux 镜像、独立非 6001 Compose、真实认证健康检查和 Matrixflow override 见[容器替换入口](docs/container-replacement.md)。当前支持启动身份改密、有限账号创建/删除、系统及非系统普通用户默认角色、部分角色继承、对象所有权和授权。启动用户名不能包含 `:` 或 `#`；启动管理员显式 `public` 角色登录尚未实现。完整角色/RBAC、TLS、账号生命周期、类型/系统表、ANN 索引和复杂查询仍有缺口。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见[兼容矩阵](docs/compatibility.md)。
-支持 VECF32/VECF64(1..4096)、向量 CAST、四则运算/比较、向量 abs/sqrt、subvector 切片、L2/L2²、维度、范数、负内积、余弦、求和和归一化的精确扫描子集；abs/sqrt 的标量重载、其他类型组合、余弦批处理与部分错误行为仍有差异。
+服务默认只监听 loopback；显式 `--allow-non-loopback` 仅开放地址限制，所有模式仍要求认证。Linux 镜像、独立非 6001 Compose、真实认证健康检查和 Matrixflow override 见[容器替换入口](docs/container-replacement.md)。当前支持启动身份改密、有限账号创建/删除、系统及非系统普通用户默认角色、部分角色继承、对象所有权和授权。启动用户名不能包含 `:` 或 `#`；启动管理员显式 `public` 角色登录尚未实现。完整角色/RBAC、TLS、账号生命周期、类型、系统表、完整 ANN 和复杂查询仍有缺口。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见[兼容矩阵](docs/compatibility.md)。
+支持 VECF32/VECF64(1..4096)、向量 CAST、四则运算/比较、向量 abs/sqrt、subvector 切片、L2/L2²、维度、范数、负内积、余弦、求和和归一化的精确扫描子集；abs/sqrt 的标量重载、其他类型组合、余弦批处理与部分错误行为仍有差异。[事务性 IVFFlat](docs/adr/0153-transactional-ivfflat.md)已支持已验证的建索引、查询与维护路径。
 向量文本支持已验证的十进制及有限十六进制浮点写法，并区分元素/维度错误；MO 接受的 NaN/Inf 仍不支持，预处理执行的部分错误码也有差异。
 支持 INT/BIGINT AUTO_INCREMENT、空值/零值/省略生成、起始值及 LAST_INSERT_ID()；按 MO 返回最后生成值。
 支持 VARCHAR(1..65535)，省略长度默认 65535；按 Unicode 标量计数、保留尾空格，超长严格拒绝。隐式数字转换、完整排序规则和字符串函数仍未对齐。
 DECIMAL/NUMERIC 已支持精确列值、有限比较和聚合；算术、CAST、完整隐式转换与约束仍未对齐，详见[决策记录](docs/adr/0082-decimal-columns.md)。
 已支持现有表类型的 DESC、无过滤 SHOW [FULL] COLUMNS 和 SHOW CREATE TABLE；指定样例的结果字段已和隔离的 MO 4.2.8 对照，标识符原始大小写及其他元数据仍有差异，SHOW CREATE 不用于备份自增水位。
 保持默认会话状态选项的 Connector/J 8.0.15 已验证连接、查询及 `setAutoCommit`/提交/回滚，探针另外设置 UTC 和 `useServerPrepStmts=true`；原始用例回放使用 `useLocalSessionState=true`。关闭自动提交后查询也会占用唯一写者，其他写事务返回 1205，完整并发与事务隔离尚未对齐。
-自有格式为 alpha：当前读取 v1–v49，服务首次启动登记启动身份时提升至至少 v17。首次有效建表或加列使用 DECIMAL 会升至 v49；旧 alpha 拒绝超出自身支持的新格式，版本不降级，升级前需一致备份。当前 Go 与 Rust 内核需要 ABI 7.x。各历史格式的升级条件见[兼容矩阵](docs/compatibility.md)。
+自有存储格式仍处于 alpha。Go 网关与 Rust 内核须使用匹配的 ABI。兼容版本和历史升级条件见[兼容矩阵](docs/compatibility.md)。升级前需保留一致备份。
 自增目录包含 mors.redb 与独立 sequences.redb，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
 仅含 VARCHAR 而从未启用自增的目录不创建 sequences.redb。
 

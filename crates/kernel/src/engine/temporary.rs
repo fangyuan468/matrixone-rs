@@ -2,7 +2,7 @@
 use super::*;
 use crate::sql::Command;
 
-use redb::{ReadTransaction, ReadableTableMetadata, Savepoint, backends::InMemoryBackend};
+use crate::kv::{ReadTransaction, ReadableTableMetadata, Savepoint, backends::InMemoryBackend};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TABLES: usize = 128;
@@ -168,12 +168,16 @@ impl Temporary {
             &creator,
             initialize_format,
         )?;
-        let stats = tx.stats().map_err(storage)?;
-        if stats
-            .allocated_pages()
-            .saturating_mul(stats.page_size() as u64)
-            > MAX_BYTES
-        {
+        #[cfg(not(feature = "rocks-sql"))]
+        let used = {
+            let stats = tx.stats().map_err(storage)?;
+            stats
+                .allocated_pages()
+                .saturating_mul(stats.page_size() as u64)
+        };
+        #[cfg(feature = "rocks-sql")]
+        let used = tx.logical_bytes().map_err(storage)?;
+        if used > MAX_BYTES {
             return Err(Error::resource(
                 "session temporary storage exceeds 64 MiB page budget",
             ));
@@ -284,7 +288,12 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
                     "CREATE VIEW over a temporary name is not implemented",
                 ));
             }
-            for source in crate::sql::sources(query)? {
+            let sources = if crate::sql::has_derived(query) {
+                crate::views::derived_sources(query)?
+            } else {
+                crate::sql::sources(query)?
+            };
+            for source in sources {
                 let name = crate::schema::table_name(crate::sql::relation(&source)?, database)?;
                 if view.temporary(&name)?.is_some() {
                     return Err(Error::unsupported(

@@ -1,9 +1,9 @@
 //! Transactional, role-scoped ownership records for the supported SQL subset.
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::schema::{ident, table_name};
 use crate::sql::{Command, relation};
 use crate::storage::{CATALOG, DATABASES, FORMAT, FormatFeature, View, tenant_key};
 use crate::types::{Error, Result, storage};
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use sqlparser::ast::{FromTable, SetExpr, Statement};
 use std::sync::atomic::AtomicBool;
 
@@ -443,6 +443,7 @@ pub(crate) fn authorize(
         | Command::ReleaseSavepoint
         | Command::SetAutocommit(_)
         | Command::CreateDatabase(..)
+        | Command::MergeDataBranch { .. }
         | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
         | Command::ShowSnapshots

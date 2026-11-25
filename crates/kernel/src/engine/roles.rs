@@ -1,6 +1,6 @@
 //! Narrow role/user catalog. All mutations and authorization checks use redb transactions.
 use super::*;
-use redb::{ReadTransaction, TableDefinition};
+use crate::kv::{ReadTransaction, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 #[path = "role_grant_options.rs"]

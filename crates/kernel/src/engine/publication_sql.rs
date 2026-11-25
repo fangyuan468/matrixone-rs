@@ -642,6 +642,12 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
         session.begin_transaction(false)?;
     }
     if session.transaction.is_some() {
+        #[cfg(feature = "rocks-sql")]
+        if session.isolation == TransactionIsolation::ReadCommitted {
+            let logical = session.acquire_logical_lock(super::row_locks::Lock::Exclusive)?;
+            session.logical = Some(logical);
+            session.refresh_read_committed_snapshot()?;
+        }
         session.ensure_write_transaction()?;
         let Some(Transaction::Write(tx)) = &session.transaction else {
             unreachable!("publication write upgrade installs a write transaction")

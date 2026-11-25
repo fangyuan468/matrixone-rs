@@ -265,13 +265,21 @@ fn group_concat_aggregates_rows_nulls_distinct_tuples_and_nested_expansion() {
         "SELECT GROUP_CONCAT(a ORDER BY a) FROM c",
         "SELECT GROUP_CONCAT(*) FROM c",
         "SELECT GROUP_CONCAT(MAX(a)) FROM c",
-        "CREATE VIEW cv AS SELECT GROUP_CONCAT(a) AS x FROM c",
+        "CREATE VIEW invalid_cv AS SELECT GROUP_CONCAT(MAX(a)) AS x FROM c",
     ] {
         assert!(
             session.execute(text, &[], false).is_err(),
             "accepted {text}"
         );
     }
+    sql(
+        &mut session,
+        "CREATE VIEW cv AS SELECT GROUP_CONCAT(a) AS x FROM c",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT x FROM cv").rows,
+        sql(&mut session, "SELECT GROUP_CONCAT(a) FROM c").rows
+    );
     assert!(
         session
             .execute(
@@ -465,7 +473,7 @@ fn compiled_decimal_arguments_match_staged_scalar_evaluation() {
 }
 
 #[test]
-fn numeric_aggregates_reject_overflow_invalid_types_and_persisted_views() {
+fn numeric_aggregates_reject_overflow_and_invalid_types_in_queries_and_views() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(
@@ -479,13 +487,18 @@ fn numeric_aggregates_reject_overflow_invalid_types_and_persisted_views() {
         "SELECT AVG(1=1)",
         "SELECT SUM(*) FROM lim",
         "SELECT SUM(AVG(i)) FROM lim",
-        "CREATE VIEW v AS SELECT SUM(i) AS s FROM lim",
+        "CREATE VIEW invalid_v AS SELECT SUM(s) AS s FROM lim",
     ] {
         assert!(
             session.execute(text, &[], false).is_err(),
             "accepted {text}"
         );
     }
+    sql(&mut session, "CREATE VIEW v AS SELECT SUM(i) AS s FROM lim");
+    assert_eq!(
+        sql(&mut session, "SELECT s FROM v").rows,
+        vec![vec![Cell::Null]]
+    );
     sql(
         &mut session,
         "INSERT INTO lim VALUES (9223372036854775807,18446744073709551615,99999999999999999999999999999999999999,'a',true),(1,1,1,'b',false)",
@@ -496,6 +509,7 @@ fn numeric_aggregates_reject_overflow_invalid_types_and_persisted_views() {
         "SELECT SUM(u) FROM lim",
         "SELECT AVG(u) FROM lim",
         "SELECT SUM(d) FROM lim",
+        "SELECT s FROM v",
     ] {
         assert!(
             session.execute(text, &[], false).is_err(),
@@ -740,12 +754,22 @@ fn prepare_parameters_and_invalid_shapes_bind_even_for_empty_input() {
         assert!(session.execute(text, &[], true).is_err());
         assert!(session.execute(text, &[Cell::Int(1)], false).is_err());
     }
-    for text in [
-        "CREATE VIEW v AS SELECT a FROM t GROUP BY a",
-        "CREATE VIEW v AS SELECT count(*) AS n FROM t",
-    ] {
-        assert!(session.execute(text, &[], false).is_err());
-    }
+    sql(
+        &mut session,
+        "CREATE VIEW grouped AS SELECT a FROM t GROUP BY a",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a FROM grouped ORDER BY a").rows,
+        sql(&mut session, "SELECT a FROM t GROUP BY a ORDER BY a").rows
+    );
+    sql(
+        &mut session,
+        "CREATE VIEW counts AS SELECT count(*) AS n FROM t",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT n FROM counts").rows,
+        vec![vec![Cell::Int(3)]]
+    );
 }
 
 #[test]

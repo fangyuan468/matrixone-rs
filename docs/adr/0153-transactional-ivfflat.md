@@ -17,26 +17,30 @@ mo-rust 已有 VECF32/VECF64、标量距离函数、事务性 Schema 与普通�
 
 每个主索引保留自身 relation index ID，并分配 centroids、entries 两个内部 ID；`mo_indexes` 因而投影 metadata、centroids、entries 三条记录，参数均来自真实 Schema。`information_schema.statistics` 只投影用户主索引，`SHOW INDEX` 和 `SHOW CREATE TABLE` 使用同一参数。`CREATE TABLE LIKE` 清除源索引及内部 ID，目标通过既有对象分配器获得独立身份，不复制行或 IVFFLAT entry。
 
-### v69 事务存储
+### v69 事务存储与 IVF 物理布局 v2
 
-新增 redb 表 `ivfflat_centroids_v1` 与 `ivfflat_entries_v1`，最大存储格式从 v68 升至 v69，ABI 14 和 feature bits 31 不变。entry key 由租户表键、逻辑 index ID 和真实 row key 组成；value 保存 little-endian centroid ID 及 f32/f64 向量。NULL 不产生 entry。空表或空索引使用 centroid sentinel 1，后续增量写入无需伪造质心记录。
+数据库 v69 起启用事务 IVFFLAT。布局 v2 由 `ivfflat_centroids_v1`、`ivfflat_entries_v2` 和 `ivfflat_locations_v2` 三表共同标记。键按租户表键、逻辑 index ID、固定宽度 centroid ID、行身份排序。value 保留 little-endian centroid ID 与 f32/f64 向量，行定位表由省略 centroid 的 entry key 指向唯一簇，保证 DML 可以按行定位。NULL 无 entry 或定位记录。空索引保留 centroid sentinel 1。
 
-独立 `CREATE INDEX` 先分配 ID、校验重复定义并准备回填，再在同一 redb 写事务中初始化格式、写 entries/centroids 和 Schema。普通 DML、批处理、reshape、DROP INDEX、DROP TABLE、TRUNCATE 与租户清理由现有索引 changes 统一携带 IVFFLAT delta。TRUNCATE 删除 entries 并保留质心；DROP 同时删除两者。显式 ROLLBACK、语句错误、故障注入和进程强杀均依赖同一事务边界，不设置旁路提交。
+打开 v69–v79 的旧布局时，在已有 Immediate 启动事务内逐条将 v1 entry 转换为 v2 并建立定位表，再删除 v1。任一错误或提交前进程丢失都不能留下混用布局。库格式数字仍用于其他功能的最低版本门控。v2 通过 v1 表缺失让既有旧 reader 明确拒绝，避免旧 writer 按行键误写新布局。开库拒绝混合、缺失、定位与 entry 不匹配的布局。迁移覆盖同库的历史快照副本，并需要额外的临时写入空间。
 
-打开数据库时核对 v69 与两张表的同时存在性，并校验质心 JSON、向量有限性、entry key 和基础编码长度；旧格式或损坏格式明确报错。较早 reader 由既有最大版本检查拒绝。
+回填、普通 DML、reshape、索引/表 DROP、TRUNCATE、快照 clone 与租户清理在原有事务内同步维护两张表。TRUNCATE 删除 entries 和定位并保留质心，DROP 一并删除质心。ROLLBACK 和故障恢复沿用同一原子边界。
 
-### 训练与搜索
+### 训练、ANN 和谓词
 
-非空回填从当前事务快照读取真实行，训练质心后按最近质心写 entries。训练复刻已核实的 Go PCG、kmeans++ 初始化、空簇重算和迭代边界；L2 squared 用于分配。当前最多取前 `max(lists*50,10000)` 个非空样本，未复刻 MO 的全部 `SAMPLE` 策略，因此不承诺大表质心逐值一致。
+非空回填从当前事务快照训练，沿用原 Go PCG、kmeans++、空簇重算及采样界限。候选搜索按现有质心顺序选择至多 5 簇，只访问所选簇的 entry 范围。有限堆按距离及旧 row-key 顺序保留最多 LIMIT+OFFSET 个候选。SQL 以同一读视图回表并重排。写事务需要嵌套读取时，先按既有候选读取预算收集候选行并释放 redb 行表句柄，再求值子查询。探测簇覆盖范围仍有近似召回边界。
 
-查询只对单个距离排序、带 LIMIT 的支持形状选择 IVFFLAT。probe 数为 `min(5,lists)`；候选先按索引距离排序并截取，再恢复 row-key 顺序交外层过滤、标量距离求值和 Top-N。带过滤时使用有界候选放大，避免把全局 Top-N 误当成过滤后的完整结果。L2、IP、cosine 使用对应索引；L2 squared 按固定 MO 匹配 `vector_l2_ops`。L1 只接受建索引，搜索回退既有精确扫描。DESC、聚合、DISTINCT、临时表及未识别形状继续走原查询路径。
+包含 WHERE 时由普通 SQL 在同一视图先执行谓词，再做精确 Top-N，保留 SQL 的 OFFSET、NULL 与表达式语义。小集合可由已有主键访问路径缩小输入，普通谓词的最坏路径需扫描基表。MO 固定源码 `pkg/vectorindex/ivfflat/search.go` 按版本与簇过滤，并有小 PK 集合精确路径。pgvector v0.8.1 记录了有限后过滤可能不足 K，迭代扫描仍有预算。未来引入过滤感知 ANN 时，需要实证同视图、结果数量和召回，不恢复固定倍率后过滤。
 
-VECF32 的 L2 差值、平方和累加保持 f32，再转 f64 开方；标量函数和 IVFFLAT 共用 `vector::l2_distance_values`。VECF64 使用 f64。IP 的索引候选距离和外层表达式均沿用 MO 兼容的负内积语义。维度和非有限值在写入、查询参数及持久编码边界显式检查。
+首段过滤感知路径仅识别单列整数主键的有界常量 IN 集合，在同一视图按主键定位行并通过 IVF 行定位表读取对应候选，不受 probe 簇数限制。保留所有候选供原始谓词重检与精确排序，LIMIT/OFFSET 仍在排序之后；NULL 向量、候选不足、预算超限或无法证明键集合完整时回退普通精确路径。该路径不改变带 WHERE 的精确结果契约。
+
+VECF32 的 L2 差值、平方和累加与开方结果保持 f32，再转 f64。标量函数和 IVFFLAT 共用 `vector::l2_distance_values`，VECF64 的 L2 标量计算使用 f64。请求平方 L2 时，选定簇内的候选以平方距离截断，避免 f32 开方舍入合并不同分数。NULL 查询参数和与索引列精度不同的显式向量参数由普通 SQL 求值，保留标量的 NULL 和类型转换语义。IP 的索引候选距离和外层表达式均沿用 MO 兼容的负内积语义。维度和非有限值在写入、查询参数及持久编码边界显式检查。
 
 本块不新增外部依赖、spill 或 wire/ABI 能力。既有 16 MiB 扫描/写集预算和 100,000 行上限继续约束回填与候选；临时表 IVFFLAT、HNSW、完整 MO SAMPLE、运行时 PROBES 配置和完整向量索引优化器不在本块范围。
 
 ## 验证要求
 
-集中测试必须覆盖非空回填、空索引事务内增量、显式 DDL/DML 回滚、重启、UPDATE/DELETE/INSERT、DROP/TRUNCATE、LIKE 独立性、reshape、真实目录、f64、IP/cosine、L1 回退、维度错误、官方 12,503/12,000 行 Top-N，以及 v69 缺表、降版和损坏格式。故障注入与强杀在建索引、DML 和 DROP 的 entries/catalog/commit 检查点验证目录、行、entries 与质心的原子恢复。
+集中测试必须覆盖非空回填、空索引事务内增量、显式 DDL/DML 回滚、重启、UPDATE/DELETE/INSERT、DROP/TRUNCATE、LIKE 独立性、reshape、真实目录、f64、IP/cosine、L1 回退、维度错误、官方 12,503/12,000 行 Top-N，以及 v69 缺表、降版、损坏格式与 v1 → v2 升级的故障和进程强杀。故障注入与强杀在建索引、DML 和 DROP 的 entries/catalog/commit 检查点验证目录、行、entries 与质心的原子恢复。
+
+旧 reader 实测须登记与源码版本对应的二进制身份。v68 reader 应报版本不支持，能够读取 v69 及之后旧布局的 v1 reader 应报 IVFFLAT 物理布局元数据缺失。两个条件测试分别使用 `MORS_OLD_BINARY` 与 `MORS_IVFFLAT_V1_BINARY` 的绝对路径，并验证拒绝后当前 reader 仍能打开 fixture。跳过条件测试时，旧二进制拒绝仍待实测。
 
 交付时使用同一冻结 `bin/mors` 串行回放 `vector_ivf.sql`、`vector_ivf_f64.sql`、`vector_ivfflat_committed_search.sql`、`vector_ivfflat_inmem_search.sql` 和 `metadata/information_schema_statistics.sql`，逐行记录新增/丢失成功、错误块变化与保留失败。最终命令、退出状态、哈希和限制登记到 `CHANGELOG.md`、`docs/compatibility.md`、`docs/mo-regression.md` 与机器审计。

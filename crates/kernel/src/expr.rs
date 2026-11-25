@@ -266,10 +266,9 @@ impl CompiledDateComparison {
         };
         let (column, column_on_left, constant) = if let Some(column) = date_column(left) {
             (column, true, right)
-        } else if let Some(column) = date_column(right) {
-            (column, false, left)
         } else {
-            return None;
+            let column = date_column(right)?;
+            (column, false, left)
         };
         if !crate::scalar_math::constant(constant)
             || crate::bind::validate_expr_in(constant, schema, context).ok()? != Kind::Date
@@ -284,6 +283,54 @@ impl CompiledDateComparison {
             column_on_left,
             constant: std::cell::OnceCell::new(),
         })
+    }
+
+    fn eval_batch(
+        &self,
+        schema: Option<&Schema>,
+        row: crate::batch::BatchRow<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<Option<bool>> {
+        let column = row.value(self.column)?;
+        if self.constant.get().is_none() {
+            let (constant, column_expression) = if self.column_on_left {
+                (&self.right, &self.left)
+            } else {
+                (&self.left, &self.right)
+            };
+            let value = comparison_value(constant, column_expression, schema, &[], context)?;
+            let _ = self.constant.set(value);
+        }
+        let constant = self.constant.get().unwrap();
+        if column.is_null() || *constant == Cell::Null {
+            return Ok(None);
+        }
+        let ordering = match (column, constant) {
+            (crate::batch::BatchValue::Date(column), Cell::Date(constant)) => {
+                column.cmp(constant.as_str())
+            }
+            (column, constant) => {
+                let column = crate::date::comparison(column.into_cell())?;
+                if column == Cell::Null {
+                    return Ok(None);
+                }
+                compare(&column, constant)?
+            }
+        };
+        let ordering = if self.column_on_left {
+            ordering
+        } else {
+            ordering.reverse()
+        };
+        Ok(Some(match self.op {
+            BinaryOperator::Eq => ordering.is_eq(),
+            BinaryOperator::NotEq => !ordering.is_eq(),
+            BinaryOperator::Lt => ordering.is_lt(),
+            BinaryOperator::LtEq => !ordering.is_gt(),
+            BinaryOperator::Gt => ordering.is_gt(),
+            BinaryOperator::GtEq => !ordering.is_lt(),
+            _ => unreachable!("compiled DATE comparison operator"),
+        }))
     }
 
     pub(crate) fn eval(
@@ -349,7 +396,7 @@ pub(crate) struct CompiledFilter {
 enum CompiledFilterKind {
     And(Vec<CompiledFilter>),
     Or(Vec<CompiledFilter>),
-    Date(CompiledDateComparison),
+    Date(Box<CompiledDateComparison>),
     Comparison {
         left: CompiledExpr,
         right: CompiledExpr,
@@ -372,10 +419,60 @@ enum CompiledFilterKind {
         negated: bool,
         prepared: RefCell<Option<Option<Rc<dyn Any>>>>,
     },
+    ExistsFilter {
+        subquery: Box<Query>,
+        negated: bool,
+        prepared: RefCell<Option<Option<Rc<dyn Any>>>>,
+    },
     Other(Expr),
 }
 
 impl CompiledFilter {
+    /// Only the leading conjunct may prune before subsequent SQL expressions run.
+    #[cfg(feature = "rocks-sql")]
+    pub(crate) fn may_match_block(
+        &self,
+        zones: &[Option<(String, String)>],
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> bool {
+        let date = match &self.kind {
+            CompiledFilterKind::And(parts) => {
+                return parts
+                    .first()
+                    .is_none_or(|first| first.may_match_block(zones, schema, context));
+            }
+            CompiledFilterKind::Date(date) => date,
+            _ => return true,
+        };
+        let Some(Some((min, max))) = zones.get(date.column) else {
+            return true;
+        };
+        if date.constant.get().is_none() {
+            let (literal, column) = if date.column_on_left {
+                (&date.right, &date.left)
+            } else {
+                (&date.left, &date.right)
+            };
+            let Ok(value) = comparison_value(literal, column, Some(schema), &[], context) else {
+                return true;
+            };
+            let _ = date.constant.set(value);
+        }
+        let Some(Cell::Date(value)) = date.constant.get() else {
+            return true;
+        };
+        match (&date.op, date.column_on_left) {
+            (BinaryOperator::Eq, _) => min <= value && value <= max,
+            (BinaryOperator::NotEq, _) => min != value || max != value,
+            (BinaryOperator::Lt, true) | (BinaryOperator::Gt, false) => min < value,
+            (BinaryOperator::LtEq, true) | (BinaryOperator::GtEq, false) => min <= value,
+            (BinaryOperator::Gt, true) | (BinaryOperator::Lt, false) => max > value,
+            (BinaryOperator::GtEq, true) | (BinaryOperator::LtEq, false) => max >= value,
+            _ => true,
+        }
+    }
+
     fn storage_columns(&self, columns: &mut [bool]) -> bool {
         match &self.kind {
             CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) => operands
@@ -399,7 +496,9 @@ impl CompiledFilter {
                 value.storage_columns(columns)
                     && list.iter().all(|item| item.storage_columns(columns))
             }
-            CompiledFilterKind::InSubquery { .. } | CompiledFilterKind::Other(_) => false,
+            CompiledFilterKind::InSubquery { .. }
+            | CompiledFilterKind::ExistsFilter { .. }
+            | CompiledFilterKind::Other(_) => false,
         }
     }
 
@@ -535,7 +634,7 @@ impl CompiledFilter {
         }
         if let Some(date) = CompiledDateComparison::compile(expr, schema, context) {
             return Self {
-                kind: CompiledFilterKind::Date(date),
+                kind: CompiledFilterKind::Date(Box::new(date)),
             };
         }
         if let Expr::BinaryOp { left, op, right } = expr
@@ -613,6 +712,30 @@ impl CompiledFilter {
         Self {
             kind: CompiledFilterKind::Other(expr.clone()),
         }
+    }
+
+    /// Only an EXISTS that is itself a WHERE conjunct can become SEMI/ANTI.
+    pub(crate) fn compile_where(
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Self {
+        fn mark(filter: &mut CompiledFilter) {
+            match &mut filter.kind {
+                CompiledFilterKind::And(parts) => parts.iter_mut().for_each(mark),
+                CompiledFilterKind::Other(Expr::Exists { subquery, negated }) => {
+                    filter.kind = CompiledFilterKind::ExistsFilter {
+                        subquery: subquery.clone(),
+                        negated: *negated,
+                        prepared: RefCell::new(None),
+                    };
+                }
+                _ => {}
+            }
+        }
+        let mut filter = Self::compile(expr, schema, context);
+        mark(&mut filter);
+        filter
     }
 
     fn compile_in_list(
@@ -705,6 +828,183 @@ impl CompiledFilter {
         })))
     }
 
+    pub(crate) fn batch_support(&self) -> bool {
+        match &self.kind {
+            CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) => {
+                operands.iter().all(Self::batch_support)
+            }
+            CompiledFilterKind::Date(_) => true,
+            CompiledFilterKind::Comparison { left, right, .. } => {
+                left.batch_support() && right.batch_support()
+            }
+            CompiledFilterKind::Between {
+                value, low, high, ..
+            } => value.batch_support() && low.batch_support() && high.batch_support(),
+            CompiledFilterKind::InList { value, list, .. } => {
+                value.batch_support() && list.iter().all(CompiledExpr::batch_support)
+            }
+            CompiledFilterKind::InSubquery { .. }
+            | CompiledFilterKind::ExistsFilter { .. }
+            | CompiledFilterKind::Other(_) => false,
+        }
+    }
+
+    fn batch_ordering(left: &CompiledValue, right: &CompiledValue) -> Result<Option<Ordering>> {
+        use crate::batch::BatchValue;
+        let left = left.batch_value();
+        let right = right.batch_value();
+        if left.is_null() || right.is_null() {
+            return Ok(None);
+        }
+        let direct = match (left, right) {
+            (BatchValue::Int(left), BatchValue::Int(right)) => Some(left.cmp(&right)),
+            (BatchValue::UInt(left), BatchValue::UInt(right)) => Some(left.cmp(&right)),
+            (BatchValue::Int(left), BatchValue::UInt(right)) => {
+                Some(u64::try_from(left).map_or(Ordering::Less, |left| left.cmp(&right)))
+            }
+            (BatchValue::UInt(left), BatchValue::Int(right)) => {
+                Some(u64::try_from(right).map_or(Ordering::Greater, |right| left.cmp(&right)))
+            }
+            (BatchValue::Float(left), BatchValue::Float(right)) => left.partial_cmp(&right),
+            (BatchValue::Text(left), BatchValue::Text(right))
+            | (BatchValue::Date(left), BatchValue::Date(right))
+            | (BatchValue::DateTime(left), BatchValue::DateTime(right))
+            | (BatchValue::Timestamp(left), BatchValue::Timestamp(right)) => Some(left.cmp(right)),
+            (BatchValue::Time(left), BatchValue::Time(right)) => Some(left.cmp(&right)),
+            (left, right) => match (left.fixed(), right.fixed()) {
+                (Some(left), Some(right)) => crate::decimal::compare_fixed(left, right),
+                _ => None,
+            },
+        };
+        if let Some(ordering) = direct {
+            return Ok(Some(ordering));
+        }
+        compare(&left.into_cell(), &right.into_cell()).map(Some)
+    }
+
+    fn batch_comparison(
+        left: &CompiledExpr,
+        right: &CompiledExpr,
+        op: &BinaryOperator,
+        row: crate::batch::BatchRow<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<Option<bool>> {
+        let left = left.eval_batch(row, context)?;
+        let right = right.eval_batch(row, context)?;
+        let Some(ordering) = Self::batch_ordering(&left, &right)? else {
+            return Ok(None);
+        };
+        Ok(Some(match op {
+            BinaryOperator::Eq => ordering.is_eq(),
+            BinaryOperator::NotEq => !ordering.is_eq(),
+            BinaryOperator::Lt => ordering.is_lt(),
+            BinaryOperator::LtEq => !ordering.is_gt(),
+            BinaryOperator::Gt => ordering.is_gt(),
+            BinaryOperator::GtEq => !ordering.is_lt(),
+            _ => unreachable!("compiled filter comparison operator"),
+        }))
+    }
+
+    pub(crate) fn select_batch(
+        &self,
+        batch: &crate::batch::DataBatch,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Result<Vec<u32>> {
+        let mut selected = Vec::with_capacity(batch.rows());
+        for row in 0..batch.rows() {
+            if self.eval_batch(schema, batch.row(row), context)? == Some(true) {
+                selected.push(row as u32);
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn eval_batch(
+        &self,
+        schema: Option<&Schema>,
+        row: crate::batch::BatchRow<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<Option<bool>> {
+        match &self.kind {
+            CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) => {
+                let and = matches!(&self.kind, CompiledFilterKind::And(_));
+                let mut result = Some(and);
+                for operand in operands {
+                    let value = operand.eval_batch(schema, row, context)?;
+                    result = if and {
+                        if result == Some(false) || value == Some(false) {
+                            Some(false)
+                        } else if result.is_none() || value.is_none() {
+                            None
+                        } else {
+                            Some(true)
+                        }
+                    } else if result == Some(true) || value == Some(true) {
+                        Some(true)
+                    } else if result.is_none() || value.is_none() {
+                        None
+                    } else {
+                        Some(false)
+                    };
+                }
+                Ok(result)
+            }
+            CompiledFilterKind::Date(date) => date.eval_batch(schema, row, context),
+            CompiledFilterKind::Comparison { left, right, op } => {
+                Self::batch_comparison(left, right, op, row, context)
+            }
+            CompiledFilterKind::Between {
+                value,
+                low,
+                high,
+                negated,
+            } => {
+                let value = value.eval_batch(row, context)?;
+                let compare_bound = |bound: &CompiledExpr| -> Result<Option<Ordering>> {
+                    let bound = bound.eval_batch(row, context)?;
+                    Self::batch_ordering(&value, &bound)
+                };
+                let lower = compare_bound(low)?.map(|ordering| !ordering.is_lt());
+                let upper = compare_bound(high)?.map(|ordering| !ordering.is_gt());
+                let result = if lower == Some(false) || upper == Some(false) {
+                    Some(false)
+                } else if lower.is_none() || upper.is_none() {
+                    None
+                } else {
+                    Some(true)
+                };
+                Ok(result.map(|result| result ^ negated))
+            }
+            CompiledFilterKind::InList {
+                value,
+                list,
+                negated,
+            } => {
+                let value = value.eval_batch(row, context)?;
+                let mut unknown = value.is_null();
+                for item in list {
+                    let item = item.eval_batch(row, context)?;
+                    if value.is_null() || item.is_null() {
+                        unknown = true;
+                    } else if Self::batch_ordering(&value, &item)?.is_some_and(Ordering::is_eq) {
+                        return Ok(Some(!negated));
+                    }
+                }
+                if unknown {
+                    Ok(None)
+                } else {
+                    Ok(Some(*negated))
+                }
+            }
+            CompiledFilterKind::InSubquery { .. }
+            | CompiledFilterKind::ExistsFilter { .. }
+            | CompiledFilterKind::Other(_) => {
+                Err(bad("non-compiled predicate cannot use a typed batch"))
+            }
+        }
+    }
+
     pub(crate) fn eval_with_prefilter(
         &self,
         schema: Option<&Schema>,
@@ -720,6 +1020,7 @@ impl CompiledFilter {
                 CompiledFilterKind::And(_)
                     | CompiledFilterKind::Or(_)
                     | CompiledFilterKind::InSubquery { .. }
+                    | CompiledFilterKind::ExistsFilter { .. }
                     | CompiledFilterKind::Other(_)
             )
         }) else {
@@ -853,6 +1154,26 @@ impl CompiledFilter {
                     executor.in_subquery(subquery, context, schema, row, &values, *negated)
                 }
             }
+            CompiledFilterKind::ExistsFilter {
+                subquery,
+                negated,
+                prepared,
+            } => {
+                let executor = context
+                    .subqueries
+                    .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+                if prepared.borrow().is_none() {
+                    *prepared.borrow_mut() =
+                        Some(executor.prepare_exists_filter(subquery, context, schema, row)?);
+                }
+                let plan = prepared.borrow().as_ref().unwrap().clone();
+                let exists = if let Some(plan) = plan {
+                    executor.probe_exists_filter(plan.as_ref(), context, schema, row)?
+                } else {
+                    executor.exists(subquery, context, schema, row)?
+                };
+                Ok(Cell::Int(i64::from(exists ^ negated)))
+            }
             CompiledFilterKind::Other(expr) => eval(expr, schema, row, context),
         }
     }
@@ -930,17 +1251,31 @@ impl CompiledValue {
             Self::Decimal(value) => Some(*value),
         }
     }
+
+    fn batch_value(&self) -> crate::batch::BatchValue<'_> {
+        match self {
+            Self::Cell(value) => crate::batch::BatchValue::from_cell(value),
+            Self::Decimal(value) => crate::batch::BatchValue::Decimal(*value),
+        }
+    }
+
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Cell(Cell::Null))
+    }
 }
 
 pub(crate) enum CompiledExpr {
     Column(usize),
-    Constant(Cell),
+    Constant {
+        value: Cell,
+        fixed: Option<crate::decimal::FixedDecimal>,
+    },
     Decimal {
         left: Box<CompiledExpr>,
         right: Box<CompiledExpr>,
         op: BinaryOperator,
-        left_expr: Expr,
-        right_expr: Expr,
+        left_expr: Box<Expr>,
+        right_expr: Box<Expr>,
         left_kind: Kind,
         right_kind: Kind,
         plan: crate::decimal::ArithmeticPlan,
@@ -954,7 +1289,7 @@ impl CompiledExpr {
                 columns[*index] = true;
                 true
             }
-            Self::Constant(_) => true,
+            Self::Constant { .. } => true,
             Self::Decimal { left, right, .. } => {
                 left.storage_columns(columns) && right.storage_columns(columns)
             }
@@ -971,7 +1306,7 @@ impl CompiledExpr {
                 .get(*index)
                 .map(std::borrow::Cow::Borrowed)
                 .ok_or_else(|| bad("invalid row for column reference")),
-            Self::Constant(value) => Ok(std::borrow::Cow::Borrowed(value)),
+            Self::Constant { value, .. } => Ok(std::borrow::Cow::Borrowed(value)),
             _ => self
                 .eval_value(row, context)
                 .map(CompiledValue::into_cell)
@@ -985,7 +1320,10 @@ impl CompiledExpr {
         context: EvalContext<'_>,
     ) -> Option<Self> {
         if crate::scalar_math::constant(expr) {
-            return eval(expr, schema, &[], context).ok().map(Self::Constant);
+            return eval(expr, schema, &[], context).ok().map(|value| {
+                let fixed = crate::decimal::FixedDecimal::from_cell(&value);
+                Self::Constant { value, fixed }
+            });
         }
         match crate::bind::unparenthesized(expr) {
             Expr::Identifier(name) => schema
@@ -1039,14 +1377,92 @@ impl CompiledExpr {
                     left,
                     right,
                     op: op.clone(),
-                    left_expr: left_expr.clone(),
-                    right_expr: right_expr.clone(),
+                    left_expr: Box::new(left_expr.clone()),
+                    right_expr: Box::new(right_expr.clone()),
                     left_kind,
                     right_kind,
                     plan,
                 })
             }
             _ => None,
+        }
+    }
+
+    pub(crate) fn batch_support(&self) -> bool {
+        match self {
+            Self::Column(_) | Self::Constant { .. } => true,
+            Self::Decimal { left, right, .. } => left.batch_support() && right.batch_support(),
+        }
+    }
+
+    pub(crate) fn eval_batch(
+        &self,
+        row: crate::batch::BatchRow<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<CompiledValue> {
+        match self {
+            Self::Column(index) => {
+                let value = row.value(*index)?;
+                Ok(match value {
+                    crate::batch::BatchValue::Decimal(value) => CompiledValue::Decimal(value),
+                    value => CompiledValue::Cell(value.into_cell()),
+                })
+            }
+            Self::Constant { value, fixed } => {
+                if matches!(value, Cell::Decimal(_)) {
+                    Ok(fixed.map_or_else(
+                        || CompiledValue::Cell(value.clone()),
+                        CompiledValue::Decimal,
+                    ))
+                } else {
+                    Ok(CompiledValue::Cell(value.clone()))
+                }
+            }
+            Self::Decimal {
+                left,
+                right,
+                op,
+                left_expr,
+                right_expr,
+                left_kind,
+                right_kind,
+                plan,
+            } => {
+                let left_value = left.eval_batch(row, context)?;
+                let right_value = right.eval_batch(row, context)?;
+                if let (Some(left), Some(right)) = (left_value.fixed(), right_value.fixed())
+                    && let Some(value) =
+                        crate::decimal::fixed_compiled_arithmetic(op, left, right, plan)
+                {
+                    return Ok(CompiledValue::Decimal(value));
+                }
+                crate::decimal::arithmetic(
+                    op,
+                    crate::decimal::ArithmeticInput {
+                        expr: left_expr.as_ref(),
+                        kind: left_kind,
+                        value: left_value.into_cell(),
+                    },
+                    crate::decimal::ArithmeticInput {
+                        expr: right_expr.as_ref(),
+                        kind: right_kind,
+                        value: right_value.into_cell(),
+                    },
+                    plan.result(),
+                    context.division_by_zero_is_error,
+                    Some(plan),
+                    |left, right, zero_is_error| {
+                        crate::arithmetic::evaluate(
+                            op,
+                            crate::numeric_cast::cast(left, &Kind::Float)?,
+                            crate::numeric_cast::cast(right, &Kind::Float)?,
+                            &Kind::Float,
+                            zero_is_error,
+                        )
+                    },
+                )
+                .map(CompiledValue::Cell)
+            }
         }
     }
 
@@ -1061,7 +1477,7 @@ impl CompiledExpr {
                 .cloned()
                 .map(CompiledValue::Cell)
                 .ok_or_else(|| bad("invalid row for column reference")),
-            Self::Constant(value) => Ok(CompiledValue::Cell(value.clone())),
+            Self::Constant { value, .. } => Ok(CompiledValue::Cell(value.clone())),
             Self::Decimal {
                 left,
                 right,
@@ -1083,12 +1499,12 @@ impl CompiledExpr {
                 crate::decimal::arithmetic(
                     op,
                     crate::decimal::ArithmeticInput {
-                        expr: left_expr,
+                        expr: left_expr.as_ref(),
                         kind: left_kind,
                         value: left_value.into_cell(),
                     },
                     crate::decimal::ArithmeticInput {
-                        expr: right_expr,
+                        expr: right_expr.as_ref(),
                         kind: right_kind,
                         value: right_value.into_cell(),
                     },

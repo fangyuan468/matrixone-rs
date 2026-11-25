@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+rocks-sql = ["dep:rocksdb"]
 experiments = ["dep:rusqlite", "dep:usearch"]
 
 [dependencies]
+rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime"], optional = true }
 aes = "=0.8.4"
 base64 = "=0.22.1"
 bigdecimal = "=0.4.11"
@@ -24,7 +26,7 @@ md-5 = "=0.10.6"
 memchr = "=2.8.3"
 object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
 parquet = { version = "=60.1.0", default-features = false, features = ["brotli", "flate2-zlib-rs", "json", "lz4", "snap", "zstd"] }
-redb = "=4.5.0"
+redb = { version = "=4.5.0", features = ["cache_metrics"] }
 regex = "=1.13.1"
 regex-syntax = "=0.8.11"
 rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }

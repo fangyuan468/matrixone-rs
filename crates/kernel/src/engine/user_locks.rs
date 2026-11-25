@@ -1,6 +1,6 @@
 //! Permanent user locks shared by all three authentication paths.
 use super::*;
-use redb::{ReadTransaction, TableDefinition};
+use crate::kv::{ReadTransaction, TableDefinition};
 
 pub(super) const LOCKS: TableDefinition<&str, u8> = TableDefinition::new("user_locks_v1");
 pub(super) const BOOTSTRAP: &str = "b";

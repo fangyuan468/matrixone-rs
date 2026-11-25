@@ -1,17 +1,22 @@
 //! Transactional IVFFLAT metadata, entries, construction and candidate search.
 use crate::context::EvalContext;
+use crate::kv::{
+    ReadableTable, ReadableTableMetadata, Table, TableDefinition, TableHandle, WriteTransaction,
+};
 use crate::storage::{FORMAT, View};
 use crate::types::*;
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::*;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet},
     sync::atomic::AtomicBool,
 };
 
 const CENTROIDS: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_centroids_v1");
-const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v1");
+const LEGACY_ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v1");
+const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entries_v2");
+const LOCATIONS: TableDefinition<&str, u64> = TableDefinition::new("ivfflat_locations_v2");
 const VERSION: u64 = 69;
 const EMPTY_CENTROID: u64 = 1;
 const DEFAULT_PROBES: usize = 5;
@@ -20,6 +25,7 @@ const MAX_CANDIDATE_LIMIT: u64 = 100_000;
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(CENTROIDS).map_err(storage)?;
     tx.open_table(ENTRIES).map_err(storage)?;
+    tx.open_table(LOCATIONS).map_err(storage)?;
     let mut format = tx.open_table(FORMAT).map_err(storage)?;
     let version = format
         .get("version")
@@ -46,35 +52,53 @@ pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()
         .map_err(storage)?
         .map(|table| table.name().to_owned())
         .collect::<HashSet<_>>();
-    let present = tables.contains(CENTROIDS.name()) && tables.contains(ENTRIES.name());
-    if present != (version >= VERSION)
-        || tables.contains(CENTROIDS.name()) != tables.contains(ENTRIES.name())
-    {
-        return Err(storage("missing or unexpected IVFFLAT metadata"));
+    let present = tables.contains(CENTROIDS.name());
+    let legacy = tables.contains(LEGACY_ENTRIES.name());
+    let entries = tables.contains(ENTRIES.name());
+    let locations = tables.contains(LOCATIONS.name());
+    match (version >= VERSION, present, legacy, entries, locations) {
+        (false, false, false, false, false) => return Ok(()),
+        (true, true, true, false, false) | (true, true, false, true, true) => {}
+        _ => return Err(storage("missing or unexpected IVFFLAT metadata")),
     }
-    if version >= VERSION {
-        for value in tx
-            .open_table(CENTROIDS)
-            .map_err(storage)?
-            .iter()
-            .map_err(storage)?
-        {
-            let (_, value) = value.map_err(storage)?;
-            let centroids: Centroids = serde_json::from_slice(value.value()).map_err(storage)?;
-            centroids.validate()?;
+    for value in tx
+        .open_table(CENTROIDS)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (_, value) = value.map_err(storage)?;
+        let centroids: Centroids = serde_json::from_slice(value.value()).map_err(storage)?;
+        centroids.validate()?;
+    }
+    if legacy {
+        // The caller owns one Immediate startup transaction. The old table is
+        // removed only after every payload and locator has been written.
+        let legacy = tx.open_table(LEGACY_ENTRIES).map_err(storage)?;
+        let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+        let mut locations = tx.open_table(LOCATIONS).map_err(storage)?;
+        for entry in legacy.iter().map_err(storage)? {
+            let (key, value) = entry.map_err(storage)?;
+            insert_entry(&mut entries, &mut locations, key.value(), value.value())?;
         }
-        for value in tx
-            .open_table(ENTRIES)
-            .map_err(storage)?
-            .iter()
-            .map_err(storage)?
-        {
-            let (key, value) = value.map_err(storage)?;
-            if key.value().is_empty()
-                || value.value().len() < 8
-                || (value.value().len() - 8) % 4 != 0
+        drop(legacy);
+        tx.delete_table(LEGACY_ENTRIES).map_err(storage)?;
+    } else {
+        let entries = tx.open_table(ENTRIES).map_err(storage)?;
+        let locations = tx.open_table(LOCATIONS).map_err(storage)?;
+        if entries.len().map_err(storage)? != locations.len().map_err(storage)? {
+            return Err(storage("IVFFLAT entry and location counts differ"));
+        }
+        for entry in entries.iter().map_err(storage)? {
+            let (key, value) = entry.map_err(storage)?;
+            let (prefix, centroid, row) = split_list_key(key.value())?;
+            if entry_centroid(value.value())? != centroid
+                || locations
+                    .get(format!("{prefix}/{row}").as_str())
+                    .map_err(storage)?
+                    .is_none_or(|location| location.value() != centroid)
             {
-                return Err(storage("invalid persisted IVFFLAT entry"));
+                return Err(storage("invalid persisted IVFFLAT location"));
             }
         }
     }
@@ -290,6 +314,52 @@ fn entry_key(table: &str, index: &Index, row_key: &str) -> Result<String> {
     Ok(format!("{}{row_id}", prefix(table, index)?))
 }
 
+fn split_entry_key(key: &str) -> Result<(&str, &str)> {
+    key.rsplit_once('/')
+        .filter(|(scope, row)| !scope.is_empty() && !row.is_empty())
+        .ok_or_else(|| storage("invalid IVFFLAT entry key"))
+}
+
+fn split_list_key(key: &str) -> Result<(&str, u64, &str)> {
+    let (list, row) = split_entry_key(key)?;
+    let (scope, centroid) = split_entry_key(list)?;
+    if centroid.len() != 16
+        || !centroid
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(storage("invalid IVFFLAT list key"));
+    }
+    Ok((
+        scope,
+        u64::from_str_radix(centroid, 16).map_err(storage)?,
+        row,
+    ))
+}
+
+fn list_key(key: &str, centroid: u64) -> Result<String> {
+    let (scope, row) = split_entry_key(key)?;
+    Ok(format!("{scope}/{centroid:016x}/{row}"))
+}
+
+fn insert_entry(
+    entries: &mut Table<'_, &str, &[u8]>,
+    locations: &mut Table<'_, &str, u64>,
+    key: &str,
+    value: &[u8],
+) -> Result<()> {
+    let centroid = entry_centroid(value)?;
+    if entries
+        .insert(list_key(key, centroid)?.as_str(), value)
+        .map_err(storage)?
+        .is_some()
+        || locations.insert(key, centroid).map_err(storage)?.is_some()
+    {
+        return Err(storage("duplicate IVFFLAT entry"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Centroids {
     wide: bool,
@@ -347,12 +417,26 @@ fn encode_entry(centroid: u64, values: &[f64], wide: bool) -> Vec<u8> {
     bytes
 }
 
+fn entry_centroid(bytes: &[u8]) -> Result<u64> {
+    if bytes.len() < 8 || !(bytes.len() - 8).is_multiple_of(4) {
+        return Err(storage("invalid persisted IVFFLAT entry"));
+    }
+    Ok(u64::from_le_bytes(bytes[..8].try_into().map_err(storage)?))
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECODED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn decode_entry(bytes: &[u8], wide: bool) -> Result<(u64, Vec<f64>)> {
+    #[cfg(test)]
+    DECODED_ENTRIES.with(|count| count.set(count.get() + 1));
     let width = if wide { 8 } else { 4 };
     if bytes.len() < 8 || !(bytes.len() - 8).is_multiple_of(width) {
         return Err(storage("invalid persisted IVFFLAT entry"));
     }
-    let centroid = u64::from_le_bytes(bytes[..8].try_into().map_err(storage)?);
+    let centroid = entry_centroid(bytes)?;
     let mut values = Vec::with_capacity((bytes.len() - 8) / width);
     for chunk in bytes[8..].chunks_exact(width) {
         let value = if wide {
@@ -424,13 +508,16 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<&Changes>) -> Result<
     };
     let mut centroids = tx.open_table(CENTROIDS).map_err(storage)?;
     let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let mut locations = tx.open_table(LOCATIONS).map_err(storage)?;
     for change in &changes.indexes {
         let prefix = prefix(&change.table, &change.index)?;
         if change.clear_entries {
+            let end = format!("{prefix}\x7f");
             entries
-                .retain_in(prefix.as_str()..format!("{prefix}\x7f").as_str(), |_, _| {
-                    false
-                })
+                .retain_in(prefix.as_str()..end.as_str(), |_, _| false)
+                .map_err(storage)?;
+            locations
+                .retain_in(prefix.as_str()..end.as_str(), |_, _| false)
                 .map_err(storage)?;
         }
         if change.remove_centroids {
@@ -447,12 +534,21 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<&Changes>) -> Result<
                 .map_err(storage)?;
         }
         for key in &change.remove {
-            entries.remove(key.as_str()).map_err(storage)?;
+            let centroid = locations
+                .remove(key.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing IVFFLAT location"))?
+                .value();
+            if entries
+                .remove(list_key(key, centroid)?.as_str())
+                .map_err(storage)?
+                .is_none()
+            {
+                return Err(storage("missing IVFFLAT entry"));
+            }
         }
         for (key, value) in &change.insert {
-            entries
-                .insert(key.as_str(), value.as_slice())
-                .map_err(storage)?;
+            insert_entry(&mut entries, &mut locations, key, value)?;
         }
     }
     Ok(())
@@ -469,6 +565,7 @@ pub(crate) fn prepare_write(
         return Ok(None);
     }
     let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let locations = tx.open_table(LOCATIONS).map_err(storage)?;
     let mut changes = Changes::default();
     let mut bytes = 0usize;
     for index in schema.indexes.iter().filter(|index| index.is_ivfflat()) {
@@ -488,12 +585,20 @@ pub(crate) fn prepare_write(
                 .transpose()?
                 .flatten();
             let key = entry_key(table, index, key)?;
+            let location = locations.get(key.as_str()).map_err(storage)?;
             if old_vector.is_some() {
-                if entries.get(key.as_str()).map_err(storage)?.is_none() {
+                let centroid = location
+                    .ok_or_else(|| storage("missing IVFFLAT location"))?
+                    .value();
+                if entries
+                    .get(list_key(&key, centroid)?.as_str())
+                    .map_err(storage)?
+                    .is_none()
+                {
                     return Err(storage("missing IVFFLAT entry"));
                 }
                 change.remove.insert(key.clone());
-            } else if old.is_some() && entries.get(key.as_str()).map_err(storage)?.is_some() {
+            } else if old.is_some() && location.is_some() {
                 return Err(storage("unexpected IVFFLAT NULL entry"));
             }
             if let Some((values, wide)) = new_vector {
@@ -752,18 +857,21 @@ pub(crate) fn clone(
                 break;
             };
             let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+            let mut locations = tx.open_table(LOCATIONS).map_err(storage)?;
             for (key, value) in batch {
                 check_cancel(cancel)?;
-                let suffix = key
-                    .strip_prefix(&source_prefix)
-                    .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
-                    .ok_or_else(|| storage("invalid clone source IVFFLAT key"))?;
-                entries
-                    .insert(
-                        format!("{target_prefix}{suffix}").as_str(),
-                        value.as_slice(),
-                    )
-                    .map_err(storage)?;
+                let (scope, centroid, row) = split_list_key(&key)?;
+                if scope != source_prefix.trim_end_matches('/')
+                    || centroid != entry_centroid(&value)?
+                {
+                    return Err(storage("invalid clone source IVFFLAT key"));
+                }
+                insert_entry(
+                    &mut entries,
+                    &mut locations,
+                    &format!("{target_prefix}{row}"),
+                    &value,
+                )?;
             }
             start = format!("{last}\0");
         }
@@ -802,6 +910,10 @@ pub(crate) fn cleanup_range(
             .map_err(storage)?;
     }
     tx.open_table(ENTRIES)
+        .map_err(storage)?
+        .retain_in(start..end, |_, _| false)
+        .map_err(storage)?;
+    tx.open_table(LOCATIONS)
         .map_err(storage)?
         .retain_in(start..end, |_, _| false)
         .map_err(storage)?;
@@ -970,20 +1082,48 @@ pub(crate) struct Search {
 }
 
 impl Search {
-    pub(crate) fn rows(&self, view: &View<'_>, name: &str) -> Result<Vec<(String, Row)>> {
-        view.rows_by_keys(name, &self.keys)
+    pub(crate) fn for_each_row(
+        self,
+        view: &View<'_>,
+        name: &str,
+        cancel: &AtomicBool,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        view.for_each_row_by_key(name, self.keys, cancel, emit)
     }
 }
 
 struct Candidate {
     distance: f64,
-    sequence: usize,
     key: String,
+}
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Candidate {}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // The old entry scan broke equal distances by row-key order.
+        self.distance
+            .total_cmp(&other.distance)
+            .then_with(|| self.key.cmp(&other.key))
+    }
 }
 
 struct CandidateScan<'a> {
     prefix: &'a str,
-    selected: &'a HashSet<u64>,
+    selected: &'a [u64],
     query: &'a [f64],
     metric: Metric,
     wide: bool,
@@ -994,35 +1134,73 @@ fn scan_candidates(
     entries: &impl ReadableTable<&'static str, &'static [u8]>,
     scan: &CandidateScan<'_>,
     cancel: &AtomicBool,
+    restricted: Option<&[(String, u64)]>,
 ) -> Result<Vec<Candidate>> {
-    let mut candidates = Vec::new();
-    for found in entries
-        .range(scan.prefix..format!("{}\x7f", scan.prefix).as_str())
-        .map_err(storage)?
-    {
-        check_cancel(cancel)?;
-        let (key, value) = found.map_err(storage)?;
-        let (centroid, vector) = decode_entry(value.value(), scan.wide)?;
-        if !scan.selected.contains(&centroid) {
-            continue;
+    let mut candidates: BinaryHeap<Candidate> = BinaryHeap::new();
+    let mut key_bytes = 0usize;
+    let width = if scan.wide { 8 } else { 4 };
+    let mut consider = |row_id: &str, list: u64, bytes: &[u8]| -> Result<()> {
+        if bytes.len() != 8 + scan.query.len() * width {
+            return Err(storage("invalid persisted IVFFLAT vector width"));
         }
-        let row_id = key
-            .value()
-            .strip_prefix(scan.prefix)
-            .ok_or_else(|| storage("invalid IVFFLAT range"))?;
+        let (centroid, vector) = decode_entry(bytes, scan.wide)?;
+        if centroid != list {
+            return Err(storage("IVFFLAT entry belongs to a different list"));
+        }
+        let distance = scan.metric.distance(&vector, scan.query, scan.wide)?;
+        if candidates.len() == scan.limit {
+            let worst = candidates.peek().expect("positive candidate limit");
+            if !distance
+                .total_cmp(&worst.distance)
+                .then_with(|| row_id.cmp(&worst.key))
+                .is_lt()
+            {
+                return Ok(());
+            }
+            key_bytes -= candidates.pop().expect("full heap").key.len();
+        }
+        key_bytes = key_bytes.saturating_add(row_id.len());
+        if key_bytes > MAX_SCAN {
+            return Err(Error::resource("IVFFLAT candidate keys exceed 16 MiB"));
+        }
         candidates.push(Candidate {
-            distance: scan.metric.distance(&vector, scan.query, scan.wide)?,
-            sequence: candidates.len(),
+            distance,
             key: row_id.to_owned(),
         });
+        Ok(())
+    };
+    if let Some(keys) = restricted {
+        for (entry, list) in keys {
+            check_cancel(cancel)?;
+            let physical = list_key(entry, *list)?;
+            let value = entries
+                .get(physical.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing IVFFLAT entry"))?;
+            let (_, row_id) = split_entry_key(entry)?;
+            consider(row_id, *list, value.value())?;
+        }
+    } else {
+        for &list in scan.selected {
+            check_cancel(cancel)?;
+            let prefix = format!("{}{list:016x}/", scan.prefix);
+            let end = format!("{prefix}\x7f");
+            for found in entries
+                .range(prefix.as_str()..end.as_str())
+                .map_err(storage)?
+            {
+                check_cancel(cancel)?;
+                let (key, value) = found.map_err(storage)?;
+                let row_id = key
+                    .value()
+                    .strip_prefix(&prefix)
+                    .filter(|row| !row.is_empty() && !row.contains('/'))
+                    .ok_or_else(|| storage("invalid IVFFLAT range"))?;
+                consider(row_id, list, value.value())?;
+            }
+        }
     }
-    candidates.sort_by(|a, b| {
-        a.distance
-            .total_cmp(&b.distance)
-            .then_with(|| a.sequence.cmp(&b.sequence))
-    });
-    candidates.truncate(scan.limit);
-    Ok(candidates)
+    Ok(candidates.into_vec())
 }
 
 fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
@@ -1054,6 +1232,77 @@ fn indexed_column(expression: &Expr, schema: &Schema) -> Option<usize> {
         .position(|field| crate::schema::name_eq(&field.name, name))
 }
 
+// Only a literal integer IN list can prove a complete, bounded set without
+// changing SQL coercion or evaluating an arbitrary predicate early.
+fn restricted_primary_keys(
+    selection: &Expr,
+    schema: &Schema,
+    view: &View<'_>,
+    name: &str,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<String>>> {
+    let Some(primary) = schema.single_primary() else {
+        return Ok(None);
+    };
+    if schema.extended_primary_format() || !schema.fields[primary].kind.is_integer() {
+        return Ok(None);
+    }
+    let Expr::InList {
+        expr,
+        list,
+        negated: false,
+    } = crate::bind::unparenthesized(selection)
+    else {
+        return Ok(None);
+    };
+    if indexed_column(expr, schema) != Some(primary) || list.is_empty() || list.len() > 256 {
+        return Ok(None);
+    }
+    let mut keys = BTreeSet::new();
+    for item in list {
+        let Expr::Value(Value::Number(_, _)) = crate::bind::unparenthesized(item) else {
+            return Ok(None);
+        };
+        let Ok(Cell::Int(number)) = crate::expr::eval(item, None, &[], context) else {
+            return Ok(None);
+        };
+        let Ok(value) = crate::schema::coerce(Cell::Int(number), &schema.fields[primary]) else {
+            return Ok(None);
+        };
+        if value != Cell::Int(number) {
+            return Ok(None);
+        }
+        view.for_each_primary_prefix(name, schema, &[value], cancel, None, &mut |(key, _)| {
+            keys.insert(key);
+            Ok(true)
+        })?;
+    }
+    Ok(Some(keys.into_iter().collect()))
+}
+
+fn scan_restricted_candidates(
+    entries: &impl ReadableTable<&'static str, &'static [u8]>,
+    locations: &impl ReadableTable<&'static str, u64>,
+    table: &str,
+    index: &Index,
+    keys: &[String],
+    scan: &CandidateScan<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<Candidate>>> {
+    let mut restricted = Vec::with_capacity(keys.len());
+    for key in keys {
+        check_cancel(cancel)?;
+        let entry = entry_key(table, index, key)?;
+        let Some(location) = locations.get(entry.as_str()).map_err(storage)? else {
+            // NULL vectors have no location; SQL must retain their rows.
+            return Ok(None);
+        };
+        restricted.push((entry, location.value()));
+    }
+    scan_candidates(entries, scan, cancel, Some(&restricted)).map(Some)
+}
+
 fn plan_search(
     query: &Query,
     select: &Select,
@@ -1063,6 +1312,8 @@ fn plan_search(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Search>> {
+    // A fixed ANN candidate set cannot guarantee enough matches for WHERE.
+    // Let the ordinary executor filter before its streaming exact Top-N.
     if select.distinct.is_some()
         || crate::aggregate::needed(query)
         || view.temporary(name)?.is_some()
@@ -1118,6 +1369,22 @@ fn plan_search(
     let Some((index, parameter)) = matched else {
         return Ok(None);
     };
+    // A filtered query previously evaluated the distance only in SQL. Avoid
+    // evaluating arbitrary or volatile expressions an extra time in planning.
+    if select.selection.is_some()
+        && !matches!(crate::bind::unparenthesized(parameter), Expr::Value(_))
+    {
+        return Ok(None);
+    }
+    let restricted_keys = if let Some(selection) = &select.selection {
+        let Some(keys) = restricted_primary_keys(selection, schema, view, name, context, cancel)?
+        else {
+            return Ok(None);
+        };
+        Some(keys)
+    } else {
+        None
+    };
     let field = &schema.fields[index.columns[0]];
     let (dimension, wide) = match field.kind {
         Kind::Vector(dimension) => (dimension, false),
@@ -1127,8 +1394,23 @@ fn plan_search(
     let Ok(value) = crate::expr::eval(parameter, None, &[], context) else {
         return Ok(None);
     };
-    let query_vector = crate::vector::decode(value, wide)?;
+    // The index scores at the column's width. Let the SQL evaluator own NULL
+    // propagation and coercion when the constant has a different vector type.
+    if matches!(
+        (&value, wide),
+        (Cell::Null, _) | (Cell::Vector64(_), false) | (Cell::Vector(_), true)
+    ) {
+        return Ok(None);
+    }
+    let query_vector = match crate::vector::decode(value, wide) {
+        Ok(vector) => vector,
+        Err(_) if restricted_keys.is_some() => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if query_vector.len() != dimension {
+        if restricted_keys.is_some() {
+            return Ok(None);
+        }
         return Err(Error::new(
             20101,
             "HY000",
@@ -1147,58 +1429,114 @@ fn plan_search(
     if limit == 0 || limit > MAX_CANDIDATE_LIMIT {
         return Ok(None);
     }
-    let candidate_limit = if select.selection.is_some() {
-        let scaled = if limit < 50 {
-            limit.saturating_mul(5)
-        } else if limit < 100 {
-            limit.saturating_mul(2)
-        } else if limit < 200 {
-            limit.saturating_mul(3).saturating_add(1) / 2
-        } else {
-            limit.saturating_mul(13).saturating_add(9) / 10
-        };
-        scaled.max(limit.saturating_add(10))
-    } else {
-        limit
-    } as usize;
     let metric = Metric::new(&index.op_type)?;
     let table = view.read_key(name)?;
+    if let Some(keys) = restricted_keys {
+        if keys.len() < limit as usize {
+            return Ok(None);
+        }
+        let scan = CandidateScan {
+            prefix: "",
+            selected: &[],
+            query: &query_vector,
+            metric: if function_name == "l2_distance_sq" {
+                Metric::L2Squared
+            } else {
+                metric
+            },
+            wide,
+            limit: keys.len(),
+        };
+        let found = match view {
+            View::Read(tx, _, _) => scan_restricted_candidates(
+                &tx.open_table(ENTRIES).map_err(storage)?,
+                &tx.open_table(LOCATIONS).map_err(storage)?,
+                &table,
+                index,
+                &keys,
+                &scan,
+                cancel,
+            )?,
+            View::Write(tx, _, _) => scan_restricted_candidates(
+                &tx.open_table(ENTRIES).map_err(storage)?,
+                &tx.open_table(LOCATIONS).map_err(storage)?,
+                &table,
+                index,
+                &keys,
+                &scan,
+                cancel,
+            )?,
+        };
+        let Some(mut candidates) = found else {
+            return Ok(None);
+        };
+        candidates.sort_by(|a, b| a.key.cmp(&b.key));
+        if crate::batch::telemetry_enabled() {
+            eprintln!(
+                "mors_ivfflat_prefilter keys={} candidates={} exact=true",
+                keys.len(),
+                candidates.len()
+            );
+        }
+        return Ok(Some(Search {
+            keys: candidates
+                .into_iter()
+                .map(|candidate| format!("{table}/{}", candidate.key))
+                .collect(),
+        }));
+    }
     let centroids = match view {
         View::Read(tx, _, _) => load_centroids_read(tx, &table, index)?,
         View::Write(tx, _, _) => load_centroids(tx, &table, index)?,
     };
-    let mut probe_distances = Vec::new();
+    let mut probe_distances: Vec<(f64, u64)> = Vec::with_capacity(DEFAULT_PROBES + 1);
     if let Some(centroids) = &centroids {
         for (position, centroid) in centroids.values.iter().enumerate() {
-            probe_distances.push((
-                metric.distance(&query_vector, centroid, wide)?,
-                position as u64,
-            ));
+            check_cancel(cancel)?;
+            let distance = metric.distance(&query_vector, centroid, wide)?;
+            let at =
+                probe_distances.partition_point(|(closer, _)| closer.total_cmp(&distance).is_le());
+            if at < DEFAULT_PROBES {
+                probe_distances.insert(at, (distance, position as u64));
+                if probe_distances.len() > DEFAULT_PROBES {
+                    probe_distances.pop();
+                }
+            }
         }
-        probe_distances.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        probe_distances.truncate(DEFAULT_PROBES.min(probe_distances.len()));
     }
     let selected = if centroids.is_some() {
         probe_distances.into_iter().map(|(_, id)| id).collect()
     } else {
-        HashSet::from([EMPTY_CENTROID])
+        vec![EMPTY_CENTROID]
     };
     let prefix = prefix(&table, index)?;
     let scan = CandidateScan {
         prefix: &prefix,
         selected: &selected,
         query: &query_vector,
-        metric,
+        // An f32 square root can collapse different squared distances into a
+        // tie. Rank entries by the requested score before truncating.
+        metric: if function_name == "l2_distance_sq" {
+            Metric::L2Squared
+        } else {
+            metric
+        },
         wide,
-        limit: candidate_limit,
+        limit: limit as usize,
     };
     let mut candidates = match view {
-        View::Read(tx, _, _) => {
-            scan_candidates(&tx.open_table(ENTRIES).map_err(storage)?, &scan, cancel)?
-        }
-        View::Write(tx, _, _) => {
-            scan_candidates(&tx.open_table(ENTRIES).map_err(storage)?, &scan, cancel)?
-        }
+        View::Read(tx, _, _) => scan_candidates(
+            &tx.open_table(ENTRIES).map_err(storage)?,
+            &scan,
+            cancel,
+            None,
+        )?,
+        View::Write(tx, _, _) => scan_candidates(
+            &tx.open_table(ENTRIES).map_err(storage)?,
+            &scan,
+            cancel,
+            None,
+        )?,
     };
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(Some(Search {
@@ -1210,7 +1548,7 @@ fn plan_search(
 }
 
 fn load_centroids_read(
-    tx: &redb::ReadTransaction,
+    tx: &crate::kv::ReadTransaction,
     table: &str,
     index: &Index,
 ) -> Result<Option<Centroids>> {
@@ -1247,6 +1585,66 @@ pub(crate) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_decode_work_is_limited_to_selected_lists() {
+        let db = crate::kv::Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut entries = tx.open_table(ENTRIES).unwrap();
+        let prefix = "0/default/v/ivfflat/12/";
+        let selected = [0];
+        let scan = CandidateScan {
+            prefix,
+            selected: &selected,
+            query: &[0.0],
+            metric: Metric::L2,
+            wide: false,
+            limit: 1,
+        };
+        for id in 0..3 {
+            entries
+                .insert(
+                    format!("{prefix}{:016x}/{id:04}", 0).as_str(),
+                    encode_entry(0, &[f64::from(id)], false).as_slice(),
+                )
+                .unwrap();
+        }
+        for other_rows in [0, 100, 1000] {
+            for id in 3..other_rows + 3 {
+                entries
+                    .insert(
+                        format!("{prefix}{:016x}/{id:04}", 1).as_str(),
+                        encode_entry(1, &[f64::from(id)], false).as_slice(),
+                    )
+                    .unwrap();
+            }
+            DECODED_ENTRIES.set(0);
+            let candidates =
+                scan_candidates(&entries, &scan, &AtomicBool::new(false), None).unwrap();
+            let decoded = DECODED_ENTRIES.get();
+            eprintln!("unselected={other_rows} decoded={decoded}");
+            assert_eq!(candidates[0].key, "0000");
+            assert_eq!(decoded, 3, "only the selected list should be decoded");
+        }
+        entries
+            .insert(
+                format!("{prefix}{:016x}/000a", 0).as_str(),
+                encode_entry(0, &[0.0], false).as_slice(),
+            )
+            .unwrap();
+        DECODED_ENTRIES.set(0);
+        let candidates = scan_candidates(&entries, &scan, &AtomicBool::new(false), None).unwrap();
+        eprintln!(
+            "selected=4 unselected=1000 decoded={}",
+            DECODED_ENTRIES.get()
+        );
+        assert_eq!(DECODED_ENTRIES.get(), 4);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].key, "0000");
+        assert!(scan_candidates(&entries, &scan, &AtomicBool::new(true), None).is_err());
+    }
 
     #[test]
     fn go_pcg_matches_fixed_reference_values() {

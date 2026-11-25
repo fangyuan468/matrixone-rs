@@ -8,6 +8,7 @@ use std::ops::ControlFlow;
 struct Source {
     name: Option<String>,
     table: Option<Ident>,
+    origin: Option<std::rc::Rc<TableFactor>>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +54,7 @@ impl Source {
         Ok(Self {
             name,
             table: persistent_table,
+            origin: table.map(|table| std::rc::Rc::new(table.relation.clone())),
         })
     }
 
@@ -226,11 +228,13 @@ impl Source {
             .iter()
             .enumerate()
             .map(|(index, field)| OuterColumn {
+                origin: self.origin.clone(),
                 qualifier: self.name.clone(),
                 name: field.name.clone(),
                 storage_name: field.name.clone(),
                 index,
                 correlation_filter: None,
+                join_correlation_filter: None,
             })
             .collect()
     }
@@ -359,15 +363,29 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
     Ok(query)
 }
 
+pub(crate) fn validate_view_aliases(view: &Query) -> Result<()> {
+    // Source binding can synthesize aliases for unaliased expressions, so
+    // validate user aliases before rewriting the original projection.
+    if let SetExpr::Select(select) = view.body.as_ref() {
+        for item in &select.projection {
+            if let SelectItem::ExprWithAlias { alias, .. } = item {
+                crate::schema::ident(&alias.value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn write(mut command: Command) -> Result<Command> {
     if matches!(&command, Command::Update(statement, ..) if crate::sql::multi_update(statement)) {
         return Ok(command);
     }
     match &mut command {
-        // CREATE VIEW uses this same binding before persistence. Reject its
-        // unsupported subqueries at prepare time as well as at execution.
         Command::CreateView(_, view, _) => {
-            query(view, true)?;
+            validate_view_aliases(view)?;
+            if !crate::sql::is_multi(view) {
+                query(view, false)?;
+            }
         }
         Command::Update(statement, _, _, _) => {
             let Statement::Update {
@@ -390,6 +408,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
                 let source = Source {
                     name: insert.table_name.0.last().map(|part| part.value.clone()),
                     table: None,
+                    origin: None,
                 };
                 source.assignments(assignments)?;
             }

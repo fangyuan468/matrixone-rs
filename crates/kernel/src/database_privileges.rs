@@ -1,8 +1,8 @@
 //! Transactional account/database grants, keyed by tenant, scope and role ID.
+use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::schema::ident;
 use crate::storage::{DATABASES, FORMAT, View, tenant_key};
 use crate::types::{Result, storage};
-use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 pub(crate) const GRANTS: TableDefinition<&str, u8> =
     TableDefinition::new("database_create_table_grants_v1");

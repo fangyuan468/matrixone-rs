@@ -4,6 +4,7 @@ pub(crate) mod external;
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
+use crate::keys::{EqualityKey as Key, equality_key as key};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -707,38 +708,6 @@ pub(crate) fn plan(
     Ok((rewritten, schema, binder.plan))
 }
 
-// A typed equality key avoids string conversion collisions and groups both zeros.
-// Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
-#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Key {
-    Null,
-    Int(i64),
-    UInt(u64),
-    Float(u64),
-    Decimal(String),
-    Date(String),
-    DateTime(String),
-    Timestamp(String),
-    Time(i64),
-    Text(String),
-    Binary(Vec<u8>),
-}
-pub(crate) fn key(value: &Cell) -> Result<Key> {
-    Ok(match value {
-        Cell::Null => Key::Null,
-        Cell::Int(v) => Key::Int(*v),
-        Cell::UInt(v) => Key::UInt(*v),
-        Cell::Float(v) if v.is_finite() => Key::Float(if *v == 0.0 { 0 } else { v.to_bits() }),
-        Cell::Decimal(v) => Key::Decimal(v.clone()),
-        Cell::Date(v) => Key::Date(v.clone()),
-        Cell::DateTime(v) => Key::DateTime(v.clone()),
-        Cell::Timestamp(v) => Key::Timestamp(v.clone()),
-        Cell::Time(v) => Key::Time(*v),
-        Cell::Text(v) => Key::Text(v.clone()),
-        Cell::Binary(v) => Key::Binary(v.clone()),
-        _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
-    })
-}
 pub(crate) fn payload(value: &Cell) -> usize {
     match value {
         Cell::Binary(value) => value.len(),
@@ -971,6 +940,29 @@ struct Group {
     seen: Vec<BTreeSet<Vec<Key>>>,
     prefixes: Option<Vec<Option<PartialPrefix>>>,
 }
+
+type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
+
+fn eval_input(
+    row: crate::batch::RowRef<'_>,
+    expr: &Expr,
+    source: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    match row {
+        crate::batch::RowRef::Cells(row) => eval(expr, source, row, context),
+        crate::batch::RowRef::Batch(_) => {
+            let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+                return Err(bad("batch aggregate requires a compiled expression"));
+            };
+            let index = source
+                .and_then(|schema| crate::schema::field_index(schema, &name.value).ok())
+                .ok_or_else(|| bad("invalid batch aggregate column"))?;
+            Ok(row.value(index)?.into_cell())
+        }
+    }
+}
+
 impl Plan {
     fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
         // Charge tree nodes and cell/set headers conservatively, plus text payloads.
@@ -1010,7 +1002,7 @@ impl Plan {
     fn add_row(
         &self,
         group: &mut Group,
-        row: &Row,
+        row: crate::batch::RowRef<'_>,
         source: Option<&Schema>,
         context: EvalContext<'_>,
         bytes: &mut usize,
@@ -1023,7 +1015,7 @@ impl Plan {
                     .map(|(expr, _, constant)| {
                         constant
                             .clone()
-                            .map_or_else(|| eval(expr, source, row, context), Ok)
+                            .map_or_else(|| eval_input(row, expr, source, context), Ok)
                     })
                     .collect::<Result<Row>>()?;
                 if values.contains(&Cell::Null) {
@@ -1078,12 +1070,15 @@ impl Plan {
             let value = if let Some(value) = &aggregate.constant {
                 value.clone().into()
             } else if let Some(compiled) = &aggregate.compiled {
-                compiled.eval_value(row, context)?
+                match row {
+                    crate::batch::RowRef::Cells(row) => compiled.eval_value(row, context)?,
+                    crate::batch::RowRef::Batch(row) => compiled.eval_batch(row, context)?,
+                }
             } else {
                 aggregate
                     .argument
                     .as_ref()
-                    .map(|a| eval(a, source, row, context))
+                    .map(|a| eval_input(row, a, source, context))
                     .transpose()?
                     .unwrap_or(Cell::Int(1))
                     .into()
@@ -1505,12 +1500,16 @@ impl Plan {
                         Kind::Decimal(precision, scale) => {
                             let Some((sum, minimum, maximum)) =
                                 crate::decimal::aggregate_partial_merge(
-                                    decimal_partial_state(&row[index])?,
-                                    decimal_partial_state(&row[width * 2 + index])?,
-                                    decimal_partial_state(&row[width * 3 + index])?,
-                                    decimal_partial_state(&right.row[index])?,
-                                    decimal_partial_state(&right.row[width * 2 + index])?,
-                                    decimal_partial_state(&right.row[width * 3 + index])?,
+                                    (
+                                        decimal_partial_state(&row[index])?,
+                                        decimal_partial_state(&row[width * 2 + index])?,
+                                        decimal_partial_state(&row[width * 3 + index])?,
+                                    ),
+                                    (
+                                        decimal_partial_state(&right.row[index])?,
+                                        decimal_partial_state(&right.row[width * 2 + index])?,
+                                        decimal_partial_state(&right.row[width * 3 + index])?,
+                                    ),
                                     if *precision <= 38 { 38 } else { 65 },
                                     *scale,
                                 )?
@@ -1663,6 +1662,26 @@ impl Plan {
     where
         F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
     {
+        self.execute_partial_ref(
+            |emit| input(&mut |(_, row)| emit(crate::batch::RowRef::Cells(&row))),
+            source,
+            selection,
+            context,
+            cancel,
+        )
+    }
+
+    fn execute_partial_ref<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut AggregateRowVisitor<'_>) -> Result<()>,
+    {
         let spill = context.spill_budget.cloned().unwrap_or_default();
         let mut sorted = external::ExternalSort::new(external::SortOrder::Groups, spill.clone());
         let mut groups = Vec::<Group>::new();
@@ -1681,18 +1700,26 @@ impl Plan {
                 .collect::<Vec<_>>();
         let compiled_selection = selection
             .map(|selection| crate::expr::CompiledFilter::compile(selection, source, context));
-        input(&mut |(_, row)| {
+        input(&mut |row| {
             check_cancel(cancel)?;
             if selection.is_some() {
                 let predicate = EvalContext {
                     fulltext_filter: true,
                     ..context
                 };
-                let value = compiled_selection
-                    .as_ref()
-                    .unwrap()
-                    .eval_with_prefilter(source, &row, predicate)?;
-                if truth(value)? != Some(true) {
+                let selected = match row {
+                    crate::batch::RowRef::Cells(row) => truth(
+                        compiled_selection
+                            .as_ref()
+                            .unwrap()
+                            .eval_with_prefilter(source, row, predicate)?,
+                    )?,
+                    crate::batch::RowRef::Batch(row) => compiled_selection
+                        .as_ref()
+                        .unwrap()
+                        .eval_batch(source, row, predicate)?,
+                };
+                if selected != Some(true) {
                     return Ok(true);
                 }
             }
@@ -1705,9 +1732,13 @@ impl Plan {
             let mut direct = None;
             if indices.is_empty() && group_columns.iter().all(Option::is_some) {
                 for (index, group) in groups.iter().enumerate() {
-                    let same = group_columns.iter().enumerate().all(|(position, column)| {
-                        row.get(column.unwrap()) == group.keys.get(position)
-                    });
+                    let mut same = true;
+                    for (position, column) in group_columns.iter().enumerate() {
+                        if !row.equals_cell(column.unwrap(), group.keys.get(position))? {
+                            same = false;
+                            break;
+                        }
+                    }
                     if same {
                         direct = Some(index);
                         break;
@@ -1718,7 +1749,7 @@ impl Plan {
                 let values = self
                     .groups
                     .iter()
-                    .map(|expr| eval(expr, source, &row, context))
+                    .map(|expr| eval_input(row, expr, source, context))
                     .collect::<Result<Row>>()?;
                 let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
                 (values, keys)
@@ -1727,7 +1758,7 @@ impl Plan {
             };
             loop {
                 if let Some(index) = direct.or_else(|| indices.get(&keys).copied()) {
-                    self.add_row(&mut groups[index], &row, source, context, &mut bytes)?;
+                    self.add_row(&mut groups[index], row, source, context, &mut bytes)?;
                     break;
                 }
                 let previous = bytes;
@@ -1752,7 +1783,7 @@ impl Plan {
                 };
                 let index = groups.len();
                 groups.push(group);
-                match self.add_row(&mut groups[index], &row, source, context, &mut bytes) {
+                match self.add_row(&mut groups[index], row, source, context, &mut bytes) {
                     Ok(()) => {
                         if !indices.is_empty() {
                             indices.insert(keys.clone(), index);
@@ -1977,7 +2008,13 @@ impl Plan {
             if compact {
                 self.add_external_row(group, &row, &compact_slots, &mut bytes)?;
             } else {
-                self.add_row(group, &row, source, context, &mut bytes)?;
+                self.add_row(
+                    group,
+                    crate::batch::RowRef::Cells(&row),
+                    source,
+                    context,
+                    &mut bytes,
+                )?;
             }
             Ok(true)
         })?;
@@ -2032,6 +2069,54 @@ impl Plan {
         Ok(rows)
     }
 
+    pub(crate) fn batch_support(&self, source: &Schema) -> bool {
+        let direct_groups = self.groups.iter().all(|expr| {
+            matches!(crate::bind::unparenthesized(expr), Expr::Identifier(name)
+                if crate::schema::field_index(source, &name.value).is_ok())
+        });
+        let partial = self.aggregates.iter().all(|aggregate| {
+            !aggregate.distinct
+                && match aggregate.operation {
+                    Operation::Count => true,
+                    Operation::Sum | Operation::Avg => aggregate
+                        .argument_kind
+                        .as_ref()
+                        .is_some_and(|kind| kind.is_integer() || matches!(kind, Kind::Decimal(..))),
+                    _ => false,
+                }
+        });
+        direct_groups
+            && (self.groups.is_empty() || partial)
+            && self.aggregates.iter().all(|aggregate| {
+                aggregate.constant.is_some()
+                    || aggregate
+                        .compiled
+                        .as_ref()
+                        .is_some_and(crate::expr::CompiledExpr::batch_support)
+            })
+    }
+
+    pub(crate) fn execute_batch_with<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut AggregateRowVisitor<'_>) -> Result<()>,
+    {
+        if !self.groups.is_empty() {
+            return self.execute_partial_ref(input, source, None, context, cancel);
+        }
+        let mut rows = Vec::new();
+        self.for_each_ref(input, source, None, context, cancel, false, &mut |row| {
+            rows.push(row);
+            Ok(true)
+        })?;
+        Ok(rows)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_each_with<F>(
         &self,
@@ -2046,6 +2131,31 @@ impl Plan {
     where
         F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
     {
+        self.for_each_ref(
+            |input_ref| input(&mut |(_, row)| input_ref(crate::batch::RowRef::Cells(&row))),
+            source,
+            selection,
+            context,
+            cancel,
+            ordered,
+            emit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn for_each_ref<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        ordered: bool,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut AggregateRowVisitor<'_>) -> Result<()>,
+    {
         let mut groups = Vec::<Group>::new();
         let mut indices = HashMap::<Vec<Key>, usize>::new();
         let mut current = Option::<(Vec<Key>, Group)>::None;
@@ -2057,7 +2167,7 @@ impl Plan {
         }
         let compiled_selection = selection
             .map(|selection| crate::expr::CompiledFilter::compile(selection, source, context));
-        input(&mut |(_, row)| {
+        input(&mut |row| {
             if !accepting {
                 return Ok(false);
             }
@@ -2067,18 +2177,26 @@ impl Plan {
                     fulltext_filter: true,
                     ..context
                 };
-                let value = compiled_selection
-                    .as_ref()
-                    .unwrap()
-                    .eval_with_prefilter(source, &row, predicate)?;
-                if truth(value)? != Some(true) {
+                let selected = match row {
+                    crate::batch::RowRef::Cells(row) => truth(
+                        compiled_selection
+                            .as_ref()
+                            .unwrap()
+                            .eval_with_prefilter(source, row, predicate)?,
+                    )?,
+                    crate::batch::RowRef::Batch(row) => compiled_selection
+                        .as_ref()
+                        .unwrap()
+                        .eval_batch(source, row, predicate)?,
+                };
+                if selected != Some(true) {
                     return Ok(true);
                 }
             }
             let values = self
                 .groups
                 .iter()
-                .map(|e| eval(e, source, &row, context))
+                .map(|expr| eval_input(row, expr, source, context))
                 .collect::<Result<Row>>()?;
             let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
             if ordered {
@@ -2097,7 +2215,7 @@ impl Plan {
                     current = Some((keys, self.group(values, &mut bytes)?));
                 }
                 let group = &mut current.as_mut().unwrap().1;
-                self.add_row(group, &row, source, context, &mut bytes)?;
+                self.add_row(group, row, source, context, &mut bytes)?;
                 return Ok(true);
             }
             let index = if let Some(index) = indices.get(&keys) {
@@ -2108,7 +2226,7 @@ impl Plan {
                 indices.insert(keys, index);
                 index
             };
-            self.add_row(&mut groups[index], &row, source, context, &mut bytes)?;
+            self.add_row(&mut groups[index], row, source, context, &mut bytes)?;
             Ok(true)
         })?;
         if !accepting {

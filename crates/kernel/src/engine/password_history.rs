@@ -1,7 +1,7 @@
 //! Transactional password reuse history, isolated from SQL catalog projections.
 use super::*;
+use crate::kv::TableDefinition;
 use crate::password_policy::Policy;
-use redb::TableDefinition;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 

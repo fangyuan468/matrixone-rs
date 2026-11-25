@@ -125,7 +125,6 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         "SELECT NULL IN (SELECT j FROM typed)",
         "SELECT NULL IN (SELECT v FROM typed)",
         "SELECT v IN (SELECT NULL) FROM typed",
-        "CREATE VIEW v AS SELECT id FROM a WHERE EXISTS(SELECT id FROM b)",
         "DELETE FROM a WHERE EXISTS(SELECT id FROM b)",
     ] {
         assert!(
@@ -260,6 +259,58 @@ fn independent_subqueries_use_the_transaction_and_recheck_privileges() {
         sql(&mut tenant, statement);
     }
     assert_eq!(sql(&mut tenant, statement).rows, vec![vec![Cell::Int(2)]]);
+    assert!(sql(&mut admin, statement).rows.is_empty());
+}
+
+#[test]
+fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE semi_security",
+        "CREATE TABLE semi_security.a(id INT)",
+        "CREATE TABLE semi_security.b(id INT)",
+        "INSERT INTO semi_security.a VALUES(1),(2)",
+        "CREATE ROLE semi_reader",
+        "CREATE USER semi_user IDENTIFIED BY 'synthetic' DEFAULT ROLE semi_reader",
+        "GRANT SELECT ON TABLE semi_security.a TO semi_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "semi_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let statement = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id)";
+    assert!(user.execute(statement, &[], true).is_err());
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE semi_security.b TO semi_reader",
+    );
+    assert!(user.execute(statement, &[], true).is_ok());
+    assert!(sql(&mut user, statement).rows.is_empty());
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE semi_security.a FROM semi_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE semi_security.a TO semi_reader",
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE semi_security.b FROM semi_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "INSERT INTO semi_security.b VALUES(1)");
+    assert_eq!(sql(&mut admin, statement).rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut admin, "ROLLBACK");
     assert!(sql(&mut admin, statement).rows.is_empty());
 }
 
@@ -1485,6 +1536,204 @@ fn correlated_primary_prefix_avoids_group_materialization() {
 }
 
 #[test]
+fn filtered_small_join_with_correlated_exists_keeps_all_matches() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE small_dim(id INT PRIMARY KEY,flag INT)",
+        "INSERT INTO small_dim VALUES(0,0),(1,1),(2,0),(3,0)",
+        "CREATE TABLE small_supplier(id INT PRIMARY KEY,dim INT)",
+        "INSERT INTO small_supplier SELECT result,result%4 FROM generate_series(0,19,1) g",
+        "CREATE TABLE large_order(id INT PRIMARY KEY,active INT)",
+        "INSERT INTO large_order SELECT result,result%3 FROM generate_series(0,2999,1) g",
+        "CREATE TABLE large_fact(k INT,line INT,s INT,x INT,commit_date DATE,receipt_date DATE,payload VARCHAR(1024),PRIMARY KEY(k,line))",
+        "INSERT INTO large_fact SELECT result,1,result%20,result,'2020-01-01','2020-01-02',LPAD('x',1024,'x') FROM generate_series(0,2999,1) g",
+        "INSERT INTO large_fact SELECT result,2,(result%20+1)%20,result,'2020-01-01',CASE WHEN result%2=0 THEN '2020-01-02' ELSE '2019-12-31' END,LPAD('x',1024,'x') FROM generate_series(0,2999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(
+        &mut session,
+        "SELECT COUNT(*) FROM large_fact f,large_order o,small_supplier s,small_dim d \
+         WHERE f.k=o.id AND f.s=s.id AND s.dim=d.id AND f.x>0 AND f.line=1 AND LENGTH(f.payload)>0 AND f.receipt_date>f.commit_date \
+         AND o.active=0 AND d.flag=1 \
+         AND EXISTS(SELECT 1 FROM large_fact i WHERE i.k=f.k AND i.s<>f.s) \
+         AND NOT EXISTS(SELECT 1 FROM large_fact j WHERE j.k=f.k AND j.s<>f.s \
+         AND j.receipt_date>j.commit_date)",
+    )
+    .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(250)]]);
+}
+
+#[test]
+fn correlated_prefix_join_candidates_preserve_exists_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE candidate_outer(k INT,supplier INT)",
+        "INSERT INTO candidate_outer SELECT result,result%3 FROM generate_series(0,199,1) g",
+        "INSERT INTO candidate_outer VALUES(0,0),(1,NULL),(201,0)",
+        "CREATE TABLE candidate_gate(k INT PRIMARY KEY)",
+        "INSERT INTO candidate_gate SELECT result FROM generate_series(0,201,1) g",
+        "CREATE TABLE candidate_inner(k INT,line INT,supplier INT,late INT,PRIMARY KEY(k,line))",
+        "INSERT INTO candidate_inner SELECT result,1,result%3,0 FROM generate_series(0,199,1) g",
+        "INSERT INTO candidate_inner SELECT result*4,2,(result*4+1)%3,1 FROM generate_series(0,49,1) g",
+        "INSERT INTO candidate_inner VALUES(201,1,NULL,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(
+        &mut session,
+        "SELECT o.k,o.supplier,\
+         EXISTS(SELECT 1 FROM candidate_inner i WHERE i.k=o.k AND i.supplier<>o.supplier),\
+         NOT EXISTS(SELECT 1 FROM candidate_inner i WHERE i.k=o.k AND i.supplier<>o.supplier AND i.late=1) \
+         FROM candidate_outer o,candidate_gate g WHERE o.k=g.k ORDER BY o.k,o.supplier",
+    ).rows;
+    assert_eq!(rows.len(), 203);
+    for row in rows {
+        let Cell::Int(k) = row[0] else {
+            panic!("unexpected key")
+        };
+        let matches = k < 200 && k % 4 == 0 && row[1] != Cell::Null;
+        assert_eq!(row[2], Cell::Int(i64::from(matches)));
+        assert_eq!(row[3], Cell::Int(i64::from(!matches)));
+    }
+    sql(&mut session, "BEGIN");
+    let mut writer = fixture.session();
+    sql(&mut writer, "INSERT INTO candidate_inner VALUES(1,2,2,1)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM candidate_outer o,candidate_gate g \
+             WHERE o.k=g.k AND EXISTS(SELECT 1 FROM candidate_inner i \
+             WHERE i.k=o.k AND i.supplier<>o.supplier AND i.late=1)",
+        )
+        .rows,
+        vec![vec![Cell::Int(51)]]
+    );
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM candidate_outer o,candidate_gate g \
+             WHERE o.k=g.k AND EXISTS(SELECT 1 FROM candidate_inner i \
+             WHERE i.k=o.k AND i.supplier<>o.supplier AND i.late=1)",
+        )
+        .rows,
+        vec![vec![Cell::Int(52)]]
+    );
+}
+
+#[test]
+fn correlated_prefix_join_candidate_budget_falls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE candidate_budget_outer(k VARCHAR(2048),s INT)",
+        "INSERT INTO candidate_budget_outer SELECT LPAD(CAST(result AS CHAR),2048,'0'),0 FROM generate_series(1,2300,1) g",
+        "CREATE TABLE candidate_budget_gate(k VARCHAR(2048) PRIMARY KEY)",
+        "INSERT INTO candidate_budget_gate SELECT k FROM candidate_budget_outer",
+        "CREATE TABLE candidate_budget_inner(k VARCHAR(2048),line INT,s INT,PRIMARY KEY(k,line))",
+        "INSERT INTO candidate_budget_inner VALUES(LPAD('1',2048,'0'),1,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM candidate_budget_outer o,candidate_budget_gate g \
+             WHERE o.k=g.k AND EXISTS(SELECT 1 FROM candidate_budget_inner i \
+             WHERE i.k=o.k AND i.s<>o.s)",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn correlated_prefix_join_noninteger_summary_falls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE candidate_text_outer(k INT,s VARCHAR(8))",
+        "INSERT INTO candidate_text_outer SELECT result,'same' FROM generate_series(0,199,1) g",
+        "CREATE TABLE candidate_text_gate(k INT PRIMARY KEY)",
+        "INSERT INTO candidate_text_gate SELECT k FROM candidate_text_outer",
+        "CREATE TABLE candidate_text_inner(k INT,line INT,s VARCHAR(8),PRIMARY KEY(k,line))",
+        "INSERT INTO candidate_text_inner SELECT result,1,'same' FROM generate_series(0,199,1) g",
+        "INSERT INTO candidate_text_inner SELECT result*4,2,'other' FROM generate_series(0,49,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM candidate_text_outer o,candidate_text_gate g \
+             WHERE o.k=g.k AND EXISTS(SELECT 1 FROM candidate_text_inner i \
+             WHERE i.k=o.k AND i.s<>o.s)",
+        )
+        .rows,
+        vec![vec![Cell::Int(50)]]
+    );
+}
+
+#[test]
+fn correlated_prefix_join_candidate_cache_respects_outer_alias_and_key() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE candidate_alias_outer(k INT,s INT)",
+        "INSERT INTO candidate_alias_outer SELECT result,0 FROM generate_series(0,199,1) g",
+        "CREATE TABLE candidate_alias_gate(k INT PRIMARY KEY,other INT)",
+        "INSERT INTO candidate_alias_gate SELECT result,199-result FROM generate_series(0,199,1) g",
+        "CREATE TABLE candidate_alias_inner(k INT,line INT,s INT,PRIMARY KEY(k,line))",
+        "INSERT INTO candidate_alias_inner SELECT result,1,1 FROM generate_series(0,99,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(
+        &mut session,
+        "SELECT o.k,EXISTS(SELECT 1 FROM candidate_alias_inner i WHERE i.k=o.k AND i.s<>o.s),\
+         EXISTS(SELECT 1 FROM candidate_alias_inner i WHERE i.k=g.other AND i.s<>o.s) \
+         FROM candidate_alias_outer o,candidate_alias_gate g WHERE o.k=g.k ORDER BY o.k",
+    )
+    .rows;
+    assert_eq!(rows.len(), 200);
+    for (k, row) in rows.iter().enumerate() {
+        assert_eq!(row[0], Cell::Int(k as i64));
+        assert_eq!(row[1], Cell::Int(i64::from(k < 100)));
+        assert_eq!(row[2], Cell::Int(i64::from(k >= 100)));
+    }
+}
+
+#[test]
+fn correlated_prefix_join_wide_integer_summary_falls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE candidate_wide_outer(k BIGINT,s BIGINT)",
+        "INSERT INTO candidate_wide_outer SELECT result+3000000000,0 FROM generate_series(0,199,1) g",
+        "CREATE TABLE candidate_wide_gate(k BIGINT PRIMARY KEY)",
+        "INSERT INTO candidate_wide_gate SELECT k FROM candidate_wide_outer",
+        "CREATE TABLE candidate_wide_inner(k BIGINT,line INT,s BIGINT,PRIMARY KEY(k,line))",
+        "INSERT INTO candidate_wide_inner SELECT result+3000000000,1,0 FROM generate_series(0,199,1) g",
+        "INSERT INTO candidate_wide_inner SELECT result*4+3000000000,2,1 FROM generate_series(0,49,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM candidate_wide_outer o,candidate_wide_gate g \
+             WHERE o.k=g.k AND EXISTS(SELECT 1 FROM candidate_wide_inner i \
+             WHERE i.k=o.k AND i.s<>o.s)",
+        )
+        .rows,
+        vec![vec![Cell::Int(50)]]
+    );
+}
+
+#[test]
 fn independent_in_scan_comparison_budget_remains_bounded() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1519,6 +1768,8 @@ fn independent_in_hash_keys_and_scan_fallback_preserve_equality() {
     for statement in [
         "CREATE TABLE u(id BIGINT UNSIGNED)",
         "INSERT INTO u VALUES (1),(1),(18446744073709551615)",
+        "CREATE TABLE small_u(id BIGINT UNSIGNED)",
+        "INSERT INTO small_u VALUES (1),(1),(NULL)",
         "CREATE TABLE dl(id DECIMAL(9,2))",
         "CREATE TABLE dr(id DECIMAL(9,1))",
         "INSERT INTO dl VALUES (1.00)",
@@ -1526,6 +1777,14 @@ fn independent_in_hash_keys_and_scan_fallback_preserve_equality() {
     ] {
         sql(&mut session, statement);
     }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 1 IN (SELECT id FROM small_u),-1 IN (SELECT id FROM small_u),18446744073709551615 IN (SELECT id FROM small_u),NULL IN (SELECT id FROM small_u)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Null, Cell::Null, Cell::Null]]
+    );
     assert_eq!(
         sql(
             &mut session,
@@ -1557,6 +1816,30 @@ fn independent_in_hash_keys_and_scan_fallback_preserve_equality() {
         sql(&mut session, "SELECT id IN (SELECT id FROM dr) FROM dl").rows,
         vec![vec![Cell::Int(1)]]
     );
+}
+
+#[test]
+fn identical_scalar_ast_in_distinct_scopes_does_not_reuse_wrong_schema() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE scope_numbers(v INT)");
+    sql(&mut session, "CREATE TABLE scope_text(v VARCHAR(20))");
+    sql(&mut session, "INSERT INTO scope_numbers VALUES (7)");
+    sql(&mut session, "INSERT INTO scope_text VALUES ('seven')");
+    let query = "SELECT (SELECT x.v) AS v FROM scope_numbers x UNION ALL SELECT (SELECT x.v) AS v FROM scope_text x";
+    for prepare in [true, false] {
+        match session.execute(query, &[], prepare) {
+            Ok(result) if !prepare => assert_eq!(
+                result.rows,
+                vec![
+                    vec![Cell::Text("7".into())],
+                    vec![Cell::Text("seven".into())]
+                ]
+            ),
+            Ok(_) => (),
+            Err(error) => assert_eq!(error.code, 1235, "{error:?}"),
+        }
+    }
 }
 
 #[test]
@@ -1919,5 +2202,54 @@ fn quantified_subqueries_preserve_where_and_having_semantics() {
                 "{statement}, prepare={prepare}"
             );
         }
+    }
+}
+
+#[test]
+fn filtered_join_candidates_keep_date_columns_after_pruning() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE prune_dim(id INT PRIMARY KEY,label VARCHAR(16))",
+        "INSERT INTO prune_dim VALUES(0,'other'),(1,'selected'),(2,'other'),(3,'other')",
+        "CREATE TABLE prune_supplier(id INT PRIMARY KEY,name VARCHAR(16),dim INT)",
+        "INSERT INTO prune_supplier SELECT result,'supplier',result%4 FROM generate_series(0,19,1) g",
+        "CREATE TABLE prune_order(id INT PRIMARY KEY,active INT)",
+        "INSERT INTO prune_order SELECT result,result%3 FROM generate_series(0,2999,1) g",
+        "CREATE TABLE prune_fact(k INT,unused INT,s INT,line INT,unused2 INT,ship DATE,commit_date DATE,receipt_date DATE,payload VARCHAR(1024),PRIMARY KEY(k,line))",
+        "INSERT INTO prune_fact SELECT result,900,result%20,1,800,'2020-01-01','2020-01-01','2020-01-02',LPAD('x',1024,'x') FROM generate_series(0,2999,1) g",
+        "INSERT INTO prune_fact SELECT result,900,(result%20+1)%20,2,800,'2020-01-01','2020-01-01',CASE WHEN result%2=0 THEN '2020-01-02' ELSE '2019-12-31' END,LPAD('x',1024,'x') FROM generate_series(0,2999,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(sql(&mut session, "SELECT s.name,COUNT(*) FROM prune_supplier s,prune_fact f,prune_order o,prune_dim d WHERE s.id=f.s AND o.id=f.k AND o.active=0 AND f.receipt_date>f.commit_date AND f.payload<>'' AND EXISTS(SELECT 1 FROM prune_fact i WHERE i.k=f.k AND i.s<>f.s) AND NOT EXISTS(SELECT 1 FROM prune_fact j WHERE j.k=f.k AND j.s<>f.s AND j.receipt_date>j.commit_date) AND s.dim=d.id AND d.label='selected' GROUP BY s.name").rows, vec![vec![Cell::Text("supplier".into()),Cell::Int(250)]]);
+}
+
+#[test]
+fn correlated_integer_extrema_upgrade_preserves_large_and_null_values() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE extrema_outer(k INT,s INT)",
+        "INSERT INTO extrema_outer SELECT result,0 FROM generate_series(0,199,1) g",
+        "CREATE TABLE extrema_gate(k INT PRIMARY KEY)",
+        "INSERT INTO extrema_gate SELECT k FROM extrema_outer",
+        "CREATE TABLE extrema_inner(k INT,line INT,s INT,late INT,PRIMARY KEY(k,line))",
+        "INSERT INTO extrema_inner SELECT result,1,CASE WHEN result=150 THEN -40000 WHEN result=151 THEN 32768 WHEN result=152 THEN NULL ELSE 1 END,result%2 FROM generate_series(0,199,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(&mut session, "SELECT o.k,EXISTS(SELECT 1 FROM extrema_inner i WHERE i.k=o.k AND i.s<>o.s),NOT EXISTS(SELECT 1 FROM extrema_inner i WHERE i.k=o.k AND i.s<>o.s AND i.late=1) FROM extrema_outer o,extrema_gate g WHERE o.k=g.k ORDER BY o.k").rows;
+    assert_eq!(rows.len(), 200);
+    for (key, row) in rows.iter().enumerate() {
+        let matches = key != 152;
+        assert_eq!(
+            row,
+            &vec![
+                Cell::Int(key as i64),
+                Cell::Int(i64::from(matches)),
+                Cell::Int(i64::from(!matches || key % 2 == 0))
+            ]
+        );
     }
 }

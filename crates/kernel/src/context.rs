@@ -2,15 +2,26 @@
 
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
 use sqlparser::ast::{BinaryOperator, Expr, Ident, Query, SearchModifier, Value, Visit, Visitor};
-use std::{any::Any, cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
+use std::{
+    any::Any,
+    cell::{Cell as BudgetCell, RefCell},
+    collections::HashMap,
+    ops::ControlFlow,
+    rc::Rc,
+};
 
+pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct OuterColumn {
+    pub origin: Option<Rc<sqlparser::ast::TableFactor>>,
     pub qualifier: Option<String>,
     pub name: String,
     pub storage_name: String,
     pub index: usize,
     // A filtered stored leaf can supply a bounded superset of correlated keys.
     pub correlation_filter: Option<Rc<Query>>,
+    pub join_correlation_filter: Option<Rc<Query>>,
 }
 
 pub(crate) struct ResolvedScope<'a> {
@@ -78,6 +89,10 @@ impl<'a> ResolvedOuter<'a> {
 
     pub(crate) fn correlation_filter(&self) -> Option<&'a Rc<Query>> {
         self.column.correlation_filter.as_ref()
+    }
+
+    pub(crate) fn join_correlation_filter(&self) -> Option<&'a Rc<Query>> {
+        self.column.join_correlation_filter.as_ref()
     }
 }
 
@@ -256,6 +271,23 @@ pub(crate) fn independently_evaluable(
 }
 
 pub(crate) trait Subqueries: RelationStatistics {
+    fn is_view_definition(&self) -> bool;
+    fn select_view_derived(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        prepare: bool,
+        charge_result: bool,
+        sink: Option<&mut crate::types::RowSink<'_>>,
+    ) -> Result<(crate::types::Reply, Schema)>;
+    fn select_view_leaf(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        prepare: bool,
+        charge_result: bool,
+        sink: Option<&mut crate::types::RowSink<'_>>,
+    ) -> Result<(crate::types::Reply, Schema)>;
     fn scan_cache(&self) -> &dyn crate::storage::StatementScanCache;
     fn schema(
         &self,
@@ -276,9 +308,33 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Rc<Vec<Row>>>;
+    /// Visit distinct integer keys of an independent IN result if its bounded
+    /// membership index supports it. False leaves the ordinary scan in charge.
+    fn for_each_integer_in_key(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        emit: &mut dyn FnMut(i64) -> Result<bool>,
+    ) -> Result<bool>;
     fn exists(
         &self,
         query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<bool>;
+    /// Prepare the optional WHERE-only semi/anti membership path.
+    fn prepare_exists_filter(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<dyn Any>>>;
+    fn probe_exists_filter(
+        &self,
+        plan: &dyn Any,
         context: EvalContext<'_>,
         schema: Option<&Schema>,
         row: &[Cell],
@@ -310,6 +366,19 @@ pub(crate) trait Subqueries: RelationStatistics {
         value: &Cell,
         op: &BinaryOperator,
     ) -> Result<Cell>;
+    /// Same-statement derived/CTE reuse. Runs only for independently evaluable
+    /// bodies; implementors without a statement-scoped memo keep returning None.
+    fn derived_rows(&self, _query: &Query) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
+        Ok(None)
+    }
+    fn remember_derived(
+        &self,
+        _query: &Query,
+        _rows: Rc<Vec<Row>>,
+        _schema: &Schema,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) trait QueryResults {
@@ -404,6 +473,12 @@ impl EvaluationCache {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct CandidatePrimaryIn<'a> {
+    pub table: &'a str,
+    pub query: &'a Query,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
     pub database: &'a str,
     pub current_role: &'a str,
@@ -436,6 +511,8 @@ pub(crate) struct EvalContext<'a> {
     pub like_patterns: &'a crate::like::Patterns,
     pub regexp_patterns: &'a crate::regexp::Patterns,
     pub subqueries: Option<&'a dyn Subqueries>,
+    // Scoped to a grouped EXISTS build that supplied this independent filter.
+    pub candidate_primary_in: Option<&'a CandidatePrimaryIn<'a>>,
     pub outer: Option<&'a OuterScope<'a>>,
     // Visible relation columns for the current SELECT's expression scope.
     pub scope_columns: Option<&'a [OuterColumn]>,
@@ -443,5 +520,5 @@ pub(crate) struct EvalContext<'a> {
     pub exists_only: bool,
     pub evaluation_cache: Option<&'a EvaluationCache>,
     // One statement-wide account shared by aggregate and JOIN temporary files.
-    pub spill_budget: Option<&'a crate::aggregate::external::SpillBudget>,
+    pub spill_budget: Option<&'a SpillBudget>,
 }

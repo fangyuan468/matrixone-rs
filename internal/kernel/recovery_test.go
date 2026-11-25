@@ -246,7 +246,11 @@ func TestSQLRejectsDamagedStorageHeader(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.OpenFile(filepath.Join(path, "mors.redb"), os.O_WRONLY, 0600)
+	header := filepath.Join(path, "mors.redb")
+	if _, statErr := os.Stat(header); os.IsNotExist(statErr) {
+		header = filepath.Join(path, "mors.rocks", "CURRENT")
+	}
+	file, err := os.OpenFile(header, os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,5 +262,17 @@ func TestSQLRejectsDamagedStorageHeader(t *testing.T) {
 	if engine, err := Open(path); err == nil {
 		_ = engine.Close()
 		t.Fatal("damaged header accepted")
+	}
+	if filepath.Base(header) == "CURRENT" {
+		if err := os.Remove(header); err != nil {
+			t.Fatal(err)
+		}
+		if engine, err := Open(path); err == nil {
+			_ = engine.Close()
+			t.Fatal("existing RocksDB store reopened without CURRENT")
+		}
+		if _, err := os.Stat(header); !os.IsNotExist(err) {
+			t.Fatalf("expected missing CURRENT to be preserved, stat: %v", err)
+		}
 	}
 }

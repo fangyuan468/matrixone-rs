@@ -1,0 +1,202 @@
+//! Conservative SQL point-lock classification. MatrixOne lockop refreshes RC
+//! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
+use super::*;
+use sqlparser::ast::{
+    AssignmentTarget, BinaryOperator, Expr, FromTable, SetExpr, Statement, Value,
+};
+
+pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<Option<Vec<u8>>> {
+    let self_ = session;
+    let password_policy = crate::password_policy::Policy::default();
+    let like_patterns = crate::like::Patterns::default();
+    let regexp_patterns = crate::regexp::Patterns::default();
+    let spill_budget = crate::context::SpillBudget::default();
+    let protected_databases_global = self_.engine.protected_databases_global(self_.tenant);
+    let query_results = query_result::Reader {
+        engine: &self_.engine,
+        tenant: self_.tenant,
+        state: &self_.query_results,
+        principal: self_.principal.as_ref(),
+        secondary_roles: self_.secondary_roles,
+        cancel: &self_.cancel,
+    };
+    let context = EvalContext {
+        database: &self_.database,
+        current_role: self_.principal.as_ref().map_or(
+            if self_.tenant == 0 {
+                "moadmin"
+            } else {
+                "accountadmin"
+            },
+            |identity| identity.role.as_str(),
+        ),
+        tenant: self_.tenant,
+        last_insert_id: self_.last_insert_id,
+        autocommit: self_.autocommit,
+        transaction_isolation: self_.isolation.name(),
+        sql_mode: &self_.sql_mode,
+        character_set_results: &self_.character_set_results,
+        auto_increment_offset: self_.auto_increment_offset,
+        lock_wait_timeout: self_.lock_wait_timeout,
+        privilege_cache_enabled: self_.privilege_cache_enabled,
+        privilege_cache_global: self_.engine.privilege_cache_global(self_.tenant),
+        remap_hint: self_.remap_hint,
+        protected_databases: &self_.protected_databases,
+        protected_databases_global: &protected_databases_global,
+        query_results: Some(&query_results),
+        view_security_invoker: self_.view_security_invoker,
+        time_zone: &self_.time_zone,
+        block_encryption_mode: &self_.block_encryption_mode,
+        fulltext_relevancy_algorithm: &self_.fulltext_relevancy_algorithm,
+        fulltext: None,
+        fulltext_filter: false,
+        user_variables: Some(&self_.user_variables),
+        statement_time: std::time::SystemTime::now(),
+        password_policy,
+        division_by_zero_is_error: false,
+        cancel: &self_.cancel,
+        like_patterns: &like_patterns,
+        regexp_patterns: &regexp_patterns,
+        subqueries: None,
+        candidate_primary_in: None,
+        outer: None,
+        scope_columns: None,
+        exists_only: false,
+        evaluation_cache: None,
+        spill_budget: Some(&spill_budget),
+    };
+    let (table, selection, assignments, write) = match command {
+        crate::sql::Command::Select(query, _) => {
+            let SetExpr::Select(select) = query.body.as_ref() else {
+                return Ok(None);
+            };
+            let [table] = select.from.as_slice() else {
+                return Ok(None);
+            };
+            (table, select.selection.as_ref(), None, false)
+        }
+        crate::sql::Command::Update(statement, limit, order, _)
+            if limit.is_none() && order.is_empty() =>
+        {
+            let Statement::Update {
+                table,
+                from: None,
+                selection,
+                assignments,
+                ..
+            } = statement.as_ref()
+            else {
+                return Ok(None);
+            };
+            (
+                table,
+                selection.as_ref(),
+                Some(assignments.as_slice()),
+                true,
+            )
+        }
+        crate::sql::Command::Delete(delete, _) => {
+            let FromTable::WithFromKeyword(from) = &delete.from else {
+                return Ok(None);
+            };
+            let [table] = from.as_slice() else {
+                return Ok(None);
+            };
+            if delete.limit.is_some()
+                || !delete.order_by.is_empty()
+                || !delete.tables.is_empty()
+                || delete.using.is_some()
+                || delete.returning.is_some()
+            {
+                return Ok(None);
+            }
+            (table, delete.selection.as_ref(), None, true)
+        }
+        _ => return Ok(None),
+    };
+    // Limit classification to a single literal numeric equality. This avoids
+    // evaluating volatile expressions or silently accepting a partial key.
+    let Some(Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    }) = selection.map(crate::bind::unparenthesized)
+    else {
+        return Ok(None);
+    };
+    let literal = |e: &Expr| {
+        matches!(
+            crate::bind::unparenthesized(e),
+            Expr::Value(Value::Number(_, _))
+        )
+    };
+    let column = |e: &Expr| matches!(crate::bind::unparenthesized(e), Expr::Identifier(_));
+    if !(column(left) && literal(right) || column(right) && literal(left)) {
+        return Ok(None);
+    }
+    let Ok(relation) = crate::sql::relation(table) else {
+        return Ok(None);
+    };
+    let name = crate::schema::table_name(relation, &self_.database)?;
+    self_.with_view(|view| {
+        if let Some(principal) = &self_.principal
+            && roles::authorize(
+                &view,
+                principal,
+                command,
+                &self_.database,
+                self_.secondary_roles,
+                &self_.cancel,
+            )
+            .is_err()
+        {
+            return Ok(None);
+        }
+        if view.temporary(&name)?.is_some()
+            || view.virtual_system_table(&name)?.is_some()
+            || view.read_key(&name)? != view.key(&name)
+        {
+            return Ok(None);
+        }
+        // A concurrent DDL may create or replace the table. If the current
+        // snapshot cannot bind it, serialize and let the normal writer bind.
+        let Ok(schema) = view.schema(&name) else {
+            return Ok(None);
+        };
+        let Some(schema_id) = schema.id else {
+            return Ok(None);
+        };
+        if schema.view {
+            return Ok(None);
+        }
+        let Some(primary) = schema.single_primary() else {
+            return Ok(None);
+        };
+        if write {
+            if !schema.indexes.is_empty()
+                || !schema.foreign_keys.is_empty()
+                || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
+                || schema.fields[primary].on_update.is_some()
+            {
+                return Ok(None);
+            }
+            if let Some(assignments) = assignments {
+                for assignment in assignments {
+                    let AssignmentTarget::ColumnName(target) = &assignment.target else {
+                        return Ok(None);
+                    };
+                    if target.0.len() != 1
+                        || crate::schema::name_eq(&target.0[0].value, &schema.fields[primary].name)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let Some(id) = crate::expr::primary_key(selection, &schema, context) else {
+            return Ok(None);
+        };
+        let key = crate::storage::row_key(&view.key(&name), id);
+        Ok(Some(format!("{schema_id}:{key}").into_bytes()))
+    })
+}

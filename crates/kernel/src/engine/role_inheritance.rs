@@ -733,7 +733,9 @@ pub(super) fn authorize(
                     name.split('.').next().unwrap().to_owned(),
                 ))
             }
-            crate::sql::Command::CreateSnapshot { .. }
+            crate::sql::Command::CreateDataBranch { .. }
+            | crate::sql::Command::MergeDataBranch { .. }
+            | crate::sql::Command::CreateSnapshot { .. }
             | crate::sql::Command::DropSnapshot { .. }
             | crate::sql::Command::ShowSnapshots
             | crate::sql::Command::RestoreAccount { .. }

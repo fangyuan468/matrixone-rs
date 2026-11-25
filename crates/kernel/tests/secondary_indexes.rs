@@ -1,8 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 
 #[test]
 fn adding_a_unique_column_is_rejected_without_changing_the_table_or_transaction() {
@@ -257,12 +258,8 @@ fn drop_database_removes_secondary_entries_and_unknown_types_are_rejected() {
     sql(&mut s, "DROP DATABASE idxdb");
     drop(s);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let entries = tx
-        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
-        .unwrap();
-    assert_eq!(entries.len().unwrap(), 0);
+    let keys = physical::table_keys::<u8>(&fixture.path, "secondary_indexes_v1");
+    assert_eq!(keys.len(), 0);
 }
 
 #[test]
@@ -337,16 +334,7 @@ fn indexed_writes_obey_permissions_and_account_deletion_is_isolated() {
     sql(&mut beta, "INSERT INTO t VALUES(2,20)");
     drop((system, beta));
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let entries = tx
-        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
-        .unwrap();
-    let keys = entries
-        .iter()
-        .unwrap()
-        .map(|entry| entry.unwrap().0.value().to_owned())
-        .collect::<Vec<_>>();
+    let keys = physical::table_keys::<u8>(&fixture.path, "secondary_indexes_v1");
     assert!(
         !keys
             .iter()
@@ -393,12 +381,8 @@ fn nonunique_indexes_batch_large_updates_and_preserve_rollback() {
     assert_eq!(sql(&mut s, follow_on).rows, vec![vec![Cell::Int(20)]]);
     drop(s);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let entries = tx
-        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
-        .unwrap();
-    assert_eq!(entries.len().unwrap(), 100000);
+    let keys = physical::table_keys::<u8>(&fixture.path, "secondary_indexes_v1");
+    assert_eq!(keys.len(), 100000);
 }
 
 #[test]
@@ -420,10 +404,6 @@ fn nonunique_indexes_batch_when_encoded_deltas_exceed_inline_bytes() {
     );
     drop(s);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let entries = tx
-        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
-        .unwrap();
-    assert_eq!(entries.len().unwrap(), 3000);
+    let keys = physical::table_keys::<u8>(&fixture.path, "secondary_indexes_v1");
+    assert_eq!(keys.len(), 3000);
 }

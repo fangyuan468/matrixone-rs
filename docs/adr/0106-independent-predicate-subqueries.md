@@ -70,6 +70,14 @@ Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMa
 
 该本地解析只适用于 schema 与完整当前 scope 一致的阶段。嵌套 JOIN ON 使用子树 schema 和父上下文时，兄弟来源不能借全局 `scope_columns` 进入该子树；其限定名继续交给 JOIN 子树绑定及外层作用域诊断。聚合 Binder 在 GROUP BY 表达式匹配前用同一解析结果规范化当前源列，不放宽未分组列、歧义列、未知 qualifier 或缺失列规则。未限定 SELECT alias、序号、HAVING 和普通表达式路径不变；无新增依赖、预算、存储格式、ABI 或 wire 变化。
 
+## 2026-11-25 WHERE 相关 EXISTS 半连接与反连接
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`flattenSubquery`、`insertMarkJoin` 和 `pullupCorrelatedPredicates`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 分离相关过滤，EXISTS 的可空关联谓词先转为仅 TRUE 匹配，再生成非空 MARK；[`pushdown.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/pushdown.go#L342) 在过滤条件直接使用 mark 时降为 SEMI，仅当取反 mark 非空时降为 ANTI。此处移植其适用条件和结果语义，不声称移植 MO 计划树或向量执行器。
+
+外侧单表普通 SELECT 的 WHERE 顶层合取中，单表、单个直接整数列等值相关的 EXISTS / NOT EXISTS，在原子查询完成绑定和权限检查后，保留独立内侧简单整数比较残余，以当前事务视图扫描一次内侧并构建去重哈希键；每个外行做存在探测。复用 JOIN 的类型兼容及键规范化，另排除 `BIGINT UNSIGNED` 与较窄无符号列混用，因为二者存储单元表示不同。任一键为 NULL 时不匹配，重复键不重复输出外行。每个不同键保守计 128 字节，受现有子查询 4 MiB 账户约束；可选构建预算不足回退原执行，扫描和探测检查取消。权限、绑定、事务、子查询数及深度限制保留原 owner。此预算是逻辑额度而非 RSS 上限。
+
+OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关条件、复杂残余和未证明键类型保持原路径；SELECT 聚合和窗口路径不声称覆盖。NOT IN 的 UNKNOWN 与 NULL 语义仍由既有 MARK 路径处理。后续范围包括通用 MARK/NOT IN、批量哈希探测与可证明安全的列读取范围；不声明完整 MO 兼容、列式读取或性能收益。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

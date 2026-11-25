@@ -1,5 +1,183 @@
 # Changelog
 
+### 2026-11-25 — 持久普通视图绑定增量
+
+- Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。
+- Changed：合流候选使用 v82 标记及 v80/v81 的前置目录，老定义沿用旧规则，见 `docs/adr/persisted-bound-views.md`。
+- Validation：redb 和 Rocks 定向测试覆盖扫描、重启、权限和依赖失效；官方原文件真实 MySQL 测试及完整验证状态见本轮交付目录。
+- Added：普通底表视图的 WHERE 支持标量、EXISTS、NOT EXISTS、IN 和 NOT IN 子查询。创建、预编译和执行按现有权限检查查询来源，运行时继承视图的 DEFINER/INVOKER。缓存按作用域区分相同的子查询文本。
+- Added：非 LATERAL 派生关系复用普通 SELECT 的绑定与执行，检查每层持久来源的授权与依赖。
+- Added：接入有界 HAVING 子查询、非递归 WITH 和自动投影列名。
+- Limitations：多来源中的视图和通配投影仍受限。相关查询可能逐行求值。本轮前的 Rocks reader 实际拒绝 v82，新格式的强杀和故障注入待验。
+
+### 2026-11-26 — RocksDB 分段导入检重
+
+- Changed：成功同步的私有行段维护最大物理键。超过上界的新键只检查当前批，其他键继续检查已封存的行。保留重复键诊断和同步发布。
+- Validation：8 项 Rocks LOAD 测试及真实 MySQL 快照、重启和发布强杀通过。22,000 行合成写入的阶段计时改善，整次测试进程时间接近。同配置 SF1 收益待复验。
+
+### 2026-11-25 — Rocks 表级 PITR SQL 候选
+
+- Added：Rocks SQL 管理员在自动提交下可为单整数主键、无索引/外键/自增的普通表创建小时范围策略，按表 ID 保存；按切点恢复时以当前行和后续历史键并集重建，全部经同一写事务和 ROWS owner 写回。注册与恢复均拒绝入向外键；保留已有列布局与历史后缀。
+- Validation：定向内核测试覆盖两切点、重开、非法范围、入向外键、索引拒绝及恢复中故障/强杀；真实 MySQL 客户端使用临时数据与随机环回覆盖两切点、重开、无权限、非法范围及表身份。`make inventory` 和 `make check STORAGE=rocks-sql` 因继承的模块依赖环失败；独立 Clippy 因继承位置的 15 项告警失败，完整门禁未通过。
+- Limitations：只支持 `RANGE 1..100 'h'`、同账户管理员和 UTC 时间；不支持其他范围单位、策略修改/删除/展示、索引及自增、DDL 演化、跨表恢复或历史清理，历史会无限增长。时刻在持单写许可时、同步提交前取样。合流后的受保护表 DDL 返回 SQL 1235，普通事务可继续写入。拒绝未知布局，以及在已经分段发布的同一张表上启用历史；其他表可以使用分段导入；旧 reader 的实际拒绝、硬件掉电、完整格式演进和生产验收未验证。
+
+### 2026-11-25 — Rocks 内核表行历史首段
+
+- Added：内部 owner 可按目录表 ID 显式注册普通单整数主键表；typed ROWS 首次旧值与当前行在同步事务中原子提交，可按时间读取单行，拒绝错误表 ID、早于基线与未来时间。注册升级私有行布局标记，旧读者拒绝打开。
+- Validation：真实 SQL 更新、同事务重复写、NULL、回滚、删除和重启历史读取通过；历史暂存后的故障注入与进程强杀、提交后的进程强杀恢复、损坏历史格式拒绝及列块回归通过。`make inventory` 和 `make check` 因继承的内核依赖环退出。
+- Limitations：SQL PITR 仍拒绝；窗口、GC、取消注册、DDL 演化和整表恢复未实现，历史无限增长。时间在同步提交调用前取样，并发提交期间的外部时间与 MO 的精确提交时刻尚未对齐；硬件掉电、完整格式迁移及生产验收未完成。
+
+### 2026-11-25 — Rocks 空表文本 LOAD 接入物理代
+
+- Added：受限持久空表的自动提交文本 LOAD 在原事务和 Engine 许可内准入，分段同步行，编出同代列块及 DATE 区间统计，然后原子发布引用。每块列负载与头使用一次有界同步写。复用 INSERT 转换和主键编码，空列块范围沿用行读取。更新、清理和派生列块统一路由到已发布的代。
+- Validation：文本 LOAD 真实 SQL 覆盖多段、迟发重复键回滚、权限、复合主键、无主键、UPDATE/DELETE 和重开；MySQL 协议覆盖旧快照，以及服务进程在发布前后强杀恢复。项目门禁及其余测试结果见本阶段 RESULT。
+- Limitations：索引、外键、自增、向量及非空表使用原路径；单行超段预算拒绝。没有孤儿 GC，真实介质故障和完整兼容验收仍待完成。
+
+### 2026-11-25 — Rocks 空表物理代 owner 候选
+
+- Added：受限持久空表的行、列块目录与载荷可按 1 MiB 写批同步封存在隐藏有序键，原子发布代引用；typed-table 统一解析点查、双向范围和后续写，旧快照沿用原视图。代号不复用，见 ADR 0175。
+- Validation：定向验证覆盖写批预算、覆盖和删除、私有与旧快照、多个代、进程强杀、SQL 行及实际列块与后续更新；完整结果和版本见本阶段 RESULT。
+- Limitations：该阶段尚未接入 LOAD 或 Engine 写许可；其后的 SQL 接入见上方条目。未实现旧代和孤儿 GC；不覆盖真实介质故障、旧二进制兼容及完整持久化验收，不声明事务峰值内存或性能收益。
+
+### 2026-11-25 — 本地 MO 机制合流
+
+- 分支元数据使用 v81，保留 v80 全文库的读取。分支直接升级时在同一事务初始化全文元数据。
+- 类型化等值键归入共享键模块。语句上下文持有聚合和 JOIN 共用的 spill 预算。快照通过会话提供的目录操作执行跨账号检查。
+
+### 2026-11-25 — RocksDB SI 无发布事务的冲突判定
+
+- Fixed：Rocks SQL 的纯锁定读与成功回滚不再让已有 SI 快照误判为写写冲突；锁定读后升级为写事务时仍保守追踪可能的提交。redb 行为不变。
+- Validation：内核事务快照测试覆盖纯锁定读的自动提交、显式提交、回滚、写后回滚及真实写提交冲突；详细测试和环境见本阶段 `txn-locking/RESULT.md`。
+- Limitations：全局写许可仍串行化原生写；逻辑点锁的覆盖范围见同日条目。提交结果未知和无法证实未发布的路径仍可能产生保守冲突；`make check`、`make inventory` 受既有依赖环阻断。
+
+### 2026-11-25 — 有符号整数内连接批探测候选
+
+- Changed：同一只读视图中的普通 INNER JOIN，在存储探测叶、单个有符号整数等值键、固定宽度探测投影且适用既有运行时过滤时，按有界类型化列批收集构建侧行号，只物化命中行并复验完整 ON；批解码回滚长度按批复用。其他类型、可变宽度探测投影、外连接、写视图、缓存扫描、叶谓词、超出过滤阈值和溢写保留原路径。
+- Validation：redb 与 rocks-sql 定向结果和批计数、JOIN 回归及 MySQL 协议测试结果见本次 analytics-batch-probe 验收记录。`make check` 和 `make inventory` 均因共同基线的内核依赖环失败。
+- Limitations：只覆盖单个安全整数键，仍逐键调用标准库哈希查找；不是完整 MO 批哈希表或通用向量 JOIN，不声明端到端性能提升。扫描预留是逻辑估算而非 RSS 上限，预算不足时回退；旧行及事务差异以定向验证范围为准。
+
+### 2026-11-25 — WHERE 相关 EXISTS 的有界半连接 / 反连接
+
+- Changed：外侧单表普通 SELECT 的 WHERE 顶层合取中，安全的内侧单表整数等值相关 EXISTS / NOT EXISTS 使用一次有界去重键构建和存在探测；复用 JOIN 键、原绑定、内侧残余、权限及事务视图。复杂形状、键表示不兼容或构建预算不足继续原路径，NOT IN 保持三值逻辑。
+- Validation：redb 与 rocks-sql 定向 SQL 对多外行、重复、NULL、残余、空键、OR/LIMIT/外侧 JOIN/不同整数表示及预算回退检查结果和构建次数；两侧权限与事务回滚定向测试通过。RocksDB 临时 MySQL 协议服务验证 EXISTS / NOT EXISTS，上一轮运行时过滤的内核及协议守护通过。
+- Limitations：仅覆盖非聚合普通 SELECT 的有限形状；通用 MARK / NOT IN、批量探测、列读取优化和完整 MO 对齐留待后续。`make check` 和 `make inventory` 在共同基线的五条依赖环处退出 2。
+
+### 2026-11-25 — INNER JOIN 构建侧运行时过滤
+
+- Changed：普通安全哈希 INNER JOIN 的存储探测叶在空非 NULL 构建键集时直接跳过探测；最多 10,000 个不同键使用现有存储叶预过滤，包括仅输出键的查询，超限继续普通探测。残余 ON 条件、重复、NULL 与外连接沿用原语义。
+- Validation：redb、rocks-sql SQL 单测及来源权限守护通过；RocksDB 经临时本机 MySQL 协议服务测试通过。同一键投影 SQL 的基线/当前哈希探测分别为 20,001/2 行，结果均为 3 行；空构建为 0 行。`make inventory` 被共同基线依赖环阻断；完整 `make check` 沿用基线失败证据。
+- Limitations：不覆盖外连接过滤、MARK/SEMI/ANTI、外部连接溢写、动态 MO 阈值或通用批量探测；未声明整体 MO 兼容或性能收益。
+
+### 2026-11-25 — IVFFLAT 有界主键预过滤
+
+- Changed：单列整数主键的有界常量 IN 路径，在同一事务视图按主键定位并约束 IVFFLAT 候选，保留原始谓词和精确排序。
+- Validation：redb 与 RocksDB 的 IVFFLAT SQL 测试，以及独立 Rocks 服务的 MySQL TCP 与无索引精确参照通过；包含事务、回滚、旧快照、参数、重复值、NULL 与 OFFSET。详细命令和日志见本轮 fusion-vector RESULT。
+- Limitations：NULL 向量、候选不足、超过 256 个键、距离参数为表达式及其他谓词回退原精确路径；不引入带过滤条件的近似召回。`make check`、`make inventory` 受共同基线的内核依赖环阻断，未对固定 MO 服务做协议对照。
+
+### 2026-11-25 — default FULLTEXT 持久 posting（有界）
+
+- Added：独立 CREATE FULLTEXT INDEX 的 default parser 在 v80 中事务回填词项、行身份和位置，DML 随行提交更新；顶层单词自然语言 MATCH 使用已完成的 posting 读取候选。
+- Fixed：投影裁剪与表达式常量判定识别 MATCH 的列依赖，避免漏读正文或复用首行匹配结果。
+- Validation：redb 与 RocksDB 定向 SQL、旧索引扫描回退、提交、回滚、重启、持久候选读取以及故障注入和进程强杀验证；独立临时 redb 服务通过真实 MySQL 客户端验证 DDL、回滚和重启。详细构建和退出码见本轮 fulltext RESULT。
+- Limitations：已有索引、内联索引、CLONE、部分 ALTER、TRUNCATE 和 ngram 仍回退扫描；其他 MATCH 形状及统计仍扫描原表，未作性能承诺。旧 reader 不支持 v80，完整项目门禁受共同基线依赖环阻断。
+
+### 2026-11-25 — Rocks RC 整数主键点行锁
+
+- Changed：普通持久表的单整数主键无符号数字字面量等值锁定读和安全点 UPDATE/DELETE 接入事务 Row owner；等待后刷新并重验表身份，写入仍由原生单写许可串行。其他形状和 publication 写使用 Exclusive；持有原生写许可后的锁升级冲突立即返回 1205。
+- Validation：Rocks 行锁测试 11/11、事务隔离 12/12、owner 5/5 及 redb 事务隔离 12/12 通过；独立 loopback MySQL 网关运行指定 Go 裁判退出 0，两个并发判据通过。`make check` 和 `make inventory` 均因既有内核依赖环退出 2；Rocks 单库 Clippy 因其他既有源码中的 16 项告警退出 101。
+- Limitations：仅覆盖单整数主键不带符号的单个数字字面量等值，复杂条件、复合及其他类型主键仍保守锁定；带二级索引、外键或被外键引用的写仍用 Exclusive。无死锁检测，多个行锁持有者升级可能超时；未声明完整 MO 行锁兼容或新增持久化保证。
+
+### 2026-11-25 — Rocks 逻辑锁 owner 阶段增量
+
+- Added：Rocks Engine 增加事务 holder/waiter，与现有保守写入口共享 Exclusive；排队支持冲突次序、重入、超时、取消和析构释放，并先于原生写闸门取得许可。
+- Validation：Rocks `cargo check` 通过；锁 owner 定向测试 5/5、Rocks 与 redb 的事务隔离测试各 12/12 通过；格式及 diff 空白检查通过。按本轮要求未重新运行项目门禁。
+- Limitations：SQL 行键尚未接入，RC 不同键写仍串行；尚不能声明 MO 行锁兼容。保守许可升级、目录重验、快照推进及完整事务路径仍需后续接入和验证。
+
+### 2026-11-25 — RC 行锁候选（未完成）
+
+- Added：记录 MO 行锁与 RC 快照参考，增加 Rocks SQL 的不同键、同键、范围写及 DDL 并发验收测试。
+- Validation：`cargo fmt --all -- --check` 通过；`make check` 和 `make inventory` 均因已有内核依赖环退出 2。新增测试尚待运行。
+- Limitations：生产行锁尚未实现，测试不能视为通过或兼容性声明；保守写入口的阶段接入见上条，SQL 行锁及事务级资源回收仍须接入。
+
+### 2026-11-25 — Data Branch 直接父子合并
+
+- Added：管理员在自动提交下可用 `DATA BRANCH MERGE source INTO target` 对直接父子表作三方合并；采用持久保护表和表 ID，共同基点外的独立增删改保留，冲突在写入前拒绝，写入由既有行和索引 owner 事务处理。
+- Fixed：分支启动校验及时释放数据库目录句柄，避免 redb 重开含分支的数据库时重复打开同一表。
+- Validation：Rocks SQL 定向测试覆盖重启、双向合并、增删改、同键和唯一约束冲突、索引、身份重建拒绝；行／索引写入时注入失败及强杀后恢复。真实 MySQL 协议入口覆盖重启后合并和冲突。完整门禁以本次证据为准。
+- Limitations：只支持同库相同普通 schema、单整数主键和整数／文本字段；拒绝自增、外键与被引用表、特殊索引及显式事务。多层或兄弟 LCA、无共同基点、DIFF、其他冲突策略、复杂类型及按历史事件差分尚未实现；沿用分支已有的 v81。
+### 2026-11-25 — 依赖环门禁诊断
+
+- Fixed：代码清点的依赖环检查避免在稠密依赖图上重复遍历所有路径，仍拒绝有环图并报告环路径。
+- Validation：依赖检查器单元测试通过；与独立拓扑消除算法对照全部 65,536 个四节点有向图，环的接受/拒绝一致。`make check` 与 `make inventory` 均因现存依赖环退出 2。
+- Limitations：现有源码依赖环仍需修复；此更改不解除项目门禁，也未实现事务、查询或检索对齐。
+
+### 2026-11-25 — 更新 MO 对齐基线
+
+更新 README、兼容矩阵和路线图中的真实 RocksDB 接入、事务性 IVFFlat、命名快照、发布订阅、导入及分析执行现状。记录当前三组未完成机制及实现交付后再进入同配置验收的顺序。
+
+### 2026-11-25 — 范围列块候选（验证中）
+
+- Changed：RocksDB 派生列块候选使用有界行键范围，按完整区间失效，LOAD 按有限前缀累计跨解析批封存，读取按投影并拆回执行批。首次封存升级私有行表标记至 v4；保留 v1–v3 读取。
+- Fixed：候选在事务结束时单独封存尾前缀，避免顺序分批 LOAD 重封尾前缀时撤销前一批的大范围；此前候选在 SF1 预检中出现部分行回退。
+- Validation：内核定向测试覆盖跨批物理块、区间空隙写入、回滚和旧快照；SQL 和其他测试结果以本阶段产物为准。
+- Limitations：候选仍需跨版本、故障恢复、真实 SQL 读写开销与同配置 SF1 验收；旧 reader 拒绝 v4 的实际行为待验证。原始单条 LOAD 的事务内存问题未改动。
+
+### 2026-11-25 — DATE 列载荷编码
+
+- Changed：规范形态的 DATE 列按四字节字段及 NULL 位图封存，非规范字符串保留 JSON；首次封存升级私有布局标记，读取兼容前两版。块目录、事务预算和失效规则不变。
+- Validation：编码、旧版数据读取、混合更新删除回滚、重启、事务中进程强杀及 WAL 满盘故障后的重启恢复通过；MO 与候选在分批 SF1 上各执行 22 题预热和正式轮，88 个输出与 golden SHA 一致。Q6 投影编码载荷从 253129178 降至 168409028 字节；重复计时受跨卷和缓存混杂影响，证据见 column-read-stage。
+- Limitations：旧版服务拒绝首次封存后的库；DATE 写入需编码并在读取时还原字符串，尚未证明稳定耗时或写入收益。封存各阶段故障注入、断电和物理介质故障未验证；满盘时提交结果可能未知，需恢复后确认；`make check` 和 `make inventory` 均受既有内核依赖环阻断，正式独立验收待完成。
+
+### 2026-11-25 — 列块扫描诊断与批量读取取舍
+
+- Changed：列块扫描遥测区分列载荷读取、解码、行间隙和下游处理。此前同快照 MultiGet 候选因未证明稳定净收益而撤销。
+- Validation：同私有卷、相同预热顺序 ABBA 对照的 24 次 Q6/Q9/Q21 均通过 golden 和输出哈希；耗时与主机负载见 column-read-stage 记录。
+- Limitations：样本存在顺序趋势和波动，不能据此证明 MultiGet 受益或回退；完整项目门禁此前受内核依赖环阻断。
+
+### 2026-11-25 — RocksDB 只读探测与物理列扫描
+
+- Changed：主键探测在同一只读算子内复用已解析的表和存储句柄。密集批写可以在当前 RocksDB 事务内封存物理列块，更新原行时同步撤销派生块。聚合按投影读列并依据首个 DATE 条件的块边界剪枝。单键内连接可以在有列块的探测侧直接检查批内的键，命中后再物化 SQL 行。
+- Validation：验收覆盖快照、提交、回滚、原行回退、分批 SF1 和两引擎逐题输出，实测结果记在本次 direct-sql/RESULT.md。
+- Limitations：列块只覆盖能由现有批执行器表示、范围足够密集并且落在预算内的行。首次封存升级 RocksDB 私有行表标记。写事务继续读取其自身的行修改，未封存的旧库按原行扫描。
+
+### 2026-11-25 — 有界相关 EXISTS 候选集合（验证中）
+
+- Changed：在同一只读视图的普通内连接中，针对有等值关联键和单个不等关联谓词的 EXISTS/NOT EXISTS，达到一定探测次数后尝试从外层连接构造候选键，并用内层残余谓词及分组最小/最大值构造有界摘要。整数候选和摘要采用紧凑表示，适用时按主键前缀读取候选组；相关子查询计划中重复的单整数主键查找使用受限的算子内缓存并重验连接条件。不支持的类型、预算超限和不适用的连接形状回退已有路径，稀疏主键探测保留。
+- Changed：含子查询的多表内连接在已有完整小表统计和本地过滤条件时，可优先连接该小表；实际执行仍遵循连接内存预算，其他查询保留已有选择规则。
+- Fixed：连接节点隔离临时 schema 的类型求值缓存，避免不同节点复用栈地址时误用列类型；摘要对可压缩的整数极值使用窄表示，超出范围时在预算内升级为宽表示。
+- Validation：针对重复、NULL、不等、残余条件、同一事务快照和超预算回退的测试已运行；真实 Q21 容器复测与完整回归尚在进行，结果以 `q21-stage/RESULT.md` 为准。
+- Limitations：本优化不改变公开 SQL 契约或存储格式；写视图和不适合摘要的形状仍使用既有路径，完整项目门禁目前受既有内核依赖环影响。
+
+### 2026-11-25 — 连接顺序候选
+
+- Changed：逗号内连接的主键查找链以无过滤来源开始、且没有完整统计的小型已过滤来源时，允许尝试连通的过滤优先顺序；两侧统计均未完整时优先尝试构建已过滤的一侧，沿用既有预算与溢写路径。
+- Validation：JOIN 套件 21/21、格式与差异空白检查通过；2 CPU / 4 GiB 容器中的 SF1 分批数据上，两侧 22 题 golden 全通过且与旧版输出逐字节一致。候选 Q9 为 25.818 秒，旧版为 65.045 秒；单轮、固定顺序，不能外推。初版造成 Q7 溢写及 Q2 变慢，经收紧规划条件后复测通过。`make check` 和 `make inventory` 因既有内核依赖环退出，完整门禁未通过。
+- Limitations：本次未实现 Q21 的去相关或 Q6 的持久列投影和块裁剪；局部过滤仅是启发式，不能保证适用于所有数据分布，稀疏探测仍走既有主键路径。
+
+### 2026-11-25 — RocksDB SQL 候选构建
+
+- Added：`make build STORAGE=rocks-sql` 和容器构建参数 `STORAGE=rocks-sql` 将现有 Go MySQL/Rust SQL 服务接到 RocksDB。主目录、行和索引在同步事务内发布，读事务持有引擎快照。独立库目录拒绝与 redb 主库混用。
+- Validation：本地跨进程 SQL 强杀恢复覆盖 partial、precommit、committed 三种状态。动态列对象和事务并行优化的边界见 [ADR 0173](docs/adr/0173-rocksdb-sql.md)。
+
+### 2026-11-23 — 批扫描定化解码内核
+
+- Changed：持久行的 JSON 数组在类型化批扫描中由 schema 顺序字节扫描器直接抽取投影列，未投影列跳过而不经 serde 逐 token 反序列化。引用 MO CN 列批读取的投影语义（`pkg/sql/colexec` 列批算子、`pkg/vm/engine/disttae` 列数据读路径），在现有行格式上实现投影列直取。转义字符串、非规范数字、未知变体或行超出 schema 时安全截断已写列并整行回退 serde 路径，错误语义与既有行为逐字一致。
+- Validation：新增 5 项单测覆盖 fast/serde 等价（全类型、部分投影与 NULL、超精度 DECIMAL 不窄化）、转义回退、失败状态与纯 serde 一致及超 schema 拒绝。全量回归绿：lib 151 通过/0 失败/1 设计忽略，`batch_plane` 集成 4/4，五套件（ivfflat、relation/transaction snapshots、vector_metrics、vector_ops）27 通过/0 失败/2 条件忽略，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets` 退出 0。官方 mo-tpch `run.sh` 原样 Q6（对等 2CPU/4GiB 无 swap 容器、8 MiB redb cache、原样 SQL 与官方 runner）：cold 14,777ms→11,199ms（-24.2%）、hot 14,475ms→9,521ms（-34.3%），官方结果 `61660051.7967` 与基线逐字一致；遥测显示收益来自 json_decode_alloc_ms 5,132→3,197（-37.6%），行数 6,001,215 与批数 5,861 不变，下游/过滤/聚合时间持平。
+- Limitations：收益限于行 JSON 的解析开销；Q6 剩余大头是 redb 页迭代与全行 payload 物理读取（冷.scan_total 11.19s 中 json 解码仅 3.20s），该部分属存储底座读取成本，由树外 redb/RocksDB 公平对照覆盖，不在本块范围内。物理列裁剪格式（持久层投影裁剪）是与底座选型交互的后续独立块。本块与继承的批面/向量 dirty 同文件混合，提交边界未分割，整体 commit 待后续授权统一处理。
+
+### 2026-11-23 — IVFFLAT 距离与嵌套读取
+
+- Fixed：平方 L2 候选按平方值排名。NULL 和与索引列精度不同的显式向量参数交由标量 SQL 路径处理。写事务在嵌套读取前释放 ANN 回表用的行表句柄，只物化既有预算内的候选行。
+- Changed：保留两处与 VECF32 标量合同对应的断言纠正。旧 reader 回归按 v68 和采用 v1 布局的 reader 分别核验退出和拒绝原因。规范化一处批执行布尔表达式排版。
+- Validation：新增无索引对照、平方距离和写事务内嵌套读用例。当前改动待 gg 实跑。旧产物身份、过滤 ANN 性能、官方端到端和 4 GiB 混压仍待验证。
+
+### 2026-11-23 — IVFFLAT 按簇扫描与过滤 Top-N
+
+- Fixed：无 WHERE 的 IVFFLAT 仅访问选中簇，用有限堆留存候选并在同一视图流式回表。带 WHERE 的向量距离排序使用普通精确 SQL Top-N，先过滤再截断，避免固定倍数候选提前丢弃满足谓词的行。保留 F32/F64 距离、取消及 ANN probe 边界。
+- Changed：IVF 物理布局 v2 将载荷按簇组织，以独立行定位表维护同事务 DML。旧 v1 在 Immediate 启动事务升级，旧 reader 会拒绝新布局。行、质心、定位、索引及目录的事务边界不变。见 [ADR 0153](docs/adr/0153-transactional-ivfflat.md)。
+- Validation：固定小型 fixture 上，1,000 条未探测簇数据下解码由 1,003 次降至 3 次，过滤回归由 0/10 行恢复为 10/10。聚焦检查覆盖向量 DML、回滚、旧读视图、租户、命名快照、重开、物理布局升级及故障与进程强杀。
+- Limitations：带 WHERE 的一般谓词可能扫描基表，尚未验收过滤 ANN、真实掉电/满盘或官方向量差分与性能。两条既有 IVFFLAT F32 距离断言在修复前后同样失败。聚合 check 的 inventory 阶段超时，继承的批执行格式差异继续保留。
+
 ### 2026-11-23 — 租户、账户与跨账户快照恢复
 
 - Added/Changed：按 ADR 0172 将快照元数据升至 v79，持久化 tenant owner 与非系统账户名称；系统 `moadmin` 与普通账户 `accountadmin` 复用各自管理边界，系统账户可为普通账户创建 account 快照。新增 `RESTORE ACCOUNT source{snapshot=...} [TO ACCOUNT target]`：源 owner 与目标 tenant 分离，原地或跨账户恢复先删除目标非内建用户库再克隆源副本，保留目标认证、用户和角色目录，跨账户对象分配新身份并推进目标临时库代际。旧 v78 系统 account 快照继续按 `sys` 读取，旧二进制通过统一版本检查拒绝 v79。
@@ -2449,3 +2627,7 @@
 - 当前不能替代 MO，未测量数据库性能、内存或 CPU 收益。
 - C ABI v1 当前仅三个只读查询函数；未来查询接口仍是设计草案。
 - Arrow、SQL parser、执行器、存储引擎和共识组件均未引入运行时依赖。
+# Data Branch CREATE TABLE (in progress)
+
+- Added the bounded same-database `DATA BRANCH CREATE TABLE dst FROM src` path with independent target and internal protection copies, table-ID edges, and format v81 validation. Explicit transactions, disabled autocommit, prepared statements, non-administrators, advanced syntax, non-primary-key tables and foreign keys are rejected. MO's branch quota and catalog projections, diff, merge, PITR and protection reclamation remain unsupported.
+- Validation: RocksDB targeted SQL and snapshot regression tests, protected-base/version checks, injected failures and process kills at three creation stages, and a private-loopback MySQL client/restart probe passed. `make check` and inventory are blocked by existing dependency cycles; full storage durability and power-loss recovery are not certified. Detailed evidence is in the task RESULT.md.

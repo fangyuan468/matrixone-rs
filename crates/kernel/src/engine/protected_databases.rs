@@ -1,6 +1,6 @@
 //! Durable per-tenant database write protection for non-administrator roles.
 use super::*;
-use redb::TableDefinition;
+use crate::kv::TableDefinition;
 use sqlparser::{
     ast::{ShowStatementFilter, Statement},
     dialect::MySqlDialect,
