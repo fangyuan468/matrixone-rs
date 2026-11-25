@@ -11,6 +11,8 @@ mo-rust 已有 VECF32/VECF64、标量距离函数、事务性 Schema 与普通�
 
 ## 决策
 
+2026-11-26 距离范围增量：对普通排序或 `mode=pre`，从顶层 AND 提取与未包装的排序距离调用完全相同、右侧为数值字面量的 `<`、`<=`、`>`、`>=`。选定 centroid 的 entry 在有限堆截断前以原 SQL 表达式及向量宽度求值，完整 WHERE 仍在回表后复验；其余关系条件仍按原预过滤规则处理，不安全形态回退。探测之外的候选仍有 ANN 召回边界，不改变持久格式或事务边界。参考固定 MO `pkg/sql/plan/apply_indices_vector.go::getDistRangeFromFilters`、`apply_indices_ivfflat.go`，Matrix Origin Apache-2.0，未复制代码。
+
 2026-11-26 关系候选增量：在现有同事务视图和内存预算内，`mode=pre` 的身份预过滤扩大到确定性的列与字面量 `IN`、`BETWEEN`、`IS NULL`、`IS NOT NULL`、`NOT` 和 AND/OR 组合，三值逻辑复用 SQL 表达式 owner；完整谓词仍由执行器复验。列之外、非字面量和其他表达式仍回退。MO 参考 `pkg/sql/plan/apply_indices_ivfflat.go::prepareIvfIndexContext` 与 `pkg/vectorindex/ivfflat/search.go::Search`，Matrix Origin Apache-2.0，未复制代码。不改变索引布局和事务规则；距离范围下推和 GLOBAL ScopeBoth 仍未完成。
 
 2026-11-26 pre 候选增量：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::rank_opt`、`pkg/sql/plan/apply_indices_ivfflat.go::prepareIvfIndexContext` 和 `pkg/vectorindex/ivfflat/search.go::getBloomFilter/Search` 控制过滤与探测；小于等于 100 个关系键直接读取索引 entry，大集合先按 probe 选 centroid，再在 entry 读取时过滤身份，原 WHERE 和距离排序仍复验。当前仅接收简单列与字面量比较合取、根 SELECT 的单个 `mode=pre`；其他谓词回退 SQL 路径，其他 rank 选项拒绝。`probe_limit` 会话默认 5，范围 1..80000。固定 MO 删除旧 preload 路径，`ivf_preload_entries` 会话值仅保存。GLOBAL 设置暂拒绝；本增量不改变持久布局或事务、权限 owner。参考 Matrix Origin Apache-2.0 源码，未复制代码。

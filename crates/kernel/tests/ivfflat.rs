@@ -28,6 +28,89 @@ fn nearest(session: &mut Session, table: &str, vector: &str, limit: usize) -> Ve
 }
 
 #[test]
+fn distance_range_filters_selected_lists_before_topk() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranged(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 100)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO ranged VALUES {values},(241,1,NULL)"),
+    );
+    let range = "SELECT id FROM ranged WHERE l2_distance(embedding,'[0]') >= 101 AND l2_distance(embedding,'[0]') < 106 ORDER BY l2_distance(embedding,'[0]') LIMIT 5";
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    sql(
+        &mut session,
+        "CREATE INDEX ranged_ivf USING ivfflat ON ranged(embedding) LISTS=8",
+    );
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    let combined = "SELECT id FROM ranged WHERE cohort=1 AND l2_distance(embedding,'[0]') > 101 AND l2_distance(embedding,'[0]') <= 106 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(
+        ids(sql(&mut session, combined)),
+        vec![102, 103, 104, 105, 106]
+    );
+    sql(&mut session, "SET probe_limit=1");
+    assert!(ids(sql(&mut session, range)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "UPDATE ranged SET embedding='[102.5]' WHERE id=1",
+    );
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 1, 103, 104]);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    let disjunction = "SELECT id FROM ranged WHERE l2_distance(embedding,'[0]') > 239 OR id=1 ORDER BY l2_distance(embedding,'[0]') LIMIT 5";
+    assert_eq!(ids(sql(&mut session, disjunction)), vec![1, 240]);
+}
+
+#[test]
+fn distance_range_matches_sql_comparisons_at_both_vector_widths() {
+    for width in ["VECF32", "VECF64"] {
+        for (function, op_type, threshold) in [
+            ("l2_distance", "vector_l2_ops", "1.4142135623730951"),
+            ("l2_distance_sq", "vector_l2_ops", "2"),
+            ("inner_product", "vector_ip_ops", "-1"),
+            ("cosine_distance", "vector_cosine_ops", "0.5"),
+        ] {
+            let fixture = Fixture::new();
+            let mut session = fixture.session();
+            sql(
+                &mut session,
+                &format!("CREATE TABLE vectors(id INT PRIMARY KEY, embedding {width}(2))"),
+            );
+            sql(
+                &mut session,
+                "INSERT INTO vectors VALUES (1,'[1,0]'),(2,'[0,1]'),(3,'[1,1]'),(4,'[2,0]'),(5,NULL)",
+            );
+            let query = format!(
+                "SELECT id FROM vectors WHERE {function}(embedding,'[1,0]') <= {threshold} ORDER BY {function}(embedding,'[1,0]') LIMIT 5"
+            );
+            let expected = ids(sql(&mut session, &query));
+            sql(
+                &mut session,
+                &format!(
+                    "CREATE INDEX vec_idx USING ivfflat ON vectors(embedding) LISTS=1 OP_TYPE '{op_type}'"
+                ),
+            );
+            sql(&mut session, "SET probe_limit=1");
+            assert_eq!(
+                ids(sql(&mut session, &query)),
+                expected,
+                "{width} {function}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rank_pre_uses_relational_keys_and_configured_centroid_probes() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

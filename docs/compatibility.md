@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，IVFFLAT 距离范围）：** 顶层合取中与排序完全相同的距离函数和数值上下界可在候选截断前过滤；保留完整 SQL 复验，选定 centroid 之外的召回仍受 probe 限制。复杂形状回退，全文 JOIN 和 GLOBAL 向量变量仍未完成；验收及范围见检索模块 RESULT。
+
 **Partially confirmed（2026-11-26，IVFFLAT 组合预过滤）：** 在既有 `mode=pre` 中，确定性的 IN、BETWEEN、NULL 检查、NOT 和 AND/OR 可进入关系身份预过滤；Rocks 测试覆盖 NULL 三值语义及不同 probe 数的真实 ANN 召回。GLOBAL 向量变量、距离范围下推和更复杂表达式仍未完成，官方与客户端证据见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，全文布尔候选）：** 布尔必需项及正向可选项、前缀、短语和安全 MATCH 析取可走持久 posting；排除、位置、完整谓词和分数仍复验。Rocks 扫描对照覆盖 NULL、重复命中和事务回滚。JOIN 全文绑定、复杂未覆盖形态与官方完整兼容未完成，官方及客户端结果见检索模块 RESULT。

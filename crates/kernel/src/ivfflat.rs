@@ -1128,6 +1128,14 @@ struct CandidateScan<'a> {
     wide: bool,
     limit: usize,
     membership: Option<(&'a str, &'a BTreeSet<String>)>,
+    range: Option<RangeFilter<'a>>,
+}
+
+struct RangeFilter<'a> {
+    predicates: &'a [&'a Expr],
+    schema: &'a Schema,
+    column: usize,
+    context: EvalContext<'a>,
 }
 
 fn scan_candidates(
@@ -1148,6 +1156,25 @@ fn scan_candidates(
             return Err(storage("IVFFLAT entry belongs to a different list"));
         }
         let distance = scan.metric.distance(&vector, scan.query, scan.wide)?;
+        if let Some(range) = &scan.range {
+            let mut row = vec![Cell::Null; range.schema.fields.len()];
+            row[range.column] = if scan.wide {
+                Cell::Vector64(vector)
+            } else {
+                Cell::Vector(vector.into_iter().map(|v| v as f32).collect())
+            };
+            for predicate in range.predicates {
+                if crate::expr::truth(crate::expr::eval(
+                    predicate,
+                    Some(range.schema),
+                    &row,
+                    range.context,
+                )?)? != Some(true)
+                {
+                    return Ok(());
+                }
+            }
+        }
         if candidates.len() == scan.limit {
             let worst = candidates.peek().expect("positive candidate limit");
             if !distance
@@ -1315,6 +1342,61 @@ fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
     .then_some((function, args))
 }
 
+// MO apply_indices_vector.go::getDistRangeFromFilters: extract only conjuncts
+// using the same distance call as ORDER BY. Keep the complete SQL predicate for
+// final evaluation, and do not extract from OR or rounded distance expressions.
+fn distance_ranges<'a>(
+    selection: &'a Expr,
+    distance: &Expr,
+    ranges: &mut Vec<&'a Expr>,
+) -> Option<Expr> {
+    fn numeric_literal(expression: &Expr) -> bool {
+        match crate::bind::unparenthesized(expression) {
+            Expr::Value(Value::Number(_, _)) => true,
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Plus | sqlparser::ast::UnaryOperator::Minus,
+                expr,
+            } => {
+                matches!(
+                    crate::bind::unparenthesized(expr),
+                    Expr::Value(Value::Number(_, _))
+                )
+            }
+            _ => false,
+        }
+    }
+    let expression = crate::bind::unparenthesized(selection);
+    if let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        right,
+    } = expression
+    {
+        let left = distance_ranges(left, distance, ranges);
+        let right = distance_ranges(right, distance, ranges);
+        return match (left, right) {
+            (Some(left), Some(right)) => Some(Expr::BinaryOp {
+                left: Box::new(left),
+                op: BinaryOperator::And,
+                right: Box::new(right),
+            }),
+            (left, right) => left.or(right),
+        };
+    }
+    if let Expr::BinaryOp { left, op, right } = expression
+        && matches!(
+            op,
+            BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq
+        )
+        && crate::bind::unparenthesized(left) == crate::bind::unparenthesized(distance)
+        && numeric_literal(right)
+    {
+        ranges.push(expression);
+        return None;
+    }
+    Some(selection.clone())
+}
+
 fn indexed_column(expression: &Expr, schema: &Schema) -> Option<usize> {
     let name = match crate::bind::unparenthesized(expression) {
         Expr::Identifier(name) => &name.value,
@@ -1464,6 +1546,16 @@ fn plan_search(
     let Some((index, parameter)) = matched else {
         return Ok(None);
     };
+    let mut ranges = Vec::new();
+    let remaining = if matches!(crate::bind::unparenthesized(&expression), Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case(&function_name))
+    {
+        select
+            .selection
+            .as_ref()
+            .and_then(|selection| distance_ranges(selection, &expression, &mut ranges))
+    } else {
+        select.selection.clone()
+    };
     // A filtered query previously evaluated the distance only in SQL. Avoid
     // evaluating arbitrary or volatile expressions an extra time in planning.
     if select.selection.is_some()
@@ -1472,7 +1564,7 @@ fn plan_search(
         return Ok(None);
     }
     let prefilter = if crate::sql::rank_pre(query) {
-        if let Some(selection) = &select.selection {
+        if let Some(selection) = &remaining {
             let Some(keys) = relational_keys(selection, schema, view, name, context, cancel)?
             else {
                 return Ok(None);
@@ -1486,7 +1578,7 @@ fn plan_search(
     };
     let restricted_keys = if let Some(keys) = &prefilter {
         (keys.len() <= 100).then(|| keys.iter().cloned().collect())
-    } else if let Some(selection) = &select.selection {
+    } else if let Some(selection) = &remaining {
         let Some(keys) = restricted_primary_keys(selection, schema, view, name, context, cancel)?
         else {
             return Ok(None);
@@ -1557,6 +1649,12 @@ fn plan_search(
             wide,
             limit: keys.len(),
             membership: None,
+            range: (!ranges.is_empty()).then_some(RangeFilter {
+                predicates: &ranges,
+                schema,
+                column: index.columns[0],
+                context,
+            }),
         };
         let found = match view {
             View::Read(tx, _, _) => scan_restricted_candidates(
@@ -1636,6 +1734,12 @@ fn plan_search(
         wide,
         limit: limit as usize,
         membership: prefilter.as_ref().map(|keys| (table.as_str(), keys)),
+        range: (!ranges.is_empty()).then_some(RangeFilter {
+            predicates: &ranges,
+            schema,
+            column: index.columns[0],
+            context,
+        }),
     };
     let mut candidates = match view {
         View::Read(tx, _, _) => scan_candidates(
@@ -1654,10 +1758,11 @@ fn plan_search(
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
     if crate::batch::telemetry_enabled() {
         eprintln!(
-            "mors_ivfflat_ann probes={} selected_lists={} membership_keys={} candidates={}",
+            "mors_ivfflat_ann probes={} selected_lists={} membership_keys={} range_predicates={} candidates={}",
             probes,
             selected.len(),
             prefilter.as_ref().map_or(0, BTreeSet::len),
+            ranges.len(),
             candidates.len()
         );
     }
@@ -1725,6 +1830,7 @@ mod tests {
             wide: false,
             limit: 1,
             membership: None,
+            range: None,
         };
         for id in 0..3 {
             entries

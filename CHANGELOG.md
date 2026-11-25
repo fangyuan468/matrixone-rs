@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — IVFFLAT 距离范围候选
+
+- Changed：普通排序和 `mode=pre` 的安全合取中，与排序距离函数完全相同的数值范围在选定 centroid 的 entry 上、Top-K 截断前求值；完整 WHERE 继续复验。
+- Validation：Rocks 定向测试及原版 SQL、真实 MySQL 客户端验收记录见检索模块 RESULT。范围仍受 probe 召回限制；全文 JOIN、GLOBAL 向量变量和复杂距离谓词尚未完成。
+
 ### 2026-11-26 — IVFFLAT 组合关系预过滤
 
 - Changed：`mode=pre` 可对有界、确定性的 IN、BETWEEN、NULL 检查、NOT 及 AND/OR 组合构造同事务关系候选，并在选定 centroid 的 entry 中过滤。
