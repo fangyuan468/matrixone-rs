@@ -15,6 +15,7 @@ use std::{
 };
 
 mod external;
+mod fulltext;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
@@ -62,6 +63,8 @@ struct Source {
     fields: Vec<Field>,
     primary: Vec<usize>,
     row_key: bool,
+    fulltext_schema: Option<Schema>,
+    fulltext_candidates: Option<Vec<String>>,
 }
 
 impl Source {
@@ -209,6 +212,25 @@ impl Binder<'_> {
                     return ControlFlow::Continue(());
                 }
                 let found = match expr {
+                    Expr::MatchAgainst { columns, .. } => {
+                        for column in columns.iter_mut() {
+                            let parts = crate::fulltext::column_parts(column);
+                            let qualifier = parts.as_ref().map(|(name, _)| Ident::new(name));
+                            let original = parts
+                                .as_ref()
+                                .map_or_else(|| column.clone(), |(_, name)| Ident::new(name));
+                            match self.binder.column(qualifier.as_ref(), &original) {
+                                Ok(Some(Expr::Identifier(bound))) => *column = bound,
+                                Ok(_) => {
+                                    return ControlFlow::Break(Error::unsupported(
+                                        "MATCH column cannot be bound to a JOIN source",
+                                    ));
+                                }
+                                Err(error) => return ControlFlow::Break(error),
+                            }
+                        }
+                        return ControlFlow::Continue(());
+                    }
                     Expr::Identifier(name)
                         if !(name.quote_style.is_none() && name.value.starts_with('@')) =>
                     {
@@ -249,7 +271,18 @@ impl Binder<'_> {
 
 fn schema(sources: &[Source]) -> Schema {
     let mut fields = Vec::new();
+    let mut indexes = Vec::new();
     for source in sources {
+        let offset = fields.len();
+        if let Some(original) = &source.fulltext_schema {
+            for index in original.indexes.iter().filter(|index| index.is_fulltext()) {
+                let mut index = index.clone();
+                for column in &mut index.columns {
+                    *column += offset;
+                }
+                indexes.push(index);
+            }
+        }
         for field in &source.fields {
             let mut field = field.clone();
             field.name = format!("__mors_join_{}", fields.len());
@@ -262,7 +295,7 @@ fn schema(sources: &[Source]) -> Schema {
         database_id: None,
         primary_id: None,
         primary: vec![],
-        indexes: vec![],
+        indexes,
         foreign_keys: vec![],
         sequence: None,
         created_time: None,
@@ -608,6 +641,11 @@ fn join_node(
     };
     if let Some(expr) = &mut condition {
         if matches!(constraint, Some(JoinConstraint::On(_))) {
+            if crate::fulltext::contains(expr) && (start != 0 || end != sources.len()) {
+                return Err(Error::unsupported(
+                    "MATCH in nested JOIN ON is not implemented",
+                ));
+            }
             // A nested ON sees only its own left and right subtrees. Its synthetic
             // column offsets are local to the row produced by those subtrees.
             Binder {
@@ -1403,6 +1441,10 @@ fn predicate_sources(
                 return ControlFlow::Continue(());
             }
             match expr {
+                // MATCH columns are Idents inside the expression, not visited
+                // as column expressions. Its candidate owner handles leaf
+                // filtering; keep the complete predicate at the JOIN scope.
+                Expr::MatchAgainst { .. } => self.valid = false,
                 Expr::Identifier(name) => {
                     if let Some(column) = joined_column(expr) {
                         let mut offset = 0;
@@ -2504,6 +2546,20 @@ fn execute_node(
             }
             emit((key, row))
         };
+        if let (Some(keys), Input::Stored(name, false)) =
+            (&sources[*index].fulltext_candidates, &inputs[*index])
+        {
+            let mut completed = true;
+            view.for_each_row_by_key(name, keys.clone(), cancel, &mut |(_, row)| {
+                if filtered((String::new(), row))? {
+                    Ok(true)
+                } else {
+                    completed = false;
+                    Ok(false)
+                }
+            })?;
+            return Ok(completed);
+        }
         if matches!(view, View::Read(..))
             && let Input::Stored(name, false) = &inputs[*index]
             && let Some(values) =
@@ -2796,8 +2852,14 @@ fn execute_node(
         let mut row = l.clone();
         row.extend(r.iter().cloned());
         if let Some(condition) = &compiled_condition
-            && truth(condition.eval_with_prefilter(Some(&current_schema), &row, context)?)?
-                != Some(true)
+            && truth(condition.eval_with_prefilter(
+                Some(&current_schema),
+                &row,
+                EvalContext {
+                    fulltext_filter: true,
+                    ..context
+                },
+            )?)? != Some(true)
         {
             return Ok(None);
         }
@@ -2807,6 +2869,7 @@ fn execute_node(
         && let Some(primary) = hash
             .as_ref()
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
+        && sources[primary.target].fulltext_candidates.is_none()
         // Selective target predicates first try a bounded hash build. If that
         // build overflows, its retry uses the same exact primary-key lookups.
         && (!primary.target_filtered || retry_filtered_primary)
@@ -3175,6 +3238,7 @@ fn execute_node(
                 storage_projection,
             } = &probe_node.kind
             && !sources[*index].row_key
+            && sources[*index].fulltext_candidates.is_none()
             && hash_kind(&sources[*index].fields[*probe_column].kind) == Some(HashKind::Signed)
             && let Input::Stored(name, false) = &inputs[*index]
             && execute_system(name)?.is_none()
@@ -3528,6 +3592,12 @@ fn select_impl(
     sink: Option<&mut RowSink<'_>>,
     update_keys: bool,
 ) -> Result<(Reply, Schema)> {
+    let uses_fulltext = crate::fulltext::needed(query);
+    if uses_fulltext && (update_keys || crate::aggregate::needed(query)) {
+        return Err(Error::unsupported(
+            "MATCH in aggregate or UPDATE JOIN is not implemented",
+        ));
+    }
     let cache_candidate_scans = crate::query::has_subquery(query);
     let apply = crate::series::is_apply(query);
     let mut normalized = query.clone();
@@ -3552,6 +3622,8 @@ fn select_impl(
                 fields: left_schema.fields,
                 primary: vec![],
                 row_key: false,
+                fulltext_schema: None,
+                fulltext_candidates: None,
             }
         } else {
             let left_schema =
@@ -3574,6 +3646,8 @@ fn select_impl(
                 fields: left_schema.fields,
                 primary: vec![],
                 row_key: false,
+                fulltext_schema: None,
+                fulltext_candidates: None,
             }
         };
         let left_sources = [left_source];
@@ -3699,17 +3773,29 @@ fn select_impl(
             }
             _ => vec![],
         };
+        let fulltext_schema = match &input {
+            Input::Stored(name, false)
+                if uses_fulltext
+                    && view.temporary(name)?.is_none()
+                    && view.virtual_system_table(name)?.is_none() =>
+            {
+                Some(source_schema.clone())
+            }
+            _ => None,
+        };
         sources.push(Source {
             origin: std::rc::Rc::new(original_table.relation.clone()),
             alias,
             fields: source_schema.fields,
             primary,
             row_key,
+            fulltext_schema,
+            fulltext_candidates: None,
         });
         inputs.push(input);
     }
     let mut scan_stats = vec![None; inputs.len()];
-    if !apply && !update_keys {
+    if !apply && !update_keys && !uses_fulltext {
         // Resolve unqualified equality columns after every source schema is available;
         // comma joins otherwise retain a cross-product prefix for ordinary TPC-H SQL.
         reorder_comma_sources(
@@ -3880,15 +3966,67 @@ fn select_impl(
     if let Some(limit) = &mut rewritten.limit {
         binder.bind(limit)?;
     }
-    if !apply && !update_keys {
+    if !apply && !update_keys && !uses_fulltext {
         prune_columns(&mut rewritten, tree.as_mut().unwrap(), &mut sources);
     }
+    if !prepare && !apply {
+        if let SetExpr::Select(select) = rewritten.body.as_ref()
+            && let Some(selection) = &select.selection
+        {
+            fulltext::candidates(
+                selection,
+                &mut sources,
+                &inputs,
+                view,
+                context,
+                cancel,
+                None,
+            )?;
+        }
+        if let Some(Node {
+            kind:
+                NodeKind::Join {
+                    left,
+                    right,
+                    mode,
+                    condition: Some(condition),
+                },
+            ..
+        }) = tree.as_ref()
+            && matches!(left.kind, NodeKind::Leaf { .. })
+            && matches!(right.kind, NodeKind::Leaf { .. })
+        {
+            let eligible = match mode {
+                Mode::Inner => None,
+                Mode::Left => Some(right.start),
+                Mode::Right => Some(left.start),
+                Mode::Full => Some(usize::MAX),
+            };
+            fulltext::candidates(
+                condition,
+                &mut sources,
+                &inputs,
+                view,
+                context,
+                cancel,
+                eligible,
+            )?;
+        }
+    }
     let combined = schema(&sources);
+    let join_fulltext = fulltext::Statement::new(view, &sources, &inputs);
     let scope_columns = outer_columns(&sources);
     let context = EvalContext {
         scope_columns: Some(&scope_columns),
+        fulltext: Some(&join_fulltext),
         ..context
     };
+    if !prepare && crate::fulltext::needed(&rewritten) {
+        join_fulltext.prepare(&rewritten, context)?;
+        if let Some(tree) = &tree {
+            join_fulltext.prepare_tree(tree, context)?;
+        }
+    }
     let select = match rewritten.body.as_mut() {
         SetExpr::Select(select) => select,
         _ => unreachable!(),

@@ -15,6 +15,143 @@ fn ids(reply: Reply) -> Vec<i64> {
 }
 
 #[test]
+fn joined_fulltext_uses_source_corpus_and_safe_leaf_candidates() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for name in ["docs", "docs_scan"] {
+        sql(
+            &mut s,
+            &format!(
+                "CREATE TABLE {name}(id INT PRIMARY KEY, body TEXT, category INT{})",
+                if name == "docs_scan" {
+                    ", FULLTEXT INDEX ft(body)"
+                } else {
+                    ""
+                }
+            ),
+        );
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {name} VALUES (1,'red blue red',1),(2,'red green',2),(3,'blue green',1),(4,NULL,1),(5,'yellow',2)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    sql(
+        &mut s,
+        "CREATE TABLE replies(id INT PRIMARY KEY, doc_id INT, body TEXT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO replies VALUES (10,1,'green red'),(11,1,'blue'),(12,2,'yellow'),(13,99,'red'),(14,4,NULL)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON replies(body)");
+    let predicates = [
+        "MATCH(d.body) AGAINST('red blue' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('+red -blue' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('\"red blue\"' IN BOOLEAN MODE)",
+        "(MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(d.body) AGAINST('blue' IN BOOLEAN MODE)) AND d.category=1",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR r.id=12",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(r.body) AGAINST('green' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(r.body) AGAINST('blue' IN BOOLEAN MODE)",
+        "NOT MATCH(r.body) AGAINST('red' IN BOOLEAN MODE)",
+    ];
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for join in ["JOIN", "LEFT JOIN", "RIGHT JOIN"] {
+            for predicate in predicates {
+                let query = |table| {
+                    format!(
+                        "SELECT d.id,r.id FROM {table} d {join} replies r ON d.id=r.doc_id WHERE {predicate} ORDER BY d.id,r.id"
+                    )
+                };
+                assert_eq!(
+                    sql(s, &query("docs")).rows,
+                    sql(s, &query("docs_scan")).rows,
+                    "{join} {predicate}"
+                );
+            }
+        }
+    };
+    compare(&mut s);
+    let score = sql(
+        &mut s,
+        "SELECT id,MATCH(body) AGAINST('red' IN BOOLEAN MODE) AS score FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE) ORDER BY id",
+    );
+    let joined = sql(
+        &mut s,
+        "SELECT d.id,MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AS score FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id,r.id",
+    );
+    assert_eq!(
+        joined.rows,
+        vec![
+            score.rows[0].clone(),
+            score.rows[0].clone(),
+            score.rows[1].clone()
+        ]
+    );
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(body) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(missing.body) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(`__mors_fulltext_qualified_v1:[\"d\",\"body\"]`) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM (docs d JOIN replies r ON d.id=r.doc_id AND MATCH(d.body) AGAINST('red')) JOIN docs_scan x ON d.id=x.id", &[], false).is_err());
+    for join in ["JOIN", "LEFT JOIN", "RIGHT JOIN"] {
+        for predicate in [
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE)",
+            "MATCH(r.body) AGAINST('red' IN BOOLEAN MODE)",
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(r.body) AGAINST('green' IN BOOLEAN MODE)",
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(r.body) AGAINST('blue' IN BOOLEAN MODE)",
+        ] {
+            let query = |table| {
+                format!(
+                    "SELECT d.id,r.id FROM {table} d {join} replies r ON d.id=r.doc_id AND ({predicate}) ORDER BY d.id,r.id"
+                )
+            };
+            assert_eq!(
+                sql(&mut s, &query("docs")).rows,
+                sql(&mut s, &query("docs_scan")).rows,
+                "{join} {predicate}"
+            );
+        }
+    }
+    let left = sql(
+        &mut s,
+        "SELECT d.id,r.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(r.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id",
+    );
+    assert_eq!(
+        left.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Null],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null]
+        ]
+    );
+    let preserved = sql(
+        &mut s,
+        "SELECT d.id,r.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id,r.id",
+    );
+    assert_eq!(preserved.rows.len(), 6);
+    assert!(preserved.rows.contains(&vec![Cell::Int(3), Cell::Null]));
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body,r.body) AGAINST('red')", &[], false).is_err());
+    sql(&mut s, "BEGIN");
+    for table in ["docs", "docs_scan"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (6,'red blue',1)"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+}
+
+#[test]
 fn boolean_postings_match_scan_for_phrases_combinations_and_rollback() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

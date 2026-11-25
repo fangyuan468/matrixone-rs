@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 全文与关系 JOIN 的来源绑定
+
+- Added：普通持久表 JOIN 的 MATCH 按来源绑定并复用原表语料评分；布尔及短语 posting 的必要候选可进入对应叶扫描，完整 WHERE 和 ON 在原位置复验。外连接 ON 仅对非保留侧下推。
+- Validation：全文及普通 JOIN 定向回归、真实客户端和官方文件的实际结果见检索模块 RESULT；不声明完整 MO 兼容。
+- Limitations：嵌套 JOIN ON 的 MATCH、聚合和 UPDATE JOIN 中的 MATCH 暂不支持；单表限定 MATCH 和完整 EXPLAIN 等仍待对齐，语料统计继续读取原表。
+
 ### 2026-11-26 — IVFFLAT 距离范围候选
 
 - Changed：普通排序和 `mode=pre` 的安全合取中，与排序距离函数完全相同的数值范围在选定 centroid 的 entry 上、Top-K 截断前求值；完整 WHERE 继续复验。

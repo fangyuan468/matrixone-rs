@@ -8,6 +8,30 @@ use std::{cell::RefCell, collections::HashMap};
 
 pub(crate) const NO_INDEX: &str = "MATCH() AGAINST() function cannot be replaced by FULLTEXT INDEX and full table scan with fulltext search is not supported yet.";
 
+// sqlparser 0.53 represents MATCH columns as Ident rather than ObjectName.
+// The marker survives the existing SQL shape round-trip; public input using it
+// directly in MATCH is rejected before normalization.
+const QUALIFIED_COLUMN: &str = "__mors_fulltext_qualified_v1:";
+
+pub(crate) fn qualified_column(qualifier: &str, column: &str) -> Ident {
+    Ident::with_quote(
+        '`',
+        format!(
+            "{QUALIFIED_COLUMN}{}",
+            serde_json::to_string(&(qualifier, column)).expect("identifier serialization")
+        ),
+    )
+}
+
+pub(crate) fn column_parts(column: &Ident) -> Option<(String, String)> {
+    (column.quote_style == Some('`')).then_some(())?;
+    serde_json::from_str(column.value.strip_prefix(QUALIFIED_COLUMN)?).ok()
+}
+
+pub(crate) fn internal_column_name(name: &str) -> bool {
+    name.starts_with(QUALIFIED_COLUMN)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Natural,
@@ -1131,6 +1155,21 @@ pub(crate) fn is_projection(expr: &Expr) -> bool {
         Expr::MatchAgainst { .. } => true,
         _ => false,
     }
+}
+
+pub(crate) fn contains(expr: &Expr) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            if matches!(expr, Expr::MatchAgainst { .. }) {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+    }
+    expr.visit(&mut Find).is_break()
 }
 
 pub(crate) fn needed(query: &sqlparser::ast::Query) -> bool {

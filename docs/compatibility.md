@@ -1,5 +1,8 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，全文关系 JOIN）：** 受限普通持久表 JOIN 的 MATCH 按真实来源绑定并使用原表语料评分；安全的布尔、短语 posting 候选进入对应叶，完整 WHERE 和 ON 仍在原作用域复验。外连接 ON 只筛非保留侧。嵌套 JOIN ON 的 MATCH、聚合或 UPDATE JOIN 与单表限定 MATCH 未覆盖；官方完整结果和真实客户端验证范围见检索模块 RESULT。不代表完整 MO 全文兼容。
+
+
 **Partially confirmed（2026-11-26，IVFFLAT 距离范围）：** 顶层合取中与排序完全相同的距离函数和数值上下界可在候选截断前过滤；保留完整 SQL 复验，选定 centroid 之外的召回仍受 probe 限制。复杂形状回退，全文 JOIN 和 GLOBAL 向量变量仍未完成；验收及范围见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，IVFFLAT 组合预过滤）：** 在既有 `mode=pre` 中，确定性的 IN、BETWEEN、NULL 检查、NOT 和 AND/OR 可进入关系身份预过滤；Rocks 测试覆盖 NULL 三值语义及不同 probe 数的真实 ANN 召回。GLOBAL 向量变量、距离范围下推和更复杂表达式仍未完成，官方与客户端证据见检索模块 RESULT。

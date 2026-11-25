@@ -1298,6 +1298,82 @@ fn snapshot_literal(token: &Token) -> Option<String> {
     }
 }
 
+// Preserve MATCH(alias.column) across sqlparser's Vec<Ident> AST boundary.
+// Only rewrite a complete MATCH column list followed by AGAINST.
+fn normalize_fulltext_columns(tokens: &mut Vec<TokenWithSpan>, canonical: bool) -> Result<()> {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(i)
+        })
+        .collect::<Vec<_>>();
+    let mut replacements = Vec::new();
+    for start in 0..positions.len() {
+        if !matches!(&tokens[positions[start]].token, Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("match"))
+            || positions
+                .get(start + 1)
+                .is_none_or(|&i| tokens[i].token != Token::LParen)
+        {
+            continue;
+        }
+        let mut at = start + 2;
+        let mut found = Vec::new();
+        let mut internal = false;
+        loop {
+            let Some(&first) = positions.get(at) else {
+                break;
+            };
+            let Token::Word(qualifier) = &tokens[first].token else {
+                break;
+            };
+            at += 1;
+            if positions
+                .get(at)
+                .is_some_and(|&i| tokens[i].token == Token::Period)
+            {
+                let Some(&last) = positions.get(at + 1) else {
+                    break;
+                };
+                let Token::Word(column) = &tokens[last].token else {
+                    break;
+                };
+                found.push((first, last, qualifier.value.clone(), column.value.clone()));
+                at += 2;
+            } else if qualifier.quote_style == Some('`')
+                && crate::fulltext::internal_column_name(&qualifier.value)
+            {
+                internal = true;
+            }
+            let Some(&next) = positions.get(at) else {
+                break;
+            };
+            if tokens[next].token == Token::Comma {
+                at += 1;
+                continue;
+            }
+            if tokens[next].token == Token::RParen
+                && positions.get(at + 1).is_some_and(|&i| matches!(&tokens[i].token, Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("against"))) {
+                if internal && !canonical {
+                    return Err(Error::unsupported("reserved internal MATCH column"));
+                }
+                replacements.extend(found);
+            }
+            break;
+        }
+    }
+    for (first, last, qualifier, column) in replacements.into_iter().rev() {
+        let ident = crate::fulltext::qualified_column(&qualifier, &column);
+        if let Token::Word(word) = &mut tokens[first].token {
+            word.value = ident.value;
+            word.quote_style = ident.quote_style;
+            word.keyword = Keyword::NoKeyword;
+        }
+        tokens.drain(first + 1..=last);
+    }
+    Ok(())
+}
+
 /// Remove MO's relation suffix before sqlparser parses the statement. The AST
 /// visitor below attaches it back to the only admitted table factor.
 fn normalize_snapshot_tokens(tokens: &mut Vec<TokenWithSpan>) -> Result<Option<String>> {
@@ -1499,6 +1575,7 @@ fn parse_details_with_dialect(
     let mut snapshot_name = None;
     let mut rank_pre = false;
     if !legacy {
+        normalize_fulltext_columns(&mut tokens, canonical)?;
         rank_pre = normalize_rank_pre(&mut tokens)?;
         snapshot_name = normalize_snapshot_tokens(&mut tokens)?;
         // MO Lexer.toFloat rejects overflowing scientific literals before
