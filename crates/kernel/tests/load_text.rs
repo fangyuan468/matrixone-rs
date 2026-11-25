@@ -11,6 +11,108 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn csv_logical_records_skip_header_and_preserve_fields() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_rows(id INT PRIMARY KEY, value TEXT, extra TEXT)",
+    );
+    let input = fixture.path.join("records.csv");
+    std::fs::write(&input, "\"header\ncontinued\",ignored,ignored\n1,\"inside,comma\",\"double \"\"quote\"\"\"\r\n2,\"line\nnext\",\\N\n3,\"\",NULL\n4,\\\\N,\"NULL\"\n5,\"a \" quote\",\"\\N\"\r").unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_rows FIELDS TERMINATED BY ',' IGNORE 1 LINES",
+        input.display()
+    );
+    assert_eq!(sql(&mut session, &statement).affected, 5);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,value,extra FROM csv_rows ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Text("inside,comma".into()),
+                Cell::Text("double \"quote\"".into())
+            ],
+            vec![Cell::Int(2), Cell::Text("line\nnext".into()), Cell::Null],
+            vec![Cell::Int(3), Cell::Text("".into()), Cell::Null],
+            vec![
+                Cell::Int(4),
+                Cell::Text("\\N".into()),
+                Cell::Text("NULL".into())
+            ],
+            vec![Cell::Int(5), Cell::Text("a \" quote".into()), Cell::Null],
+        ]
+    );
+}
+
+#[test]
+fn csv_late_unterminated_record_rolls_back_and_buffer_boundaries_work() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_atomic(id INT PRIMARY KEY, value TEXT)",
+    );
+    let input = fixture.path.join("atomic.csv");
+    // The doubled quote straddles BufReader's default 8192-byte boundary.
+    let large = "x".repeat(8_188);
+    let mut contents = format!("1,\"{large}\"\"quoted\ncontinued\"\n");
+    for id in 2..=1_100 {
+        contents.push_str(&format!("{id},ok\n"));
+    }
+    std::fs::write(&input, format!("{contents}1101,\"unfinished\n")).unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_atomic FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM csv_atomic").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    std::fs::write(&input, contents).unwrap();
+    assert_eq!(sql(&mut session, &statement).affected, 1_100);
+    assert_eq!(
+        sql(&mut session, "SELECT value FROM csv_atomic WHERE id=1").rows,
+        vec![vec![Cell::Text(format!("{large}\"quoted\ncontinued"))]]
+    );
+}
+
+#[test]
+fn csv_oversized_quoted_record_is_rejected_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_limit(id INT PRIMARY KEY, value TEXT)",
+    );
+    let input = fixture.path.join("oversized.csv");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&input).unwrap());
+    use std::io::{Read, Write};
+    write!(file, "1,ok\n2,\"").unwrap();
+    std::io::copy(
+        &mut std::io::repeat(b'x').take(16 * 1024 * 1024 + 1),
+        &mut file,
+    )
+    .unwrap();
+    writeln!(file, "\"").unwrap();
+    drop(file);
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_limit FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM csv_limit").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn mo_text_load_batches_atomically_and_preserves_values() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -45,6 +45,7 @@ pub(crate) struct TextSource {
     path: String,
     field_terminator: u8,
     line_terminator: u8,
+    ignore_lines: usize,
     parallel: bool,
 }
 
@@ -245,6 +246,7 @@ impl LoadParser {
         let mut fields = false;
         let mut lines = false;
         let mut parallel = false;
+        let mut ignore = false;
         loop {
             if matches!(source, LoadSource::Text(_)) && self.consume_word("FIELDS") {
                 if fields {
@@ -268,6 +270,22 @@ impl LoadParser {
                     unreachable!()
                 };
                 source.line_terminator = text_terminator(&self.string()?)?;
+            } else if matches!(source, LoadSource::Text(_)) && self.consume_word("IGNORE") {
+                if ignore {
+                    return Err(unsupported("duplicate LOAD DATA IGNORE clause"));
+                }
+                ignore = true;
+                let Token::Number(value, _) = self.next() else {
+                    return Err(invalid_statement());
+                };
+                let count = value.parse::<usize>().map_err(|_| invalid_statement())?;
+                if !self.consume_word("LINES") && !self.consume_word("LINE") {
+                    return Err(invalid_statement());
+                }
+                let LoadSource::Text(source) = source else {
+                    unreachable!()
+                };
+                source.ignore_lines = count;
             } else if self.consume_word("PARALLEL") {
                 if parallel {
                     return Err(unsupported("duplicate LOAD DATA PARALLEL clause"));
@@ -458,6 +476,7 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
                 path,
                 field_terminator: b'\t',
                 line_terminator: b'\n',
+                ignore_lines: 0,
                 parallel: false,
             })
         }
@@ -777,8 +796,8 @@ fn invalid_text() -> Error {
     Error::new(20301, "HY000", "invalid input: invalid text input")
 }
 
-fn text_cell(bytes: &[u8]) -> Result<Cell> {
-    if bytes == b"\\N" {
+fn text_cell(bytes: &[u8], quoted: bool) -> Result<Cell> {
+    if bytes == b"\\N" || (!quoted && bytes == b"NULL") {
         return Ok(Cell::Null);
     }
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -809,32 +828,79 @@ fn text_cell(bytes: &[u8]) -> Result<Cell> {
         .map_err(|_| invalid_text())
 }
 
-fn text_row(line: &[u8], field_terminator: u8, expected: usize, row: usize) -> Result<Row> {
+fn text_row(line: &[u8], field_terminator: u8, expected: Option<usize>, row: usize) -> Result<Row> {
     let mut fields = Vec::new();
-    let mut start = 0;
-    let mut escaped = false;
-    for (index, byte) in line.iter().copied().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if byte == b'\\' {
-            escaped = true;
-        } else if byte == field_terminator {
-            fields.push(&line[start..index]);
-            start = index + 1;
+    let mut offset = 0;
+    loop {
+        let quoted = line.get(offset) == Some(&b'"');
+        if quoted {
+            offset += 1;
         }
+        let mut value = Vec::new();
+        let mut closed = !quoted;
+        while offset < line.len() {
+            let byte = line[offset];
+            if byte == b'\\' {
+                let Some(next) = line.get(offset + 1) else {
+                    return Err(invalid_text());
+                };
+                value.extend_from_slice(&[byte, *next]);
+                offset += 2;
+            } else if quoted && byte == b'"' {
+                match line.get(offset + 1) {
+                    Some(b'"') => {
+                        value.push(b'"');
+                        offset += 2;
+                    }
+                    None => {
+                        offset += 1;
+                        closed = true;
+                        break;
+                    }
+                    Some(next) if *next == field_terminator => {
+                        offset += 1;
+                        closed = true;
+                        break;
+                    }
+                    _ => {
+                        value.push(byte);
+                        offset += 1;
+                    }
+                }
+            } else if !quoted && byte == field_terminator {
+                break;
+            } else {
+                value.push(byte);
+                offset += 1;
+            }
+        }
+        if !closed {
+            return Err(invalid_text());
+        }
+        fields.push((value, quoted));
+        if offset == line.len() {
+            break;
+        }
+        offset += 1;
     }
-    fields.push(&line[start..]);
-    if fields.len() == expected + 1 && fields.last().is_some_and(|field| field.is_empty()) {
+    if expected.is_some_and(|count| fields.len() == count + 1)
+        && fields
+            .last()
+            .is_some_and(|(field, quoted)| field.is_empty() && !quoted)
+    {
         fields.pop();
     }
-    if fields.len() != expected {
+    if expected.is_some_and(|count| fields.len() != count) {
         return Err(Error::new(
             1136,
             "21S01",
             format!("Column count doesn't match value count at row {row}"),
         ));
     }
-    fields.into_iter().map(text_cell).collect()
+    fields
+        .into_iter()
+        .map(|(value, quoted)| text_cell(&value, quoted))
+        .collect()
 }
 
 struct RawTextBatch {
@@ -851,11 +917,89 @@ impl RawTextBatch {
                 text_row(
                     line,
                     source.field_terminator,
-                    columns,
+                    Some(columns),
                     self.first_row + index,
                 )
             })
             .collect()
+    }
+}
+
+// A closing quote is known only after the next byte: MO accepts both doubled
+// quotes and unescaped quotes inside a quoted field.
+fn read_text_record<R: BufRead>(
+    reader: &mut R,
+    source: &TextSource,
+    record: &mut Vec<u8>,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let mut quoted = false;
+    let mut quote_pending = false;
+    let mut escaped = false;
+    let mut field_start = true;
+    loop {
+        check_cancel(cancel)?;
+        let buffer = reader.fill_buf().map_err(|_| object_failure())?;
+        if buffer.is_empty() {
+            if quoted && !quote_pending {
+                return Err(invalid_text());
+            }
+            return Ok(!record.is_empty());
+        }
+        let mut end = None;
+        for (index, &byte) in buffer.iter().enumerate() {
+            if record.len() + index >= MAX_SCAN {
+                return Err(Error::resource("LOAD DATA text row exceeds 16 MiB"));
+            }
+            if escaped {
+                escaped = false;
+                field_start = false;
+                continue;
+            }
+            let is_terminator = byte == source.line_terminator
+                || (source.line_terminator == b'\n' && byte == b'\r');
+            if quote_pending {
+                quote_pending = false;
+                if byte == b'"' {
+                    continue;
+                }
+                if byte == source.field_terminator || is_terminator {
+                    quoted = false;
+                }
+            }
+            if byte == b'\\' {
+                escaped = true;
+                field_start = false;
+            } else if quoted {
+                if byte == b'"' {
+                    quote_pending = true;
+                }
+            } else if is_terminator {
+                end = Some((index, byte));
+                break;
+            } else if byte == source.field_terminator {
+                field_start = true;
+            } else {
+                if field_start && byte == b'"' {
+                    quoted = true;
+                }
+                field_start = false;
+            }
+        }
+        if let Some((index, terminator)) = end {
+            record.extend_from_slice(&buffer[..index]);
+            reader.consume(index + 1);
+            if terminator == b'\r' && source.line_terminator == b'\n' {
+                let next = reader.fill_buf().map_err(|_| object_failure())?;
+                if next.first() == Some(&b'\n') {
+                    reader.consume(1);
+                }
+            }
+            return Ok(true);
+        }
+        let length = buffer.len();
+        record.extend_from_slice(buffer);
+        reader.consume(length);
     }
 }
 
@@ -866,28 +1010,22 @@ fn read_raw_text_batch<R: BufRead>(
     row_limit: Option<usize>,
     cancel: &AtomicBool,
 ) -> Result<Option<RawTextBatch>> {
-    let first_row = *next_row + 1;
+    let mut first_row = *next_row + 1;
     let mut lines = Vec::with_capacity(crate::batch::BATCH_ROWS);
     let mut line = Vec::new();
     while lines.len() < crate::batch::BATCH_ROWS {
         check_cancel(cancel)?;
         line.clear();
-        let read = reader
-            .by_ref()
-            .take(MAX_SCAN as u64 + 1)
-            .read_until(source.line_terminator, &mut line)
-            .map_err(|_| object_failure())?;
-        if read == 0 {
+        if !read_text_record(reader, source, &mut line, cancel)? {
             break;
         }
-        if read > MAX_SCAN {
-            return Err(Error::resource("LOAD DATA text row exceeds 16 MiB"));
-        }
-        if line.last() == Some(&source.line_terminator) {
-            line.pop();
-        }
         *next_row += 1;
-        if row_limit.is_some_and(|limit| *next_row > limit) {
+        if *next_row <= source.ignore_lines {
+            text_row(&line, source.field_terminator, None, *next_row)?;
+            first_row = *next_row + 1;
+            continue;
+        }
+        if row_limit.is_some_and(|limit| *next_row - source.ignore_lines > limit) {
             return Err(Error::resource("LOAD DATA row count exceeds 100000"));
         }
         lines.push(line.clone());

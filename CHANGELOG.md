@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 文本 LOAD 的 CSV 逻辑记录
+
+- Fixed：文本导入按带引号的逻辑记录分批，处理字段内分隔符、换行、双引号及默认转义；`IGNORE n LINES` 跳过完整记录，保持 NULL 与空串区分。单条记录预算及原事务、权限路径不变。
+- Validation：Rocks 11 项、redb 4 项文本 LOAD 测试通过；真实 Rocks 服务回放官方 LOAD 文件 201 通过、162 失败、2 忽略，同一二进制的 TPC-H 37 文件 1305/1305。详细证据见 backend-check RESULT。
+- Limitations：类型转换、OUTFILE 及其他文本选项未完成；TPC-H 原目录不含 LOAD，不能单独验证导入。未运行完整门禁。
+
 ### 2026-11-26 — 保存查询结果路径与 CTE
 
 - Fixed：成功的零行 SELECT 保存空结果路径；WITH 后的首个保存标记生效，读取时复核展开后来源表及嵌套结果权限。Rocks 测试直接检查活动 sidecar，保留损坏、版本和租户清理检查。
