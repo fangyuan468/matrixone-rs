@@ -114,9 +114,19 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         };
         let name = identifier(&tokens, &mut i)?;
         expect(&tokens, &mut i, "for")?;
-        expect(&tokens, &mut i, "table")?;
-        let database = identifier(&tokens, &mut i)?;
-        let table = identifier(&tokens, &mut i)?;
+        let (database, table) = if word(tokens.get(i), "table") {
+            i += 1;
+            (identifier(&tokens, &mut i)?, identifier(&tokens, &mut i)?)
+        } else if word(tokens.get(i), "database") {
+            i += 1;
+            let database = identifier(&tokens, &mut i)?;
+            expect(&tokens, &mut i, "table")?;
+            (database, identifier(&tokens, &mut i)?)
+        } else {
+            return Err(Error::unsupported(
+                "only table PITR policies are implemented",
+            ));
+        };
         expect(&tokens, &mut i, "range")?;
         let Some(Token::Number(value, _)) = tokens.get(i) else {
             return Err(crate::types::bad("invalid PITR range"));
@@ -492,7 +502,10 @@ mod tests {
             }
             sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
             sql(&mut s, "INSERT INTO t VALUES(1,10)");
-            sql(&mut s, "CREATE PITR p FOR TABLE default t RANGE 1 'd'");
+            sql(
+                &mut s,
+                "CREATE PITR p FOR DATABASE default TABLE t RANGE 1 'd'",
+            );
             assert!(
                 s.execute(
                     "RESTORE ACCOUNT sys DATABASE default FROM PITR p '2026-05-24 12:00:00'",

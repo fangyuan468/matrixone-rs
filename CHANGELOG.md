@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 表 PITR 等价语法
+
+- Added：普通 SQL 入口支持 `CREATE PITR ... FOR DATABASE db TABLE t`，与已有 `FOR TABLE db t` 使用同一表策略和恢复路径。
+- Validation：定向 SQL 生命周期测试覆盖该语法、重启及恢复；完整官方用例和协议验证见任务 RESULT。
+- Limitations：账户、数据库层级策略、继承及可读策略目录尚未实现；不能据此声明 PITR 对齐。
+
 ### 2026-11-26 — Rocks 表级 PITR 策略生命周期
 
 - Added：普通 SQL 入口支持现有表级策略的 ALTER、DROP 和 IF EXISTS，支持小时、天、月和年的窗口；DROP 在同一事务移除策略及该表注册，保留旧行版本，重新创建时使用新的基线。
