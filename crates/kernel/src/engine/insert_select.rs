@@ -70,7 +70,10 @@ pub(super) fn materialize(
                 Command::Insert(insert, 0),
                 Some(WriteInput::TextLoad(crate::load::TextInput {
                     source,
-                    columns,
+                    kinds: columns
+                        .iter()
+                        .map(|index| target_schema.fields[*index].kind.clone())
+                        .collect(),
                 })),
             ));
         }

@@ -1,5 +1,15 @@
 # ADR 0175 · Rocks 文本 LOAD 写工作区（第一阶段）
 
+## 2026-11-26：文本字段按目标类型处理空值
+
+文本 LOAD 在解析之后、既有 INSERT 赋值和约束之前，按选中列类型处理字段。
+字符串、二进制与 JSON 保留原内容；其他类型先去除首尾空白，空字段默认为
+NULL。用户显式请求 `PARALLEL 'true'` 时，bool、整数、浮点和 decimal 的
+空字段改为零；此处使用请求值，与实际 worker 数量无关。显式 `\N` 和未引用
+`NULL` 保持 NULL。参考固定 MO 的 `getColData`、`shouldLoadEmptyNumericAsZero`
+及规划器保留 `ParallelLoadRequested` 的行为。当前只接受严格列数，缺失列、
+自定义 NULL 映射与 LOCAL 的其他模式不在该增量范围；Parquet 路径不变。
+
 ## 2026-11-26：文本读取按逻辑记录分批
 
 文本读取在现有权限检查及写入事务内部按 CSV 逻辑记录切批，默认双引号、

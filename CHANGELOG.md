@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 文本 LOAD 空数值转换
+
+- Fixed：文本 LOAD 按目标列类型裁剪非文本字段，串行空数值转 NULL，显式请求并行时空数值转零；显式 NULL、文本空串及既有赋值、权限和事务约束保持原路径。
+- Validation：Rocks 文本 LOAD 13 项、redb 6 项通过，两后端并行批处理守护通过。干净官方 tester 上 `issue_24211.sql` 为 11/11，`load_data.sql` 为 210 通过、153 失败、2 忽略；Parquet 文件为 142 通过、46 失败。前后结果和构建证据见 backend-check RESULT。
+- Limitations：仍严格检查列数，未实现非严格缺失列、LOCAL、自定义 NULL 映射及 MO 的独立空数值配置；OUTFILE 和其他 LOAD 差异未完成。未运行完整门禁。
+
 ### 2026-11-26 — 文本 LOAD 的 CSV 逻辑记录
 
 - Fixed：文本导入按带引号的逻辑记录分批，处理字段内分隔符、换行、双引号及默认转义；`IGNORE n LINES` 跳过完整记录，保持 NULL 与空串区分。单条记录预算及原事务、权限路径不变。

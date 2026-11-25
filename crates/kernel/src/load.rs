@@ -51,7 +51,7 @@ pub(crate) struct TextSource {
 
 pub(crate) struct TextInput {
     pub source: TextSource,
-    pub columns: Vec<usize>,
+    pub kinds: Vec<Kind>,
 }
 
 pub(crate) struct S3Options {
@@ -909,17 +909,34 @@ struct RawTextBatch {
 }
 
 impl RawTextBatch {
-    fn parse(self, source: &TextSource, columns: usize) -> Result<Vec<Row>> {
+    fn parse(self, source: &TextSource, kinds: &[Kind]) -> Result<Vec<Row>> {
         self.lines
             .iter()
             .enumerate()
             .map(|(index, line)| {
-                text_row(
+                let mut row = text_row(
                     line,
                     source.field_terminator,
-                    Some(columns),
+                    Some(kinds.len()),
                     self.first_row + index,
-                )
+                )?;
+                for (value, kind) in row.iter_mut().zip(kinds) {
+                    let Cell::Text(text) = value else { continue };
+                    if kind.is_text() || kind.is_binary() || *kind == Kind::Json {
+                        continue;
+                    }
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        *value = if source.parallel && (kind.is_number() || *kind == Kind::Bool) {
+                            Cell::Int(0)
+                        } else {
+                            Cell::Null
+                        };
+                    } else if trimmed.len() != text.len() {
+                        *text = trimmed.to_owned();
+                    }
+                }
+                Ok(row)
             })
             .collect()
     }
@@ -1036,7 +1053,7 @@ fn read_raw_text_batch<R: BufRead>(
 fn read_text<R: BufRead>(
     mut reader: R,
     source: &TextSource,
-    columns: usize,
+    kinds: &[Kind],
     row_limit: Option<usize>,
     cancel: &AtomicBool,
     mut sink: impl FnMut(Vec<Row>) -> Result<()>,
@@ -1080,13 +1097,13 @@ fn read_text<R: BufRead>(
         let parsing = std::time::Instant::now();
         let parsed = if actual_workers == 1 {
             raw.into_iter()
-                .map(|batch| batch.parse(source, columns))
+                .map(|batch| batch.parse(source, kinds))
                 .collect::<Result<Vec<_>>>()?
         } else {
             std::thread::scope(|scope| {
                 let handles = raw
                     .into_iter()
-                    .map(|batch| scope.spawn(move || batch.parse(source, columns)))
+                    .map(|batch| scope.spawn(move || batch.parse(source, kinds)))
                     .collect::<Vec<_>>();
                 handles
                     .into_iter()
@@ -1134,7 +1151,7 @@ pub(crate) fn stream_text(
     read_text(
         BufReader::new(file),
         &input.source,
-        input.columns.len(),
+        &input.kinds,
         None,
         cancel,
         sink,
@@ -1151,10 +1168,14 @@ pub(crate) fn rows(
         LoadSource::Text(source) => {
             let bytes = bounded_local_read(&source.path, cancel)?;
             let mut rows = Vec::new();
+            let kinds: Vec<_> = columns
+                .iter()
+                .map(|index| schema.fields[*index].kind.clone())
+                .collect();
             read_text(
                 BufReader::new(bytes.as_ref()),
                 source,
-                columns.len(),
+                &kinds,
                 Some(MAX_ROWS),
                 cancel,
                 |batch| {
