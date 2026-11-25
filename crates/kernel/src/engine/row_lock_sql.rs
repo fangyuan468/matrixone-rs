@@ -9,6 +9,7 @@ use sqlparser::ast::{
 pub(super) struct Candidate {
     pub(super) lock: row_locks::Lock,
     pub(super) shared_write: bool,
+    pub(super) index_locks: Vec<row_locks::Lock>,
 }
 
 pub(super) fn candidate(
@@ -177,8 +178,7 @@ pub(super) fn candidate(
             return Ok(None);
         };
         if write {
-            if !schema.indexes.is_empty()
-                || !schema.foreign_keys.is_empty()
+            if !schema.foreign_keys.is_empty()
                 || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
                 || schema.fields[primary].on_update.is_some()
             {
@@ -248,6 +248,23 @@ pub(super) fn candidate(
                 end: key(end),
             }
         };
+        let index_locks = if write && !schema.indexes.is_empty() {
+            let Some(locks) = index_locks(
+                &view,
+                &name,
+                &schema,
+                schema_id,
+                (start, end),
+                (assignments, insert),
+                context,
+            )?
+            else {
+                return Ok(None);
+            };
+            locks
+        } else {
+            Vec::new()
+        };
         let shared_write = write
             && start == end
             && !schema.fields.iter().any(|field| {
@@ -262,8 +279,149 @@ pub(super) fn candidate(
                 View::Read(tx, _, _) => tx.has_column_layout().map_err(storage)?,
                 View::Write(tx, _, _) => tx.has_column_layout().map_err(storage)?,
             };
-        Ok(Some(Candidate { lock, shared_write }))
+        if write && !schema.indexes.is_empty() && !shared_write {
+            return Ok(None);
+        }
+        Ok(Some(Candidate {
+            lock,
+            shared_write,
+            index_locks,
+        }))
     })
+}
+
+// Keep the admitted index shape and lock count bounded. Unique locks use the
+// same canonical prefix as index validation, including its NULL semantics.
+fn index_locks(
+    view: &View<'_>,
+    name: &str,
+    schema: &crate::types::Schema,
+    schema_id: u64,
+    (start, end): (i64, i64),
+    (assignments, insert): (
+        Option<&[sqlparser::ast::Assignment]>,
+        Option<&sqlparser::ast::Insert>,
+    ),
+    context: EvalContext<'_>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    if start != end
+        || schema.indexes.len() > 16
+        || schema.indexes.iter().any(|index| {
+            !index.is_regular()
+                || index.columns.len() != 1
+                || index.prefix_lengths.iter().any(Option::is_some)
+                || !schema
+                    .fields
+                    .get(index.columns[0])
+                    .is_some_and(|field| field.kind.is_integer())
+        })
+    {
+        return Ok(None);
+    }
+    let old = view
+        .rows(name, context.cancel, Some(start))?
+        .into_iter()
+        .next()
+        .map(|(_, row)| row);
+    let mut new = old.clone();
+    if let Some(insert) = insert {
+        let Some(source) = &insert.source else {
+            return Ok(None);
+        };
+        let SetExpr::Values(values) = source.body.as_ref() else {
+            return Ok(None);
+        };
+        let [values] = values.rows.as_slice() else {
+            return Ok(None);
+        };
+        if !values.iter().all(simple_literal) {
+            return Ok(None);
+        }
+        let Ok(columns) = crate::write::insert_columns(insert, schema) else {
+            return Ok(None);
+        };
+        if columns.len() != values.len() {
+            return Ok(None);
+        }
+        let mut row = vec![Cell::Null; schema.fields.len()];
+        for index in schema.indexes.iter().filter(|index| index.unique) {
+            let column = index.columns[0];
+            let Some(position) = columns.iter().position(|value| *value == column) else {
+                return Ok(None);
+            };
+            let Some(value) = crate::write::index_lock_literal(
+                &values[position],
+                &schema.fields[column],
+                context,
+            ) else {
+                return Ok(None);
+            };
+            row[column] = value;
+        }
+        new = Some(row);
+    } else if let Some(assignments) = assignments {
+        if !assignments
+            .iter()
+            .all(|assignment| simple_literal(&assignment.value))
+        {
+            return Ok(None);
+        }
+        for assignment in assignments {
+            let AssignmentTarget::ColumnName(target) = &assignment.target else {
+                return Ok(None);
+            };
+            let Some(field) = target.0.first() else {
+                return Ok(None);
+            };
+            let Some(column) = schema
+                .fields
+                .iter()
+                .position(|value| crate::schema::name_eq(&value.name, &field.value))
+            else {
+                return Ok(None);
+            };
+            if schema
+                .indexes
+                .iter()
+                .any(|index| index.unique && index.columns[0] == column)
+            {
+                let Some(value) = crate::write::index_lock_literal(
+                    &assignment.value,
+                    &schema.fields[column],
+                    context,
+                ) else {
+                    return Ok(None);
+                };
+                if let Some(row) = &mut new {
+                    row[column] = value;
+                }
+            }
+        }
+    } else {
+        new = None;
+    }
+    let table = view.key(name);
+    let mut locks = Vec::new();
+    for index in schema.indexes.iter().filter(|index| index.unique) {
+        for row in [old.as_ref(), new.as_ref()].into_iter().flatten() {
+            if let Some(unique) = crate::indexes::unique_key(&table, index, schema, row)? {
+                let lock = row_locks::Lock::Row(
+                    format!("\0index/{schema_id}/{}", unique.prefix).into_bytes(),
+                );
+                if !locks.contains(&lock) {
+                    locks.push(lock)
+                }
+            }
+        }
+    }
+    Ok(Some(locks))
+}
+
+fn simple_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Value(Value::Number(..) | Value::Null | Value::SingleQuotedString(_))
+    )
 }
 
 // Keep comparisons closed, including for < and >. This may serialize an

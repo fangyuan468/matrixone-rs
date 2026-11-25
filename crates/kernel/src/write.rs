@@ -202,6 +202,22 @@ fn assignment(
     eval(expr, schema, row, context)
 }
 
+// Index-lock admission uses precisely the same conversion as the DML owner.
+// Only side-effect-free literals are admitted; other expressions keep the
+// conservative exclusive writer path.
+#[cfg(feature = "rocks-sql")]
+pub(crate) fn index_lock_literal(
+    expr: &Expr,
+    field: &Field,
+    context: EvalContext<'_>,
+) -> Option<Cell> {
+    if !matches!(expr, Expr::Value(Value::Number(..) | Value::Null)) {
+        return None;
+    }
+    let value = assignment(expr, field, None, &[], context).ok()?;
+    coerce_in_session(value, field, context).ok()
+}
+
 pub(crate) fn validate_projected_assignment(
     expression: &Expr,
     input: &Kind,

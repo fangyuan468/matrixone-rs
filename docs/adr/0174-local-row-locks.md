@@ -1,5 +1,11 @@
 # ADR 0174：单机 RC 主键行锁候选
 
+## 带整数索引点写并发（部分验证）
+
+固定 MO `pkg/sql/plan/bind_insert.go` 构造主表和唯一索引隐藏表的独立锁目标；`lockop::performLock` 等待后推进 RC 快照。Rust 索引的物理键附有行标识，仅锁物理索引项不能防止不同主键写入相同唯一值。本阶段在既有事务锁 owner 中对唯一索引的规范化旧值和新值申请独立锁，锁持有至事务结束；取得锁后刷新 RC 快照，再交由既有索引 owner 校验和原子写入。唯一索引锁冲突立即返回既有 1205，避免等待持锁升级；保留目录和不支持形状的 Exclusive。只准入至多 16 个普通单列整数索引、单整数主键点 DML 和字面量赋值；INSERT 必须显式提供唯一索引列。NULL 沿索引 owner 的既有唯一语义处理。非整数、组合索引、表达式赋值、外键依赖、自增、向量、列块以及其他既有不安全形状继续排他。提交锁、历史 owner 与物理格式不变。
+
+真实 MySQL 会话验证不同键同时未提交、同唯一值冲突、读己、逆序提交、回滚、DDL 冲突和提交前后进程强杀重启；同事务的其他无索引 PITR 表旧值亦经恢复检查。带索引表注册 PITR 的能力仍受历史 owner 限制。普通写批总预算、带索引大批工作区、真实掉电及完整 MO 行锁语义未完成。官方原版唯一索引文件仍有失败，逐项证据见事务交付记录。
+
 状态：有界候选已实现并经定向及 MySQL 协议验证，完整门禁尚未通过。本 ADR 修订 ADR 0125 和 0173 的单写许可边界，不声明完整 MO 行锁兼容。
 
 固定参考是 MatrixOne `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`：`pkg/lockservice/lock.go` 的锁状态、`tryHold`、`canHold`、`closeTxn`，`pkg/lockservice/lock_table_local.go` 的 `addRowLockLocked`、`handleLockConflictLocked`、`unlock`，以及 `pkg/sql/colexec/lockop/lock_op.go` 和 `pkg/txn/client/operator.go::UpdateSnapshot` 的 RC 等待后快照推进。源码版权 Matrix Origin，Apache License 2.0，见该仓库 `LICENSE` 及各文件头。

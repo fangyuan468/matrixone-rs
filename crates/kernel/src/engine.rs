@@ -2274,14 +2274,37 @@ impl Session {
         // MO advances RC snapshots after lock handoff. Rebind on the latest
         // view: a concurrent DDL may have changed the identity before acquire.
         self.refresh_read_committed_snapshot()?;
-        if let Some(key) = candidate
-            && row_lock_sql::candidate(self, command)?.as_ref() != Some(&key)
+        if let Some(key) = &candidate
+            && row_lock_sql::candidate(self, command)?.as_ref() != Some(key)
         {
             return Err(Error::new(
                 1205,
                 "HY000",
                 "table definition changed while acquiring lock; retry transaction",
             ));
+        }
+        if let Some(candidate) = &candidate {
+            for lock in &candidate.index_locks {
+                // Once a transaction can own a native write lease, never
+                // wait while holding its earlier row or index locks.
+                logical.acquire(
+                    lock.clone(),
+                    &self.cancel,
+                    Some(&self.engine.stopped),
+                    Duration::from_secs(self.lock_wait_timeout),
+                    true,
+                )?;
+            }
+            if !candidate.index_locks.is_empty() {
+                self.refresh_read_committed_snapshot()?;
+                if row_lock_sql::candidate(self, command)?.as_ref() != Some(candidate) {
+                    return Err(Error::new(
+                        1205,
+                        "HY000",
+                        "table or row changed while acquiring index locks; retry transaction",
+                    ));
+                }
+            }
         }
         if upgrade {
             self.upgrade_shared_writer()?;
