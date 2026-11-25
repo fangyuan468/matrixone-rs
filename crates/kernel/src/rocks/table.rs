@@ -608,6 +608,35 @@ mod tests {
         }
         let db = Database::builder().open(&path)?;
         let read = db.begin_read()?;
+        let versions: Vec<_> = read
+            .snapshot
+            .iterator(IteratorMode::From(
+                b"\x02pitr-version/",
+                rocksdb::Direction::Forward,
+            ))
+            .map(|item| item.map_err(io::Error::other))
+            .take_while(|item| match item {
+                Ok((key, _)) => key.starts_with(b"\x02pitr-version/"),
+                Err(_) => true,
+            })
+            .collect::<Result<Vec<_>>>()?;
+        eprintln!("cuts before={before} between={between} after={after}");
+        eprintln!(
+            "persisted clock={:?}",
+            read.snapshot
+                .get(b"\x02pitr-clock")
+                .map_err(io::Error::other)?
+        );
+        for (key, value) in &versions {
+            let end = key.len();
+            eprintln!(
+                "version row={:?} physical={} sequence={} preimage={:?}",
+                String::from_utf8_lossy(&key[b"\x02pitr-version/".len() + 8..end - 17]),
+                u64::from_be_bytes(key[end - 16..end - 8].try_into().unwrap()),
+                u64::from_be_bytes(key[end - 8..].try_into().unwrap()),
+                String::from_utf8_lossy(value)
+            );
+        }
         let row = |key, at| -> Vec<Cell> {
             let bytes = read
                 .history_row("default.t", id, &row_key("default.t", key), at)
@@ -615,12 +644,180 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         };
+        for at in [before, between, after] {
+            eprintln!("read cut={at} row1={:?} row2={:?}", row(1, at), row(2, at));
+        }
         assert_eq!(row(1, before), vec![Cell::Int(1), Cell::Int(10)]);
         assert_eq!(row(2, before), vec![Cell::Int(2), Cell::Int(20)]);
         assert_eq!(row(1, between), vec![Cell::Int(1), Cell::Int(10)]);
         assert_eq!(row(2, between), vec![Cell::Int(2), Cell::Int(21)]);
         assert_eq!(row(1, after), vec![Cell::Int(1), Cell::Int(11)]);
         assert_eq!(row(2, after), vec![Cell::Int(2), Cell::Int(21)]);
+        Ok(())
+    }
+
+    // A wall-clock cut cannot distinguish two commits at the same physical
+    // time. Exercise the current v1 format without changing the flaky guard's
+    // assertions or treating the sequence number as an HLC logical timestamp.
+    #[test]
+    fn shared_history_equal_and_backward_physical_time_are_explicit() -> Result<()> {
+        use crate::{
+            engine::Engine,
+            storage::{CATALOG, ROWS, row_key},
+            types::{Cell, Schema},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "mors-history-fixed-clock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
+                .unwrap();
+        }
+        let path = root.join("mors.rocks");
+        let id;
+        let stamp = 2_000_000_000u64;
+        let one = row_key("default.t", 1);
+        let two = row_key("default.t", 2);
+        let value = |key, v| serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(v)]).unwrap();
+        {
+            let db = Database::builder().open(&path)?;
+            let mut setup = db.begin_write()?;
+            id = serde_json::from_slice::<Schema>(
+                setup
+                    .open_table(CATALOG)?
+                    .get("default.t")?
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+            setup.history_test_clock = Some(stamp - 100);
+            setup.register_history("default.t", id)?;
+            setup.commit()?;
+            let mut first = db.begin_shared_write()?;
+            let mut second = db.begin_shared_write()?;
+            first.history_test_clock = Some(stamp);
+            second.history_test_clock = Some(stamp);
+            first
+                .open_table(ROWS)?
+                .insert(one.as_str(), value(1, 11).as_slice())?;
+            second
+                .open_table(ROWS)?
+                .insert(two.as_str(), value(2, 21).as_slice())?;
+            let before = db.begin_read()?;
+            second.commit()?;
+            let between = db.begin_read()?;
+            first.commit()?;
+            let after = db.begin_read()?;
+            let hist = |read: &ReadTransaction, key: &str, at| -> Vec<Cell> {
+                serde_json::from_slice(
+                    &read.history_row("default.t", id, key, at).unwrap().unwrap(),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                hist(&before, &one, stamp),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
+            assert_eq!(
+                hist(&before, &two, stamp),
+                vec![Cell::Int(2), Cell::Int(20)]
+            );
+            assert_eq!(
+                hist(&between, &one, stamp),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
+            assert_eq!(
+                hist(&between, &two, stamp),
+                vec![Cell::Int(2), Cell::Int(21)]
+            );
+            assert_eq!(
+                hist(&after, &one, stamp - 1),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
+            assert_eq!(
+                hist(&after, &two, stamp - 1),
+                vec![Cell::Int(2), Cell::Int(20)]
+            );
+            assert_eq!(hist(&after, &one, stamp), vec![Cell::Int(1), Cell::Int(11)]);
+            assert_eq!(hist(&after, &two, stamp), vec![Cell::Int(2), Cell::Int(21)]);
+
+            let prefix = [b"\x02pitr-version/".as_slice(), &id.to_be_bytes()].concat();
+            let versions = after
+                .snapshot
+                .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+                .map(|item| item.map_err(io::Error::other))
+                .take_while(|item| match item {
+                    Ok((key, _)) => key.starts_with(&prefix),
+                    Err(_) => true,
+                })
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(versions.len(), 2);
+            for (key, expected, seq) in [(&one, value(1, 10), 3u64), (&two, value(2, 20), 2u64)] {
+                let (version, preimage) = versions
+                    .iter()
+                    .find(|(v, _)| v[prefix.len()..].starts_with(key.as_bytes()))
+                    .unwrap();
+                assert_eq!(
+                    u64::from_be_bytes(
+                        version[version.len() - 16..version.len() - 8]
+                            .try_into()
+                            .unwrap()
+                    ),
+                    stamp
+                );
+                assert_eq!(
+                    u64::from_be_bytes(version[version.len() - 8..].try_into().unwrap()),
+                    seq
+                );
+                assert_eq!(
+                    preimage.as_ref(),
+                    [b"\x01".as_slice(), expected.as_slice()].concat()
+                );
+            }
+            let mut backward = db.begin_shared_write()?;
+            backward.history_test_clock = Some(stamp - 1);
+            backward
+                .open_table(ROWS)?
+                .insert(one.as_str(), value(1, 99).as_slice())?;
+            assert_eq!(
+                backward.commit().unwrap_err().to_string(),
+                "history clock moved backwards"
+            );
+            let latest = db.begin_read()?;
+            assert_eq!(
+                hist(&latest, &one, stamp),
+                vec![Cell::Int(1), Cell::Int(11)]
+            );
+        }
+        let db = Database::builder().open(&path)?;
+        let read = db.begin_read()?;
+        assert_eq!(
+            serde_json::from_slice::<Vec<Cell>>(
+                &read.history_row("default.t", id, &one, stamp - 1)?.unwrap()
+            )
+            .unwrap(),
+            vec![Cell::Int(1), Cell::Int(10)]
+        );
+        assert_eq!(
+            serde_json::from_slice::<Vec<Cell>>(
+                &read.history_row("default.t", id, &two, stamp)?.unwrap()
+            )
+            .unwrap(),
+            vec![Cell::Int(2), Cell::Int(21)]
+        );
         Ok(())
     }
 

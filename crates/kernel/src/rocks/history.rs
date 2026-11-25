@@ -429,7 +429,13 @@ impl WriteTransaction {
         if registrations.is_empty() && rows.is_empty() {
             return Ok(());
         }
+        #[cfg(not(test))]
         let stamp = now()?;
+        #[cfg(test)]
+        let stamp = match self.history_test_clock {
+            Some(stamp) => stamp,
+            None => now()?,
+        };
         let previous = self.tx.get(CLOCK).map_err(io::Error::other)?;
         let (last, sequence) = match previous {
             None => (0, 0),

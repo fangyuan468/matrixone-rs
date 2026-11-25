@@ -144,6 +144,8 @@ impl Database {
             generation_count: 0,
             history: Default::default(),
             statement_snapshot: None,
+            #[cfg(test)]
+            history_test_clock: None,
         };
         write.refresh_statement_snapshot();
         Ok(write)
@@ -203,6 +205,8 @@ pub(crate) struct WriteTransaction {
     generation_count: usize,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
+    #[cfg(test)]
+    history_test_clock: Option<u64>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 impl WriteTransaction {
