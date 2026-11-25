@@ -441,4 +441,36 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
     }
+
+    #[test]
+    fn cache_epoch_stays_uncacheable_until_last_shared_writer_finishes() {
+        use super::super::{Engine, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!(
+            "mors-shared-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        let sql = |session: &mut super::super::Session, statement: &str| {
+            session.execute(statement, &[], false).unwrap();
+        };
+        sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,v INT)");
+        sql(&mut a, "INSERT INTO t VALUES(1,1),(2,2)");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
+        sql(&mut a, "BEGIN");
+        sql(&mut b, "BEGIN");
+        sql(&mut a, "UPDATE t SET v=10 WHERE id=1");
+        sql(&mut b, "UPDATE t SET v=20 WHERE id=2");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        sql(&mut b, "COMMIT");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        sql(&mut a, "ROLLBACK");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
+    }
 }

@@ -22,7 +22,13 @@ impl<'a> Source<'a> {
     pub(super) fn raw_get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Read(tx) => tx.snapshot.get(key),
-            Self::Write(tx) => tx.tx.get(key),
+            Self::Write(tx) => {
+                let mut options = ReadOptions::default();
+                if let Some(snapshot) = &tx.statement_snapshot {
+                    options.set_snapshot(&snapshot.snapshot);
+                }
+                tx.tx.get_opt(key, &options)
+            }
         }
         .map_err(io::Error::other)
     }
@@ -45,10 +51,15 @@ impl<'a> Source<'a> {
         mode: IteratorMode<'_>,
         page: usize,
     ) -> RawIter<'a> {
-        let options = |lo: &[u8], hi: &[u8]| {
+        let options = move |lo: &[u8], hi: &[u8]| {
             let mut opts = ReadOptions::default();
             opts.set_iterate_lower_bound(lo.to_vec());
             opts.set_iterate_upper_bound(hi.to_vec());
+            if let Self::Write(tx) = self
+                && let Some(snapshot) = &tx.statement_snapshot
+            {
+                opts.set_snapshot(&snapshot.snapshot);
+            }
             opts
         };
         if let Self::Read(tx) = self {
@@ -500,6 +511,118 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_writers_keep_statement_snapshot_and_own_overlay() -> Result<()> {
+        const T: TableDefinition<&str, &[u8]> = TableDefinition::new("shared_writer_test");
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let setup = db.begin_write()?;
+        setup.open_table(T)?.insert("a", b"a0".as_slice())?;
+        setup.open_table(T)?.insert("b", b"b0".as_slice())?;
+        setup.commit()?;
+
+        let mut first = db.begin_shared_write()?;
+        let second = db.begin_shared_write()?;
+        first.open_table(T)?.insert("a", b"a1".as_slice())?;
+        second.open_table(T)?.insert("b", b"b1".as_slice())?;
+        let external = db.begin_read()?;
+        assert_eq!(external.open_table(T)?.get("a")?.unwrap().value(), b"a0");
+        assert_eq!(external.open_table(T)?.get("b")?.unwrap().value(), b"b0");
+        assert_eq!(first.open_table(T)?.get("a")?.unwrap().value(), b"a1");
+        second.commit()?;
+        assert_eq!(first.open_table(T)?.get("b")?.unwrap().value(), b"b0");
+        first.refresh_statement_snapshot();
+        assert_eq!(first.open_table(T)?.get("a")?.unwrap().value(), b"a1");
+        assert_eq!(first.open_table(T)?.get("b")?.unwrap().value(), b"b1");
+        first.abort()?;
+        let latest = db.begin_read()?;
+        assert_eq!(latest.open_table(T)?.get("a")?.unwrap().value(), b"a0");
+        assert_eq!(latest.open_table(T)?.get("b")?.unwrap().value(), b"b1");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_writer_history_follows_commit_order_after_reopen() -> Result<()> {
+        use crate::{
+            engine::Engine,
+            storage::{CATALOG, ROWS, row_key},
+            types::{Cell, Schema},
+        };
+        let now = || -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+                .try_into()
+                .unwrap()
+        };
+        let root = std::env::temp_dir().join(format!(
+            "mors-shared-history-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(id INT PRIMARY KEY,v INT)", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
+                .unwrap();
+        }
+        let path = root.join("mors.rocks");
+        let id;
+        let (before, between, after);
+        {
+            let db = Database::builder().open(&path)?;
+            let setup = db.begin_write()?;
+            id = serde_json::from_slice::<Schema>(
+                setup
+                    .open_table(CATALOG)?
+                    .get("default.t")?
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+            setup.register_history("default.t", id)?;
+            setup.commit()?;
+            let first = db.begin_shared_write()?;
+            let second = db.begin_shared_write()?;
+            let one = row_key("default.t", 1);
+            let two = row_key("default.t", 2);
+            let value = |key, v| serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(v)]).unwrap();
+            first
+                .open_table(ROWS)?
+                .insert(one.as_str(), value(1, 11).as_slice())?;
+            second
+                .open_table(ROWS)?
+                .insert(two.as_str(), value(2, 21).as_slice())?;
+            before = now();
+            second.commit()?;
+            between = now();
+            first.commit()?;
+            after = now();
+        }
+        let db = Database::builder().open(&path)?;
+        let read = db.begin_read()?;
+        let row = |key, at| -> Vec<Cell> {
+            let bytes = read
+                .history_row("default.t", id, &row_key("default.t", key), at)
+                .unwrap()
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        assert_eq!(row(1, before), vec![Cell::Int(1), Cell::Int(10)]);
+        assert_eq!(row(2, before), vec![Cell::Int(2), Cell::Int(20)]);
+        assert_eq!(row(1, between), vec![Cell::Int(1), Cell::Int(10)]);
+        assert_eq!(row(2, between), vec![Cell::Int(2), Cell::Int(21)]);
+        assert_eq!(row(1, after), vec![Cell::Int(1), Cell::Int(11)]);
+        assert_eq!(row(2, after), vec![Cell::Int(2), Cell::Int(21)]);
+        Ok(())
+    }
 
     #[test]
     fn bounded_predecessor_sees_transaction_overlay_without_crossing_tables() -> Result<()> {

@@ -10,6 +10,147 @@ use std::{
 };
 
 #[test]
+fn disjoint_delete_insert_transactions_keep_private_writes_and_commit() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut outside = f.session();
+    sql(
+        &mut a,
+        "CREATE TABLE t(id INT PRIMARY KEY, k INT, c CHAR(120), pad CHAR(60))",
+    );
+    sql(
+        &mut a,
+        "INSERT INTO t VALUES(1,1234,'a','p'),(2,5678,'b','q')",
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "DELETE FROM t WHERE id=1");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=2");
+        sql(&mut b, "BEGIN");
+        let deleted = b.execute("DELETE FROM t WHERE id=2", &[], false);
+        ready_tx.send(deleted).unwrap();
+        finish_rx.recv().unwrap();
+        sql(&mut b, "COMMIT");
+    });
+    let result = ready_rx.recv_timeout(Duration::from_secs(3));
+    if !matches!(&result, Ok(Ok(_))) {
+        sql(&mut a, "ROLLBACK");
+        finish_tx.send(()).unwrap();
+        worker.join().unwrap();
+        panic!("second disjoint DELETE did not finish before first transaction");
+    }
+    sql(&mut a, "INSERT INTO t VALUES(1,4993,'row one','pad')");
+    assert_eq!(
+        sql(&mut a, "SELECT k FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(4993)]]
+    );
+    assert_eq!(
+        sql(&mut outside, "SELECT id,k FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1234)],
+            vec![Cell::Int(2), Cell::Int(5678)]
+        ]
+    );
+    sql(&mut a, "COMMIT");
+    finish_tx.send(()).unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        sql(&mut outside, "SELECT id,k FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1), Cell::Int(4993)]]
+    );
+}
+
+#[test]
+fn disjoint_update_commit_refreshes_other_writers_read_view() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    let mut outside = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut b, "BEGIN");
+    sql(&mut b, "UPDATE t SET v=21 WHERE id=2");
+    assert_eq!(
+        sql(&mut outside, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(20)]]
+    );
+    sql(&mut b, "COMMIT");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(11)], vec![Cell::Int(21)]]
+    );
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        sql(&mut outside, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(21)]]
+    );
+}
+
+#[test]
+fn shared_writer_upgrades_only_after_other_row_owner_releases() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut b, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut b, "UPDATE t SET v=21 WHERE id=2");
+    let error = a.execute("UPDATE t SET v=99", &[], false).unwrap_err();
+    assert_eq!(error.code, 1205);
+    sql(&mut b, "ROLLBACK");
+    sql(&mut a, "UPDATE t SET v=99");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(99)], vec![Cell::Int(99)]]
+    );
+}
+
+#[test]
+fn indexed_write_waits_for_shared_writer_and_preserves_unique_constraint() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "CREATE TABLE q(id INT PRIMARY KEY, v INT UNIQUE)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    sql(&mut a, "INSERT INTO q VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        tx.send(b.execute("UPDATE q SET v=10 WHERE id=2", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "ROLLBACK");
+    let result = match early {
+        Ok(result) => panic!("indexed write bypassed shared writer: {result:?}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => rx.recv_timeout(Duration::from_secs(4)).unwrap(),
+        Err(error) => panic!("indexed writer disappeared: {error}"),
+    };
+    worker.join().unwrap();
+    assert_eq!(result.unwrap_err().code, 1062);
+    assert_eq!(
+        sql(&mut a, "SELECT id,v FROM q ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+}
+
+#[test]
 fn bounded_primary_ranges_block_overlap_but_allow_disjoint_writes() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();

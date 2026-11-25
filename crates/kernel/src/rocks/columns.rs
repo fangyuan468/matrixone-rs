@@ -42,6 +42,13 @@ pub(super) struct ColumnWrites {
 }
 
 impl WriteTransaction {
+    pub(crate) fn has_column_layout(&self) -> Result<bool> {
+        Ok(super::table::Source::Write(self)
+            .raw_get(b"\0rows_v1")?
+            .as_deref()
+            .is_some_and(column_layout))
+    }
+
     // The native write batch retains every put until commit, including puts
     // subsequently invalidated. Charge them cumulatively for this transaction.
     pub(crate) fn column_budget_left(&self) -> usize {

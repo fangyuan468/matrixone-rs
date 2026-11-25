@@ -167,7 +167,8 @@ pub struct Engine {
     redb_page_bytes: usize,
     default_isolation: TransactionIsolation,
     writing: AtomicBool,
-    write_gate: Mutex<()>,
+    // Number of admitted shared row writers; `writing` denotes an exclusive writer.
+    write_gate: Mutex<usize>,
     #[cfg(feature = "rocks-sql")]
     logical_locks: Arc<row_locks::Owner>,
     write_available: Condvar,
@@ -185,16 +186,14 @@ pub struct Engine {
 struct Permit {
     engine: Arc<Engine>,
     #[cfg(feature = "rocks-sql")]
+    shared: bool,
+    #[cfg(feature = "rocks-sql")]
     may_publish: bool,
     #[cfg(feature = "rocks-sql")]
     _logical: Arc<row_locks::Transaction>,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        let _ = self
-            .engine
-            .cache_epoch
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         #[cfg(feature = "rocks-sql")]
         let advance = self.may_publish;
         #[cfg(not(feature = "rocks-sql"))]
@@ -205,12 +204,26 @@ impl Drop for Permit {
                 .write_epoch
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         }
-        let _gate = self
+        let mut gate = self
             .engine
             .write_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.engine.writing.store(false, Ordering::Release);
+        #[cfg(feature = "rocks-sql")]
+        let shared = self.shared;
+        #[cfg(not(feature = "rocks-sql"))]
+        let shared = false;
+        if shared {
+            *gate -= 1;
+        } else {
+            self.engine.writing.store(false, Ordering::Release);
+        }
+        if *gate == 0 && !self.engine.writing.load(Ordering::Acquire) {
+            let _ = self
+                .engine
+                .cache_epoch
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+        }
         self.engine.write_available.notify_all();
     }
 }
@@ -355,7 +368,7 @@ impl Engine {
             redb_page_bytes,
             default_isolation,
             writing: AtomicBool::new(false),
-            write_gate: Mutex::new(()),
+            write_gate: Mutex::new(0),
             #[cfg(feature = "rocks-sql")]
             logical_locks: Arc::default(),
             write_available: Condvar::new(),
@@ -542,6 +555,8 @@ impl Engine {
                 timeout_seconds,
                 #[cfg(feature = "rocks-sql")]
                 logical,
+                #[cfg(feature = "rocks-sql")]
+                false,
             ),
             TransactionIsolation::Snapshot => self.write_nowait(
                 #[cfg(feature = "rocks-sql")]
@@ -558,6 +573,13 @@ impl Engine {
             .write_gate
             .lock()
             .map_err(|_| storage("write gate lock poisoned"))?;
+        if *gate != 0 {
+            return Err(Error::new(
+                1205,
+                "HY000",
+                "another write transaction is active; retry the transaction",
+            ));
+        }
         self.writing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| {
@@ -568,9 +590,14 @@ impl Engine {
                 )
             })?;
         drop(gate);
+        let _ = self
+            .cache_epoch
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         self.open_write(
             #[cfg(feature = "rocks-sql")]
             logical,
+            #[cfg(feature = "rocks-sql")]
+            false,
         )
     }
 
@@ -579,7 +606,10 @@ impl Engine {
         cancel: &AtomicBool,
         timeout_seconds: u64,
         #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
+        #[cfg(feature = "rocks-sql")] shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
+        #[cfg(not(feature = "rocks-sql"))]
+        let shared = false;
         let started = Instant::now();
         let timeout = Duration::from_secs(timeout_seconds);
         let mut gate = self
@@ -591,15 +621,24 @@ impl Engine {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(storage("engine stopped; reopen after storage failure"));
             }
-            if self
-                .writing
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
+            if !self.writing.load(Ordering::Acquire) && (shared || *gate == 0) {
+                let first = *gate == 0;
+                if shared {
+                    *gate += 1;
+                } else {
+                    self.writing.store(true, Ordering::Release);
+                }
+                if first {
+                    let _ =
+                        self.cache_epoch
+                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
+                }
                 drop(gate);
                 return self.open_write(
                     #[cfg(feature = "rocks-sql")]
                     logical,
+                    #[cfg(feature = "rocks-sql")]
+                    shared,
                 );
             }
             let elapsed = started.elapsed();
@@ -626,26 +665,32 @@ impl Engine {
     }
 
     fn open_write_transaction(&self) -> Result<WriteTransaction> {
-        let _ = self
-            .cache_epoch
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         self.write_transaction()
     }
 
     fn open_write(
         self: &Arc<Self>,
         #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
+        #[cfg(feature = "rocks-sql")] shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
-        let _ = self
-            .cache_epoch
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         let permit = Permit {
             engine: self.clone(),
+            #[cfg(feature = "rocks-sql")]
+            shared,
             #[cfg(feature = "rocks-sql")]
             may_publish: true,
             #[cfg(feature = "rocks-sql")]
             _logical: logical,
         };
+        #[cfg(feature = "rocks-sql")]
+        let tx = if shared {
+            let mut tx = self.db.begin_shared_write().map_err(storage)?;
+            tx.set_durability(Durability::Immediate).map_err(storage)?;
+            tx
+        } else {
+            self.write_transaction()?
+        };
+        #[cfg(not(feature = "rocks-sql"))]
         let tx = self.write_transaction()?;
         Ok((tx, permit))
     }
@@ -1112,6 +1157,8 @@ impl Session {
         }
         #[cfg(feature = "rocks-sql")]
         let mut statement_logical = None;
+        #[cfg(feature = "rocks-sql")]
+        let mut statement_shared = false;
         let write_temporary = if matches!(
             &command,
             crate::sql::Command::Create(..)
@@ -1143,14 +1190,18 @@ impl Session {
             if !prepare && !temporary {
                 #[cfg(feature = "rocks-sql")]
                 if self.isolation == TransactionIsolation::ReadCommitted {
-                    let logical = self.acquire_sql_lock(&command)?;
+                    let (logical, shared) = self.acquire_sql_lock(&command, true)?;
+                    statement_shared = shared;
                     if self.transaction.is_some() {
                         self.logical = Some(logical);
                     } else {
                         statement_logical = Some(logical);
                     }
                 }
-                self.ensure_write_transaction()?;
+                self.ensure_write_transaction(
+                    #[cfg(feature = "rocks-sql")]
+                    statement_shared,
+                )?;
             }
             Some(temporary)
         } else {
@@ -1172,7 +1223,7 @@ impl Session {
         #[cfg(feature = "rocks-sql")]
         let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
             self.ensure_transaction_writable().and_then(|()| {
-                let logical = self.acquire_sql_lock(&command)?;
+                let (logical, _) = self.acquire_sql_lock(&command, false)?;
                 self.logical = Some(logical);
                 Ok(())
             })
@@ -1822,8 +1873,12 @@ impl Session {
                 } else {
                     #[cfg(feature = "rocks-sql")]
                     let (tx, _permit) = if let Some(logical) = statement_logical {
-                        self.engine
-                            .write_wait(&self.cancel, self.lock_wait_timeout, logical)?
+                        self.engine.write_wait(
+                            &self.cancel,
+                            self.lock_wait_timeout,
+                            logical,
+                            statement_shared,
+                        )?
                     } else {
                         self.engine.write_with_policy(
                             self.isolation,
@@ -2123,6 +2178,13 @@ impl Session {
     }
 
     fn refresh_read_committed_snapshot(&mut self) -> Result<()> {
+        #[cfg(feature = "rocks-sql")]
+        if self.isolation == TransactionIsolation::ReadCommitted
+            && let Some(Transaction::Write(tx)) = &mut self.transaction
+        {
+            tx.refresh_statement_snapshot();
+            return Ok(());
+        }
         if self.isolation != TransactionIsolation::ReadCommitted
             || !matches!(self.transaction, Some(Transaction::Snapshot { .. }))
         {
@@ -2166,10 +2228,20 @@ impl Session {
     fn acquire_sql_lock(
         &mut self,
         command: &crate::sql::Command,
-    ) -> Result<Arc<row_locks::Transaction>> {
+        for_write: bool,
+    ) -> Result<(Arc<row_locks::Transaction>, bool)> {
         self.ensure_transaction_writable()?;
         let candidate = row_lock_sql::candidate(self, command)?;
-        let lock = candidate.clone().unwrap_or(row_locks::Lock::Exclusive);
+        let shared = candidate.as_ref().is_some_and(|value| value.shared_write);
+        let upgrade =
+            for_write && !shared && self.permit.as_ref().is_some_and(|permit| permit.shared);
+        let lock = if upgrade {
+            row_locks::Lock::Exclusive
+        } else {
+            candidate
+                .as_ref()
+                .map_or(row_locks::Lock::Exclusive, |value| value.lock.clone())
+        };
         let logical = self.acquire_logical_lock(lock)?;
         // MO advances RC snapshots after lock handoff. Rebind on the latest
         // view: a concurrent DDL may have changed the identity before acquire.
@@ -2183,7 +2255,10 @@ impl Session {
                 "table definition changed while acquiring lock; retry transaction",
             ));
         }
-        Ok(logical)
+        if upgrade {
+            self.upgrade_shared_writer()?;
+        }
+        Ok((logical, shared))
     }
 
     #[cfg(feature = "rocks-sql")]
@@ -2201,6 +2276,32 @@ impl Session {
             self.permit.is_some(),
         )?;
         Ok(logical)
+    }
+
+    #[cfg(feature = "rocks-sql")]
+    fn upgrade_shared_writer(&mut self) -> Result<()> {
+        let Some(Transaction::Write(tx)) = &mut self.transaction else {
+            return Err(storage("shared write permit without transaction"));
+        };
+        if !tx.try_exclusive().map_err(storage)? {
+            return Err(Error::new(
+                1205,
+                "HY000",
+                "another write transaction is active; retry the transaction",
+            ));
+        }
+        let mut gate = self
+            .engine
+            .write_gate
+            .lock()
+            .map_err(|_| storage("write gate lock poisoned"))?;
+        if *gate != 1 || self.engine.writing.load(Ordering::Acquire) {
+            return Err(storage("inconsistent shared write admission"));
+        }
+        *gate = 0;
+        self.engine.writing.store(true, Ordering::Release);
+        self.permit.as_mut().expect("shared write permit").shared = false;
+        Ok(())
     }
 
     fn ensure_select_lock(&mut self) -> Result<()> {
@@ -2240,7 +2341,10 @@ impl Session {
         Ok(())
     }
 
-    fn ensure_write_transaction(&mut self) -> Result<()> {
+    fn ensure_write_transaction(
+        &mut self,
+        #[cfg(feature = "rocks-sql")] shared: bool,
+    ) -> Result<()> {
         self.ensure_transaction_writable()?;
         let write_epoch = match &self.transaction {
             Some(Transaction::Write(_)) => return Ok(()),
@@ -2253,8 +2357,12 @@ impl Session {
         } else {
             #[cfg(feature = "rocks-sql")]
             let (tx, permit) = if let Some(logical) = &self.logical {
-                self.engine
-                    .write_wait(&self.cancel, self.lock_wait_timeout, Arc::clone(logical))?
+                self.engine.write_wait(
+                    &self.cancel,
+                    self.lock_wait_timeout,
+                    Arc::clone(logical),
+                    shared,
+                )?
             } else {
                 self.engine.write_with_policy(
                     self.isolation,

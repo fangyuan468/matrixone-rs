@@ -2,13 +2,19 @@
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
 use sqlparser::ast::{
-    AssignmentTarget, BinaryOperator, Expr, FromTable, SetExpr, Statement, Value,
+    AssignmentTarget, BinaryOperator, Expr, FromTable, Ident, SetExpr, Statement, Value,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Candidate {
+    pub(super) lock: row_locks::Lock,
+    pub(super) shared_write: bool,
+}
 
 pub(super) fn candidate(
     session: &Session,
     command: &crate::sql::Command,
-) -> Result<Option<row_locks::Lock>> {
+) -> Result<Option<Candidate>> {
     let self_ = session;
     let password_policy = crate::password_policy::Policy::default();
     let like_patterns = crate::like::Patterns::default();
@@ -68,7 +74,7 @@ pub(super) fn candidate(
         evaluation_cache: None,
         spill_budget: Some(&spill_budget),
     };
-    let (table, selection, assignments, write) = match command {
+    let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Ok(None);
@@ -76,7 +82,10 @@ pub(super) fn candidate(
             let [table] = select.from.as_slice() else {
                 return Ok(None);
             };
-            (table, select.selection.as_ref(), None, false)
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
+            (relation, select.selection.as_ref(), None, None, false)
         }
         crate::sql::Command::Update(statement, limit, order, _)
             if limit.is_none() && order.is_empty() =>
@@ -91,10 +100,14 @@ pub(super) fn candidate(
             else {
                 return Ok(None);
             };
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
             (
-                table,
+                relation,
                 selection.as_ref(),
                 Some(assignments.as_slice()),
+                None,
                 true,
             )
         }
@@ -113,16 +126,21 @@ pub(super) fn candidate(
             {
                 return Ok(None);
             }
-            (table, delete.selection.as_ref(), None, true)
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
+            (relation, delete.selection.as_ref(), None, None, true)
+        }
+        crate::sql::Command::Insert(insert, _)
+            if !insert.ignore && insert.on.is_none() && !insert.replace_into =>
+        {
+            (&insert.table_name, None, None, Some(insert), true)
         }
         _ => return Ok(None),
     };
-    if selection.is_none() {
+    if selection.is_none() && insert.is_none() {
         return Ok(None);
     }
-    let Ok(relation) = crate::sql::relation(table) else {
-        return Ok(None);
-    };
     let name = crate::schema::table_name(relation, &self_.database)?;
     self_.with_view(|view| {
         if let Some(principal) = &self_.principal
@@ -179,21 +197,72 @@ pub(super) fn candidate(
                 }
             }
         }
-        let Some((start, end)) = bounds(selection.unwrap(), &schema, context, true) else {
+        let insert_predicate = if let Some(insert) = insert {
+            let Some(source) = &insert.source else {
+                return Ok(None);
+            };
+            let SetExpr::Values(values) = source.body.as_ref() else {
+                return Ok(None);
+            };
+            let [row] = values.rows.as_slice() else {
+                return Ok(None);
+            };
+            let position = if insert.columns.is_empty() {
+                primary
+            } else {
+                let Some(index) = insert.columns.iter().position(|column| {
+                    crate::schema::name_eq(&column.value, &schema.fields[primary].name)
+                }) else {
+                    return Ok(None);
+                };
+                index
+            };
+            let Some(value) = row.get(position) else {
+                return Ok(None);
+            };
+            Some(Expr::BinaryOp {
+                left: Box::new(Expr::Identifier(Ident::new(&schema.fields[primary].name))),
+                op: BinaryOperator::Eq,
+                right: Box::new(value.clone()),
+            })
+        } else {
+            None
+        };
+        let Some((start, end)) = bounds(
+            selection.or(insert_predicate.as_ref()).unwrap(),
+            &schema,
+            context,
+            true,
+        ) else {
             return Ok(None);
         };
         let key = |id| {
             let key = crate::storage::row_key(&view.key(&name), id);
             format!("{schema_id}:{key}").into_bytes()
         };
-        Ok(Some(if start == end {
+        let lock = if start == end {
             row_locks::Lock::Row(key(start))
         } else {
             row_locks::Lock::Range {
                 start: key(start),
                 end: key(end),
             }
-        }))
+        };
+        let shared_write = write
+            && start == end
+            && !schema.fields.iter().any(|field| {
+                field.auto_increment
+                    || field.on_update.is_some()
+                    || matches!(
+                        field.kind,
+                        crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
+                    )
+            })
+            && !match &view {
+                View::Read(tx, _, _) => tx.has_column_layout().map_err(storage)?,
+                View::Write(tx, _, _) => tx.has_column_layout().map_err(storage)?,
+            };
+        Ok(Some(Candidate { lock, shared_write }))
     })
 }
 
