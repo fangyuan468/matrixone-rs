@@ -83,8 +83,8 @@ pub(super) fn catalog(
                 Cell::UInt(policy.owner),
                 timestamp(Some(policy.created))?,
                 timestamp(policy.modified)?,
-                Cell::Text("table".into()),
-                Cell::UInt(policy.owner),
+                Cell::Text(policy.level),
+                Cell::UInt(policy.target),
                 Cell::Text(account),
                 Cell::Text(policy.database),
                 Cell::Text(policy.table),
@@ -159,10 +159,18 @@ pub(super) fn show(
                 Cell::Text(policy.name),
                 date(Some(policy.created))?,
                 date(policy.modified)?,
-                Cell::Text("table".into()),
+                Cell::Text(policy.level),
                 Cell::Text(account),
-                Cell::Text(policy.database),
-                Cell::Text(policy.table),
+                Cell::Text(if policy.database.is_empty() {
+                    "*".into()
+                } else {
+                    policy.database
+                }),
+                Cell::Text(if policy.table.is_empty() {
+                    "*".into()
+                } else {
+                    policy.table
+                }),
                 Cell::Int(i64::from(policy.length)),
                 Cell::Text(policy.unit),
             ];
@@ -186,11 +194,15 @@ pub(super) fn show(
     })
 }
 
+enum Target {
+    Account(Option<String>),
+    Database(String),
+    Table(String, String),
+}
 enum Statement {
     Create {
         name: String,
-        database: String,
-        table: String,
+        target: Target,
         hours: u32,
         unit: String,
         if_not_exists: bool,
@@ -259,19 +271,33 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
             false
         };
         let name = identifier(&tokens, &mut i)?;
-        expect(&tokens, &mut i, "for")?;
-        let (database, table) = if word(tokens.get(i), "table") {
+        let has_for = word(tokens.get(i), "for");
+        if has_for {
             i += 1;
-            (identifier(&tokens, &mut i)?, identifier(&tokens, &mut i)?)
+        }
+        let target = if !has_for {
+            Target::Account(None)
+        } else if word(tokens.get(i), "account") {
+            i += 1;
+            Target::Account(if word(tokens.get(i), "range") {
+                None
+            } else {
+                Some(identifier(&tokens, &mut i)?)
+            })
+        } else if word(tokens.get(i), "table") {
+            i += 1;
+            Target::Table(identifier(&tokens, &mut i)?, identifier(&tokens, &mut i)?)
         } else if word(tokens.get(i), "database") {
             i += 1;
             let database = identifier(&tokens, &mut i)?;
-            expect(&tokens, &mut i, "table")?;
-            (database, identifier(&tokens, &mut i)?)
+            if word(tokens.get(i), "table") {
+                i += 1;
+                Target::Table(database, identifier(&tokens, &mut i)?)
+            } else {
+                Target::Database(database)
+            }
         } else {
-            return Err(Error::unsupported(
-                "only table PITR policies are implemented",
-            ));
+            return Err(Error::unsupported("PITR target is not implemented"));
         };
         expect(&tokens, &mut i, "range")?;
         let Some(Token::Number(value, _)) = tokens.get(i) else {
@@ -291,8 +317,7 @@ fn parse(sql: &str) -> Result<Option<Statement>> {
         }
         Statement::Create {
             name,
-            database,
-            table,
+            target,
             hours,
             unit,
             if_not_exists,
@@ -418,7 +443,9 @@ pub(super) fn execute(
         Statement::Create {
             name,
             if_not_exists,
-            ..
+            target,
+            hours,
+            unit,
         } => {
             if name == "sys_mo_catalog_pitr" {
                 return Err(crate::types::bad("PITR name is reserved"));
@@ -431,6 +458,77 @@ pub(super) fn execute(
                 check_cancel(&session.cancel)?;
                 return Ok(Some(Reply::default()));
             }
+            let (level, physical, id, target_tenant) = match target {
+                Target::Account(account) => {
+                    if account.is_some() && session.tenant != 0 {
+                        return Err(roles::denied());
+                    }
+                    let target = match account {
+                        Some(name) => publication::account_tenant(&view, name)?
+                            .ok_or_else(|| crate::types::bad("PITR account does not exist"))?,
+                        None => session.tenant,
+                    };
+                    (
+                        "account",
+                        crate::storage::tenant_key(target, ""),
+                        target,
+                        target,
+                    )
+                }
+                Target::Database(database) => {
+                    if view.virtual_system_database(database)?
+                        || view.subscription(session.tenant, database)?.is_some()
+                    {
+                        return Err(Error::unsupported(
+                            "PITR requires a local ordinary database",
+                        ));
+                    }
+                    view.database_exists(database)?;
+                    let physical = crate::storage::tenant_key(session.tenant, database);
+                    let id = crate::object_ids::database_id(&tx, &physical)?;
+                    ("database", physical, id, session.tenant)
+                }
+                Target::Table(database, table) => {
+                    if view.virtual_system_database(database)?
+                        || view.subscription(session.tenant, database)?.is_some()
+                    {
+                        return Err(Error::unsupported(
+                            "PITR requires a local ordinary database",
+                        ));
+                    }
+                    let logical = format!("{database}.{table}");
+                    if view.temporary(&logical)?.is_some() {
+                        return Err(Error::unsupported(
+                            "PITR on temporary tables is not implemented",
+                        ));
+                    }
+                    let schema = view.schema(&logical)?;
+                    let id = schema
+                        .id
+                        .ok_or_else(|| Error::unsupported("PITR requires a persistent table ID"))?;
+                    (
+                        "table",
+                        crate::storage::tenant_key(session.tenant, &logical),
+                        id,
+                        session.tenant,
+                    )
+                }
+            };
+            tx.create_history_policy(
+                &crate::storage::tenant_key(session.tenant, name),
+                &physical,
+                id,
+                *hours,
+                unit,
+                *if_not_exists,
+                &publication::account_name(&view, target_tenant)?,
+                level,
+            )
+            .map_err(invalid)?;
+            check_cancel(&session.cancel)?;
+            tx.commit()
+                .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
+            return Ok(Some(Reply::default()));
         }
         Statement::Drop { name, if_exists } => {
             tx.drop_history_policy(
@@ -482,27 +580,21 @@ pub(super) fn execute(
             }
         }
     }
-    let (policy, database, table) = match &statement {
-        Statement::Create {
-            name,
-            database,
-            table,
-            ..
-        } => (name, database, table),
-        Statement::Restore {
-            name,
-            database,
-            table,
-            ..
-        } => (
-            name,
-            database,
-            table.as_ref().expect("restore table checked above"),
-        ),
-        _ => unreachable!(),
+    let Statement::Restore {
+        name,
+        account,
+        database,
+        table: Some(table),
+        at,
+    } = statement
+    else {
+        unreachable!()
     };
-    if view.virtual_system_database(database)?
-        || view.subscription(session.tenant, database)?.is_some()
+    if account != publication::account_name(&view, session.tenant)? {
+        return Err(roles::denied());
+    }
+    if view.virtual_system_database(&database)?
+        || view.subscription(session.tenant, &database)?.is_some()
     {
         return Err(Error::unsupported(
             "PITR requires a local ordinary database",
@@ -514,40 +606,10 @@ pub(super) fn execute(
             "PITR on temporary tables is not implemented",
         ));
     }
-    let schema = view.schema(&logical)?;
-    let id = schema
-        .id
-        .ok_or_else(|| Error::unsupported("PITR requires a persistent table ID"))?;
     let physical = crate::storage::tenant_key(session.tenant, &logical);
-    let policy_key = crate::storage::tenant_key(session.tenant, policy);
-    match statement {
-        Statement::Create {
-            hours,
-            unit,
-            if_not_exists,
-            ..
-        } => tx
-            .create_history_policy(
-                &policy_key,
-                &physical,
-                id,
-                hours,
-                &unit,
-                if_not_exists,
-                &publication::account_name(&view, session.tenant)?,
-            )
-            .map_err(invalid)?,
-        Statement::Restore { account, at, .. } => {
-            if account != publication::account_name(&view, session.tenant)? {
-                return Err(roles::denied());
-            }
-            // The current subset accepts canonical UTC timestamps. MO uses its server local zone.
-            let nanos = timestamp(&at)?;
-            tx.restore_history_policy(&policy_key, &physical, nanos)
-                .map_err(invalid)?;
-        }
-        _ => unreachable!(),
-    }
+    let policy_key = crate::storage::tenant_key(session.tenant, &name);
+    tx.restore_history_policy(&policy_key, &physical, timestamp(&at)?)
+        .map_err(invalid)?;
     check_cancel(&session.cancel)?;
     tx.commit()
         .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
@@ -569,6 +631,170 @@ mod tests {
             .unwrap()
             .format("%Y-%m-%d %H:%M:%S%.9f")
             .to_string()
+    }
+    #[test]
+    fn inherited_rules_capture_future_tables_and_survive_overlapping_drop() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-hierarchy-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cut;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE TABLE existing(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO existing VALUES(1,10)");
+            sql(&mut s, "CREATE PITR a RANGE 1 'h'");
+            sql(&mut s, "CREATE PITR d FOR DATABASE default RANGE 1 'h'");
+            sql(&mut s, "CREATE TABLE future(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO future VALUES(1,10)");
+            sql(&mut s, "CREATE PITR t FOR TABLE default future RANGE 1 'h'");
+            cut = stamp();
+            sql(&mut s, "BEGIN");
+            sql(&mut s, "UPDATE future SET v=77 WHERE id=1");
+            sql(&mut s, "ROLLBACK");
+            sql(&mut s, "UPDATE future SET v=20 WHERE id=1");
+            sql(&mut s, "UPDATE existing SET v=20 WHERE id=1");
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE future FROM PITR d '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM future").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "UPDATE future SET v=20 WHERE id=1");
+            sql(&mut s, "DROP PITR d");
+            assert!(s.execute("DROP TABLE future", &[], false).is_err());
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE future FROM PITR a '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM future").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "UPDATE future SET v=30 WHERE id=1");
+            sql(&mut s, "DROP PITR a");
+            assert!(s.execute("DROP TABLE future", &[], false).is_err());
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE future FROM PITR t '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM future").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "DROP PITR t");
+            sql(&mut s, "DROP TABLE future");
+            sql(&mut s, "DROP TABLE existing");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn database_policy_scope_existing_tables_and_tenants_are_isolated() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-scopes-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sys = engine.session();
+            sql(
+                &mut sys,
+                "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic-a'",
+            );
+            let tenant = engine
+                .internal_account_admin("a", "admin")
+                .unwrap()
+                .unwrap()
+                .tenant;
+            let mut account = engine.session_for_tenant(tenant).unwrap();
+            sql(&mut sys, "CREATE DATABASE d");
+            sql(
+                &mut sys,
+                "CREATE TABLE d.existing(id INT PRIMARY KEY,v INT)",
+            );
+            sql(&mut sys, "INSERT INTO d.existing VALUES(1,10)");
+            let before_policy = stamp();
+            sql(&mut sys, "CREATE PITR dbp FOR DATABASE d RANGE 1 'h'");
+            assert!(sys.execute(&format!("RESTORE ACCOUNT sys DATABASE d TABLE existing FROM PITR dbp '{before_policy}'"), &[], false).is_err());
+            sql(&mut account, "CREATE TABLE t(id INT PRIMARY KEY)");
+            sql(&mut account, "DROP TABLE t");
+            assert!(sys.execute("DROP DATABASE d", &[], false).is_err());
+            let cut = stamp();
+            sql(&mut sys, "UPDATE d.existing SET v=30 WHERE id=1");
+            sql(
+                &mut sys,
+                &format!("RESTORE ACCOUNT sys DATABASE d TABLE existing FROM PITR dbp '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut sys, "SELECT v FROM d.existing").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut sys, "CREATE TABLE d.unsupported(id INT, v INT)");
+            let unsupported_cut = stamp();
+            let error = sys.execute(&format!("RESTORE ACCOUNT sys DATABASE d TABLE unsupported FROM PITR dbp '{unsupported_cut}'"), &[], false).unwrap_err();
+            assert!(
+                error.message.contains("unsupported history table shape"),
+                "{error:?}"
+            );
+            sql(&mut sys, "DROP PITR dbp");
+            sql(&mut sys, "DROP DATABASE d");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn system_policy_for_another_account_protects_only_target() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-cross-target-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut sys = engine.session();
+            sql(
+                &mut sys,
+                "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic-a'",
+            );
+            let tenant = engine
+                .internal_account_admin("a", "admin")
+                .unwrap()
+                .unwrap()
+                .tenant;
+            let mut account = engine.session_for_tenant(tenant).unwrap();
+            sql(&mut sys, "CREATE PITR pa FOR ACCOUNT a RANGE 1 'h'");
+            sql(&mut account, "CREATE TABLE t(id INT PRIMARY KEY)");
+            sql(&mut sys, "CREATE TABLE t(id INT PRIMARY KEY)");
+            sql(&mut sys, "DROP TABLE t");
+            assert!(account.execute("DROP TABLE t", &[], false).is_err());
+            assert!(sys.execute("DROP ACCOUNT a", &[], false).is_err());
+            assert!(
+                account
+                    .execute("CREATE PITR bad FOR ACCOUNT a RANGE 1 'h'", &[], false)
+                    .is_err()
+            );
+            sql(&mut sys, "DROP PITR pa");
+            sql(&mut account, "DROP TABLE t");
+            sql(&mut sys, "DROP ACCOUNT a");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn directory_and_show_follow_durable_policy_lifecycle_and_tenant() {
@@ -850,7 +1076,13 @@ mod tests {
             process::{Command, Stdio},
             time::{Duration, Instant},
         };
-        for operation in ["create", "alter"] {
+        for operation in [
+            "create",
+            "create_account",
+            "create_database",
+            "future",
+            "alter",
+        ] {
             for mode in ["fail", "crash"] {
                 let root = std::env::temp_dir().join(format!(
                     "mors-pitr-directory-{operation}-{mode}-{}-{}",
@@ -864,17 +1096,28 @@ mod tests {
                     let engine = Engine::open(&root).unwrap();
                     let mut session = engine.session();
                     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY)");
+                    sql(&mut session, "CREATE TABLE u(id INT PRIMARY KEY)");
                     if operation == "alter" {
                         sql(
                             &mut session,
                             "CREATE PITR p FOR TABLE default t RANGE 1 'h'",
                         );
                     }
+                    if operation == "future" {
+                        sql(&mut session, "CREATE PITR p FOR ACCOUNT RANGE 1 'h'");
+                    }
                 }
-                let statement = if operation == "create" {
-                    "CREATE PITR p FOR TABLE default t RANGE 1 'h'"
+                let statement = match operation {
+                    "create" => "CREATE PITR p FOR TABLE default t RANGE 1 'h'",
+                    "create_account" => "CREATE PITR p FOR ACCOUNT RANGE 1 'h'",
+                    "create_database" => "CREATE PITR p FOR DATABASE default RANGE 1 'h'",
+                    "future" => "CREATE TABLE future(id INT PRIMARY KEY)",
+                    _ => "ALTER PITR p RANGE 2 'd'",
+                };
+                let checkpoint = if operation == "future" {
+                    "pitr_registration_staged"
                 } else {
-                    "ALTER PITR p RANGE 2 'd'"
+                    "pitr_directory_staged"
                 };
                 let log = root.join("directory-child.log");
                 let mut child = Command::new(std::env::current_exe().unwrap())
@@ -891,7 +1134,7 @@ mod tests {
                         } else {
                             "MORS_TEST_OWNERSHIP_CRASH"
                         },
-                        "pitr_directory_staged",
+                        checkpoint,
                     )
                     .stdout(Stdio::from(std::fs::File::create(&log).unwrap()))
                     .spawn()
@@ -901,7 +1144,7 @@ mod tests {
                     if mode == "crash"
                         && std::fs::read_to_string(&log)
                             .unwrap()
-                            .contains("ownership-checkpoint:pitr_directory_staged")
+                            .contains(&format!("ownership-checkpoint:{checkpoint}"))
                     {
                         child.kill().unwrap();
                         child.wait().unwrap();
@@ -922,9 +1165,17 @@ mod tests {
                         "SELECT pitr_name, pitr_length, pitr_unit FROM mo_catalog.mo_pitr",
                     )
                     .rows;
-                    if operation == "create" {
+                    if operation == "future" {
+                        assert_eq!(rows.len(), 1);
+                        assert!(session.execute("SELECT * FROM future", &[], false).is_err());
+                        sql(&mut session, "CREATE TABLE future(id INT PRIMARY KEY)");
+                        assert!(session.execute("DROP TABLE future", &[], false).is_err());
+                        sql(&mut session, "DROP PITR p");
+                        sql(&mut session, "DROP TABLE future");
+                    } else if operation != "alter" {
                         assert!(rows.is_empty());
                         sql(&mut session, "DROP TABLE t");
+                        sql(&mut session, "DROP TABLE u");
                     } else {
                         assert_eq!(
                             rows,

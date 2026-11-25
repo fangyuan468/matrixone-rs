@@ -16,22 +16,28 @@ const ROW_PREFIX: &[u8] = b"\x01rows_v1\0";
 const CATALOG_PREFIX: &[u8] = b"\x01catalog_v1\0";
 pub(super) const LAYOUT_SUFFIX: &[u8] = b"+pitr-v1";
 const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
+const LAYOUT_SUFFIX_V3: &[u8] = b"+pitr-v3";
 
 pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
     marker
-        .strip_suffix(LAYOUT_SUFFIX_V2)
+        .strip_suffix(LAYOUT_SUFFIX_V3)
+        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V2))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX))
         .unwrap_or(marker)
 }
 pub(super) fn protected_layout(marker: &[u8]) -> bool {
-    marker.ends_with(LAYOUT_SUFFIX) || marker.ends_with(LAYOUT_SUFFIX_V2)
+    marker.ends_with(LAYOUT_SUFFIX)
+        || marker.ends_with(LAYOUT_SUFFIX_V2)
+        || marker.ends_with(LAYOUT_SUFFIX_V3)
 }
 pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
     protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
 }
 
 pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V2)) {
+    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V3)) {
+        [layout, LAYOUT_SUFFIX_V3].concat()
+    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V2)) {
         [layout, LAYOUT_SUFFIX_V2].concat()
     } else if marker.is_some_and(protected_layout) {
         [layout, LAYOUT_SUFFIX].concat()
@@ -64,6 +70,15 @@ struct Policy {
     modified: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_name: Option<String>,
+    #[serde(default = "table_level", skip_serializing_if = "is_table_level")]
+    level: String,
+}
+
+fn table_level() -> String {
+    "table".into()
+}
+fn is_table_level(level: &String) -> bool {
+    level == "table"
 }
 
 fn hour_unit() -> String {
@@ -152,6 +167,8 @@ fn decode_rule(bytes: &[u8]) -> Result<Rule> {
 pub(crate) struct PolicyInfo {
     pub(crate) name: String,
     pub(crate) owner: u64,
+    pub(crate) target: u64,
+    pub(crate) level: String,
     pub(crate) account_name: Option<String>,
     pub(crate) database: String,
     pub(crate) table: String,
@@ -177,46 +194,82 @@ fn namespace(key: &str) -> Result<(u64, &str)> {
     }
 }
 
-fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
+fn policy_entries(source: table::Source<'_>) -> Result<Vec<(Vec<u8>, Policy)>> {
     let mut end = POLICY.to_vec();
     *end.last_mut().unwrap() += 1;
     let mut output = Vec::new();
     let mut total_bytes = 0usize;
     for item in source.raw_iter_page(POLICY.to_vec(), end, IteratorMode::Start, 64) {
-        let (row_key, bytes) = item?;
+        let (key, bytes) = item?;
         total_bytes = total_bytes
-            .saturating_add(row_key.len())
+            .saturating_add(key.len())
             .saturating_add(bytes.len());
         if total_bytes > crate::types::MAX_SCAN {
             return Err(io::Error::other("PITR directory exceeds scan budget"));
         }
+        output.push((
+            key.to_vec(),
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        ));
+    }
+    Ok(output)
+}
+
+fn covers(policy: &Policy, physical: &str, schema: &Schema) -> Result<bool> {
+    let (target, _) = namespace(&policy.table)?;
+    let (tenant, _) = namespace(physical)?;
+    if target != tenant {
+        return Ok(false);
+    }
+    match policy.level.as_str() {
+        "account" => Ok(policy.id == target),
+        "database" => Ok(schema.database_id == Some(policy.id)),
+        "table" => Ok(policy.table == physical && schema.id == Some(policy.id)),
+        _ => Err(io::Error::other("invalid PITR policy level")),
+    }
+}
+
+fn policies(source: table::Source<'_>) -> Result<Vec<PolicyInfo>> {
+    let mut output = Vec::new();
+    for (row_key, policy) in policy_entries(source)? {
         let name = std::str::from_utf8(&row_key[POLICY.len()..]).map_err(io::Error::other)?;
         let (owner, name) = namespace(name)?;
-        let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         let (target, logical) = namespace(&policy.table)?;
-        if target != owner {
-            return Err(io::Error::other("PITR policy tenant mismatch"));
-        }
-        let (database, table) = logical
-            .split_once('.')
-            .ok_or_else(|| io::Error::other("invalid PITR table name"))?;
-        let rule = source
-            .raw_get(&key(RULE, policy.table.as_bytes()))?
-            .ok_or_else(|| io::Error::other("missing history rule"))?;
-        let rule = decode_rule(&rule)?;
-        if rule.id != policy.id {
-            return Err(io::Error::other("history table identity mismatch"));
-        }
+        let (database, table) = match policy.level.as_str() {
+            "account" if logical.is_empty() && policy.id == target => ("", ""),
+            "database" if !logical.is_empty() => (logical, ""),
+            "table" => logical
+                .split_once('.')
+                .ok_or_else(|| io::Error::other("invalid PITR table name"))?,
+            _ => return Err(io::Error::other("invalid PITR policy target")),
+        };
+        let created = if let Some(created) = policy.created {
+            created
+        } else {
+            if policy.level != "table" {
+                return Err(io::Error::other("missing PITR creation time"));
+            }
+            let rule = source
+                .raw_get(&key(RULE, policy.table.as_bytes()))?
+                .ok_or_else(|| io::Error::other("missing history rule"))?;
+            let rule = decode_rule(&rule)?;
+            if rule.id != policy.id {
+                return Err(io::Error::other("history table identity mismatch"));
+            }
+            rule.baseline
+        };
         let length = policy.range_length()?;
         output.push(PolicyInfo {
             name: name.to_owned(),
             owner,
+            target,
+            level: policy.level,
             account_name: policy.account_name,
             database: database.to_owned(),
             table: table.to_owned(),
             object_id: policy.id,
             uuid: policy.uuid,
-            created: policy.created.unwrap_or(rule.baseline),
+            created,
             modified: policy.modified,
             length,
             unit: policy.unit,
@@ -247,7 +300,10 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
             .and_then(|i| schema.fields.get(i))
             .is_some_and(|field| field.kind.is_integer())
     {
-        return Err(io::Error::other("unsupported history table shape"));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported history table shape",
+        ));
     }
     // Catalog keys of other tenants have a disjoint namespace. Foreign-key
     // targets are logical db.table names within their own tenant.
@@ -280,7 +336,10 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
                 .iter()
                 .any(|fk| fk.foreign_table == logical)
             {
-                return Err(io::Error::other("history table has an inbound foreign key"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "history table has an inbound foreign key",
+                ));
             }
         }
     }
@@ -288,6 +347,123 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
+    fn enable_hierarchy(&self) -> Result<()> {
+        self.enable_policy_directory()?;
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        self.tx
+            .put(
+                b"\0rows_v1",
+                [base_layout(&marker), LAYOUT_SUFFIX_V3].concat(),
+            )
+            .map_err(io::Error::other)
+    }
+
+    /// Called by the catalog owner after inserting a new object and before rows are written.
+    pub(super) fn history_new_table(&self, physical: &str, schema: &Schema) -> Result<()> {
+        let entries = policy_entries(table::Source::Write(self))?;
+        let mut protected = false;
+        for (_, p) in &entries {
+            protected |= covers(p, physical, schema)?;
+        }
+        if !protected {
+            return Ok(());
+        }
+        if let Err(error) = validate_shape(self, physical, schema) {
+            if error.kind() == io::ErrorKind::Unsupported {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        if generation::published(self, physical)? {
+            return Ok(());
+        }
+        self.ensure_table_history(
+            physical,
+            schema
+                .id
+                .ok_or_else(|| io::Error::other("missing history table identity"))?,
+        )
+    }
+
+    fn ensure_table_history(&self, table: &str, id: u64) -> Result<()> {
+        if let Some(bytes) = self
+            .tx
+            .get(key(RULE, table.as_bytes()))
+            .map_err(io::Error::other)?
+        {
+            let rule = decode_rule(&bytes)?;
+            let schema = self
+                .tx
+                .get(key(CATALOG_PREFIX, table.as_bytes()))
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing history table"))?;
+            if rule.id != id || rule.schema != schema {
+                return Err(io::Error::other("history table identity or schema changed"));
+            }
+            Ok(())
+        } else {
+            self.register_history(table, id)
+        }
+    }
+
+    fn catalog_tables(&self) -> Result<Vec<(String, Schema)>> {
+        let mut tables = Vec::new();
+        let mut total = 0usize;
+        for item in self.tx.iterator(IteratorMode::From(
+            CATALOG_PREFIX,
+            rocksdb::Direction::Forward,
+        )) {
+            let (key, value) = item.map_err(io::Error::other)?;
+            let Some(name) = key.strip_prefix(CATALOG_PREFIX) else {
+                break;
+            };
+            total = total.saturating_add(name.len()).saturating_add(value.len());
+            if total > crate::types::MAX_SCAN {
+                return Err(io::Error::other("PITR catalog exceeds scan budget"));
+            }
+            tables.push((
+                std::str::from_utf8(name)
+                    .map_err(io::Error::other)?
+                    .to_owned(),
+                serde_json::from_slice(&value).map_err(io::Error::other)?,
+            ));
+        }
+        Ok(tables)
+    }
+
+    pub(crate) fn history_check_database_drop(&self, tenant: u64, database_id: u64) -> Result<()> {
+        for (_, policy) in policy_entries(table::Source::Write(self))? {
+            let (target, _) = namespace(&policy.table)?;
+            if target == tenant
+                && (policy.level == "account"
+                    || (policy.level == "database" && policy.id == database_id))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    HistoryProtectedDdl,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn history_check_account_drop(&self, tenant: u64) -> Result<()> {
+        for (key, policy) in policy_entries(table::Source::Write(self))? {
+            let owner =
+                namespace(std::str::from_utf8(&key[POLICY.len()..]).map_err(io::Error::other)?)?.0;
+            if namespace(&policy.table)?.0 == tenant || owner == tenant {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    HistoryProtectedDdl,
+                ));
+            }
+        }
+        Ok(())
+    }
     fn enable_policy_directory(&self) -> Result<()> {
         let marker = self
             .tx
@@ -303,7 +479,15 @@ impl WriteTransaction {
         self.tx
             .put(
                 b"\0rows_v1",
-                [base_layout(&marker), LAYOUT_SUFFIX_V2].concat(),
+                [
+                    base_layout(&marker),
+                    if marker.ends_with(LAYOUT_SUFFIX_V3) {
+                        LAYOUT_SUFFIX_V3
+                    } else {
+                        LAYOUT_SUFFIX_V2
+                    },
+                ]
+                .concat(),
             )
             .map_err(io::Error::other)
     }
@@ -386,6 +570,7 @@ impl WriteTransaction {
         unit: &str,
         if_not_exists: bool,
         account_name: &str,
+        level: &str,
     ) -> Result<()> {
         let policy_key = key(POLICY, policy_key.as_bytes());
         if self
@@ -403,8 +588,19 @@ impl WriteTransaction {
         if !(1..=100).contains(&hours) || !["h", "d", "mo", "y"].contains(&unit) {
             return Err(io::Error::other("invalid PITR range"));
         }
-        self.register_history(table, id)?;
-        self.enable_policy_directory()?;
+        if !["account", "database", "table"].contains(&level) {
+            return Err(io::Error::other("invalid PITR policy level"));
+        }
+        let (owner, _) =
+            namespace(std::str::from_utf8(&policy_key[POLICY.len()..]).map_err(io::Error::other)?)?;
+        for (key, existing) in policy_entries(table::Source::Write(self))? {
+            let (creator, _) =
+                namespace(std::str::from_utf8(&key[POLICY.len()..]).map_err(io::Error::other)?)?;
+            if creator == owner && existing.level == level && existing.table == table {
+                return Err(io::Error::other("PITR policy already exists for target"));
+            }
+        }
+        self.enable_hierarchy()?;
         let mut policy = Policy {
             table: table.to_owned(),
             id,
@@ -415,8 +611,47 @@ impl WriteTransaction {
             created: None,
             modified: None,
             account_name: Some(account_name.to_owned()),
+            level: level.to_owned(),
         };
         policy.set_range(hours, unit);
+        if level == "table" {
+            if self.history_registered(table)? {
+                let schema = self
+                    .tx
+                    .get(key(CATALOG_PREFIX, table.as_bytes()))
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| io::Error::other("missing history table"))?;
+                validate_shape(
+                    self,
+                    table,
+                    &serde_json::from_slice(&schema).map_err(io::Error::other)?,
+                )?;
+                self.ensure_table_history(table, id)?;
+            } else {
+                self.register_history(table, id)?;
+            }
+        } else {
+            for (physical, schema) in self.catalog_tables()? {
+                if !covers(&policy, &physical, &schema)? {
+                    continue;
+                }
+                if let Err(error) = validate_shape(self, &physical, &schema) {
+                    if error.kind() == io::ErrorKind::Unsupported {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                if generation::published(self, &physical)? {
+                    continue;
+                }
+                self.ensure_table_history(
+                    &physical,
+                    schema
+                        .id
+                        .ok_or_else(|| io::Error::other("missing history table identity"))?,
+                )?;
+            }
+        }
         self.history.policies.borrow_mut().push(policy_key.clone());
         self.tx
             .put(
@@ -466,16 +701,28 @@ impl WriteTransaction {
             };
         };
         let value: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let rule_key = key(RULE, value.table.as_bytes());
-        let rule = self
-            .tx
-            .get(&rule_key)
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("missing history rule"))?;
-        if decode_rule(&rule)?.id != value.id {
-            return Err(io::Error::other("history table identity mismatch"));
+        let remaining = policy_entries(table::Source::Write(self))?
+            .into_iter()
+            .filter(|(key, _)| *key != policy_key)
+            .collect::<Vec<_>>();
+        for (physical, schema) in self.catalog_tables()? {
+            if !covers(&value, &physical, &schema)? {
+                continue;
+            }
+            let mut protected = false;
+            for (_, other) in &remaining {
+                protected |= covers(other, &physical, &schema)?;
+            }
+            if !protected {
+                let rule_key = key(RULE, physical.as_bytes());
+                if let Some(bytes) = self.tx.get(&rule_key).map_err(io::Error::other)? {
+                    if Some(decode_rule(&bytes)?.id) != schema.id {
+                        return Err(io::Error::other("history table identity mismatch"));
+                    }
+                    self.tx.delete(rule_key).map_err(io::Error::other)?;
+                }
+            }
         }
-        self.tx.delete(rule_key).map_err(io::Error::other)?;
         #[cfg(test)]
         crate::ownership::checkpoint("pitr_drop_rule").map_err(|e| io::Error::other(e.message))?;
         self.tx.delete(policy_key).map_err(io::Error::other)
@@ -493,14 +740,40 @@ impl WriteTransaction {
             .map_err(io::Error::other)?
             .ok_or_else(|| io::Error::other("PITR policy does not exist"))?;
         let policy: Policy = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if policy.table != table {
+        let schema_bytes = self
+            .tx
+            .get(key(CATALOG_PREFIX, table.as_bytes()))
+            .map_err(io::Error::other)?
+            .ok_or_else(|| {
+                io::Error::other(
+                    "PITR target table missing; historical directory restore is not implemented",
+                )
+            })?;
+        let schema: Schema = serde_json::from_slice(&schema_bytes).map_err(io::Error::other)?;
+        if !covers(&policy, table, &schema)? {
             return Err(io::Error::other("PITR policy target or range mismatch"));
+        }
+        validate_shape(self, table, &schema)?;
+        if !self.history_registered(table)? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "PITR history unavailable for this table lifecycle",
+            ));
+        }
+        if at <= policy.created.unwrap_or(0) {
+            return Err(io::Error::other("PITR time outside policy baseline"));
         }
         let minimum = range_start(now()?, policy.range_length()?, &policy.unit)?;
         if at < minimum {
             return Err(io::Error::other("PITR time outside policy range"));
         }
-        self.restore_history(table, policy.id, at)
+        self.restore_history(
+            table,
+            schema
+                .id
+                .ok_or_else(|| io::Error::other("missing history table identity"))?,
+            at,
+        )
     }
 
     /// Reconstruct all row identities while holding the same single-writer
@@ -724,6 +997,11 @@ impl WriteTransaction {
                     serde_json::to_vec(&rule).map_err(io::Error::other)?,
                 )
                 .map_err(io::Error::other)?;
+        }
+        #[cfg(test)]
+        if !registrations.is_empty() {
+            crate::ownership::checkpoint("pitr_registration_staged")
+                .map_err(|err| io::Error::other(err.message))?;
         }
         for policy_key in policies.iter() {
             let bytes = self

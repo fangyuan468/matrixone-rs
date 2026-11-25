@@ -2848,6 +2848,12 @@ fn execute_with_columns(
             } else {
                 view.tables(&name)?
             };
+            #[cfg(feature = "rocks-sql")]
+            tx.history_check_database_drop(
+                context.tenant,
+                crate::object_ids::database_id(tx, &view.key(&name))?,
+            )
+            .map_err(storage)?;
             let start = view.key(&format!("{name}."));
             let end = view.key(&format!("{name}/"));
             check_cancel(cancel)?;
