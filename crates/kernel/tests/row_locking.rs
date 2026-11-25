@@ -10,6 +10,130 @@ use std::{
 };
 
 #[test]
+fn bounded_primary_ranges_block_overlap_but_allow_disjoint_writes() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)");
+    sql(&mut a, "BEGIN");
+    sql(
+        &mut a,
+        "SELECT v FROM t WHERE id >= 1 AND id <= 2 FOR UPDATE",
+    );
+
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let mut b = engine.session();
+    sql(&mut b, "SET lock_wait_timeout=2");
+    sql(&mut b, "BEGIN");
+    sql(
+        &mut b,
+        "SELECT v FROM t WHERE id >= 3 AND id <= 4 FOR UPDATE",
+    );
+    sql(&mut b, "UPDATE t SET v=31 WHERE id=3");
+    sql(&mut b, "COMMIT");
+
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut c = engine.session();
+        sql(&mut c, "SET lock_wait_timeout=5");
+        tx.send(c.execute("UPDATE t SET v=21 WHERE id=2", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "ROLLBACK");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(21)]]
+    );
+}
+
+#[test]
+fn existing_numeric_literal_point_lock_remains_disjoint() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT v FROM t WHERE id=1.0 FOR UPDATE");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    let result = b.execute("UPDATE t SET v=21 WHERE id=2", &[], false);
+    sql(&mut a, "ROLLBACK");
+    result.unwrap();
+}
+
+#[test]
+fn reversed_ranges_and_insert_share_the_same_lock_domain() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(4,40)");
+    sql(&mut a, "BEGIN");
+    sql(
+        &mut a,
+        "SELECT v FROM t WHERE 2 <= id AND 3 >= id FOR UPDATE",
+    );
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        tx.send(b.execute("INSERT INTO t VALUES(2,20)", &[], false))
+            .unwrap();
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "COMMIT");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+    thread.join().unwrap();
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+}
+
+#[test]
+fn overlapping_locking_ranges_wait_and_refresh_after_commit() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20),(3,30)");
+    sql(&mut a, "BEGIN");
+    sql(
+        &mut a,
+        "SELECT v FROM t WHERE id >= 1 AND id <= 2 FOR UPDATE",
+    );
+    sql(&mut a, "UPDATE t SET v=21 WHERE id=2");
+    let engine = Arc::clone(f.engine.as_ref().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut b = engine.session();
+        sql(&mut b, "SET lock_wait_timeout=5");
+        sql(&mut b, "BEGIN");
+        tx.send(b.execute(
+            "SELECT v FROM t WHERE id >= 2 AND id <= 3 FOR UPDATE",
+            &[],
+            false,
+        ))
+        .unwrap();
+        sql(&mut b, "ROLLBACK");
+    });
+    let early = rx.recv_timeout(Duration::from_millis(200));
+    sql(&mut a, "COMMIT");
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+    let rows = rx
+        .recv_timeout(Duration::from_secs(4))
+        .unwrap()
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(21)], vec![Cell::Int(30)]]);
+    thread.join().unwrap();
+}
+
+#[test]
 fn disjoint_update_commits_while_point_lock_is_held() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();

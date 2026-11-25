@@ -15,6 +15,7 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Lock {
     Row(Vec<u8>),
+    Range { start: Vec<u8>, end: Vec<u8> },
     Exclusive,
 }
 
@@ -22,7 +23,12 @@ impl Lock {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Row(a), Self::Row(b)) => a == b,
-            _ => true,
+            (Self::Row(key), Self::Range { start, end })
+            | (Self::Range { start, end }, Self::Row(key)) => start <= key && key <= end,
+            (Self::Range { start: a, end: b }, Self::Range { start: c, end: d }) => {
+                a <= d && c <= b
+            }
+            (Self::Exclusive, _) | (_, Self::Exclusive) => true,
         }
     }
 }
@@ -189,6 +195,49 @@ mod tests {
             Duration::from_secs(1),
             false,
         )
+    }
+
+    #[test]
+    fn ranges_conflict_at_inclusive_boundaries_only_with_overlapping_keys() {
+        let owner = Arc::new(Owner::default());
+        let a = owner.transaction().unwrap();
+        let b = owner.transaction().unwrap();
+        take(
+            &a,
+            Lock::Range {
+                start: vec![2],
+                end: vec![4],
+            },
+        )
+        .unwrap();
+        take(&b, Lock::Row(vec![1])).unwrap();
+        take(
+            &b,
+            Lock::Range {
+                start: vec![5],
+                end: vec![8],
+            },
+        )
+        .unwrap();
+        for lock in [
+            Lock::Row(vec![2]),
+            Lock::Row(vec![4]),
+            Lock::Range {
+                start: vec![0],
+                end: vec![2],
+            },
+            Lock::Range {
+                start: vec![3],
+                end: vec![6],
+            },
+        ] {
+            assert!(
+                b.acquire(lock, &AtomicBool::new(false), None, Duration::ZERO, false)
+                    .is_err()
+            );
+        }
+        drop(a);
+        take(&b, Lock::Row(vec![4])).unwrap();
     }
 
     #[test]

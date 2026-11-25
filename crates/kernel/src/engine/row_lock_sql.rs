@@ -1,11 +1,14 @@
-//! Conservative SQL point-lock classification. MatrixOne lockop refreshes RC
+//! Conservative SQL primary-key lock classification. MatrixOne lockop refreshes RC
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
 use sqlparser::ast::{
     AssignmentTarget, BinaryOperator, Expr, FromTable, SetExpr, Statement, Value,
 };
 
-pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<Option<Vec<u8>>> {
+pub(super) fn candidate(
+    session: &Session,
+    command: &crate::sql::Command,
+) -> Result<Option<row_locks::Lock>> {
     let self_ = session;
     let password_policy = crate::password_policy::Policy::default();
     let like_patterns = crate::like::Patterns::default();
@@ -114,24 +117,7 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
         }
         _ => return Ok(None),
     };
-    // Limit classification to a single literal numeric equality. This avoids
-    // evaluating volatile expressions or silently accepting a partial key.
-    let Some(Expr::BinaryOp {
-        left,
-        op: BinaryOperator::Eq,
-        right,
-    }) = selection.map(crate::bind::unparenthesized)
-    else {
-        return Ok(None);
-    };
-    let literal = |e: &Expr| {
-        matches!(
-            crate::bind::unparenthesized(e),
-            Expr::Value(Value::Number(_, _))
-        )
-    };
-    let column = |e: &Expr| matches!(crate::bind::unparenthesized(e), Expr::Identifier(_));
-    if !(column(left) && literal(right) || column(right) && literal(left)) {
+    if selection.is_none() {
         return Ok(None);
     }
     let Ok(relation) = crate::sql::relation(table) else {
@@ -193,10 +179,78 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
                 }
             }
         }
-        let Some(id) = crate::expr::primary_key(selection, &schema, context) else {
+        let Some((start, end)) = bounds(selection.unwrap(), &schema, context, true) else {
             return Ok(None);
         };
-        let key = crate::storage::row_key(&view.key(&name), id);
-        Ok(Some(format!("{schema_id}:{key}").into_bytes()))
+        let key = |id| {
+            let key = crate::storage::row_key(&view.key(&name), id);
+            format!("{schema_id}:{key}").into_bytes()
+        };
+        Ok(Some(if start == end {
+            row_locks::Lock::Row(key(start))
+        } else {
+            row_locks::Lock::Range {
+                start: key(start),
+                end: key(end),
+            }
+        }))
     })
+}
+
+// Keep comparisons closed, including for < and >. This may serialize an
+// adjacent key but cannot omit a key affected by the SQL predicate.
+fn bounds(
+    expr: &Expr,
+    schema: &crate::types::Schema,
+    context: EvalContext<'_>,
+    standalone: bool,
+) -> Option<(i64, i64)> {
+    let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    if *op == BinaryOperator::And {
+        let (a, b) = bounds(left, schema, context, false)?;
+        let (c, d) = bounds(right, schema, context, false)?;
+        return (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d)));
+    }
+    let (column, value, reversed) = match (
+        crate::bind::unparenthesized(left),
+        crate::bind::unparenthesized(right),
+    ) {
+        (column @ Expr::Identifier(_), value @ Expr::Value(Value::Number(_, _))) => {
+            (column, value, false)
+        }
+        (value @ Expr::Value(Value::Number(_, _)), column @ Expr::Identifier(_)) => {
+            (column, value, true)
+        }
+        _ => return None,
+    };
+    let Expr::Value(Value::Number(number, _)) = value else {
+        unreachable!()
+    };
+    let equality = Expr::BinaryOp {
+        left: Box::new(column.clone()),
+        op: BinaryOperator::Eq,
+        right: Box::new(value.clone()),
+    };
+    let id = crate::expr::primary_key(Some(&equality), schema, context)?;
+    // Preserve the original single-equality point classification, including
+    // numeric forms outside the deliberately narrower range proof.
+    if standalone && *op == BinaryOperator::Eq {
+        return Some((id, id));
+    }
+    if number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || number.parse::<i64>().is_err()
+    {
+        return None;
+    }
+    match (op, reversed) {
+        (BinaryOperator::Eq, _) => Some((id, id)),
+        (BinaryOperator::Gt | BinaryOperator::GtEq, false)
+        | (BinaryOperator::Lt | BinaryOperator::LtEq, true) => Some((id, i64::MAX)),
+        (BinaryOperator::Lt | BinaryOperator::LtEq, false)
+        | (BinaryOperator::Gt | BinaryOperator::GtEq, true) => Some((i64::MIN, id)),
+        _ => None,
+    }
 }

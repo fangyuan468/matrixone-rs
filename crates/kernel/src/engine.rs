@@ -2168,18 +2168,14 @@ impl Session {
         command: &crate::sql::Command,
     ) -> Result<Arc<row_locks::Transaction>> {
         self.ensure_transaction_writable()?;
-        let candidate = row_lock_sql::point(self, command)?;
-        let lock = candidate
-            .as_ref()
-            .map_or(row_locks::Lock::Exclusive, |key| {
-                row_locks::Lock::Row(key.clone())
-            });
+        let candidate = row_lock_sql::candidate(self, command)?;
+        let lock = candidate.clone().unwrap_or(row_locks::Lock::Exclusive);
         let logical = self.acquire_logical_lock(lock)?;
         // MO advances RC snapshots after lock handoff. Rebind on the latest
         // view: a concurrent DDL may have changed the identity before acquire.
         self.refresh_read_committed_snapshot()?;
         if let Some(key) = candidate
-            && row_lock_sql::point(self, command)?.as_ref() != Some(&key)
+            && row_lock_sql::candidate(self, command)?.as_ref() != Some(&key)
         {
             return Err(Error::new(
                 1205,
