@@ -355,8 +355,15 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>>;
-    fn probe_in_subquery(&self, prepared: &dyn Any, values: &[Cell], negated: bool)
-    -> Result<Cell>;
+    fn probe_in_subquery(
+        &self,
+        prepared: &dyn Any,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+        values: &[Cell],
+        negated: bool,
+    ) -> Result<Cell>;
     fn any_subquery(
         &self,
         query: &Query,

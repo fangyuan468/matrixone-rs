@@ -20,6 +20,7 @@ use std::{
 struct ExistsFilter {
     outer: Vec<Expr>,
     rows: ExistsFilterRows,
+    output: Option<Expr>,
 }
 
 enum ExistsFilterRows {
@@ -36,6 +37,7 @@ enum ExistsFilterRows {
 thread_local! {
     static EXISTS_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
     static EXISTS_FILTER_TEST_BUDGET: Counter<usize> = const { Counter::new(usize::MAX) };
+    static IN_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -573,6 +575,7 @@ struct Entry {
     rows: Option<Rc<Vec<Row>>>,
     exists: Option<bool>,
     exists_filter: Option<Option<Rc<ExistsFilter>>>,
+    in_filter: Option<Option<Rc<ExistsFilter>>>,
     membership: Option<Membership>,
     grouped: Option<GroupedCache>,
 }
@@ -965,6 +968,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         caller: EvalContext<'_>,
         source: Option<&Schema>,
         row: &[Cell],
+        for_in: bool,
     ) -> Result<Option<ExistsFilter>> {
         let Some(source) = source else {
             return Ok(None);
@@ -977,6 +981,11 @@ impl<'a, 'v> Execution<'a, 'v> {
             || !query.limit_by.is_empty()
             || query.offset.is_some()
             || query.fetch.is_some()
+            || (for_in
+                && (!query.locks.is_empty()
+                    || query.for_clause.is_some()
+                    || query.settings.is_some()
+                    || query.format_clause.is_some()))
         {
             return Ok(None);
         }
@@ -1029,7 +1038,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         let name =
             crate::schema::table_name(crate::sql::relation(&select.from[0])?, caller.database)?;
         let local_schema = self.view.schema(&name)?;
-        if local_schema.view {
+        if local_schema.view || (for_in && self.view.temporary(&name)?.is_some()) {
             return Ok(None);
         }
         let local_columns = crate::relation_bind::scope_columns(&bound, Some(&local_schema))?;
@@ -1049,6 +1058,27 @@ impl<'a, 'v> Execution<'a, 'v> {
         let local_context = EvalContext {
             scope_columns: Some(&local_columns),
             ..context
+        };
+        let output = if for_in {
+            let [item] = select.projection.as_slice() else {
+                return Ok(None);
+            };
+            let expr = match item {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+                _ => return Ok(None),
+            };
+            if !matches!(
+                crate::bind::unparenthesized(expr),
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+            ) || dependencies(expr, &local_schema, &local_columns, context)? != (true, false)
+                || !crate::bind::validate_expr_in(expr, Some(&local_schema), local_context)?
+                    .is_integer()
+            {
+                return Ok(None);
+            }
+            Some(expr.clone())
+        } else {
+            None
         };
         fn column(expr: &Expr) -> bool {
             matches!(
@@ -1185,7 +1215,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         }
         let outer = keys.iter().map(|(_, outer)| outer.clone()).collect();
         let inner: Vec<_> = keys.into_iter().map(|(inner, _)| inner).collect();
-        grouped |= inner.len() > 1;
+        grouped |= inner.len() > 1 || for_in;
         let predicate = selection.clone();
         let mut build = bound;
         let SetExpr::Select(select) = build.body.as_mut() else {
@@ -1282,7 +1312,11 @@ impl<'a, 'v> Execution<'a, 'v> {
         }
         self.charge_bytes(bytes)?;
         #[cfg(test)]
-        EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
+        if for_in {
+            IN_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
+        } else {
+            EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
+        }
         let rows = if grouped {
             ExistsFilterRows::Groups {
                 rows: groups,
@@ -1293,7 +1327,11 @@ impl<'a, 'v> Execution<'a, 'v> {
         } else {
             ExistsFilterRows::Keys(key_set)
         };
-        Ok(Some(ExistsFilter { outer, rows }))
+        Ok(Some(ExistsFilter {
+            outer,
+            rows,
+            output,
+        }))
     }
 
     fn execute(
@@ -1414,6 +1452,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 entry.rows = None;
                 entry.exists = None;
                 entry.exists_filter = None;
+                entry.in_filter = None;
                 entry.membership = None;
             }
         } else {
@@ -1428,6 +1467,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 rows: None,
                 exists: None,
                 exists_filter: None,
+                in_filter: None,
                 membership: None,
                 grouped: None,
             });
@@ -2133,6 +2173,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                     rows: candidate.entry.rows.clone(),
                     exists: None,
                     exists_filter: None,
+                    in_filter: None,
                     membership: None,
                     grouped: None,
                 });
@@ -2159,6 +2200,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                         rows: Some(rows.clone()),
                         exists: None,
                         exists_filter: None,
+                        in_filter: None,
                         membership: None,
                         grouped: None,
                     })
@@ -2289,6 +2331,114 @@ impl<'a, 'v> Execution<'a, 'v> {
         }
         self.comparisons.set(count);
         Ok(())
+    }
+
+    // MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+    // flatten_subquery.go flattenSubquery/insertMarkJoin (Apache-2.0): correlated predicates
+    // admit only TRUE rows; IN's equality produces a nullable mark, and NOT IN
+    // negates that mark. Preserve the original row for every residual check.
+    fn correlated_in_plan(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<ExistsFilter>>> {
+        let (_, correlated) = self.prepare_shared(query, context, source)?;
+        // A write view can be used by UPDATE/DELETE while its input changes.
+        // Until statement snapshot ownership is explicit, keep the old path.
+        if !correlated || self.view_definition || !matches!(self.view, View::Read(..)) {
+            return Ok(None);
+        }
+        let cached = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+            .and_then(|entry| entry.in_filter.clone());
+        if let Some(cached) = cached {
+            return Ok(cached);
+        }
+        let plan = self
+            .build_exists_filter(query, context, source, row, true)?
+            .map(Rc::new);
+        self.entries
+            .borrow_mut()
+            .iter_mut()
+            .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+            .unwrap()
+            .in_filter = Some(plan.clone());
+        Ok(plan)
+    }
+
+    fn probe_correlated_in(
+        &self,
+        plan: &ExistsFilter,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+        values: &[Cell],
+        negated: bool,
+    ) -> Result<Cell> {
+        check_cancel(&self.session.cancel)?;
+        let outer_values = plan
+            .outer
+            .iter()
+            .map(|expr| crate::expr::eval(expr, schema, row, context))
+            .collect::<Result<Vec<_>>>()?;
+        let indexes: Vec<_> = (0..outer_values.len()).collect();
+        let Some(key) = crate::join::hash_key(&outer_values, &indexes)? else {
+            return Ok(Cell::Int(i64::from(negated)));
+        };
+        let ExistsFilterRows::Groups {
+            rows,
+            schema: inner,
+            columns,
+            predicate,
+        } = &plan.rows
+        else {
+            return Err(bad("invalid correlated IN group"));
+        };
+        let output = plan
+            .output
+            .as_ref()
+            .ok_or_else(|| bad("invalid correlated IN output"))?;
+        let correlated = Counter::new(false);
+        let outer = OuterScope {
+            schema,
+            columns: context.scope_columns.unwrap_or(&[]),
+            row: Some(row),
+            parent: context.outer,
+            correlated: &correlated,
+        };
+        let local = EvalContext {
+            outer: Some(&outer),
+            scope_columns: Some(columns),
+            ..context
+        };
+        let mut unknown = false;
+        if let Some(candidates) = rows.get(&key) {
+            for candidate in candidates {
+                check_cancel(&self.session.cancel)?;
+                if crate::expr::truth(crate::expr::eval(predicate, Some(inner), candidate, local)?)?
+                    != Some(true)
+                {
+                    continue;
+                }
+                let result = crate::expr::eval(output, Some(inner), candidate, local)?;
+                self.compare_row()?;
+                match Self::compare_in_row(values, &[result])? {
+                    Some(true) => return Ok(Cell::Int(i64::from(!negated))),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+        }
+        Ok(if unknown {
+            Cell::Null
+        } else {
+            Cell::Int(i64::from(negated))
+        })
     }
 
     fn compare_in_row(values: &[Cell], row: &[Cell]) -> Result<Option<bool>> {
@@ -2884,6 +3034,9 @@ impl Subqueries for Execution<'_, '_> {
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell> {
+        if let Some(plan) = self.correlated_in_plan(query, context, source, row)? {
+            return self.probe_correlated_in(&plan, context, source, row, values, negated);
+        }
         let (rows, membership, _) = self.membership(query, context, source, row)?;
         self.probe_membership(&rows, &membership, values, negated)
     }
@@ -2895,6 +3048,9 @@ impl Subqueries for Execution<'_, '_> {
         source: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>> {
+        if let Some(plan) = self.correlated_in_plan(query, context, source, row)? {
+            return Ok(Some(plan as Rc<dyn Any>));
+        }
         let (rows, membership, correlated) = self.membership(query, context, source, row)?;
         Ok((!correlated).then(|| Rc::new(PreparedIn { rows, membership }) as Rc<dyn Any>))
     }
@@ -2902,9 +3058,15 @@ impl Subqueries for Execution<'_, '_> {
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell> {
+        if let Some(plan) = prepared.downcast_ref::<ExistsFilter>() {
+            return self.probe_correlated_in(plan, context, source, row, values, negated);
+        }
         let prepared = prepared
             .downcast_ref::<PreparedIn>()
             .ok_or_else(|| bad("invalid prepared IN subquery"))?;
@@ -2930,7 +3092,7 @@ impl Subqueries for Execution<'_, '_> {
                 cached
             } else {
                 let plan = self
-                    .build_exists_filter(query, context, source, row)?
+                    .build_exists_filter(query, context, source, row, false)?
                     .map(Rc::new);
                 let mut entries = self.entries.borrow_mut();
                 let entry = entries
@@ -2981,7 +3143,7 @@ impl Subqueries for Execution<'_, '_> {
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>> {
         Ok(self
-            .build_exists_filter(query, context, schema, row)?
+            .build_exists_filter(query, context, schema, row, false)?
             .map(|plan| Rc::new(plan) as Rc<dyn Any>))
     }
 
@@ -3057,6 +3219,90 @@ impl Subqueries for Execution<'_, '_> {
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
+
+    #[test]
+    fn correlated_in_builds_once_with_nullable_mark_and_same_row_residuals() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-corr-in-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE ci_outer(seq INT, k INT, x INT, a INT, b INT)",
+            "CREATE TABLE ci_inner(k INT, x INT, a INT, b INT)",
+            "INSERT INTO ci_outer VALUES (1,1,10,5,5),(2,1,11,5,5),(3,1,99,5,5),(4,2,NULL,5,5),(5,3,NULL,5,5),(6,NULL,10,5,5),(7,4,10,5,5)",
+            "INSERT INTO ci_inner VALUES (1,10,6,4),(1,10,6,4),(1,NULL,6,4),(1,11,6,6),(1,11,4,4),(2,7,6,4),(4,10,6,4),(NULL,10,6,4)",
+        ] {
+            run(&mut session, sql);
+        }
+        let query = "SELECT o.seq, o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b), o.x NOT IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) FROM ci_outer o ORDER BY o.seq";
+        let expected = vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Null, Cell::Null],
+            vec![Cell::Int(3), Cell::Null, Cell::Null],
+            vec![Cell::Int(4), Cell::Null, Cell::Null],
+            vec![Cell::Int(5), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(6), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(7), Cell::Int(1), Cell::Int(0)],
+        ];
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, query).rows, expected);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        println!("correlated IN/NOT IN: seven outer rows, one group build");
+        let filtered = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq";
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(
+            run(&mut session, filtered).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(7)]]
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(0));
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, query).rows, expected);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(usize::MAX));
+        run(&mut session, "BEGIN");
+        run(&mut session, "INSERT INTO ci_inner VALUES(1,11,6,4)");
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(
+            run(&mut session, query).rows[1],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Int(0)]
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        run(&mut session, "ROLLBACK");
+        assert_eq!(run(&mut session, query).rows, expected);
+        run(
+            &mut session,
+            "CREATE VIEW ci_view AS SELECT k,x,a,b FROM ci_inner",
+        );
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_view i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(7)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k LIMIT 0)").rows.is_empty());
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT o.x FROM ci_inner o WHERE o.k=o.k) ORDER BY o.seq").rows, vec![vec![Cell::Int(1)],vec![Cell::Int(2)],vec![Cell::Int(6)],vec![Cell::Int(7)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        run(&mut session, "INSERT INTO ci_inner VALUES(1,99,5,2)");
+        let composite = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a=o.a) ORDER BY o.seq";
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, composite).rows, vec![vec![Cell::Int(3)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     // Run explicitly with MO_Q21_FILE pointing at the unmodified upstream SQL.
     #[test]

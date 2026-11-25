@@ -80,6 +80,12 @@ OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关�
 
 ## 依据
 
+### 2026-11-26 有界相关 IN 三值匹配组
+
+固定 MO `flatten_subquery.go::flattenSubquery/insertMarkJoin` 对相关谓词要求 TRUE，再对输出比较生成可空 MARK，NOT IN 对 mark 取反；`pushdown.go::pushdownFilters` 只有在适当的 mark 使用和可空条件下才降级连接。Rust 在既有子查询绑定、来源授权后，复用 EXISTS 的有界安全键提取和同一行残余复验，针对直接整数输出保留每个相关键下的完整行；每个实际符合 WHERE 的行按既有 IN 比较累积 TRUE/UNKNOWN，空组 FALSE，NOT IN 对最终结果取反。外层键为 NULL 时等值相关条件不能为 TRUE，因此组为空。匹配组按查询和完整作用域缓存，预算不足或不支持的形状走原执行；扫描及逐候选检查取消，不新增持久化或物理 JOIN 接口。
+
+仅一个普通内表、只读事务 View、安全整数等值相关键和已有简单比较残余可进入；内层视图、临时表、写 View、深层相关、复杂投影或聚合、LIMIT 和其他不能证明的形状回退。此为行式有界改编，未实现 MO 通用 MARK JOIN、向量执行或 spill；后端及原始 SQL 的具体验证范围以交付记录为准。
+
 ### 2026-11-26 匹配组与普通表达式入口接续
 
 固定 MO `flatten_subquery.go::flattenSubquery/insertMarkJoin` 提取相关条件并将可空关联谓词按 TRUE 匹配；`colexec/hashjoin/join.go::container.probe/evalNonEqCondition` 在等值键匹配的同一组内对每行复验不等残余。参考文件按 Apache-2.0 授权；本实现适配现有行式执行器，不复制向量算子。

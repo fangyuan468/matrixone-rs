@@ -4,6 +4,62 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn correlated_in_rechecks_permissions_and_reads_transaction_snapshot() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE ci_security",
+        "CREATE TABLE ci_security.a(k INT, v INT)",
+        "CREATE TABLE ci_security.b(k INT, v INT)",
+        "INSERT INTO ci_security.a VALUES(1,10),(2,20)",
+        "INSERT INTO ci_security.b VALUES(1,10),(2,NULL)",
+        "CREATE ROLE ci_reader",
+        "CREATE USER ci_user IDENTIFIED BY 'synthetic' DEFAULT ROLE ci_reader",
+        "GRANT SELECT ON TABLE ci_security.a TO ci_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "ci_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let statement = "SELECT a.v FROM ci_security.a a WHERE a.v IN (SELECT b.v FROM ci_security.b b WHERE b.k=a.k)";
+    assert!(user.execute(statement, &[], true).is_err());
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE ci_security.b TO ci_reader",
+    );
+    assert!(user.execute(statement, &[], true).is_ok());
+    assert_eq!(sql(&mut user, statement).rows, vec![vec![Cell::Int(10)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE ci_security.b FROM ci_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE ci_security.b TO ci_reader",
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE ci_security.a FROM ci_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "INSERT INTO ci_security.b VALUES(2,20)");
+    assert_eq!(
+        sql(&mut admin, statement).rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(20)]]
+    );
+    sql(&mut admin, "ROLLBACK");
+    assert_eq!(sql(&mut admin, statement).rows, vec![vec![Cell::Int(10)]]);
+}
+
+#[test]
 fn parenthesized_predicate_subqueries_keep_scope_and_clauses() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
