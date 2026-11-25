@@ -501,6 +501,8 @@ pub(crate) struct EvalContext<'a> {
     pub block_encryption_mode: &'a str,
     pub fulltext_relevancy_algorithm: &'a str,
     pub fulltext_bloom_filter_pushdown: bool,
+    pub ivf_probe_limit: usize,
+    pub ivf_preload_entries: bool,
     pub fulltext: Option<&'a dyn Fulltext>,
     pub fulltext_filter: bool,
     pub user_variables: Option<&'a crate::user_variable::UserVariables>,

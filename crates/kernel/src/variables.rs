@@ -312,6 +312,15 @@ pub(crate) fn read(
                 .into(),
         ),
         "experimental_fulltext_index" => Cell::Int(0),
+        "probe_limit" | "ivf_preload_entries" if global => {
+            return Some(Err(Error::unsupported(
+                "GLOBAL IVFFLAT settings are not implemented",
+            )));
+        }
+        "probe_limit" => Cell::Int(context.map_or(5, |context| context.ivf_probe_limit) as i64),
+        "ivf_preload_entries" => Cell::Int(i64::from(
+            context.is_some_and(|context| context.ivf_preload_entries),
+        )),
         "fulltext_bloom_filter_pushdown" => {
             if global {
                 return Some(Err(Error::unsupported(

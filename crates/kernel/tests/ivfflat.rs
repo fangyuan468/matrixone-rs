@@ -28,6 +28,51 @@ fn nearest(session: &mut Session, table: &str, vector: &str, limit: usize) -> Ve
 }
 
 #[test]
+fn rank_pre_uses_relational_keys_and_configured_centroid_probes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranked(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 100)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut session, &format!("INSERT INTO ranked VALUES {values}"));
+    sql(
+        &mut session,
+        "CREATE INDEX embedding_ivf USING ivfflat ON ranked(embedding) LISTS=8",
+    );
+    let query = "SELECT id FROM ranked WHERE cohort=1 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(ids(sql(&mut session, query)), vec![101, 102, 103, 104, 105]);
+    sql(&mut session, "SET probe_limit=1");
+    let narrow = ids(sql(&mut session, query));
+    assert!(
+        narrow.len() < 5,
+        "one selected list should not cover the distant cohort: {narrow:?}"
+    );
+    let small = "SELECT id FROM ranked WHERE id>220 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(ids(sql(&mut session, small)), vec![221, 222, 223, 224, 225]);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE ranked SET cohort=1 WHERE id=1");
+    assert_eq!(ids(sql(&mut session, query)).first(), Some(&1));
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, query)), narrow);
+    assert!(session.execute("SET probe_limit=0", &[], false).is_err());
+    assert!(
+        session
+            .execute(
+                "SELECT id FROM ranked ORDER BY id LIMIT 2 BY RANK WITH OPTION 'mode=post'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn filtered_search_fills_limit_when_nearest_rows_fail_where() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -19,7 +19,6 @@ const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entr
 const LOCATIONS: TableDefinition<&str, u64> = TableDefinition::new("ivfflat_locations_v2");
 const VERSION: u64 = 69;
 const EMPTY_CENTROID: u64 = 1;
-const DEFAULT_PROBES: usize = 5;
 const MAX_CANDIDATE_LIMIT: u64 = 100_000;
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -1128,6 +1127,7 @@ struct CandidateScan<'a> {
     metric: Metric,
     wide: bool,
     limit: usize,
+    membership: Option<(&'a str, &'a BTreeSet<String>)>,
 }
 
 fn scan_candidates(
@@ -1196,11 +1196,89 @@ fn scan_candidates(
                     .strip_prefix(&prefix)
                     .filter(|row| !row.is_empty() && !row.contains('/'))
                     .ok_or_else(|| storage("invalid IVFFLAT range"))?;
+                if scan
+                    .membership
+                    .is_some_and(|(table, keys)| !keys.contains(&format!("{table}/{row_id}")))
+                {
+                    continue;
+                }
                 consider(row_id, list, value.value())?;
             }
         }
     }
     Ok(candidates.into_vec())
+}
+
+// Restrict eager evaluation to simple, deterministic row comparisons. More
+// complicated predicates continue on the existing SQL executor path.
+fn relational_keys(
+    selection: &Expr,
+    schema: &Schema,
+    view: &View<'_>,
+    name: &str,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<BTreeSet<String>>> {
+    fn column(expr: &Expr) -> bool {
+        match expr {
+            Expr::Identifier(name) => !name.value.starts_with('@'),
+            Expr::CompoundIdentifier(names) => {
+                names.iter().all(|name| !name.value.starts_with('@'))
+            }
+            _ => false,
+        }
+    }
+    fn safe(expr: &Expr) -> bool {
+        match expr {
+            Expr::Nested(inner) => safe(inner),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => safe(left) && safe(right),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                ) =>
+            {
+                (column(left) && matches!(right.as_ref(), Expr::Value(_)))
+                    || (column(right) && matches!(left.as_ref(), Expr::Value(_)))
+            }
+            _ => false,
+        }
+    }
+    if !safe(selection) {
+        return Ok(None);
+    }
+    let mut keys = BTreeSet::new();
+    let mut bytes = 0usize;
+    let mut fallback = false;
+    view.for_each_row(name, cancel, None, None, None, &mut |(key, row)| {
+        match crate::expr::eval(selection, Some(schema), &row, context).and_then(crate::expr::truth)
+        {
+            Ok(Some(true)) => {}
+            Ok(_) => return Ok(true),
+            Err(_) => {
+                fallback = true;
+                return Ok(false);
+            }
+        }
+        bytes = bytes.saturating_add(key.len());
+        if bytes > MAX_SCAN {
+            fallback = true;
+            return Ok(false);
+        }
+        keys.insert(key);
+        Ok(true)
+    })?;
+    check_cancel(cancel)?;
+    Ok((!fallback).then_some(keys))
 }
 
 fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
@@ -1376,7 +1454,22 @@ fn plan_search(
     {
         return Ok(None);
     }
-    let restricted_keys = if let Some(selection) = &select.selection {
+    let prefilter = if crate::sql::rank_pre(query) {
+        if let Some(selection) = &select.selection {
+            let Some(keys) = relational_keys(selection, schema, view, name, context, cancel)?
+            else {
+                return Ok(None);
+            };
+            Some(keys)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let restricted_keys = if let Some(keys) = &prefilter {
+        (keys.len() <= 100).then(|| keys.iter().cloned().collect())
+    } else if let Some(selection) = &select.selection {
         let Some(keys) = restricted_primary_keys(selection, schema, view, name, context, cancel)?
         else {
             return Ok(None);
@@ -1432,7 +1525,7 @@ fn plan_search(
     let metric = Metric::new(&index.op_type)?;
     let table = view.read_key(name)?;
     if let Some(keys) = restricted_keys {
-        if keys.len() < limit as usize {
+        if prefilter.is_none() && keys.len() < limit as usize {
             return Ok(None);
         }
         let scan = CandidateScan {
@@ -1446,6 +1539,7 @@ fn plan_search(
             },
             wide,
             limit: keys.len(),
+            membership: None,
         };
         let found = match view {
             View::Read(tx, _, _) => scan_restricted_candidates(
@@ -1489,16 +1583,17 @@ fn plan_search(
         View::Read(tx, _, _) => load_centroids_read(tx, &table, index)?,
         View::Write(tx, _, _) => load_centroids(tx, &table, index)?,
     };
-    let mut probe_distances: Vec<(f64, u64)> = Vec::with_capacity(DEFAULT_PROBES + 1);
+    let probes = context.ivf_probe_limit;
+    let mut probe_distances: Vec<(f64, u64)> = Vec::new();
     if let Some(centroids) = &centroids {
         for (position, centroid) in centroids.values.iter().enumerate() {
             check_cancel(cancel)?;
             let distance = metric.distance(&query_vector, centroid, wide)?;
             let at =
                 probe_distances.partition_point(|(closer, _)| closer.total_cmp(&distance).is_le());
-            if at < DEFAULT_PROBES {
+            if at < probes {
                 probe_distances.insert(at, (distance, position as u64));
-                if probe_distances.len() > DEFAULT_PROBES {
+                if probe_distances.len() > probes {
                     probe_distances.pop();
                 }
             }
@@ -1523,6 +1618,7 @@ fn plan_search(
         },
         wide,
         limit: limit as usize,
+        membership: prefilter.as_ref().map(|keys| (table.as_str(), keys)),
     };
     let mut candidates = match view {
         View::Read(tx, _, _) => scan_candidates(
@@ -1539,6 +1635,15 @@ fn plan_search(
         )?,
     };
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
+    if crate::batch::telemetry_enabled() {
+        eprintln!(
+            "mors_ivfflat_ann probes={} selected_lists={} membership_keys={} candidates={}",
+            probes,
+            selected.len(),
+            prefilter.as_ref().map_or(0, BTreeSet::len),
+            candidates.len()
+        );
+    }
     Ok(Some(Search {
         keys: candidates
             .into_iter()
@@ -1602,6 +1707,7 @@ mod tests {
             metric: Metric::L2,
             wide: false,
             limit: 1,
+            membership: None,
         };
         for id in 0..3 {
             entries

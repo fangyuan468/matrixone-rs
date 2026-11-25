@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，IVFFLAT pre 候选）：** 安全关系比较支持按键数选择主键或 centroid 内成员过滤，会话探测数可配置；官方 `vector_ivf_pre_bloomfilter.sql` 33/33，真实 MySQL 验证探测数与召回差异、事务回滚、重启及权限。全局变量、复杂选项与更广泛谓词未实现，取消和预算压力未独立验证；其他官方文件仍有失败，见检索模块 RESULT。
+
 **Partially confirmed（2026-11-26，全文关系身份过滤）：** 默认关闭的会话开关可对安全列与字面量比较建立有界行身份集合并过滤持久首词 posting，完整条件与全语料评分仍复验；其他形状回退。Rocks 全文测试 9/9，同一候选的官方 `fulltext_pushdown.sql` 14/14；真实 MySQL 验证开关的候选数差异、事务回滚、重启及授权。详细证据见检索模块 RESULT；不声明完整 MO 对齐。
 
 **Partially confirmed（2026-11-26，全文短语候选）：** 持久 default FULLTEXT 的自然语言短语及 AND 关系过滤可按短语首词读取 posting 候选，原 MATCH 复验位置并评分，关系谓词在原执行器复验；OR 保留扫描。redb 和 rocks-sql 定向全文测试、真实 MySQL 事务回滚重启及授权探针通过。同一冻结程序的 25 份官方文件有 2 份严格通过、23 份失败；候选预算回退未做独立压力测试，语料统计仍扫描原表，JOIN、布尔倒排、通用过滤 ANN、内联索引回填和官方完整兼容尚未完成；官方逐文件证据见本轮 RESULT。

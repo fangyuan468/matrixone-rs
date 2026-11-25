@@ -37,6 +37,69 @@ const UPDATE_ORDER_NULLS_LAST_SUFFIX: &str = "_nulls_last";
 const PARENTHESIZED_IN_SET_MARKER: &str = "__mors_parenthesized_in_set";
 const INDEX_HINT_MARKER_PREFIX: &str = "__mors_mysql_index_hint_";
 
+// sqlparser has no MO rank option field. Admit the supported root form at the
+// token boundary and preserve its meaning on the query AST; do not discard it.
+fn normalize_rank_pre(tokens: &mut Vec<TokenWithSpan>) -> Result<bool> {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(i)
+        })
+        .collect::<Vec<_>>();
+    let is_word = |index: usize, expected: &str| {
+        matches!(&tokens[index].token,
+        Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+    };
+    let mut depth = 0usize;
+    let mut rank = None;
+    for n in 0..positions.len() {
+        match tokens[positions[n]].token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if n + 3 < positions.len()
+            && is_word(positions[n], "BY")
+            && is_word(positions[n + 1], "RANK")
+            && is_word(positions[n + 2], "WITH")
+            && is_word(positions[n + 3], "OPTION")
+        {
+            if depth != 0 || rank.is_some() {
+                return Err(Error::unsupported(
+                    "nested or multiple BY RANK clauses are not implemented",
+                ));
+            }
+            rank = Some(n);
+        }
+    }
+    let Some(n) = rank else {
+        return Ok(false);
+    };
+    let end = if positions
+        .last()
+        .is_some_and(|&i| tokens[i].token == Token::SemiColon)
+    {
+        positions.len() - 1
+    } else {
+        positions.len()
+    };
+    if n + 5 != end
+        || !matches!(&tokens[positions[n + 4]].token,
+        Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) if value.eq_ignore_ascii_case("mode=pre"))
+    {
+        return Err(Error::unsupported(
+            "BY RANK currently requires the single option 'mode=pre'",
+        ));
+    }
+    tokens.drain(positions[n]..positions[n + 4] + 1);
+    Ok(true)
+}
+
+pub(crate) fn rank_pre(query: &Query) -> bool {
+    matches!(query.limit_by.as_slice(), [Expr::Value(Value::Number(value, false))] if value == "0")
+}
+
 // Parser recursion limits do not bound left-associative ASTs. Check before
 // parse_infix clones its left operand, and again before binding/displaying ASTs.
 #[derive(Clone, Copy, PartialEq)]
@@ -1434,7 +1497,9 @@ fn parse_details_with_dialect(
     let mut wide_auto_increment_start = None;
     let mut duplicate_key_ignore = false;
     let mut snapshot_name = None;
+    let mut rank_pre = false;
     if !legacy {
+        rank_pre = normalize_rank_pre(&mut tokens)?;
         snapshot_name = normalize_snapshot_tokens(&mut tokens)?;
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
@@ -1496,6 +1561,43 @@ fn parse_details_with_dialect(
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     let mut statement = statements.remove(0);
+    struct RejectLimitBy;
+    impl Visitor for RejectLimitBy {
+        type Break = Error;
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Error> {
+            if !query.limit_by.is_empty() {
+                ControlFlow::Break(Error::unsupported("LIMIT BY is not implemented"))
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    if let ControlFlow::Break(error) = statement.visit(&mut RejectLimitBy) {
+        return Err(error);
+    }
+    if rank_pre {
+        let Statement::Query(query) = &mut statement else {
+            return Err(Error::unsupported("BY RANK requires a root SELECT"));
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return Err(Error::unsupported("BY RANK requires SELECT LIMIT"));
+        };
+        if query.limit.is_none() {
+            return Err(Error::unsupported("BY RANK requires SELECT LIMIT"));
+        }
+        if query.with.is_some()
+            || select.from.len() != 1
+            || !select.from[0].joins.is_empty()
+            || !matches!(select.from[0].relation, TableFactor::Table { .. })
+        {
+            return Err(Error::unsupported(
+                "BY RANK currently requires one base table",
+            ));
+        }
+        query
+            .limit_by
+            .push(Expr::Value(Value::Number("0".into(), false)));
+    }
     if duplicate_key_ignore {
         let Statement::Insert(insert) = &mut statement else {
             return Err(bad("ON DUPLICATE KEY IGNORE requires INSERT"));
@@ -5291,12 +5393,15 @@ fn classify_with_index_options(
                 canonical += " FOR UPDATE";
             }
             let mut supported_statement = statement.clone();
-            if let Statement::Query(supported_query) = &mut supported_statement
-                && let SetExpr::Select(supported_select) = supported_query.body.as_mut()
-            {
-                for table in &mut supported_select.from {
-                    if let TableFactor::Table { version, .. } = &mut table.relation {
-                        *version = None;
+            if let Statement::Query(supported_query) = &mut supported_statement {
+                if rank_pre(supported_query) {
+                    supported_query.limit_by.clear();
+                }
+                if let SetExpr::Select(supported_select) = supported_query.body.as_mut() {
+                    for table in &mut supported_select.from {
+                        if let TableFactor::Table { version, .. } = &mut table.relation {
+                            *version = None;
+                        }
                     }
                 }
             }

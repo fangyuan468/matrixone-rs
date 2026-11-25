@@ -11,6 +11,8 @@ mo-rust 已有 VECF32/VECF64、标量距离函数、事务性 Schema 与普通�
 
 ## 决策
 
+2026-11-26 pre 候选增量：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::rank_opt`、`pkg/sql/plan/apply_indices_ivfflat.go::prepareIvfIndexContext` 和 `pkg/vectorindex/ivfflat/search.go::getBloomFilter/Search` 控制过滤与探测；小于等于 100 个关系键直接读取索引 entry，大集合先按 probe 选 centroid，再在 entry 读取时过滤身份，原 WHERE 和距离排序仍复验。当前仅接收简单列与字面量比较合取、根 SELECT 的单个 `mode=pre`；其他谓词回退 SQL 路径，其他 rank 选项拒绝。`probe_limit` 会话默认 5，范围 1..80000。固定 MO 删除旧 preload 路径，`ivf_preload_entries` 会话值仅保存。GLOBAL 设置暂拒绝；本增量不改变持久布局或事务、权限 owner。参考 Matrix Origin Apache-2.0 源码，未复制代码。
+
 ### Schema、身份与目录
 
 `Index` 增加 `lists`、`op_type` 和两个 IVFFLAT 内部目录 ID。`USING ivfflat` 支持 `LISTS n`、`LISTS=n` 和 `OP_TYPE '...'`，默认分别为 1 与 `vector_l2_ops`。只允许一个向量列、非 UNIQUE、每列最多一个 IVFFLAT；接受固定 MO 的 L2、L2 squared、IP、cosine 和 L1 操作类型。普通、UNIQUE 与 FULLTEXT 索引继续走原 owner。

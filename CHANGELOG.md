@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — IVFFLAT pre 过滤候选
+
+- Changed：为有界安全关系比较接入 `LIMIT ... BY RANK WITH OPTION 'mode=pre'` 的真实 IVFFLAT 候选，按关系键数量选择精确主键或选定 centroid 内的成员过滤；会话 `probe_limit` 控制探测数。
+- Verified：Rocks IVFFLAT 测试 13 通过、2 忽略；官方 `vector_ivf_pre_bloomfilter.sql` 33/33，真实 MySQL 覆盖不同探测数、事务回滚、重启及权限；其他官方文件仍有失败，详见检索模块 RESULT。
+- Limitations：目前仅支持简单比较合取和单个 mode 选项，GLOBAL 向量变量明确拒绝；固定 MO 已删除 entries 预加载路径，会话 `ivf_preload_entries` 仅保存可读值。验收与其他限制见检索模块 RESULT。
+
 ### 2026-11-26 — 全文关系身份过滤
 
 - Added：会话变量 `fulltext_bloom_filter_pushdown` 控制同事务快照的有界关系身份集合，过滤自然语言首词 posting；原谓词、短语和全语料分数继续复验。
