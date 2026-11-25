@@ -51,3 +51,17 @@ DIFF 的 COLUMNS、OUTPUT COUNT、SUMMARY 和 LIMIT 使用同一次行比较的�
 ## 无共同祖先的无主键 DIFF（候选）
 
 固定 MO `data_branch_hashdiff.go::hashDiffIfNoLCA`、`diffDataHelper`（Apache-2.0）将 fake PK 表按所有可见列逐项配对；相等重复行逐个抵消，而非去重。对于无共同祖先、结构等价且字段限整数和 VARCHAR 的无主键表，本候选在同一读视图中比较行的多重集，输出每侧未配对的 INSERT；快照沿用原身份和租户检查。此路径不推断行身份、更新或删除事件，也不写入数据。无主键 CREATE、MERGE 和有共同祖先 DIFF 仍拒绝：现有本表局部隐藏键会在克隆后跨表碰撞，尾部删除后也可复用，不能作为持久跨分支身份或替代 MO 的 fake PK 与 tombstone。其他类型保守拒绝；不新增存储格式或事务 owner。
+
+## 无主键身份与事件的设计约束（未实现）
+
+固定 MO `data_branch.go::getTableStuff` 对 fake PK 暴露可见列，`data_branch_hashdiff.go::hashDiffIfHasLCA` 分别使用 `tarLCASnapshot` 和 `baseLCASnapshot` 查找两侧 tombstone 的历史行，并保留删除是否由更新展开的区别；无共同祖先的可见行多重集不能用于判断共同祖先行身份。MO 的克隆按源快照建立关系，`disttae` 的 change handle 提供 rowid、提交版本与 tombstone。本树的 `storage::clone_rows` 复制局部键，`next_row_id` 则按各表尾部分配且尾部删除后可重用。仅在克隆时保存局部键，或用当前值与基点相等推断未修改，均不能证明跨分支身份或逐侧事件。
+
+候选需要在主写事务内为每个存活行建立不可重用的稳定身份，并在更新、删除和重插入时保留可区分的事件；克隆、保护副本和命名快照必须在同一一致性视图复制身份与对应 fork 标记。恢复、重建、批量导入、ALTER、TRUNCATE 和分支 delta 也须经同一 owner 或在写前拒绝。比较和应用须使用身份定位目标实际物理键，不能把源物理键当作目标键；按侧 fork 的事件范围、不可读历史和 GC 截断均须显式校验，不能从端点恢复事件。对旧库可在受控的单写事务内为当前行建基，但此前产生的快照或分支若没有可证明的源身份和序位，不能通过同名表、相同行值或复用的物理键迁移，必须拒绝有关操作。
+
+身份设计还须区分逻辑行与行版本：固定 MO `data_branch_hashdiff.go::buildHashmapForTable` 说明 fake PK 每个行版本唯一，更新产生旧版本 tombstone 和新版本；`findDeleteAndUpdateBat` 调用 `handleDelsOnLCA` 按各侧 fork 状态解析删除，且使用 rowid 区分相同值的不同物理行。候选不能把一个永久逻辑行 ID 当成充分的版本或事件记录；至少须能关联更新前后版本、区分更新产生的删除与独立删除，并在各侧已证明完整的范围内有序读取这些记录。提交顺序及事件记录须由既有事务和历史 owner 原子维护；同事务多次写入的折叠规则须对照实际 MO 行为验证，而非由本 ADR 推定。未能证明历史连续或 fork 引用可读时必须在计算 delta 之前失败。
+
+当前可定位的遗漏入口包括 `write::execute_generation_load` 的 generation 发布、`write::execute` 的 TRUNCATE 范围删除、`storage::clone_rows` 和 `snapshots::clone_table` 的副本复制；仅在 `write::apply_referential_writes` 记录不能覆盖它们。保护副本及快照持有的版本和事件范围必须计入未来 GC 引用；若恢复、导入或 DDL 无法维护同一契约，应在任何副作用之前拒绝受保护表的操作。此处不指定新持久 key 编码或已分配格式号，待双后端事务与 PITR 生命周期合流时据实确定。
+
+如需要持久格式，暂以本隔离树 v84 为候选编号，并非已分配版本：旧 reader 必须拒绝，启动须校验版本、身份唯一性、映射和引用；升级、身份分配、目录和行变更必须原子提交且有失败及强杀证据。内存与事件扫描应有 `MAX_SCAN` 等明确预算、取消检查及超限失败，保护副本、命名快照、分支边和 PITR 保留引用须先定义可达性，不能在任一消费者仍需历史时回收。不得复用或覆盖并行 PITR e45569e 的 v5 生命周期及 branch_metadata owner；合流前协调版本号、迁移顺序、事务写入与历史捕获、GC 和恢复接口。以上为待验证约束，不开放 SQL 形状，也不声明新的持久格式已实现。
+
+分支边的记录类型与表定义统一由 `branch_metadata` 拥有；保留现有 v81 字段及 v83 `clone_order` 的严格解码和校验，持久字节和升级门槛不变。并行 PITR e45569e 同名 owner 的严格解码器尚无 v83 字段，合流时须保留这里的 v83 字段与校验，再将其保护 DDL 调用并入同一 owner。此整理不引入无主键身份、事件、PITR codec 或新存储版本。

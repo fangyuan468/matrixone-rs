@@ -2426,6 +2426,58 @@ mod data_branch_tests {
     use super::*;
     use crate::kv::{ReadableTable, TableDefinition};
 
+    // Documents the current physical-key counterexample; replace this test
+    // when an independently verified stable branch identity is introduced.
+    #[test]
+    fn local_hidden_keys_collide_after_clone_and_tail_reuse() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-branch-local-hidden-keys-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE src(a INT, b VARCHAR(10))",
+            "INSERT INTO src VALUES(1,NULL),(1,NULL)",
+            "CREATE TABLE dst CLONE src",
+            "INSERT INTO src VALUES(2,'left')",
+            "INSERT INTO dst VALUES(3,'right')",
+        ] {
+            session.execute(statement, &[], false).unwrap();
+        }
+        let rows = |name: &str| {
+            let tx = engine.db.begin_read().unwrap();
+            View::Read(&tx, 0, None)
+                .rows(name, &AtomicBool::new(false), None)
+                .unwrap()
+        };
+        let src = rows("default.src");
+        let dst = rows("default.dst");
+        let suffix = |key: &str| key.rsplit_once('/').unwrap().1.to_owned();
+        assert_eq!(suffix(&src[0].0), suffix(&dst[0].0));
+        assert_eq!(suffix(&src[1].0), suffix(&dst[1].0));
+        assert_eq!(suffix(&src[2].0), suffix(&dst[2].0));
+        assert_ne!(src[2].1, dst[2].1);
+        session
+            .execute("DELETE FROM dst WHERE a=3", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO dst VALUES(4,'again')", &[], false)
+            .unwrap();
+        let replaced = rows("default.dst");
+        assert_eq!(suffix(&dst[2].0), suffix(&replaced[2].0));
+        assert_ne!(dst[2].1, replaced[2].1);
+        assert!(
+            session
+                .execute("DATA BRANCH CREATE TABLE branch FROM src", &[], false)
+                .is_err()
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn failure_child() {
         let Ok(path) = std::env::var("MORS_BRANCH_TEST_PATH") else {

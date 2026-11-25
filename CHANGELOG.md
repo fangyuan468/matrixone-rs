@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — 无主键分支身份取证（未实现）
+
+- Changed：将分支边格式类型和表定义集中到共享 `branch_metadata` owner，保留 v81/v83 严格解码与原有升级校验，为并行 PITR 合流提供一致类型。
+- Changed：记录跨分支持久行身份、按侧事件、格式升级和保留引用的设计约束；无主键分支仍拒绝。
+- Validation：新增普通克隆、独立插入及尾部键复用的反例，双后端结果见任务 RESULT。
+- Limitations：尚未实现无主键 CREATE/MERGE、共同祖先 DIFF 或事件流；v84 仅为隔离树候选编号，尚未分配。
+
 ### 2026-11-26 — 无共同祖先无主键 DIFF 候选
 
 - Added：无共同祖先、等价整数与 VARCHAR 表可按可见行多重集执行无主键 DATA BRANCH DIFF，逐个保留重复和 NULL。
