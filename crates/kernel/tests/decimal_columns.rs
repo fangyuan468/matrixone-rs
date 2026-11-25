@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn decimal_values_recovery_and_failure_are_atomic() {
@@ -104,15 +106,7 @@ fn decimal_values_recovery_and_failure_are_atomic() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
-    drop(format);
-    drop(tx);
-    drop(db);
+    assert_eq!(physical::format_version(&fixture.path), 67);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -138,12 +132,7 @@ fn invalid_or_noop_decimal_ddl_does_not_upgrade_format() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
+    assert_eq!(physical::format_version(&fixture.path), 67);
 }
 
 #[test]

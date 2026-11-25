@@ -176,19 +176,19 @@
 | [crates/kernel/tests/create_table_like.rs](../crates/kernel/tests/create_table_like.rs) | 441 |
 | [crates/kernel/tests/data_branch_create.rs](../crates/kernel/tests/data_branch_create.rs) | 207 |
 | [crates/kernel/tests/data_branch_merge.rs](../crates/kernel/tests/data_branch_merge.rs) | 213 |
-| [crates/kernel/tests/database_all.rs](../crates/kernel/tests/database_all.rs) | 232 |
-| [crates/kernel/tests/database_grants.rs](../crates/kernel/tests/database_grants.rs) | 286 |
-| [crates/kernel/tests/date_columns.rs](../crates/kernel/tests/date_columns.rs) | 139 |
-| [crates/kernel/tests/datetime_columns.rs](../crates/kernel/tests/datetime_columns.rs) | 71 |
-| [crates/kernel/tests/decimal_columns.rs](../crates/kernel/tests/decimal_columns.rs) | 172 |
+| [crates/kernel/tests/database_all.rs](../crates/kernel/tests/database_all.rs) | 280 |
+| [crates/kernel/tests/database_grants.rs](../crates/kernel/tests/database_grants.rs) | 327 |
+| [crates/kernel/tests/date_columns.rs](../crates/kernel/tests/date_columns.rs) | 136 |
+| [crates/kernel/tests/datetime_columns.rs](../crates/kernel/tests/datetime_columns.rs) | 68 |
+| [crates/kernel/tests/decimal_columns.rs](../crates/kernel/tests/decimal_columns.rs) | 161 |
 | [crates/kernel/tests/derived_tables.rs](../crates/kernel/tests/derived_tables.rs) | 342 |
-| [crates/kernel/tests/display_grants.rs](../crates/kernel/tests/display_grants.rs) | 213 |
+| [crates/kernel/tests/display_grants.rs](../crates/kernel/tests/display_grants.rs) | 236 |
 | [crates/kernel/tests/drop_index.rs](../crates/kernel/tests/drop_index.rs) | 346 |
-| [crates/kernel/tests/drop_privileges.rs](../crates/kernel/tests/drop_privileges.rs) | 254 |
+| [crates/kernel/tests/drop_privileges.rs](../crates/kernel/tests/drop_privileges.rs) | 275 |
 | [crates/kernel/tests/dual.rs](../crates/kernel/tests/dual.rs) | 168 |
 | [crates/kernel/tests/explicit_ddl.rs](../crates/kernel/tests/explicit_ddl.rs) | 144 |
 | [crates/kernel/tests/expression_labels.rs](../crates/kernel/tests/expression_labels.rs) | 127 |
-| [crates/kernel/tests/extended_grant_options.rs](../crates/kernel/tests/extended_grant_options.rs) | 499 |
+| [crates/kernel/tests/extended_grant_options.rs](../crates/kernel/tests/extended_grant_options.rs) | 541 |
 | [crates/kernel/tests/foreign_keys.rs](../crates/kernel/tests/foreign_keys.rs) | 497 |
 | [crates/kernel/tests/format_math.rs](../crates/kernel/tests/format_math.rs) | 877 |
 | [crates/kernel/tests/fulltext.rs](../crates/kernel/tests/fulltext.rs) | 660 |
@@ -516,6 +516,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 509 个代码文件，184832 行。
+合计 509 个代码文件，184990 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
