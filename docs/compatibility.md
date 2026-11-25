@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（LOAD 尾部列清单，2026-11-26）：** 文本 LOAD 可在字段与行格式及 IGNORE 子句后、PARALLEL 前声明目标列，沿用原列映射、授权、默认值与事务检查；变量列和 SET 仍拒绝，非严格缺失字段未实现。双后端及原始官方文件的范围和退出状态见 backend-check RESULT。
+
 **Unverified（OUTFILE 导出，2026-11-26）：** 现有解析拒绝 `SELECT INTO OUTFILE`，未实现文件写入；两后端的定向守护验证不同权限、租户及隔离临时路径不会创建或覆盖文件。当前本地 LOAD 读取未提供租户写入根目录或可复用的文件写授权，不能据此开放 OUTFILE。固定 MO 使用 ETL 文件服务，提供 CSV、stage 等不同路径和选项；本树均未验收。干净 tester 的官方 `stage/export_format.sql` 为 22 通过、79 失败、0 忽略，详细失败见 backend-check RESULT。
 
 **Partially confirmed（文本 LOAD，2026-11-26）：** 默认双引号与反斜杠的字段可包含分隔符、换行和引号，`IGNORE n LINES` 按完整记录跳头。字段按目标类型处理：文本保留空串和空白，非文本裁剪空白，空数值在串行模式为 NULL、显式请求并行时为零；显式 `\\N` 和未引用 `NULL` 保持 NULL。两后端验证列映射、约束与批后错误回滚，Rocks 另覆盖原权限与写入路径。干净 tester 的官方 `issue_24211.sql` 为 11/11，`load_data.sql` 为 210 通过、153 失败、2 忽略；完整兼容未验收。非严格模式缺失列、LOCAL、自定义 NULL 映射、独立空数值配置、OUTFILE、多字节终止符及其他 CSV 选项仍未完成，空行和注释行的 MO 处理尚未对齐；TPC-H 原目录无 LOAD 语句。见 [ADR 0175](adr/0175-rocks-load-workspace.md)。

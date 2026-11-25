@@ -11,6 +11,151 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn text_load_accepts_column_list_after_format_clauses() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("mapped.csv");
+    std::fs::write(&input, "header,header\n alpha ,\n beta ,7\n").unwrap();
+    for (table, parallel) in [("serial_mapping", false), ("parallel_mapping", true)] {
+        sql(
+            &mut session,
+            &format!("CREATE TABLE {table}(id INT DEFAULT 9, value INT, label VARCHAR(20))"),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' LINES TERMINATED BY '\\n' IGNORE 1 LINES (label,value) PARALLEL '{parallel}'",
+            input.display()
+        );
+        assert_eq!(sql(&mut session, &statement).affected, 2);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id,value,label FROM {table} ORDER BY label")
+            )
+            .rows,
+            vec![
+                vec![
+                    Cell::Int(9),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    Cell::Text(" alpha ".into())
+                ],
+                vec![Cell::Int(9), Cell::Int(7), Cell::Text(" beta ".into())]
+            ]
+        );
+    }
+    let prefix = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE serial_mapping",
+        input.display()
+    );
+    for suffix in [
+        "(id) FIELDS TERMINATED BY ',' (value)",
+        "FIELDS TERMINATED BY ',' ()",
+        "FIELDS TERMINATED BY ',' (value) SET value=NULLIF(value,'')",
+        "FIELDS TERMINATED BY ',' (missing)",
+        "FIELDS TERMINATED BY ',' (value,value)",
+    ] {
+        assert!(
+            session
+                .execute(&format!("{prefix} {suffix}"), &[], false)
+                .is_err()
+        );
+    }
+    let variable = session
+        .execute(
+            &format!("{prefix} FIELDS TERMINATED BY ',' (label,@value)"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        variable
+            .message
+            .contains("variable columns are not implemented")
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE mapped_required(id INT NOT NULL, value INT NOT NULL)",
+    );
+    std::fs::write(&input, "1,\n").unwrap();
+    let required = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE mapped_required FIELDS TERMINATED BY ',' (id,value)",
+        input.display()
+    );
+    assert!(session.execute(&required, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        sql(&mut session, &format!("{required} PARALLEL 'true'")).affected,
+        1
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    let mut content = String::new();
+    for id in 0..1100 {
+        content.push_str(&format!("{id},1\n"));
+    }
+    content.push_str("1100,invalid\n");
+    std::fs::write(&input, content).unwrap();
+    assert!(
+        session
+            .execute(&format!("{required} PARALLEL 'true'"), &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn text_load_tail_column_list_requires_insert_privilege() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE ROLE mapped_loader",
+        "CREATE USER mapped_user IDENTIFIED BY 'synthetic' DEFAULT ROLE mapped_loader",
+        "CREATE TABLE mapped_secure(id INT, value INT DEFAULT 7)",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "mapped_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    let input = fixture.path.join("mapped-secure.csv");
+    std::fs::write(&input, "3\n").unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE mapped_secure FIELDS TERMINATED BY ',' (id)",
+        input.display()
+    );
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut admin, "SELECT count(*) FROM mapped_secure").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut admin,
+        "GRANT INSERT ON TABLE default.mapped_secure TO mapped_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut admin, "SELECT id,value FROM mapped_secure").rows,
+        vec![vec![Cell::Int(3), Cell::Int(7)]]
+    );
+}
+
+#[test]
 fn outfile_is_rejected_without_filesystem_side_effects() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

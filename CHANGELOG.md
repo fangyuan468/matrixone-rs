@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 文本 LOAD 格式子句后的目标列
+
+- Fixed：支持在文本 LOAD 的 FIELDS、LINES 和 IGNORE 后声明目标列，复用现有列映射、权限、默认值和事务路径；变量列继续明确拒绝。
+- Validation：双后端文本 LOAD、授权和回滚测试及官方文件回放见 backend-check RESULT。
+- Limitations：非严格模式缺失字段、变量列和 SET 等形态仍未实现；OUTFILE 保持拒绝。完整门禁未运行。
+
 ### 2026-11-26 — OUTFILE 拒绝路径守护
 
 - Changed：为尚未实现的 `SELECT INTO OUTFILE` 增加拒绝及文件无副作用测试，覆盖持有 SELECT 权限的用户、无权来源和不同租户，以及现有文件、路径穿越和符号链接。

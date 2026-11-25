@@ -234,7 +234,13 @@ impl LoadParser {
         }
         let mut columns = Vec::new();
         loop {
-            columns.push(self.identifier()?);
+            let column = self.identifier()?;
+            if column.quote_style.is_none() && column.value.starts_with('@') {
+                return Err(unsupported(
+                    "LOAD DATA variable columns are not implemented",
+                ));
+            }
+            columns.push(column);
             if self.consume(&Token::RParen) {
                 return Ok(columns);
             }
@@ -242,14 +248,15 @@ impl LoadParser {
         }
     }
 
-    fn finish(&mut self, source: &mut LoadSource) -> Result<()> {
+    fn finish(&mut self, source: &mut LoadSource, columns: &mut Vec<Ident>) -> Result<()> {
         let mut fields = false;
         let mut lines = false;
         let mut parallel = false;
         let mut ignore = false;
+        let mut tail_columns = false;
         loop {
             if matches!(source, LoadSource::Text(_)) && self.consume_word("FIELDS") {
-                if fields {
+                if fields || tail_columns {
                     return Err(unsupported("duplicate LOAD DATA FIELDS clause"));
                 }
                 fields = true;
@@ -260,7 +267,7 @@ impl LoadParser {
                 };
                 source.field_terminator = text_terminator(&self.string()?)?;
             } else if matches!(source, LoadSource::Text(_)) && self.consume_word("LINES") {
-                if lines {
+                if lines || tail_columns {
                     return Err(unsupported("duplicate LOAD DATA LINES clause"));
                 }
                 lines = true;
@@ -271,7 +278,7 @@ impl LoadParser {
                 };
                 source.line_terminator = text_terminator(&self.string()?)?;
             } else if matches!(source, LoadSource::Text(_)) && self.consume_word("IGNORE") {
-                if ignore {
+                if ignore || tail_columns {
                     return Err(unsupported("duplicate LOAD DATA IGNORE clause"));
                 }
                 ignore = true;
@@ -286,6 +293,13 @@ impl LoadParser {
                     unreachable!()
                 };
                 source.ignore_lines = count;
+            } else if matches!(source, LoadSource::Text(_)) && matches!(self.peek(), Token::LParen)
+            {
+                if !columns.is_empty() || parallel {
+                    return Err(unsupported("duplicate or misplaced LOAD DATA column list"));
+                }
+                *columns = self.columns()?;
+                tail_columns = true;
             } else if self.consume_word("PARALLEL") {
                 if parallel {
                     return Err(unsupported("duplicate LOAD DATA PARALLEL clause"));
@@ -489,8 +503,8 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
     parser.expect_word("INTO")?;
     parser.consume_word("TABLE");
     let table = parser.object_name()?;
-    let columns = parser.columns()?;
-    parser.finish(&mut source)?;
+    let mut columns = parser.columns()?;
+    parser.finish(&mut source, &mut columns)?;
     Ok(LoadData {
         table,
         columns,
