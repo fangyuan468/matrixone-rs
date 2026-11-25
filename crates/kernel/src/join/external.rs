@@ -187,6 +187,7 @@ pub(super) fn execute(
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {
         execute_node(
             node,
+            None,
             view,
             context,
             cancel,

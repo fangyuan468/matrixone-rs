@@ -2,6 +2,117 @@ use super::*;
 use crate::engine::Engine;
 
 #[test]
+fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-group-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE jg_probe(k INT, v INT)",
+        "INSERT INTO jg_probe SELECT result,result FROM generate_series(0,2499,1) g",
+        "INSERT INTO jg_probe VALUES(NULL,2)",
+        "CREATE TABLE jg_build(k INT, flag INT, label TEXT)",
+        "INSERT INTO jg_build VALUES(1,1,'x'),(1,1,'x'),(2,1,NULL),(2,1,NULL),(3,2,'x'),(NULL,1,'x')",
+        "CREATE TABLE jg_dim(flag INT)",
+        "INSERT INTO jg_dim VALUES(1),(2)",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN jg_build b ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, sql).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, sql).rows, expected);
+    assert_eq!(
+        expected,
+        vec![
+            vec![Cell::Null, Cell::Int(2), Cell::Int(1), Cell::Int(4)],
+            vec![
+                Cell::Text("x".into()),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(3)
+            ]
+        ]
+    );
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    let chained = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN (jg_build b JOIN jg_dim d ON b.flag=d.flag) ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let chained_expected = run(&mut session, chained).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, chained).rows, chained_expected);
+    assert_eq!(chained_expected, expected);
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    run(&mut session, "BEGIN");
+    run(&mut session, "INSERT INTO jg_build VALUES(4,1,'x')");
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, sql).rows[1][1], Cell::Int(2));
+    assert_eq!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()), 0);
+    run(&mut session, "ROLLBACK");
+    assert_eq!(run(&mut session, sql).rows, expected);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(session.execute(sql, &[], false).unwrap_err().code, 1317);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn join_group_budget_retries_external_aggregate() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-group-budget-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE jgb_probe(k INT, v INT)",
+        "INSERT INTO jgb_probe SELECT 1,result FROM generate_series(1,10000,1) g",
+        "CREATE TABLE jgb_build(k INT, flag INT)",
+        "INSERT INTO jgb_build VALUES(1,0)",
+    ] {
+        run(&mut session, sql);
+    }
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE p.v>b.flag GROUP BY p.v").rows;
+    assert_eq!(rows.len(), 10000);
+    assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     let path = std::env::temp_dir().join(format!(
         "mors-batch-probe-{}-{}",

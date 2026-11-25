@@ -10,6 +10,8 @@
 
 **本地候选（2026-11-26，列批分组）：** 普通单表直接列分组可消费类型化列批和选择向量，使用 group ID 更新现有 COUNT DISTINCT、MIN/MAX、SUM/AVG 等聚合状态；预算不足时从同一视图回退既有外部聚合。复杂组键、GROUP_CONCAT 和顺序分组仍走原路径；通用批 spill 和完整 MO 聚合兼容未完成。见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
 
+**本地候选（2026-11-26，JOIN 后列批分组）：** 确定性的只读存储表 INNER JOIN 在顶层存储列批探测命中时，按匹配选择从探测列和构建行收集列批，复核完整 ON 后执行 WHERE 选择和现有分组。多级 JOIN 的构建侧可为受限子树；不支持产批的 JOIN 形状及预算不足时从同一视图重试原执行和外部聚合。组键仍限直接列，非列批上游、主键查找、外连接和写事务保持原路径；这不是通用批 spill、Q9 完整批化或整体兼容声明。见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
+
 **本地候选（2026-11-26，JOIN 批键构建与探测）：** 已有只读 JOIN 的存储叶探测可使用固定宽度、DATE、DECIMAL（精度至 38）以及经同一快照完整统计和预算准入的文本投影；外连接逐行保留未匹配结果，并在完整 ON 成功后标记构建行。构建侧键批按分组 ID 保留重复构建行；简单确定性的内连接子树可按有界行组提取键列批。NULL、重复与残余仍遵循原执行器。写事务、复杂表达式和预算不足时回退；通用批 spill 与多类型块统计未完成，详细官方结果见本阶段 RESULT，不代表完整 MO 兼容。
 
 **本地候选（2026-11-25，相关 EXISTS）：** 外侧单表普通 SELECT 的 WHERE 顶层合取中，受限内侧单表整数等值相关 EXISTS / NOT EXISTS 可按内侧残余构建一次有预算的去重 JOIN 键集合，再按外行探测；NULL 不匹配，重复内键不增加结果。复杂形状、预算不足、不同单元表示的无符号整数及 NOT IN 保持原路径。redb 与 rocks-sql 合成 SQL 已核对构建次数、结果、权限和事务；RocksDB 临时 MySQL 协议服务通过。`make check` 和 `make inventory` 被既有依赖环阻断。本候选未证明完整 MO MARK、所有子查询或性能等价。设计和边界见 [ADR 0106](adr/0106-independent-predicate-subqueries.md#2026-11-25-where-相关-exists-半连接与反连接)。

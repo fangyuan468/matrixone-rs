@@ -29,6 +29,8 @@ thread_local! {
     static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
     static BATCH_INTERMEDIATE_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_BUILD_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
+    static BATCH_JOIN_GROUP_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BATCH_JOIN_GROUP_FALLBACK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BATCH_PROBE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2657,6 +2659,7 @@ fn join_probe_prefilter<'a>(
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
     node: &Node,
+    mut batch_emit: Option<&mut dyn FnMut(&crate::batch::DataBatch) -> Result<bool>>,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -3063,6 +3066,7 @@ fn execute_node(
         let mut reader = None;
         return execute_node(
             probe_node,
+            None,
             view,
             context,
             cancel,
@@ -3227,6 +3231,7 @@ fn execute_node(
     let mut build_overflow = false;
     execute_node(
         build_node,
+        None,
         view,
         context,
         cancel,
@@ -3261,6 +3266,7 @@ fn execute_node(
         build_overflow = false;
         execute_node(
             build_node,
+            None,
             view,
             context,
             cancel,
@@ -3297,6 +3303,7 @@ fn execute_node(
         build_rows.clear();
         return execute_node(
             node,
+            None,
             view,
             context,
             cancel,
@@ -3476,6 +3483,20 @@ fn execute_node(
                 let mut batch_count = 0usize;
                 let mut input_rows = 0usize;
                 let mut materialized = 0usize;
+                let output_allowance = MAX_RESULT
+                    .saturating_sub(build_bytes)
+                    .saturating_sub(scan_allowance)
+                    .min(crate::batch::BATCH_BYTES);
+                let gather = batch_emit.is_some()
+                    && matches!(mode, Mode::Inner)
+                    && output_allowance > 0
+                    && crate::batch::DataBatch::supports(&current_schema, None);
+                let mut output_batch = if gather {
+                    Some(crate::batch::DataBatch::new_gather(&current_schema)?)
+                } else {
+                    None
+                };
+                let mut output_bytes = 0usize;
                 view.for_each_batch(
                     name,
                     &stored,
@@ -3553,7 +3574,35 @@ fn execute_node(
                                 if let Some(row) = pair(l, r, false)? {
                                     any = true;
                                     matched[index] = true;
-                                    if !emit((String::new(), row))? {
+                                    if let Some(output) = &mut output_batch {
+                                        let charge = row_size(&row).saturating_mul(3);
+                                        if output.rows() > 0
+                                            && (output.rows() == crate::batch::BATCH_ROWS
+                                                || charge
+                                                    > output_allowance.saturating_sub(output_bytes))
+                                        {
+                                            if !batch_emit.as_deref_mut().unwrap()(output)? {
+                                                completed = false;
+                                                return Ok(false);
+                                            }
+                                            *output = crate::batch::DataBatch::new_gather(
+                                                &current_schema,
+                                            )?;
+                                            output_bytes = 0;
+                                        }
+                                        if charge <= output_allowance {
+                                            output.push_join_match(
+                                                batch_row,
+                                                columns.as_deref(),
+                                                build,
+                                                build_right,
+                                            )?;
+                                            output_bytes = output_bytes.saturating_add(charge);
+                                        } else if !emit((String::new(), row))? {
+                                            completed = false;
+                                            return Ok(false);
+                                        }
+                                    } else if !emit((String::new(), row))? {
                                         completed = false;
                                         return Ok(false);
                                     }
@@ -3578,6 +3627,13 @@ fn execute_node(
                         Ok(true)
                     },
                 )?;
+                if completed
+                    && let Some(output) = &output_batch
+                    && output.rows() > 0
+                    && !batch_emit.as_deref_mut().unwrap()(output)?
+                {
+                    return Ok(false);
+                }
                 if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                     eprintln!(
                         "batch_join_scan table={name:?} batches={batch_count} rows={input_rows} matched_rows={materialized}"
@@ -3650,6 +3706,7 @@ fn execute_node(
                 let mut stopped = false;
                 let completed = execute_node(
                     probe_node,
+                    None,
                     view,
                     context,
                     cancel,
@@ -3739,6 +3796,7 @@ fn execute_node(
         }
         if !execute_node(
             probe_node,
+            None,
             view,
             context,
             cancel,
@@ -3802,6 +3860,7 @@ fn execute_node(
     } else if matches!(mode, Mode::Right) {
         if !execute_node(
             probe_node,
+            None,
             view,
             context,
             cancel,
@@ -3838,6 +3897,7 @@ fn execute_node(
         }
     } else if !execute_node(
         probe_node,
+        None,
         view,
         context,
         cancel,
@@ -4357,7 +4417,9 @@ fn select_impl(
         scope_columns: Some(&correlated_columns),
         ..context
     };
-    let input = |emit: &mut RowVisitor<'_>| -> Result<()> {
+    let input = |batch_emit: Option<&mut dyn FnMut(&crate::batch::DataBatch) -> Result<bool>>,
+                 emit: &mut RowVisitor<'_>|
+     -> Result<()> {
         if apply {
             let left = scan(
                 view,
@@ -4415,6 +4477,7 @@ fn select_impl(
         let pair_bytes = SharedCell::new(0usize);
         execute_node(
             tree.as_ref().unwrap(),
+            batch_emit,
             view,
             context,
             cancel,
@@ -4449,6 +4512,22 @@ fn select_impl(
         let SetExpr::Select(select) = rewritten.body.as_ref() else {
             unreachable!()
         };
+        let batch_filter = select.selection.as_ref().map(|selection| {
+            crate::expr::CompiledFilter::compile(selection, Some(&combined), context)
+        });
+        let batch_group = !apply
+            && !update_keys
+            && !cache_candidate_scans
+            && context.outer.is_none()
+            && matches!(view, View::Read(..))
+            && tree
+                .as_ref()
+                .is_some_and(|tree| batchable_subtree(tree, &inputs))
+            && plan.has_groups()
+            && plan.batch_support(&combined)
+            && batch_filter
+                .as_ref()
+                .is_none_or(|filter| filter.batch_support());
         return crate::query::json_result_metadata(
             &rewritten,
             Some(&combined),
@@ -4462,8 +4541,63 @@ fn select_impl(
                 true,
                 sink,
                 |_, _, emit, precheck| {
+                    if batch_group {
+                        let row_fallback = SharedCell::new(false);
+                        let result = plan.execute_group_batches(
+                            |consume| {
+                                input(
+                                    Some(&mut |batch| {
+                                        #[cfg(test)]
+                                        BATCH_JOIN_GROUP_TRACE
+                                            .with(|trace| trace.set(trace.get() + 1));
+                                        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                                            eprintln!(
+                                                "batch_join_group_input rows={}",
+                                                batch.rows()
+                                            );
+                                        }
+                                        let selected = if let Some(filter) = &batch_filter {
+                                            filter.select_batch(batch, Some(&combined), context)?
+                                        } else {
+                                            (0..batch.rows() as u32).collect()
+                                        };
+                                        consume(batch, &selected)
+                                    }),
+                                    &mut |_| {
+                                        row_fallback.set(true);
+                                        Err(Error::resource(
+                                            "join batch input requires row fallback",
+                                        ))
+                                    },
+                                )
+                            },
+                            &combined,
+                            context,
+                            cancel,
+                        );
+                        match result {
+                            Ok(rows) => {
+                                precheck(&rows)?;
+                                for row in rows {
+                                    if !emit(row)? {
+                                        break;
+                                    }
+                                }
+                                return Ok(());
+                            }
+                            Err(error) if row_fallback.get() || error.code == 1037 => {
+                                #[cfg(test)]
+                                BATCH_JOIN_GROUP_FALLBACK_TRACE
+                                    .with(|trace| trace.set(trace.get() + 1));
+                                if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                                    eprintln!("batch_join_group_fallback");
+                                }
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     let rows = plan.execute_with(
-                        input,
+                        |emit| input(None, emit),
                         Some(&combined),
                         select.selection.as_ref(),
                         context,
@@ -4496,7 +4630,7 @@ fn select_impl(
                 if materialize {
                     let mut collected = Vec::new();
                     let mut bytes = 0;
-                    input(&mut |(_, row)| {
+                    input(None, &mut |(_, row)| {
                         push(&mut collected, row, &mut bytes)?;
                         Ok(true)
                     })?;
@@ -4512,7 +4646,7 @@ fn select_impl(
                     }
                     return Ok(());
                 }
-                input(emit)
+                input(None, emit)
             },
         ),
     )

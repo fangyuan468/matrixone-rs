@@ -271,6 +271,10 @@ impl DataBatch {
         Self::with_capacity(schema, projection, BATCH_ROWS)
     }
 
+    pub(crate) fn new_gather(schema: &Schema) -> Result<Self> {
+        Self::with_capacity(schema, None, 0)
+    }
+
     fn with_capacity(
         schema: &Schema,
         projection: Option<&[bool]>,
@@ -420,6 +424,69 @@ impl DataBatch {
             batch.rows += 1;
         }
         Ok(batch)
+    }
+
+    // Gather matched columns directly from the probe vectors and selected
+    // build row. The temporary joined row used for ON evaluation is not the
+    // input to this batch.
+    pub(crate) fn push_join_match(
+        &mut self,
+        probe: BatchRow<'_>,
+        probe_columns: Option<&[usize]>,
+        build: &[Cell],
+        build_right: bool,
+    ) -> Result<()> {
+        let probe_width = probe_columns.map_or(probe.batch.columns.len(), <[usize]>::len);
+        if self.columns.len() != probe_width + build.len() {
+            return Err(bad("invalid joined batch width"));
+        }
+        for (index, vector) in self.columns.iter_mut().enumerate() {
+            let (is_probe, offset) = if build_right {
+                (
+                    index < probe_width,
+                    if index < probe_width {
+                        index
+                    } else {
+                        index - probe_width
+                    },
+                )
+            } else {
+                (
+                    index >= build.len(),
+                    if index >= build.len() {
+                        index - build.len()
+                    } else {
+                        index
+                    },
+                )
+            };
+            let value = if is_probe {
+                probe.value(probe_columns.map_or(offset, |columns| columns[offset]))?
+            } else {
+                BatchValue::from_cell(&build[offset])
+            };
+            let value = match value {
+                BatchValue::Null => StoredValue::Null,
+                BatchValue::Int(v) => StoredValue::Int(v),
+                BatchValue::UInt(v) => StoredValue::UInt(v),
+                BatchValue::Float(v) => StoredValue::Float(v),
+                BatchValue::Decimal(v) => {
+                    StoredValue::Decimal(StoredDecimal(DecimalValue::Fixed(v)))
+                }
+                BatchValue::DecimalText(v) => {
+                    StoredValue::Decimal(StoredDecimal(DecimalValue::Wide(v.to_owned())))
+                }
+                BatchValue::Date(v) => StoredValue::Date(v.to_owned()),
+                BatchValue::DateTime(v) => StoredValue::DateTime(v.to_owned()),
+                BatchValue::Timestamp(v) => StoredValue::Timestamp(v.to_owned()),
+                BatchValue::Time(v) => StoredValue::Time(v),
+                BatchValue::Text(v) => StoredValue::Text(v.to_owned()),
+                BatchValue::Cell(_) => return Err(bad("unsupported joined batch value")),
+            };
+            vector.push(value).map_err(storage)?;
+        }
+        self.rows += 1;
+        Ok(())
     }
 
     pub(crate) fn rows(&self) -> usize {

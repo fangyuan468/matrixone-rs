@@ -35,3 +35,9 @@
 ## 2026-11-26：有界列批分组
 
 固定 MO `pkg/sql/colexec/group/exec2.go::Group.prepareGroupAndAggArg` 为组键和聚合参数准备向量求值器，`Group.buildOneBatch` 使用 `Itr.Insert` 的分组 ID 和聚合器 `BatchFill`，具体实现可见 `pkg/sql/colexec/aggexec/count2.go` 和 `sumavg2.go`；上游 Apache-2.0。Rust 单表普通查询在已有同视图批扫描和过滤选择向量入口，将直接列组键规范化为既有 `EqualityKey`，按输入批生成组 ID，再按原输入顺序调用现有聚合状态。支持已绑定且可在批上求值的 COUNT、DISTINCT、MIN、MAX、SUM、AVG 和 ANY_VALUE；NULL 分组及数值结果类型沿用现有语义。只在整个聚合完成后输出；若逻辑状态或临时 ID 预算耗尽，丢弃尚未输出的状态，从相同事务视图重扫并使用现有外部聚合与 spill 预算。取消和其他错误直接返回，不重试。此路径不改变磁盘格式、事务发布、ABI 或依赖；直接列以外组键、未编译表达式、GROUP_CONCAT、顺序分组和不支持的扫描仍走既有入口。尚未实现 MO 的批式 spill 协议或通用表达式向量化。关闭批遥测时扫描及聚合入口不采集耗时。
+
+## 2026-11-26：有界 JOIN 输入列批
+
+固定 MO `group/exec2.go::Group.Call` 从子算子取得批，`buildOneBatch` 使用 `group/types2.go::evaluateGroupByAndAggArgs` 产生向量并将 `Itr.Insert` 的 group ID 交给聚合器；`group/helper.go::{spillDataToDisk,loadSpilledData}` 分桶并合并聚合状态，`hashjoin/spill.go::{shouldReSpill,rebuildHashmapForBucket,scatterBatchToFiles}` 根据构建预算递归分桶。Rust 此增量不复制源码或移植该 spill 协议：正常 JOIN 对确定性的只读存储表 INNER 子树，在顶层存储批探测命中且预算允许时，以探测向量位置和构建行位置直接收集列，完成完整 ON 后传入 WHERE 选择向量及已有 group ID 聚合。组键仍限直接列，聚合参数仍使用既有批支持，状态更新逐行。构建侧可以为多级 JOIN 子树；中间 JOIN 输出、主键查找、外连接及其他上游不提供此产批契约。
+
+仅完整聚合成功后输出；遇到上游行式输出或组状态预算 1037，丢弃中间状态并在同一只读视图重跑原 JOIN 和既有外部聚合，继续使用已有 spill 预算及清理。取消和其他错误返回。JOIN 扫描/构建、临时列批和聚合各有既有逻辑预算，未形成统一请求级内存配额；无通用云端批 spill、非直接组键或完整 MO 算子框架。复用相同排序和 LIMIT owner；不改变事务发布、持久格式、ABI 或依赖。实际覆盖和官方结果以 RESULT 为准。
