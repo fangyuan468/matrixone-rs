@@ -10,6 +10,8 @@ struct Header {
     rows: usize,
     kinds: Vec<Kind>,
     dates: Vec<Option<(String, String)>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    integers: Vec<Option<(i64, i64)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<String>,
 }
@@ -22,6 +24,11 @@ struct EncodedRange {
 
 pub(crate) const PHYSICAL_ROWS: usize = 8192;
 const PREFIXES_PER_BLOCK: usize = 32;
+
+#[cfg(test)]
+thread_local! {
+    static PRUNED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Default)]
 pub(crate) struct Pending {
@@ -240,6 +247,7 @@ fn encode_range(
         rows: batch.rows(),
         kinds: schema.fields.iter().map(|f| f.kind.clone()).collect(),
         dates: batch.date_bounds(),
+        integers: batch.integer_bounds(),
         end: Some(end.clone()),
     };
     let header = serde_json::to_vec(&header).map_err(storage)?;
@@ -365,7 +373,8 @@ pub(crate) fn dense_prefixes(changes: &[(String, Option<Vec<u8>>)]) -> Option<BT
     Some(prefixes)
 }
 
-pub(super) type MayMatch<'a> = dyn Fn(&[Option<(String, String)>]) -> bool + 'a;
+pub(super) type MayMatch<'a> =
+    dyn Fn(&[Option<(String, String)>], &[Option<(i64, i64)>]) -> bool + 'a;
 
 pub(super) fn scan(
     tx: &ReadTransaction,
@@ -409,6 +418,11 @@ pub(super) fn scan(
         if !(1..=PHYSICAL_ROWS).contains(&header.rows) || header.dates.len() != header.kinds.len() {
             return Err(storage("invalid persisted batch header"));
         }
+        if (!header.integers.is_empty() && header.integers.len() != header.kinds.len())
+            || header.integers.iter().flatten().any(|(min, max)| min > max)
+        {
+            return Err(storage("invalid persisted integer bounds"));
+        }
         let block_end = block_end(prefix, bytes.value()).map_err(storage)?;
         if prefix < cursor.as_str() || block_end > end {
             return Err(storage("overlapping or out-of-table column range"));
@@ -427,8 +441,10 @@ pub(super) fn scan(
         // excludes every row in this group and often starts the next group.
         cursor = block_end;
         blocks += 1;
-        if !may_match(&header.dates) {
+        if !may_match(&header.dates, &header.integers) {
             pruned_rows += header.rows;
+            #[cfg(test)]
+            PRUNED_ROWS.with(|value| value.set(value.get() + header.rows));
             continue;
         }
         let previous_read_time = read_time;
@@ -472,6 +488,9 @@ pub(super) fn scan(
     if let Some(started) = started {
         gap_time += started.elapsed();
     }
+    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+        eprintln!("batch_column_scan table={name:?} blocks={blocks} pruned_rows={pruned_rows}");
+    }
     if telemetry {
         eprintln!(
             "column_scan table={name:?} blocks={blocks} pruned_rows={pruned_rows} projected_bytes={projected_bytes} read_ms={:.3} decode_ms={:.3} gap_ms={:.3} emit_ms={:.3}",
@@ -488,6 +507,86 @@ pub(super) fn scan(
 mod tests {
     use super::*;
     use crate::rocks::{Database, ReadableDatabase, backends};
+
+    #[test]
+    fn integer_zone_prunes_sql_without_losing_gaps_or_snapshots() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-integer-zone-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = crate::engine::Engine::open(&path).unwrap();
+        let mut writer = engine.session();
+        let mut reader = engine.session();
+        let run = |session: &mut crate::engine::Session, sql: &str| {
+            session.execute(sql, &[], false).unwrap()
+        };
+        run(
+            &mut writer,
+            "CREATE TABLE zone_items(id BIGINT PRIMARY KEY, n BIGINT)",
+        );
+        run(
+            &mut writer,
+            "INSERT INTO zone_items SELECT result,result FROM generate_series(1,10000,1) g",
+        );
+        let query = "SELECT COUNT(*) FROM zone_items WHERE n > 10000";
+        PRUNED_ROWS.with(|value| value.set(0));
+        assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(0)]]);
+        assert!(PRUNED_ROWS.with(|value| value.get()) > 0);
+        for (predicate, expected) in [
+            ("n >= 10000", 1),
+            ("n > 10000", 0),
+            ("n < 1", 0),
+            ("n <= 1", 1),
+            ("10000 < n", 0),
+            ("1 = n", 1),
+            ("n != 1", 9999),
+        ] {
+            let statement = format!("SELECT COUNT(*) FROM zone_items WHERE {predicate}");
+            assert_eq!(
+                run(&mut reader, &statement).rows,
+                vec![vec![Cell::Int(expected)]]
+            );
+        }
+        run(&mut reader, "BEGIN");
+        assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(0)]]);
+        run(&mut writer, "UPDATE zone_items SET n=10001 WHERE id=1");
+        assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(0)]]);
+        run(&mut reader, "COMMIT");
+        PRUNED_ROWS.with(|value| value.set(0));
+        assert_eq!(run(&mut reader, query).rows, vec![vec![Cell::Int(1)]]);
+        assert!(PRUNED_ROWS.with(|value| value.get()) > 0);
+
+        run(
+            &mut writer,
+            "CREATE TABLE zone_nulls(id BIGINT PRIMARY KEY, n BIGINT)",
+        );
+        run(
+            &mut writer,
+            "INSERT INTO zone_nulls SELECT result,NULL FROM generate_series(1,100,1) g",
+        );
+        PRUNED_ROWS.with(|value| value.set(0));
+        assert_eq!(
+            run(&mut reader, "SELECT COUNT(*) FROM zone_nulls WHERE n > 0").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+        assert_eq!(PRUNED_ROWS.with(|value| value.get()), 0);
+        drop(reader);
+        drop(writer);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn old_column_headers_have_no_integer_bounds() {
+        let header: Header =
+            serde_json::from_str(r#"{"rows":32,"kinds":["Int"],"dates":[null],"end":"t/end"}"#)
+                .unwrap();
+        assert!(header.integers.is_empty());
+    }
 
     #[test]
     fn consecutive_load_transactions_preserve_column_coverage() -> Result<()> {

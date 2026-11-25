@@ -2777,7 +2777,7 @@ fn execute_node(
                         &stored,
                         cancel,
                         projection,
-                        &|_| true,
+                        &|_, _| true,
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -3482,7 +3482,7 @@ fn execute_node(
                     cancel,
                     projection,
                     #[cfg(feature = "rocks-sql")]
-                    &|_| true,
+                    &|_, _| true,
                     &mut |batch| {
                         check_cancel(cancel)?;
                         // The scanner bounds batches to BATCH_ROWS. Keeping the

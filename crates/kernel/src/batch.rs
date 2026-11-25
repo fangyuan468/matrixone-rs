@@ -330,6 +330,22 @@ impl DataBatch {
     }
 
     #[cfg(feature = "rocks-sql")]
+    pub(crate) fn integer_bounds(&self) -> Vec<Option<(i64, i64)>> {
+        self.columns
+            .iter()
+            .map(|column| {
+                let Vector::Int(values) = column else {
+                    return None;
+                };
+                if values.validity.contains(&false) {
+                    return None;
+                }
+                Some((*values.values.iter().min()?, *values.values.iter().max()?))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "rocks-sql")]
     pub(crate) fn load_columns(
         schema: &Schema,
         projection: Option<&[bool]>,

@@ -433,6 +433,7 @@ impl CompiledFilter {
     pub(crate) fn may_match_block(
         &self,
         zones: &[Option<(String, String)>],
+        integers: &[Option<(i64, i64)>],
         schema: &Schema,
         context: EvalContext<'_>,
     ) -> bool {
@@ -440,9 +441,47 @@ impl CompiledFilter {
             CompiledFilterKind::And(parts) => {
                 return parts
                     .first()
-                    .is_none_or(|first| first.may_match_block(zones, schema, context));
+                    .is_none_or(|first| first.may_match_block(zones, integers, schema, context));
             }
             CompiledFilterKind::Date(date) => date,
+            CompiledFilterKind::Comparison { left, right, op } => {
+                let (column, value, column_on_left) = match (left, right) {
+                    (
+                        CompiledExpr::Column(column),
+                        CompiledExpr::Constant {
+                            value: Cell::Int(value),
+                            ..
+                        },
+                    ) => (*column, *value, true),
+                    (
+                        CompiledExpr::Constant {
+                            value: Cell::Int(value),
+                            ..
+                        },
+                        CompiledExpr::Column(column),
+                    ) => (*column, *value, false),
+                    _ => return true,
+                };
+                if !schema
+                    .fields
+                    .get(column)
+                    .is_some_and(|field| field.kind.is_integer())
+                {
+                    return true;
+                }
+                let Some(Some((min, max))) = integers.get(column) else {
+                    return true;
+                };
+                return match (op, column_on_left) {
+                    (BinaryOperator::Eq, _) => *min <= value && value <= *max,
+                    (BinaryOperator::NotEq, _) => *min != value || *max != value,
+                    (BinaryOperator::Lt, true) | (BinaryOperator::Gt, false) => *min < value,
+                    (BinaryOperator::LtEq, true) | (BinaryOperator::GtEq, false) => *min <= value,
+                    (BinaryOperator::Gt, true) | (BinaryOperator::Lt, false) => *max > value,
+                    (BinaryOperator::GtEq, true) | (BinaryOperator::LtEq, false) => *max >= value,
+                    _ => true,
+                };
+            }
             _ => return true,
         };
         let Some(Some((min, max))) = zones.get(date.column) else {

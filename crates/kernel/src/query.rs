@@ -740,9 +740,11 @@ where
                                         cancel,
                                         batch_projection.as_deref(),
                                         #[cfg(feature = "rocks-sql")]
-                                        &|zones| {
+                                        &|zones, integers| {
                                             batch_selection.as_ref().is_none_or(|f| {
-                                                f.may_match_block(zones, schema_ref, context)
+                                                f.may_match_block(
+                                                    zones, integers, schema_ref, context,
+                                                )
                                             })
                                         },
                                         &mut |batch| {
@@ -798,9 +800,11 @@ where
                                         cancel,
                                         batch_projection.as_deref(),
                                         #[cfg(feature = "rocks-sql")]
-                                        &|zones| {
+                                        &|zones, integers| {
                                             batch_selection.as_ref().is_none_or(|f| {
-                                                f.may_match_block(zones, schema_ref, context)
+                                                f.may_match_block(
+                                                    zones, integers, schema_ref, context,
+                                                )
                                             })
                                         },
                                         &mut |batch| {
