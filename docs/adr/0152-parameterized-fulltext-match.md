@@ -11,7 +11,7 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
-2026-11-26 JOIN 来源增量：对照固定 MO `pkg/sql/plan/base_binder.go::bindFullTextMatchExpr`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices/findMatchFullTextIndex` 及 `pkg/sql/colexec/table_function/fulltext.go::evaluate`，逐来源绑定 MATCH，使用同事务视图在 JOIN 扫描之前为原表建立语料统计，避免 JOIN 重复行改变分数。必要 MATCH 的 posting 在有界条件下筛选对应存储叶；OR 须每支均对同一来源提供必要条件，完整谓词仍在原作用域复验。根 ON 的外连接只允许筛非保留侧；嵌套 ON MATCH、聚合及 UPDATE JOIN 明确拒绝。权限沿每来源既有 owner，未改存储格式或事务契约。sqlparser MATCH 列仅支持 Ident，限定列经内部标记跨形状往返，公开标记被拒绝；单表限定 MATCH 尚未支持。参考 Matrix Origin Apache-2.0，未复制源码。实际验收与限制见检索模块 RESULT。
+2026-11-26 JOIN 来源增量：对照固定 MO `pkg/sql/plan/base_binder.go::bindFullTextMatchExpr`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices/findMatchFullTextIndex` 及 `pkg/sql/colexec/table_function/fulltext.go::evaluate`，逐来源绑定 MATCH，使用同事务视图在 JOIN 扫描之前为原表建立语料统计，避免 JOIN 重复行改变分数。必要 MATCH 的 posting 在有界条件下筛选对应存储叶；OR 须每支均对同一来源提供必要条件，完整谓词仍在原作用域复验。根 ON 的外连接只允许筛非保留侧；嵌套 ON MATCH、聚合及 UPDATE JOIN 明确拒绝；WHERE/ON 中数值比较等需要标量分数的 MATCH 也明确拒绝，避免布尔命中被当作分数。权限沿每来源既有 owner，未改存储格式或事务契约。sqlparser MATCH 列仅支持 Ident，限定列经内部标记跨形状往返，公开标记被拒绝；单表限定 MATCH 尚未支持。参考 Matrix Origin Apache-2.0，未复制源码。实际验收与限制见检索模块 RESULT。
 
 2026-11-26 布尔候选增量：参考固定 MO `pkg/fulltext/sql.go::SqlBoolean/SqlPhrase`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 的候选与评分分离。复用已有布尔解析树，以首个必需项的词项并集或所有正向可选词并集读取有界 posting；排除词不用于裁剪，短语位置与分数由原 MATCH 复验。SQL OR 仅在所有分支均能得到完整候选时取并集，否则回退；AND 中的完整 OR 可作为必要条件。NULL 行、重复命中和同事务更新仍由已有索引生命周期及 SQL 执行器处理。此增量不改变持久格式；来源 Matrix Origin，Apache-2.0，未复制代码。JOIN 全文绑定和评分不包含在此增量。
 

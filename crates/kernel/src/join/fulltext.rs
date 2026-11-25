@@ -151,6 +151,49 @@ impl crate::context::Fulltext for Statement<'_> {
     }
 }
 
+// Filter evaluation treats a bare MATCH as document membership (including
+// zero-score matches). A scalar comparison needs the score instead, so do
+// not silently evaluate that unsupported shape as a boolean.
+pub(super) fn validate_filter(expr: &Expr) -> Result<()> {
+    match expr {
+        Expr::Nested(inner) => validate_filter(inner),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And | BinaryOperator::Or,
+            right,
+        } => {
+            validate_filter(left)?;
+            validate_filter(right)
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => validate_filter(expr),
+        Expr::MatchAgainst { .. } => Ok(()),
+        _ if crate::fulltext::contains(expr) => Err(Error::unsupported(
+            "MATCH scalar expressions in JOIN filters are not implemented",
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn validate_tree(node: &Node) -> Result<()> {
+    if let NodeKind::Join {
+        left,
+        right,
+        condition,
+        ..
+    } = &node.kind
+    {
+        validate_tree(left)?;
+        validate_tree(right)?;
+        if let Some(condition) = condition {
+            validate_filter(condition)?;
+        }
+    }
+    Ok(())
+}
+
 // An AND may safely contribute one necessary condition for each source; an
 // OR is usable only when both branches have a necessary condition on it.
 fn necessary(expr: &Expr, source: &Source, offset: usize) -> Option<Expr> {

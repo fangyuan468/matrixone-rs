@@ -79,9 +79,9 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 553 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 790 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1923 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 4224 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 4234 |
 | [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 381 |
-| [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 229 |
+| [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 272 |
 | [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 255 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 750 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 50 |
@@ -192,7 +192,7 @@
 | [crates/kernel/tests/extended_grant_options.rs](../crates/kernel/tests/extended_grant_options.rs) | 499 |
 | [crates/kernel/tests/foreign_keys.rs](../crates/kernel/tests/foreign_keys.rs) | 497 |
 | [crates/kernel/tests/format_math.rs](../crates/kernel/tests/format_math.rs) | 877 |
-| [crates/kernel/tests/fulltext.rs](../crates/kernel/tests/fulltext.rs) | 1044 |
+| [crates/kernel/tests/fulltext.rs](../crates/kernel/tests/fulltext.rs) | 1046 |
 | [crates/kernel/tests/generate_series.rs](../crates/kernel/tests/generate_series.rs) | 430 |
 | [crates/kernel/tests/hyphen_identifiers.rs](../crates/kernel/tests/hyphen_identifiers.rs) | 232 |
 | [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
@@ -517,6 +517,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 510 个代码文件，185936 行。
+合计 510 个代码文件，185991 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -3969,6 +3969,16 @@ fn select_impl(
     if !apply && !update_keys && !uses_fulltext {
         prune_columns(&mut rewritten, tree.as_mut().unwrap(), &mut sources);
     }
+    if uses_fulltext {
+        if let SetExpr::Select(select) = rewritten.body.as_ref()
+            && let Some(selection) = &select.selection
+        {
+            fulltext::validate_filter(selection)?;
+        }
+        if let Some(tree) = &tree {
+            fulltext::validate_tree(tree)?;
+        }
+    }
     if !prepare && !apply {
         if let SetExpr::Select(select) = rewritten.body.as_ref()
             && let Some(selection) = &select.selection

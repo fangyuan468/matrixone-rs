@@ -92,6 +92,8 @@ fn joined_fulltext_uses_source_corpus_and_safe_leaf_candidates() {
     );
     assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(body) AGAINST('red')", &[], false).is_err());
     assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(missing.body) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body) AGAINST('red') > 0.5", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(r.body) AGAINST('red') > 0.5", &[], false).is_err());
     assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(`__mors_fulltext_qualified_v1:[\"d\",\"body\"]`) AGAINST('red')", &[], false).is_err());
     assert!(s.execute("SELECT d.id FROM (docs d JOIN replies r ON d.id=r.doc_id AND MATCH(d.body) AGAINST('red')) JOIN docs_scan x ON d.id=x.id", &[], false).is_err());
     for join in ["JOIN", "LEFT JOIN", "RIGHT JOIN"] {
