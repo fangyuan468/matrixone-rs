@@ -573,10 +573,13 @@ mod tests {
         }
         let path = root.join("mors.rocks");
         let id;
-        let (before, between, after);
+        // Wall-clock readings may equal a commit stamp. Fix both commit stamps
+        // and cuts so each cut has an unambiguous position in this test.
+        let baseline = 2_000_000_000u64;
+        let (before, between, after) = (baseline + 10, baseline + 30, baseline + 50);
         {
             let db = Database::builder().open(&path)?;
-            let setup = db.begin_write()?;
+            let mut setup = db.begin_write()?;
             id = serde_json::from_slice::<Schema>(
                 setup
                     .open_table(CATALOG)?
@@ -587,10 +590,13 @@ mod tests {
             .unwrap()
             .id
             .unwrap();
+            setup.history_test_clock = Some(baseline);
             setup.register_history("default.t", id)?;
             setup.commit()?;
-            let first = db.begin_shared_write()?;
-            let second = db.begin_shared_write()?;
+            let mut first = db.begin_shared_write()?;
+            let mut second = db.begin_shared_write()?;
+            first.history_test_clock = Some(baseline + 40);
+            second.history_test_clock = Some(baseline + 20);
             let one = row_key("default.t", 1);
             let two = row_key("default.t", 2);
             let value = |key, v| serde_json::to_vec(&vec![Cell::Int(key), Cell::Int(v)]).unwrap();
@@ -600,11 +606,8 @@ mod tests {
             second
                 .open_table(ROWS)?
                 .insert(two.as_str(), value(2, 21).as_slice())?;
-            before = now();
             second.commit()?;
-            between = now();
             first.commit()?;
-            after = now();
         }
         let db = Database::builder().open(&path)?;
         let read = db.begin_read()?;
@@ -629,11 +632,14 @@ mod tests {
         );
         for (key, value) in &versions {
             let end = key.len();
+            let row_key_bytes = &key[b"\x02pitr-version/".len() + 8..end - 17];
+            let time = u64::from_be_bytes(key[end - 16..end - 8].try_into().unwrap());
+            let sequence = u64::from_be_bytes(key[end - 8..].try_into().unwrap());
             eprintln!(
                 "version row={:?} physical={} sequence={} preimage={:?}",
-                String::from_utf8_lossy(&key[b"\x02pitr-version/".len() + 8..end - 17]),
-                u64::from_be_bytes(key[end - 16..end - 8].try_into().unwrap()),
-                u64::from_be_bytes(key[end - 8..].try_into().unwrap()),
+                String::from_utf8_lossy(row_key_bytes),
+                time,
+                sequence,
                 String::from_utf8_lossy(value)
             );
         }
@@ -653,12 +659,24 @@ mod tests {
         assert_eq!(row(2, between), vec![Cell::Int(2), Cell::Int(21)]);
         assert_eq!(row(1, after), vec![Cell::Int(1), Cell::Int(11)]);
         assert_eq!(row(2, after), vec![Cell::Int(2), Cell::Int(21)]);
+        assert_eq!(versions.len(), 2);
+        for (key, _) in &versions {
+            let end = key.len();
+            let row_key_bytes = &key[b"\x02pitr-version/".len() + 8..end - 17];
+            let time = u64::from_be_bytes(key[end - 16..end - 8].try_into().unwrap());
+            let sequence = u64::from_be_bytes(key[end - 8..].try_into().unwrap());
+            if row_key_bytes == row_key("default.t", 1).as_bytes() {
+                assert_eq!((time, sequence), (baseline + 40, 3));
+            } else {
+                assert_eq!(row_key_bytes, row_key("default.t", 2).as_bytes());
+                assert_eq!((time, sequence), (baseline + 20, 2));
+            }
+        }
         Ok(())
     }
 
     // A wall-clock cut cannot distinguish two commits at the same physical
-    // time. Exercise the current v1 format without changing the flaky guard's
-    // assertions or treating the sequence number as an HLC logical timestamp.
+    // time. The v1 sequence number is not an HLC logical timestamp.
     #[test]
     fn shared_history_equal_and_backward_physical_time_are_explicit() -> Result<()> {
         use crate::{
@@ -787,6 +805,16 @@ mod tests {
                     [b"\x01".as_slice(), expected.as_slice()].concat()
                 );
             }
+            let clock = after
+                .snapshot
+                .get(b"\x02pitr-clock")
+                .map_err(io::Error::other)?;
+            let mut rolled_back = db.begin_shared_write()?;
+            rolled_back.history_test_clock = Some(stamp + 1);
+            rolled_back
+                .open_table(ROWS)?
+                .insert(two.as_str(), value(2, 98).as_slice())?;
+            rolled_back.abort()?;
             let mut backward = db.begin_shared_write()?;
             backward.history_test_clock = Some(stamp - 1);
             backward
@@ -798,8 +826,29 @@ mod tests {
             );
             let latest = db.begin_read()?;
             assert_eq!(
+                latest
+                    .snapshot
+                    .get(b"\x02pitr-clock")
+                    .map_err(io::Error::other)?,
+                clock
+            );
+            let remaining = latest
+                .snapshot
+                .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
+                .map(|item| item.map_err(io::Error::other))
+                .take_while(|item| match item {
+                    Ok((key, _)) => key.starts_with(&prefix),
+                    Err(_) => true,
+                })
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(remaining, versions);
+            assert_eq!(
                 hist(&latest, &one, stamp),
                 vec![Cell::Int(1), Cell::Int(11)]
+            );
+            assert_eq!(
+                hist(&latest, &two, stamp),
+                vec![Cell::Int(2), Cell::Int(21)]
             );
         }
         let db = Database::builder().open(&path)?;
