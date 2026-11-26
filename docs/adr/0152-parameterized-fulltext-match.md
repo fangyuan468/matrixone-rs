@@ -11,6 +11,22 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
+2026-11-26 JSON 分词候选（Unverified）：依据固定 MO `pkg/container/bytejson/fttokenizer.go::TokenizeValue`、`pkg/sql/colexec/table_function/fulltext_tokenize.go`，只接受一个 JSON 类型列的 `WITH PARSER json`，递归取值而不取对象键，跳过 JSON boolean/null，按有限字节位置送入既有全文分词与评分。沿当前事务视图扫描并复验，不标记持久 posting；SQL NULL 不产生词项。文本型 JSON、多列、`json_value`、截断恰逢 UTF-8 字符边界内部等形状明确不支持。输入与结果受预算限制并检查取消；固定版本源为 Matrix Origin Apache-2.0，未复制 Go 实现。双后端及真实客户端验证完成前不得宣称兼容或持久性已验。
+
+该候选允许目录中出现 `json` parser，重启校验须同步识别单 JSON 列；不改变行数据及 posting 布局。旧 reader 的原校验不接受该 parser，按源码会拒绝打开含该索引的库；新旧 reader 实际重启、回滚及故障行为尚未验证。此目录契约与 storage owner 合流时须一并核对，不能仅合并 DDL 入口。
+
+2026-11-26 单表评分作用域：单表 WHERE 将裸 MATCH 及 AND/OR/NOT 的布尔位置按是否命中求值，标量操作数按同事务语料的实际分数求值，未命中为 NULL；完整谓词仍在原执行位置复验，posting 只提取可证明必要的裸 MATCH。固定源码的 `bindFullTextMatchExpr` 绑定 `fulltext_match`，内建签名为 float32；隔离 MO 4.2.8 镜像对部分嵌套标量形状报不支持，不能认定镜像等价于固定源码。本树修正已接受形状的内部一致性，不将它声明为上游运行时兼容。JOIN WHERE/ON 标量 guard 仍保留，未改事务、存储格式和权限 owner。验收证据及未测边界见检索模块 RESULT。
+
+2026-11-26 JOIN 来源增量：对照固定 MO `pkg/sql/plan/base_binder.go::bindFullTextMatchExpr`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices/findMatchFullTextIndex` 及 `pkg/sql/colexec/table_function/fulltext.go::evaluate`，逐来源绑定 MATCH，使用同事务视图在 JOIN 扫描之前为原表建立语料统计，避免 JOIN 重复行改变分数。必要 MATCH 的 posting 在有界条件下筛选对应存储叶；OR 须每支均对同一来源提供必要条件，完整谓词仍在原作用域复验。根 ON 的外连接只允许筛非保留侧；嵌套 ON MATCH、聚合及 UPDATE JOIN 明确拒绝；WHERE/ON 中数值比较等需要标量分数的 MATCH 也明确拒绝，避免布尔命中被当作分数。权限沿每来源既有 owner，未改存储格式或事务契约。sqlparser MATCH 列仅支持 Ident，限定列经内部标记跨形状往返，公开标记被拒绝；单表限定 MATCH 尚未支持。参考 Matrix Origin Apache-2.0，未复制源码。实际验收与限制见检索模块 RESULT。
+
+2026-11-26 布尔候选增量：参考固定 MO `pkg/fulltext/sql.go::SqlBoolean/SqlPhrase`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 的候选与评分分离。复用已有布尔解析树，以首个必需项的词项并集或所有正向可选词并集读取有界 posting；排除词不用于裁剪，短语位置与分数由原 MATCH 复验。SQL OR 仅在所有分支均能得到完整候选时取并集，否则回退；AND 中的完整 OR 可作为必要条件。NULL 行、重复命中和同事务更新仍由已有索引生命周期及 SQL 执行器处理。此增量不改变持久格式；来源 Matrix Origin，Apache-2.0，未复制代码。JOIN 全文绑定和评分不包含在此增量。
+
+2026-11-26 会话过滤增量：对照固定 MO `pkg/frontend/variables.go::fulltext_bloom_filter_pushdown`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 和 `pkg/sql/colexec/table_function/fulltext.go::waitFulltextMembershipFilter`，默认关闭的会话布尔值开启时，从同一事务视图的安全列与字面量比较生成有界行身份集合，筛选首词 posting；完整谓词、短语和全语料评分仍由原 owner 复验。复杂表达式、无持久完成标记、预算不足或预计算错误回退。集合是精确的，不引入 Bloom 假阳性；此阶段不覆盖 MO 的所有过滤形状，不改变持久格式、事务或权限契约。上游参考为 Matrix Origin Apache-2.0 源码，未复制代码。
+
+2026-11-26 增量：自然语言多词短语和 AND 关系谓词可选取必需 MATCH 的首词 posting 作为候选，由原 owner 复验完整短语、关系条件和分数；不穿过 OR。固定 MO `pkg/fulltext/sql.go::patternToSql` 将自然语言模式映射到 `SqlPhrase`，其 `pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices` 将全文候选与关系数据连接。该增量不改变存储格式、索引构建或事务持久化规则；候选达到既有预算后放弃下推，回退原查询路径，仍扫描语料统计。
+
+上游参考源码版权归 Matrix Origin，使用 Apache License 2.0；本增量据其短语和候选连接语义实现，没有复制 Go 源码。
+
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/plan/build_ddl.go::buildFullTextIndexTable` 定义以 word 聚簇的 `(doc_id, word, pos)` 隐藏表；`pkg/sql/plan/fulltext.go` 绑定分词和扫描表函数，`pkg/sql/plan/apply_indices_fulltext.go` 把 MATCH 转为索引扫描并按 doc_id 连接原表，`pkg/fulltext` 负责解析和评分。
 
 Rust 首次以独立 `CREATE FULLTEXT INDEX` 或相同的 ALTER ADD 入口创建 default parser 索引时，在同一写事务回填 `fulltext_postings_v1`；键包含租户表键、索引 ID、词项、行身份及字节位置。目录、行、完成标记和 posting 随事务一起发布；DML 先校验和暂存差量，再与原行写入同事务应用。格式提升为 v80，旧 reader 的最大版本为 v79，不能继续打开并写入新格式；v80 缺少 posting 表则拒绝打开。

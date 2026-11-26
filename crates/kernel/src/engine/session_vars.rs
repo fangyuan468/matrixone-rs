@@ -229,6 +229,12 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@ft_relevancy_algorithm");
     let experimental_fulltext = word(tokens.get(index), "experimental_fulltext_index")
         || word(tokens.get(index), "@@experimental_fulltext_index");
+    let fulltext_pushdown = word(tokens.get(index), "fulltext_bloom_filter_pushdown")
+        || word(tokens.get(index), "@@fulltext_bloom_filter_pushdown");
+    let probe_limit =
+        word(tokens.get(index), "probe_limit") || word(tokens.get(index), "@@probe_limit");
+    let ivf_preload = word(tokens.get(index), "ivf_preload_entries")
+        || word(tokens.get(index), "@@ivf_preload_entries");
     let isolation = word(tokens.get(index), "transaction_isolation")
         || word(tokens.get(index), "@@transaction_isolation")
         || word(tokens.get(index), "tx_isolation")
@@ -245,6 +251,9 @@ pub(super) fn execute(
         && !aes_mode
         && !relevancy
         && !experimental_fulltext
+        && !fulltext_pushdown
+        && !probe_limit
+        && !ivf_preload
         && !isolation
         && !lock_wait
         && !auto_increment_offset
@@ -254,6 +263,67 @@ pub(super) fn execute(
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if probe_limit || ivf_preload {
+        if global
+            || prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "IVFFLAT variable assignment options are not implemented",
+            ));
+        }
+        let token = &tokens[index + 2];
+        let value = match token {
+            Token::Word(word) if word.quote_style.is_none() => word.value.as_str(),
+            Token::Number(value, _)
+            | Token::SingleQuotedString(value)
+            | Token::DoubleQuotedString(value) => value.as_str(),
+            _ => return Err(Error::unsupported("invalid IVFFLAT variable value")),
+        };
+        if probe_limit {
+            session.ivf_probe_limit = if matches!(token, Token::Word(_))
+                && value.eq_ignore_ascii_case("DEFAULT")
+            {
+                5
+            } else {
+                let parsed = if matches!(token, Token::Number(_, _)) {
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.fract() == 0.0 && (1.0..=80_000.0).contains(value))
+                        .map(|value| value as usize)
+                } else {
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|value| (1..=80_000).contains(value))
+                };
+                parsed.ok_or_else(|| {
+                    Error::unsupported("probe_limit requires an integer between 1 and 80000")
+                })?
+            };
+        } else {
+            session.ivf_preload_entries = match (token, value.to_ascii_uppercase().as_str()) {
+                (Token::Word(_), "DEFAULT") => false,
+                (Token::Word(_), "NULL") => true,
+                (_, "1" | "ON" | "TRUE") => true,
+                (_, "0" | "OFF" | "FALSE") => false,
+                (Token::Number(value, _), _) if value.parse::<f64>() == Ok(1.0) => true,
+                (Token::Number(value, _), _) if value.parse::<f64>() == Ok(0.0) => false,
+                _ => {
+                    return Err(Error::unsupported(
+                        "ivf_preload_entries requires a boolean value",
+                    ));
+                }
+            };
+        }
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if is_sql_mode {
         if prepare || !params.is_empty() || tokens.get(index + 1) != Some(&Token::Eq) {
@@ -440,7 +510,7 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
-    if relevancy || experimental_fulltext {
+    if relevancy || experimental_fulltext || fulltext_pushdown {
         if prepare
             || !params.is_empty()
             || tokens.get(index + 1) != Some(&Token::Eq)
@@ -472,6 +542,22 @@ pub(super) fn execute(
                     ));
                 }
             };
+        } else if fulltext_pushdown {
+            let literal = &tokens[index + 2];
+            session.fulltext_bloom_filter_pushdown =
+                match (literal, value.to_ascii_uppercase().as_str()) {
+                    (Token::Word(_), "NULL") => true,
+                    (Token::Word(_), "DEFAULT") => false,
+                    (_, "1" | "ON" | "TRUE") => true,
+                    (_, "0" | "OFF" | "FALSE") => false,
+                    (Token::Number(number, _), _) if number.parse::<f64>() == Ok(1.0) => true,
+                    (Token::Number(number, _), _) if number.parse::<f64>() == Ok(0.0) => false,
+                    _ => {
+                        return Err(Error::unsupported(
+                            "fulltext_bloom_filter_pushdown requires a boolean value",
+                        ));
+                    }
+                };
         } else if !matches!(
             value.to_ascii_uppercase().as_str(),
             "0" | "1" | "ON" | "OFF" | "TRUE" | "FALSE" | "DEFAULT"

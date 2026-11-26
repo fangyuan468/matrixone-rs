@@ -1171,6 +1171,10 @@ impl CompiledFilter {
                 negated,
                 prepared,
             } => {
+                let context = EvalContext {
+                    fulltext_filter: false,
+                    ..context
+                };
                 let executor = context
                     .subqueries
                     .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
@@ -1600,6 +1604,27 @@ fn eval_uncached(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    // MATCH in a boolean filter denotes membership, including zero scores.
+    // Scalar operators must instead evaluate their operands as scores.
+    let boolean_position = matches!(expr, Expr::MatchAgainst { .. } | Expr::Nested(_))
+        || matches!(
+            expr,
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                ..
+            }
+        )
+        || matches!(
+            expr,
+            Expr::BinaryOp {
+                op: BinaryOperator::And | BinaryOperator::Or,
+                ..
+            }
+        );
+    let context = EvalContext {
+        fulltext_filter: context.fulltext_filter && boolean_position,
+        ..context
+    };
     if let Some(value) = crate::variables::user_read(expr, context.user_variables) {
         return value;
     }

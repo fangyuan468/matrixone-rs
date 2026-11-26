@@ -230,6 +230,68 @@
 - Validation：redb 和 Rocks 定向 SQL 与禁用批探测的同查询比较有符号整数/浮点/无符号整数/DATE 复合键、NULL、重复和残余；官方 JOIN、聚合和 TPC-H 原文件结果及门禁状态见本阶段 RESULT。
 - Limitations：批构建、通用批分组、变长列投影、写事务、外连接和 spill 尚未贯通；逐键标准库哈希查找及已有逻辑预算仍然适用，未声明 MO 全量兼容或性能收益。
 
+### 2026-11-26 — 单列 JSON 全文检索
+
+- Added：单个 JSON 类型列可使用 FULLTEXT `WITH PARSER json`，按 JSON 值生成词项并复用同事务全文评分；目前扫描原表，不建立持久 posting。
+- Validation：redb 与 Rocks 内核 SQL 定向通过，覆盖事务回滚、索引重建和重开。真实 MySQL、旧 reader 和官方原例待验。
+- Limitations：文本型 JSON、多列 JSON、`json_value` 及截断跨越 UTF-8 字符时暂不支持；验证和最终范围见检索模块 RESULT。
+
+### 2026-11-26 — 单表全文标量评分
+
+- Fixed：WHERE 中 MATCH 作为标量比较、算术或 NULL 检查的操作数时使用同事务语料的实际分数；裸 MATCH 和布尔连接继续按命中判断，零分命中不会被排除。posting 仍只作为必要候选，完整条件复验。
+- Validation：有区分分数的合成语料和官方文件验收范围见检索模块 RESULT；JOIN 标量过滤继续明确拒绝。固定 MO 4.2.8 参考镜像对部分嵌套 MATCH 形状报不支持，不能据此宣称与固定源码实机完全一致。
+- Changed：修复已有的 IVFFLAT 匹配 guard 与 SQL 解析循环严格 Clippy 告警。
+
+### 2026-11-26 — IVFFLAT post 与 force
+
+- Added：根单表 rank post 按 probe、距离范围与固定版本的过滤扩量产生 ANN 候选后复验关系条件；force 禁用 IVF 计划。接受固定 MO 不读取的 `fudge_factor`，不赋予它扩量效果。
+- Validation：redb 定向套件及独立 Rocks MySQL 验证候选、probe、NULL、快照和权限；固定 tester 原版 advanced 41/41、pre 33/33、membership 20/20，mode 63/87，其余结果见检索模块 RESULT。
+- Limitations：ANN 不保证完整召回；nullable 向量未证明排除 NULL 时回退 SQL。auto、复杂 rank 形状和其他选项未支持，持久 GLOBAL 向量配置尚未实现。
+
+### 2026-11-26 — 全文 JOIN 标量过滤边界
+
+- Fixed：JOIN 的 WHERE/ON 中仅将布尔位置的 MATCH 视作命中；暂不支持的分数比较等标量过滤明确拒绝，避免将匹配布尔值误当分数。
+- Validation：定向回归和最终真实 SQL 验收见检索模块 RESULT；单表路径不在本次变更范围。
+
+### 2026-11-26 — 全文与关系 JOIN 的来源绑定
+
+- Added：普通持久表 JOIN 的 MATCH 按来源绑定并复用原表语料评分；布尔及短语 posting 的必要候选可进入对应叶扫描，完整 WHERE 和 ON 在原位置复验。外连接 ON 仅对非保留侧下推。
+- Validation：全文及普通 JOIN 定向回归、真实客户端和官方文件的实际结果见检索模块 RESULT；不声明完整 MO 兼容。
+- Limitations：嵌套 JOIN ON 的 MATCH、聚合和 UPDATE JOIN 中的 MATCH 暂不支持；单表限定 MATCH 和完整 EXPLAIN 等仍待对齐，语料统计继续读取原表。
+
+### 2026-11-26 — IVFFLAT 距离范围候选
+
+- Changed：普通排序和 `mode=pre` 的安全合取中，与排序距离函数完全相同的数值范围在选定 centroid 的 entry 上、Top-K 截断前求值；完整 WHERE 继续复验。
+- Validation：Rocks 定向测试及原版 SQL、真实 MySQL 客户端验收记录见检索模块 RESULT。范围仍受 probe 召回限制；全文 JOIN、GLOBAL 向量变量和复杂距离谓词尚未完成。
+
+### 2026-11-26 — IVFFLAT 组合关系预过滤
+
+- Changed：`mode=pre` 可对有界、确定性的 IN、BETWEEN、NULL 检查、NOT 及 AND/OR 组合构造同事务关系候选，并在选定 centroid 的 entry 中过滤。
+- Verified：Rocks IVFFLAT 测试 13 通过、2 个旧 reader 测试忽略；真实客户端确认组合谓词下实际 centroid 探测与召回，官方 membership 20/20、pre 33/33，详见检索模块 RESULT。距离范围下推和 GLOBAL ScopeBoth 未实现。
+
+### 2026-11-26 — 全文布尔 posting 候选
+
+- Changed：布尔必需词、可选词、前缀和短语生成有界 posting 候选；多个可安全覆盖的 MATCH 析取取并集，最终过滤和评分继续由原执行器负责。
+- Verified：Rocks 全文测试 10 通过，包括扫描对照、NULL、重复命中和事务回滚；官方与真实客户端复测结果见检索模块 RESULT。JOIN 全文绑定和全局向量配置尚未实现。
+
+### 2026-11-26 — IVFFLAT pre 过滤候选
+
+- Changed：为有界安全关系比较接入 `LIMIT ... BY RANK WITH OPTION 'mode=pre'` 的真实 IVFFLAT 候选，按关系键数量选择精确主键或选定 centroid 内的成员过滤；会话 `probe_limit` 控制探测数。
+- Verified：Rocks IVFFLAT 测试 13 通过、2 忽略；官方 `vector_ivf_pre_bloomfilter.sql` 33/33，真实 MySQL 覆盖不同探测数、事务回滚、重启及权限；其他官方文件仍有失败，详见检索模块 RESULT。
+- Limitations：目前仅支持简单比较合取和单个 mode 选项，GLOBAL 向量变量明确拒绝；固定 MO 已删除 entries 预加载路径，会话 `ivf_preload_entries` 仅保存可读值。验收与其他限制见检索模块 RESULT。
+
+### 2026-11-26 — 全文关系身份过滤
+
+- Added：会话变量 `fulltext_bloom_filter_pushdown` 控制同事务快照的有界关系身份集合，过滤自然语言首词 posting；原谓词、短语和全语料分数继续复验。
+- Validation：Rocks 全文测试 9/9；同一候选的官方 `fulltext_pushdown.sql` 14/14，真实 MySQL 验证开关候选差异、事务回滚、重启及授权，详见检索模块 RESULT。完整 `make check` 由协调者执行。
+- Limitations：仅支持安全的列与字面量比较，其他形状及超预算回退；精确集合并非完整 MO Bloom 实现，语料统计仍扫描全表。
+
+### 2026-11-26 — 自然语言全文与关系谓词的候选检索
+
+- Changed：持久 default FULLTEXT 在自然语言短语及 AND 关系谓词下，以首词 posting 生成必要候选；位置匹配、关系残差和分数仍由原查询路径计算，OR 等无法安全缩小的形状仍扫描。
+- Validation：redb 全文测试 10/10、RocksDB 全文测试 8/8、格式检查和 `make inventory` 通过；临时 RocksDB 服务的真实 MySQL 事务、回滚、重启和授权探针通过。同一冻结程序回放 25 份官方文件，2 份严格通过、23 份失败，逐文件结果见本轮 RESULT。
+- Limitations：不含通用过滤 ANN、全文 JOIN、布尔倒排计划、ngram 持久 posting 或内联索引回填；候选预算超限回退尚无独立压力测试，语料统计仍扫描原表，不声明性能收益或完整 MO 兼容。完整 `make check` 由协调者统一执行。
+
 ### 2026-11-25 — 持久普通视图绑定增量
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。

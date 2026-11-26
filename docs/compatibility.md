@@ -2,6 +2,27 @@
 
 Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围，避免此前空范围提示掩盖新列块；失败不清除提示或减免累计代预算。通用语句 checkpoint 及普通事务溢写尚未实现。
 
+**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON、多列、`json_value` 尚不支持。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，单表全文标量评分）：** 单表 WHERE 中作为标量操作数的 MATCH 使用实际语料分数，裸 MATCH、AND/OR/NOT 维持命中语义，零分命中仍可通过布尔过滤；不安全 posting 裁剪仍回退。JOIN WHERE/ON 的标量 MATCH 保持明确拒绝。固定 MO 源码绑定分数类型，隔离 4.2.8 参考镜像对部分标量比较等形状返回不支持，该镜像与固定源码构件等价尚未验证；完整边界和验收证据见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，IVFFLAT post/force）：** 根单表 `mode=post` 按 probe 和过滤扩量生成有限 ANN 候选，再复验关系条件；`mode=force` 禁用 IVF 计划。对无法证明排除 NULL 向量的 nullable 列回退 SQL 扫描；固定 MO 中 `fudge_factor` 不参与扩量，本树接受该选项但不赋予额外行为。近似候选不保证召回；复杂查询、auto 和其他选项未支持，GLOBAL ScopeBoth 持久配置仍欠缺。官方文件和真实客户端结果见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，全文关系 JOIN）：** 受限普通持久表 JOIN 的 MATCH 按真实来源绑定并使用原表语料评分；安全的布尔、短语 posting 候选进入对应叶，完整 WHERE 和 ON 仍在原作用域复验。外连接 ON 只筛非保留侧。JOIN WHERE/ON 中 MATCH 的标量比较、嵌套 JOIN ON 的 MATCH、聚合或 UPDATE JOIN 与单表限定 MATCH 未覆盖；官方完整结果和真实客户端验证范围见检索模块 RESULT。不代表完整 MO 全文兼容。
+
+
+**Partially confirmed（2026-11-26，IVFFLAT 距离范围）：** 顶层合取中与排序完全相同的距离函数和数值上下界可在候选截断前过滤；保留完整 SQL 复验，选定 centroid 之外的召回仍受 probe 限制。复杂形状回退，全文 JOIN 和 GLOBAL 向量变量仍未完成；验收及范围见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，IVFFLAT 组合预过滤）：** 在既有 `mode=pre` 中，确定性的 IN、BETWEEN、NULL 检查、NOT 和 AND/OR 可进入关系身份预过滤；Rocks 测试覆盖 NULL 三值语义及不同 probe 数的真实 ANN 召回。GLOBAL 向量变量、距离范围下推和更复杂表达式仍未完成，官方与客户端证据见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，全文布尔候选）：** 布尔必需项及正向可选项、前缀、短语和安全 MATCH 析取可走持久 posting；排除、位置、完整谓词和分数仍复验。Rocks 扫描对照覆盖 NULL、重复命中和事务回滚。JOIN 全文绑定、复杂未覆盖形态与官方完整兼容未完成，官方及客户端结果见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，IVFFLAT pre 候选）：** 安全关系比较支持按键数选择主键或 centroid 内成员过滤，会话探测数可配置；官方 `vector_ivf_pre_bloomfilter.sql` 33/33，真实 MySQL 验证探测数与召回差异、事务回滚、重启及权限。全局变量、复杂选项与更广泛谓词未实现，取消和预算压力未独立验证；其他官方文件仍有失败，见检索模块 RESULT。
+
+**Partially confirmed（2026-11-26，全文关系身份过滤）：** 默认关闭的会话开关可对安全列与字面量比较建立有界行身份集合并过滤持久首词 posting，完整条件与全语料评分仍复验；其他形状回退。Rocks 全文测试 9/9，同一候选的官方 `fulltext_pushdown.sql` 14/14；真实 MySQL 验证开关的候选数差异、事务回滚、重启及授权。详细证据见检索模块 RESULT；不声明完整 MO 对齐。
+
+**Partially confirmed（2026-11-26，全文短语候选）：** 持久 default FULLTEXT 的自然语言短语及 AND 关系过滤可按短语首词读取 posting 候选，原 MATCH 复验位置并评分，关系谓词在原执行器复验；OR 保留扫描。redb 和 rocks-sql 定向全文测试、真实 MySQL 事务回滚重启及授权探针通过。同一冻结程序的 25 份官方文件有 2 份严格通过、23 份失败；候选预算回退未做独立压力测试，语料统计仍扫描原表，JOIN、布尔倒排、通用过滤 ANN、内联索引回填和官方完整兼容尚未完成；官方逐文件证据见本轮 RESULT。
+
 **Unverified（外部 JOIN 分区资源）：** 工作树候选使既有外部 JOIN 的临时分区按首次写入创建，仅清理成功创建的路径；Rocks/redb 分区测试与真实 JOIN SQL 已验证，最终构件回放仍待完成。此变化不代表官方 spill 文件已通过，也不提供完整 MO spill 或统一请求内存预算。见 [ADR 0099](adr/0099-bounded-table-joins.md)。
 
 **本地候选（2026-11-26，整数块裁剪）：** Rocks 新封存块可保存无 NULL 整数向量的可选上下界；单表聚合的首个合取条件为直接整数列和整数常量的比较时，可据此跳过不匹配的块。旧块、含 NULL 的块和其他谓词保守扫描；更新失效和快照沿用列块 owner。持久化与完整 MO 兼容仍待全门禁验证，见 [ADR 0173](adr/0173-rocksdb-sql.md)。

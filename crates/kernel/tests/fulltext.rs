@@ -14,6 +14,301 @@ fn ids(reply: Reply) -> Vec<i64> {
         .collect()
 }
 
+#[test]
+fn joined_fulltext_uses_source_corpus_and_safe_leaf_candidates() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for name in ["docs", "docs_scan"] {
+        sql(
+            &mut s,
+            &format!(
+                "CREATE TABLE {name}(id INT PRIMARY KEY, body TEXT, category INT{})",
+                if name == "docs_scan" {
+                    ", FULLTEXT INDEX ft(body)"
+                } else {
+                    ""
+                }
+            ),
+        );
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {name} VALUES (1,'red blue red',1),(2,'red green',2),(3,'blue green',1),(4,NULL,1),(5,'yellow',2)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    sql(
+        &mut s,
+        "CREATE TABLE replies(id INT PRIMARY KEY, doc_id INT, body TEXT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO replies VALUES (10,1,'green red'),(11,1,'blue'),(12,2,'yellow'),(13,99,'red'),(14,4,NULL)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON replies(body)");
+    let predicates = [
+        "MATCH(d.body) AGAINST('red blue' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('+red -blue' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('\"red blue\"' IN BOOLEAN MODE)",
+        "(MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(d.body) AGAINST('blue' IN BOOLEAN MODE)) AND d.category=1",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR r.id=12",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(r.body) AGAINST('green' IN BOOLEAN MODE)",
+        "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(r.body) AGAINST('blue' IN BOOLEAN MODE)",
+        "NOT MATCH(r.body) AGAINST('red' IN BOOLEAN MODE)",
+    ];
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for join in ["JOIN", "LEFT JOIN", "RIGHT JOIN"] {
+            for predicate in predicates {
+                let query = |table| {
+                    format!(
+                        "SELECT d.id,r.id FROM {table} d {join} replies r ON d.id=r.doc_id WHERE {predicate} ORDER BY d.id,r.id"
+                    )
+                };
+                assert_eq!(
+                    sql(s, &query("docs")).rows,
+                    sql(s, &query("docs_scan")).rows,
+                    "{join} {predicate}"
+                );
+            }
+        }
+    };
+    compare(&mut s);
+    let score = sql(
+        &mut s,
+        "SELECT id,MATCH(body) AGAINST('red' IN BOOLEAN MODE) AS score FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE) ORDER BY id",
+    );
+    let joined = sql(
+        &mut s,
+        "SELECT d.id,MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AS score FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id,r.id",
+    );
+    assert_eq!(
+        joined.rows,
+        vec![
+            score.rows[0].clone(),
+            score.rows[0].clone(),
+            score.rows[1].clone()
+        ]
+    );
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(body) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(missing.body) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body) AGAINST('red') > 0.5", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(r.body) AGAINST('red') > 0.5", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(`__mors_fulltext_qualified_v1:[\"d\",\"body\"]`) AGAINST('red')", &[], false).is_err());
+    assert!(s.execute("SELECT d.id FROM (docs d JOIN replies r ON d.id=r.doc_id AND MATCH(d.body) AGAINST('red')) JOIN docs_scan x ON d.id=x.id", &[], false).is_err());
+    for join in ["JOIN", "LEFT JOIN", "RIGHT JOIN"] {
+        for predicate in [
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE)",
+            "MATCH(r.body) AGAINST('red' IN BOOLEAN MODE)",
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(r.body) AGAINST('green' IN BOOLEAN MODE)",
+            "MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(r.body) AGAINST('blue' IN BOOLEAN MODE)",
+        ] {
+            let query = |table| {
+                format!(
+                    "SELECT d.id,r.id FROM {table} d {join} replies r ON d.id=r.doc_id AND ({predicate}) ORDER BY d.id,r.id"
+                )
+            };
+            assert_eq!(
+                sql(&mut s, &query("docs")).rows,
+                sql(&mut s, &query("docs_scan")).rows,
+                "{join} {predicate}"
+            );
+        }
+    }
+    let left = sql(
+        &mut s,
+        "SELECT d.id,r.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(r.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id",
+    );
+    assert_eq!(
+        left.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Null],
+            vec![Cell::Int(3), Cell::Null],
+            vec![Cell::Int(4), Cell::Null],
+            vec![Cell::Int(5), Cell::Null]
+        ]
+    );
+    let preserved = sql(
+        &mut s,
+        "SELECT d.id,r.id FROM docs d LEFT JOIN replies r ON d.id=r.doc_id AND MATCH(d.body) AGAINST('red' IN BOOLEAN MODE) ORDER BY d.id,r.id",
+    );
+    assert_eq!(preserved.rows.len(), 6);
+    assert!(preserved.rows.contains(&vec![Cell::Int(3), Cell::Null]));
+    assert!(s.execute("SELECT d.id FROM docs d JOIN replies r ON d.id=r.doc_id WHERE MATCH(d.body,r.body) AGAINST('red')", &[], false).is_err());
+    sql(&mut s, "BEGIN");
+    for table in ["docs", "docs_scan"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (6,'red blue',1)"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+}
+
+#[test]
+fn boolean_postings_match_scan_for_phrases_combinations_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE indexed(id INT PRIMARY KEY, body TEXT, category INT)",
+    );
+    // Inline indexes lack a posting completion marker and use the scan path.
+    sql(
+        &mut s,
+        "CREATE TABLE scanned(id INT PRIMARY KEY, body TEXT, category INT, FULLTEXT INDEX ft(body))",
+    );
+    for table in ["indexed", "scanned"] {
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {table} VALUES (1,'red blue red',1),(2,'red green',2),(3,'blue green',1),(4,'red blue',NULL),(5,NULL,1),(6,'yellow',2),(7,'reddish blue',1)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed(body)");
+    let predicates = [
+        "MATCH(body) AGAINST('red blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red +blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red -blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+red blue' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('re* -green' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('\"red blue\"' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('+(red blue) -green' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) AND (category=1 OR category IS NULL)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR category=2",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(body) AGAINST('green' IN BOOLEAN MODE)",
+        "(MATCH(body) AGAINST('red' IN BOOLEAN MODE) OR MATCH(body) AGAINST('green' IN BOOLEAN MODE)) AND category=1",
+        "NOT MATCH(body) AGAINST('red' IN BOOLEAN MODE)",
+        "MATCH(body) AGAINST('red' IN BOOLEAN MODE) AND MATCH(body) AGAINST('blue' IN BOOLEAN MODE)",
+    ];
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for predicate in predicates {
+            let query = |table| {
+                format!(
+                    "SELECT id,MATCH(body) AGAINST('red blue' IN BOOLEAN MODE) AS score FROM {table} WHERE {predicate} ORDER BY id"
+                )
+            };
+            assert_eq!(
+                sql(s, &query("indexed")).rows,
+                sql(s, &query("scanned")).rows,
+                "{predicate}"
+            );
+        }
+    };
+    compare(&mut s);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('red blue' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![1, 2, 3, 4, 7]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('+red -blue' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM indexed WHERE MATCH(body) AGAINST('\"red blue\"' IN BOOLEAN MODE) ORDER BY id"
+        )),
+        vec![1, 4]
+    );
+    sql(&mut s, "BEGIN");
+    for table in ["indexed", "scanned"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (8,'red blue',1)"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+}
+
+#[test]
+fn relational_membership_preserves_results_and_session_transactions() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let mut other = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT, category INT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES (1,'red blue',1),(2,'red blue',2),(3,'red blue',NULL),(4,'blue',1)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    let query = "SELECT id,MATCH(body) AGAINST('red blue') AS score FROM docs WHERE MATCH(body) AGAINST('red blue') AND category=1 ORDER BY id";
+    let baseline = sql(&mut s, query).rows;
+    assert_eq!(baseline.len(), 1);
+    sql(&mut s, "SET fulltext_bloom_filter_pushdown=ON");
+    assert_eq!(
+        sql(&mut s, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut other, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(sql(&mut s, query).rows, baseline);
+    assert!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') AND category=99"
+        )
+        .rows
+        .is_empty()
+    );
+    assert!(
+        s.execute("SET fulltext_bloom_filter_pushdown=2", &[], false)
+            .is_err()
+    );
+    assert!(
+        s.execute("SET GLOBAL fulltext_bloom_filter_pushdown=1", &[], false)
+            .is_err()
+    );
+    assert!(
+        s.execute("SELECT @@global.fulltext_bloom_filter_pushdown", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE docs SET category=1 WHERE id=2");
+    sql(&mut s, "DELETE FROM docs WHERE id=1");
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red blue') AND category=1"
+        )),
+        vec![2]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, query).rows, baseline);
+    sql(&mut s, "SET fulltext_bloom_filter_pushdown=DEFAULT");
+    assert_eq!(
+        sql(&mut s, "SELECT @@fulltext_bloom_filter_pushdown").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
 fn seed_english_and_cjk(s: &mut mors_kernel::engine::Session) {
     sql(
         s,
@@ -256,6 +551,226 @@ fn fulltext_follows_transaction_rows_and_restart_without_btree_entries() {
 }
 
 #[test]
+fn scalar_match_where_uses_scores_and_boolean_positions_use_membership() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+    sql(
+        &mut s,
+        "INSERT INTO docs VALUES (1,'red red red'),(2,'red'),(3,'blue'),(4,'green'),(5,NULL)",
+    );
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
+    let projected = sql(
+        &mut s,
+        "SELECT id,MATCH(body) AGAINST('red') AS score FROM docs ORDER BY id",
+    );
+    assert_eq!(projected.rows.len(), 2);
+    let (Cell::Float(high), Cell::Float(low)) = (&projected.rows[0][1], &projected.rows[1][1])
+    else {
+        panic!("missing scores: {:?}", projected.rows)
+    };
+    assert!(*high > 0.15 && *low < 0.15);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15 ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') < 0.15 ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    for (predicate, expected) in [
+        ("MATCH(body) AGAINST('red') IS NULL", vec![3, 4, 5]),
+        ("MATCH(body) AGAINST('red') BETWEEN 0.1 AND 0.3", vec![1]),
+        ("MATCH(body) AGAINST('red') + 1 > 1.15", vec![1]),
+        ("MATCH(body) AGAINST('red') > 0.15 OR id=3", vec![1, 3]),
+        (
+            "MATCH(body) AGAINST('red') AND MATCH(body) AGAINST('red') < 0.15",
+            vec![2],
+        ),
+        ("NOT MATCH(body) AGAINST('red')", vec![3, 4, 5]),
+    ] {
+        assert_eq!(
+            ids(sql(
+                &mut s,
+                &format!("SELECT id FROM docs WHERE {predicate} ORDER BY id")
+            )),
+            expected,
+            "{predicate}"
+        );
+    }
+    assert_eq!(
+        ids(s
+            .execute(
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST(?) > ? ORDER BY id",
+                &[Cell::Text("red".into()), Cell::Float(0.15)],
+                false
+            )
+            .unwrap()),
+        vec![1]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT COUNT(*) FROM docs WHERE MATCH(body) AGAINST('red') > 0.15"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE docs_scan(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+    );
+    sql(&mut s, "INSERT INTO docs_scan SELECT * FROM docs");
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for predicate in [
+            "MATCH(body) AGAINST('red') > 0.15",
+            "MATCH(body) AGAINST('red') IS NULL",
+            "MATCH(body) AGAINST('red') OR id=3",
+            "MATCH(body) AGAINST('red') AND MATCH(body) AGAINST('red') < 0.15",
+            "NOT MATCH(body) AGAINST('red')",
+            "MATCH(body) AGAINST('red') OR MATCH(body) AGAINST('blue')",
+        ] {
+            let q = |table| format!("SELECT id FROM {table} WHERE {predicate} ORDER BY id");
+            assert_eq!(
+                sql(s, &q("docs")).rows,
+                sql(s, &q("docs_scan")).rows,
+                "{predicate}"
+            );
+        }
+    };
+    compare(&mut s);
+    sql(&mut s, "BEGIN");
+    for table in ["docs", "docs_scan"] {
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red red' WHERE id=3"),
+        );
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES(6,'red red red red')"),
+        );
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+    s.cancel.store(true, std::sync::atomic::Ordering::Release);
+    let error = s
+        .execute(
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1317, "70100"));
+    s.cancel.store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red') > 0.15"
+        )),
+        vec![1]
+    );
+}
+
+#[test]
+fn json_fulltext_indexes_search_values_in_the_transaction_view() {
+    let mut fixture = Fixture::new();
+    #[cfg(feature = "rocks-sql")]
+    assert!(fixture.path.join("mors.rocks").is_dir());
+    #[cfg(not(feature = "rocks-sql"))]
+    assert!(fixture.path.join("mors.redb").is_file());
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE products(id INT PRIMARY KEY, details JSON)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO products VALUES
+        (1,'{"brand":"Apple","nested":["red apple",1200,true]}'),
+        (2,'{"brand":"Dell","nested":{"note":"green apple"}}'),
+        (3,'{"Apple":"pear"}'),(4,NULL),(5,'[false,null]')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON products(details) WITH PARSER json",
+    );
+    let search = |s: &mut mors_kernel::engine::Session, pattern: &str| {
+        ids(sql(
+            s,
+            &format!(
+                "SELECT id FROM products WHERE MATCH(details) AGAINST('{pattern}' IN BOOLEAN MODE) ORDER BY id"
+            ),
+        ))
+    };
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+    assert_eq!(search(&mut s, "1200"), vec![1]);
+    assert_eq!(search(&mut s, "pear"), vec![3]);
+    assert_eq!(search(&mut s, "nonexistent"), Vec::<i64>::new());
+    sql(&mut s, "BEGIN");
+    sql(
+        &mut s,
+        r#"UPDATE products SET details='{"brand":"red apple"}' WHERE id=2"#,
+    );
+    sql(&mut s, "DELETE FROM products WHERE id=1");
+    sql(
+        &mut s,
+        r#"INSERT INTO products VALUES (6,'{"brand":"red apple"}')"#,
+    );
+    assert_eq!(search(&mut s, "+apple -green"), vec![2, 6]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+    let create = sql(&mut s, "SHOW CREATE TABLE products");
+    assert!(format!("{:?}", create.rows).contains("PARSER json"));
+    assert!(
+        s.execute(
+            "CREATE FULLTEXT INDEX bad ON products(details,id) WITH PARSER json",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(&mut s, "DROP INDEX ft ON products");
+    assert!(
+        s.execute(
+            "SELECT id FROM products WHERE MATCH(details) AGAINST('apple')",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(
+        &mut s,
+        "ALTER TABLE products ADD FULLTEXT INDEX ft(details) WITH PARSER json",
+    );
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+}
+
+#[test]
 fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     let fixture = Fixture::new();
     let mut s = fixture.session();
@@ -272,6 +787,34 @@ fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     for row in reply.rows {
         assert_eq!(row[1], Cell::Float(0.0));
     }
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') = 0 ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE MATCH(body) AGAINST('red') IN (0,1) ORDER BY id"
+        )),
+        vec![1, 2]
+    );
+    assert!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM zero_score WHERE NOT MATCH(body) AGAINST('red')"
+        ))
+        .is_empty()
+    );
     let create = sql(&mut s, "SHOW CREATE TABLE zero_score");
     let Cell::Text(ddl) = &create.rows[0][1] else {
         panic!("missing DDL")
@@ -557,6 +1100,71 @@ fn default_postings_follow_sql_transactions_and_restart_like_scan() {
     );
 }
 
+#[test]
+fn natural_phrase_with_relational_predicates_matches_scan_across_rollback() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE indexed_docs(id INT PRIMARY KEY, body TEXT)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE scanned_docs(id INT PRIMARY KEY, body TEXT, FULLTEXT INDEX ft(body))",
+    );
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {table} VALUES (1,'red blue'),(2,'red green'),(3,'blue red'),(4,NULL)"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed_docs(body)");
+    fn compare(s: &mut mors_kernel::engine::Session, predicate: &str) -> Vec<Vec<Cell>> {
+        let query = |table: &str| format!("SELECT id FROM {table} WHERE {predicate} ORDER BY id");
+        let rows = sql(s, &query("indexed_docs")).rows;
+        assert_eq!(rows, sql(s, &query("scanned_docs")).rows);
+        rows
+    }
+    for predicate in [
+        "MATCH(body) AGAINST('red blue')",
+        "MATCH(body) AGAINST('red blue') AND id > 1",
+        "id > 1 AND MATCH(body) AGAINST('red blue')",
+        "MATCH(body) AGAINST('red blue') OR id = 2",
+        "MATCH(body) AGAINST('re blue') AND id < 4",
+    ] {
+        compare(&mut s, predicate);
+    }
+    sql(&mut s, "BEGIN");
+    for table in ["indexed_docs", "scanned_docs"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red blue' WHERE id=2"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+        sql(
+            &mut s,
+            &format!("INSERT INTO {table} VALUES (5,'red blue')"),
+        );
+    }
+    let predicate = "MATCH(body) AGAINST('red blue') AND id > 1";
+    assert_eq!(
+        compare(&mut s, predicate),
+        vec![vec![Cell::Int(2)], vec![Cell::Int(5)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert!(compare(&mut s, predicate).is_empty());
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        compare(&mut s, "MATCH(body) AGAINST('red blue')"),
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
 #[cfg(not(feature = "rocks-sql"))]
 #[test]
 fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
@@ -565,7 +1173,7 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
     let mut fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
-    sql(&mut s, "INSERT INTO docs VALUES(1,'red'),(2,'blue')");
+    sql(&mut s, "INSERT INTO docs VALUES(1,'red blue'),(2,'blue')");
     sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
     drop(s);
     drop(fixture.engine.take());
@@ -601,6 +1209,25 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
         .rows
         .is_empty()
     );
+    // The missing posting is deliberate: it makes the selected access path
+    // observable, while OR must retain the full scan to include id=1.
+    for predicate in [
+        "MATCH(body) AGAINST('red blue')",
+        "id = 1 AND MATCH(body) AGAINST('red blue')",
+    ] {
+        assert!(
+            sql(&mut s, &format!("SELECT id FROM docs WHERE {predicate}"))
+                .rows
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE MATCH(body) AGAINST('red blue') OR id = 1"
+        )),
+        vec![1]
+    );
     drop(s);
     drop(fixture.engine.take());
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
@@ -617,6 +1244,13 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
         ids(sql(
             &mut s,
             "SELECT id FROM docs WHERE MATCH(body) AGAINST('red')"
+        )),
+        vec![1]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut s,
+            "SELECT id FROM docs WHERE id = 1 AND MATCH(body) AGAINST('red blue')"
         )),
         vec![1]
     );

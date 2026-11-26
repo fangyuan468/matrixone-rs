@@ -28,6 +28,236 @@ fn nearest(session: &mut Session, table: &str, vector: &str, limit: usize) -> Ve
 }
 
 #[test]
+fn distance_range_filters_selected_lists_before_topk() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranged(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 100)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO ranged VALUES {values},(241,1,NULL)"),
+    );
+    let range = "SELECT id FROM ranged WHERE l2_distance(embedding,'[0]') >= 101 AND l2_distance(embedding,'[0]') < 106 ORDER BY l2_distance(embedding,'[0]') LIMIT 5";
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    sql(
+        &mut session,
+        "CREATE INDEX ranged_ivf USING ivfflat ON ranged(embedding) LISTS=8",
+    );
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    let combined = "SELECT id FROM ranged WHERE cohort=1 AND l2_distance(embedding,'[0]') > 101 AND l2_distance(embedding,'[0]') <= 106 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(
+        ids(sql(&mut session, combined)),
+        vec![102, 103, 104, 105, 106]
+    );
+    sql(&mut session, "SET probe_limit=1");
+    assert!(ids(sql(&mut session, range)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "UPDATE ranged SET embedding='[102.5]' WHERE id=1",
+    );
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 1, 103, 104]);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, range)), vec![101, 102, 103, 104, 105]);
+    let disjunction = "SELECT id FROM ranged WHERE l2_distance(embedding,'[0]') > 239 OR id=1 ORDER BY l2_distance(embedding,'[0]') LIMIT 5";
+    assert_eq!(ids(sql(&mut session, disjunction)), vec![1, 240]);
+}
+
+#[test]
+fn distance_range_matches_sql_comparisons_at_both_vector_widths() {
+    for width in ["VECF32", "VECF64"] {
+        for (function, op_type, threshold) in [
+            ("l2_distance", "vector_l2_ops", "1.4142135623730951"),
+            ("l2_distance_sq", "vector_l2_ops", "2"),
+            ("inner_product", "vector_ip_ops", "-1"),
+            ("cosine_distance", "vector_cosine_ops", "0.5"),
+        ] {
+            let fixture = Fixture::new();
+            let mut session = fixture.session();
+            sql(
+                &mut session,
+                &format!("CREATE TABLE vectors(id INT PRIMARY KEY, embedding {width}(2))"),
+            );
+            sql(
+                &mut session,
+                "INSERT INTO vectors VALUES (1,'[1,0]'),(2,'[0,1]'),(3,'[1,1]'),(4,'[2,0]'),(5,NULL)",
+            );
+            let query = format!(
+                "SELECT id FROM vectors WHERE {function}(embedding,'[1,0]') <= {threshold} ORDER BY {function}(embedding,'[1,0]') LIMIT 5"
+            );
+            let expected = ids(sql(&mut session, &query));
+            sql(
+                &mut session,
+                &format!(
+                    "CREATE INDEX vec_idx USING ivfflat ON vectors(embedding) LISTS=1 OP_TYPE '{op_type}'"
+                ),
+            );
+            sql(&mut session, "SET probe_limit=1");
+            assert_eq!(
+                ids(sql(&mut session, &query)),
+                expected,
+                "{width} {function}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rank_pre_uses_relational_keys_and_configured_centroid_probes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranked(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 100)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut session, &format!("INSERT INTO ranked VALUES {values}"));
+    sql(
+        &mut session,
+        "CREATE INDEX embedding_ivf USING ivfflat ON ranked(embedding) LISTS=8",
+    );
+    let query = "SELECT id FROM ranked WHERE cohort=1 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(ids(sql(&mut session, query)), vec![101, 102, 103, 104, 105]);
+    sql(&mut session, "SET probe_limit=1");
+    let narrow = ids(sql(&mut session, query));
+    assert!(
+        narrow.len() < 5,
+        "one selected list should not cover the distant cohort: {narrow:?}"
+    );
+    let small = "SELECT id FROM ranked WHERE id>220 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(ids(sql(&mut session, small)), vec![221, 222, 223, 224, 225]);
+    let combined = "SELECT id FROM ranked WHERE cohort IN (1,NULL) AND embedding IS NOT NULL AND (id BETWEEN 101 AND 240 OR id=1) ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert!(ids(sql(&mut session, combined)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    assert_eq!(
+        ids(sql(&mut session, combined)),
+        vec![101, 102, 103, 104, 105]
+    );
+    let not_filter = "SELECT id FROM ranked WHERE NOT (cohort=0) AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert_eq!(
+        ids(sql(&mut session, not_filter)),
+        vec![101, 102, 103, 104, 105]
+    );
+    let null_in = "SELECT id FROM ranked WHERE id NOT IN (101,NULL) ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=pre'";
+    assert!(ids(sql(&mut session, null_in)).is_empty());
+    sql(&mut session, "SET probe_limit=1");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE ranked SET cohort=1 WHERE id=1");
+    assert_eq!(ids(sql(&mut session, query)).first(), Some(&1));
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, query)), narrow);
+    assert!(session.execute("SET probe_limit=0", &[], false).is_err());
+    assert_eq!(
+        ids(sql(
+            &mut session,
+            "SELECT id FROM ranked ORDER BY id LIMIT 2 BY RANK WITH OPTION 'mode=post'"
+        )),
+        vec![1, 2]
+    );
+}
+
+#[test]
+fn rank_post_filters_after_bounded_ann_and_force_scans() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE ranked_post(id INT PRIMARY KEY, cohort INT, embedding VECF32(1))",
+    );
+    let values = (1..=240)
+        .map(|id| format!("({id},{},'[{id}]')", i32::from(id > 20)))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(
+        &mut session,
+        &format!("INSERT INTO ranked_post VALUES {values},(241,1,NULL)"),
+    );
+    sql(
+        &mut session,
+        "CREATE INDEX ranked_post_ivf USING ivfflat ON ranked_post(embedding) LISTS=8",
+    );
+    sql(&mut session, "SET probe_limit=8");
+    let base = "SELECT id FROM ranked_post WHERE cohort=1 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    let post = format!("{base}'mode=post'");
+    let force = format!("{base}'mode=force'");
+    assert_eq!(ids(sql(&mut session, &post)), vec![21, 22, 23, 24, 25]);
+    assert_eq!(ids(sql(&mut session, &force)), vec![21, 22, 23, 24, 25]);
+    let nulls = "SELECT id FROM ranked_post WHERE embedding IS NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    assert_eq!(
+        ids(sql(&mut session, &format!("{nulls}'mode=post'"))),
+        vec![241]
+    );
+    assert_eq!(
+        ids(sql(&mut session, &format!("{nulls}'mode=force'"))),
+        vec![241]
+    );
+    let prepared = "SELECT id FROM ranked_post WHERE cohort=? AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        ids(session.execute(prepared, &[Cell::Int(1)], false).unwrap()),
+        vec![21, 22, 23, 24, 25]
+    );
+    let late = "SELECT id FROM ranked_post WHERE id>100 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION ";
+    assert!(ids(sql(&mut session, &format!("{late}'mode=post'"))).is_empty());
+    assert_eq!(
+        ids(sql(&mut session, &format!("{late}'mode=force'"))),
+        vec![101, 102, 103, 104, 105]
+    );
+    assert_eq!(
+        ids(sql(
+            &mut session,
+            &format!("{late}'mode=post','fudge_factor=1000'")
+        )),
+        Vec::<i64>::new()
+    );
+    let range = "SELECT id FROM ranked_post WHERE cohort=1 AND l2_distance(embedding,'[0]') >= 100 ORDER BY l2_distance(embedding,'[0]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert_eq!(ids(sql(&mut session, range)), vec![100, 101, 102, 103, 104]);
+    let bad_dimension = "SELECT id FROM ranked_post WHERE cohort=1 AND embedding IS NOT NULL ORDER BY l2_distance(embedding,'[0,1]') LIMIT 5 BY RANK WITH OPTION 'mode=post'";
+    assert!(session.execute(bad_dimension, &[], false).is_err());
+    sql(&mut session, "SET probe_limit=1");
+    assert!(ids(sql(&mut session, range)).len() < 5);
+    sql(&mut session, "SET probe_limit=8");
+    let mut old_reader = fixture.session();
+    sql(&mut old_reader, "SET probe_limit=8");
+    sql(&mut old_reader, "BEGIN");
+    assert_eq!(ids(sql(&mut old_reader, &post)), vec![21, 22, 23, 24, 25]);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE ranked_post SET cohort=1 WHERE id=1");
+    sql(&mut session, "DELETE FROM ranked_post WHERE id=21");
+    sql(
+        &mut session,
+        "INSERT INTO ranked_post VALUES (242,1,'[0.5]')",
+    );
+    assert_eq!(ids(sql(&mut session, &post)), vec![242, 1, 22, 23, 24]);
+    assert_eq!(ids(sql(&mut old_reader, &post)), vec![21, 22, 23, 24, 25]);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut old_reader, "ROLLBACK");
+    assert_eq!(ids(sql(&mut session, &post)), vec![21, 22, 23, 24, 25]);
+    assert!(
+        session
+            .execute(&format!("{base}'mode=auto'"), &[], false)
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(&format!("{base}'mode=post','unknown=1'"), &[], false)
+            .is_err()
+    );
+}
+
+#[test]
 fn filtered_search_fills_limit_when_nearest_rows_fail_where() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

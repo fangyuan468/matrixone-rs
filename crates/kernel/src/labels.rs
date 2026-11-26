@@ -247,7 +247,10 @@ fn format(expr: &Expr) -> String {
                 "MATCH ({}) AGAINST ({pattern}{modifier})",
                 columns
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|column| crate::fulltext::column_parts(column).map_or_else(
+                        || column.to_string(),
+                        |(qualifier, name)| format!("{qualifier}.{name}")
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             )

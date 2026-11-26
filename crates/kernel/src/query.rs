@@ -389,9 +389,9 @@ where
     };
     let fulltext_candidates = if !prepare && ivfflat.is_none() {
         match (&name, &schema, &select.selection) {
-            (Some(name), Some(schema), Some(selection)) => {
-                crate::fulltext::postings::candidates(view, name, schema, selection, cancel)?
-            }
+            (Some(name), Some(schema), Some(selection)) => crate::fulltext::postings::candidates(
+                view, name, schema, selection, context, cancel,
+            )?,
             _ => None,
         }
     } else {

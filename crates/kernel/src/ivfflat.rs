@@ -19,7 +19,6 @@ const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("ivfflat_entr
 const LOCATIONS: TableDefinition<&str, u64> = TableDefinition::new("ivfflat_locations_v2");
 const VERSION: u64 = 69;
 const EMPTY_CENTROID: u64 = 1;
-const DEFAULT_PROBES: usize = 5;
 const MAX_CANDIDATE_LIMIT: u64 = 100_000;
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -1128,6 +1127,15 @@ struct CandidateScan<'a> {
     metric: Metric,
     wide: bool,
     limit: usize,
+    membership: Option<(&'a str, &'a BTreeSet<String>)>,
+    range: Option<RangeFilter<'a>>,
+}
+
+struct RangeFilter<'a> {
+    predicates: &'a [&'a Expr],
+    schema: &'a Schema,
+    column: usize,
+    context: EvalContext<'a>,
 }
 
 fn scan_candidates(
@@ -1148,6 +1156,25 @@ fn scan_candidates(
             return Err(storage("IVFFLAT entry belongs to a different list"));
         }
         let distance = scan.metric.distance(&vector, scan.query, scan.wide)?;
+        if let Some(range) = &scan.range {
+            let mut row = vec![Cell::Null; range.schema.fields.len()];
+            row[range.column] = if scan.wide {
+                Cell::Vector64(vector)
+            } else {
+                Cell::Vector(vector.into_iter().map(|v| v as f32).collect())
+            };
+            for predicate in range.predicates {
+                if crate::expr::truth(crate::expr::eval(
+                    predicate,
+                    Some(range.schema),
+                    &row,
+                    range.context,
+                )?)? != Some(true)
+                {
+                    return Ok(());
+                }
+            }
+        }
         if candidates.len() == scan.limit {
             let worst = candidates.peek().expect("positive candidate limit");
             if !distance
@@ -1196,11 +1223,106 @@ fn scan_candidates(
                     .strip_prefix(&prefix)
                     .filter(|row| !row.is_empty() && !row.contains('/'))
                     .ok_or_else(|| storage("invalid IVFFLAT range"))?;
+                if scan
+                    .membership
+                    .is_some_and(|(table, keys)| !keys.contains(&format!("{table}/{row_id}")))
+                {
+                    continue;
+                }
                 consider(row_id, list, value.value())?;
             }
         }
     }
     Ok(candidates.into_vec())
+}
+
+// Restrict eager evaluation to deterministic column/literal predicates. More
+// complicated expressions continue on the existing SQL executor path.
+fn relational_keys(
+    selection: &Expr,
+    schema: &Schema,
+    view: &View<'_>,
+    name: &str,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<BTreeSet<String>>> {
+    fn column(expr: &Expr) -> bool {
+        match expr {
+            Expr::Identifier(name) => !name.value.starts_with('@'),
+            Expr::CompoundIdentifier(names) => {
+                names.iter().all(|name| !name.value.starts_with('@'))
+            }
+            _ => false,
+        }
+    }
+    fn safe(expr: &Expr) -> bool {
+        match expr {
+            Expr::Nested(inner) => safe(inner),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And | BinaryOperator::Or,
+                right,
+            } => safe(left) && safe(right),
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Not,
+                expr,
+            } => safe(expr),
+            Expr::IsNull(expr) | Expr::IsNotNull(expr) => column(expr),
+            Expr::InList { expr, list, .. } => {
+                column(expr)
+                    && !list.is_empty()
+                    && list.iter().all(|value| matches!(value, Expr::Value(_)))
+            }
+            Expr::Between {
+                expr, low, high, ..
+            } => {
+                column(expr)
+                    && matches!(low.as_ref(), Expr::Value(_))
+                    && matches!(high.as_ref(), Expr::Value(_))
+            }
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
+                (column(left) && matches!(right.as_ref(), Expr::Value(_)))
+                    || (column(right) && matches!(left.as_ref(), Expr::Value(_)))
+            }
+            _ => false,
+        }
+    }
+    if !safe(selection) {
+        return Ok(None);
+    }
+    let mut keys = BTreeSet::new();
+    let mut bytes = 0usize;
+    let mut fallback = false;
+    view.for_each_row(name, cancel, None, None, None, &mut |(key, row)| {
+        match crate::expr::eval(selection, Some(schema), &row, context).and_then(crate::expr::truth)
+        {
+            Ok(Some(true)) => {}
+            Ok(_) => return Ok(true),
+            Err(_) => {
+                fallback = true;
+                return Ok(false);
+            }
+        }
+        bytes = bytes.saturating_add(key.len());
+        if bytes > MAX_SCAN {
+            fallback = true;
+            return Ok(false);
+        }
+        keys.insert(key);
+        Ok(true)
+    })?;
+    check_cancel(cancel)?;
+    Ok((!fallback).then_some(keys))
 }
 
 fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
@@ -1220,6 +1342,61 @@ fn distance_expression(expression: &Expr) -> Option<(&Function, Vec<&Expr>)> {
     .then_some((function, args))
 }
 
+// MO apply_indices_vector.go::getDistRangeFromFilters: extract only conjuncts
+// using the same distance call as ORDER BY. Keep the complete SQL predicate for
+// final evaluation, and do not extract from OR or rounded distance expressions.
+fn distance_ranges<'a>(
+    selection: &'a Expr,
+    distance: &Expr,
+    ranges: &mut Vec<&'a Expr>,
+) -> Option<Expr> {
+    fn numeric_literal(expression: &Expr) -> bool {
+        match crate::bind::unparenthesized(expression) {
+            Expr::Value(Value::Number(_, _)) => true,
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Plus | sqlparser::ast::UnaryOperator::Minus,
+                expr,
+            } => {
+                matches!(
+                    crate::bind::unparenthesized(expr),
+                    Expr::Value(Value::Number(_, _))
+                )
+            }
+            _ => false,
+        }
+    }
+    let expression = crate::bind::unparenthesized(selection);
+    if let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        right,
+    } = expression
+    {
+        let left = distance_ranges(left, distance, ranges);
+        let right = distance_ranges(right, distance, ranges);
+        return match (left, right) {
+            (Some(left), Some(right)) => Some(Expr::BinaryOp {
+                left: Box::new(left),
+                op: BinaryOperator::And,
+                right: Box::new(right),
+            }),
+            (left, right) => left.or(right),
+        };
+    }
+    if let Expr::BinaryOp { left, op, right } = expression
+        && matches!(
+            op,
+            BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq
+        )
+        && crate::bind::unparenthesized(left) == crate::bind::unparenthesized(distance)
+        && numeric_literal(right)
+    {
+        ranges.push(expression);
+        return None;
+    }
+    Some(selection.clone())
+}
+
 fn indexed_column(expression: &Expr, schema: &Schema) -> Option<usize> {
     let name = match crate::bind::unparenthesized(expression) {
         Expr::Identifier(name) => &name.value,
@@ -1230,6 +1407,21 @@ fn indexed_column(expression: &Expr, schema: &Schema) -> Option<usize> {
         .fields
         .iter()
         .position(|field| crate::schema::name_eq(&field.name, name))
+}
+
+fn excludes_null_vector(expression: &Expr, schema: &Schema, column: usize) -> bool {
+    match crate::bind::unparenthesized(expression) {
+        Expr::IsNotNull(value) => indexed_column(value, schema) == Some(column),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            excludes_null_vector(left, schema, column)
+                || excludes_null_vector(right, schema, column)
+        }
+        _ => false,
+    }
 }
 
 // Only a literal integer IN list can prove a complete, bounded set without
@@ -1312,8 +1504,10 @@ fn plan_search(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Option<Search>> {
-    // A fixed ANN candidate set cannot guarantee enough matches for WHERE.
-    // Let the ordinary executor filter before its streaming exact Top-N.
+    let rank = crate::sql::rank_mode(query);
+    if rank == Some(crate::sql::RankMode::Force) {
+        return Ok(None);
+    }
     if select.distinct.is_some()
         || crate::aggregate::needed(query)
         || view.temporary(name)?.is_some()
@@ -1369,6 +1563,16 @@ fn plan_search(
     let Some((index, parameter)) = matched else {
         return Ok(None);
     };
+    let mut ranges = Vec::new();
+    let remaining = if matches!(crate::bind::unparenthesized(&expression), Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case(&function_name))
+    {
+        select
+            .selection
+            .as_ref()
+            .and_then(|selection| distance_ranges(selection, &expression, &mut ranges))
+    } else {
+        select.selection.clone()
+    };
     // A filtered query previously evaluated the distance only in SQL. Avoid
     // evaluating arbitrary or volatile expressions an extra time in planning.
     if select.selection.is_some()
@@ -1376,7 +1580,24 @@ fn plan_search(
     {
         return Ok(None);
     }
-    let restricted_keys = if let Some(selection) = &select.selection {
+    let prefilter = if rank == Some(crate::sql::RankMode::Pre) {
+        if let Some(selection) = &remaining {
+            let Some(keys) = relational_keys(selection, schema, view, name, context, cancel)?
+            else {
+                return Ok(None);
+            };
+            Some(keys)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let restricted_keys = if let Some(keys) = &prefilter {
+        (keys.len() <= 100).then(|| keys.iter().cloned().collect())
+    } else if rank == Some(crate::sql::RankMode::Post) {
+        None
+    } else if let Some(selection) = &remaining {
         let Some(keys) = restricted_primary_keys(selection, schema, view, name, context, cancel)?
         else {
             return Ok(None);
@@ -1386,6 +1607,18 @@ fn plan_search(
         None
     };
     let field = &schema.fields[index.columns[0]];
+    // NULL vectors have no IVF entry. Retain SQL's NULL rows when a post
+    // predicate is not known to exclude them, rather than silently lose them.
+    if rank == Some(crate::sql::RankMode::Post)
+        && field.nullable
+        && ranges.is_empty()
+        && !select
+            .selection
+            .as_ref()
+            .is_some_and(|selection| excludes_null_vector(selection, schema, index.columns[0]))
+    {
+        return Ok(None);
+    }
     let (dimension, wide) = match field.kind {
         Kind::Vector(dimension) => (dimension, false),
         Kind::Vector64(dimension) => (dimension, true),
@@ -1425,14 +1658,39 @@ fn plan_search(
     let offset = query.offset.as_ref().map_or(Ok(0), |offset| {
         crate::expr::row_count(&offset.value, limit_context, "OFFSET")
     })?;
-    let limit = limit.saturating_add(offset);
+    // MO's vector planner picks the SORT node's count; its OFFSET remains on
+    // the outer sort. Other local paths retain their existing LIMIT+OFFSET.
+    let limit = if rank == Some(crate::sql::RankMode::Post) {
+        limit
+    } else {
+        limit.saturating_add(offset)
+    };
+    // Fixed MO's filtered post planner uses LIMIT buckets, not fudge_factor.
+    // Dynamic limits are not literals in that planner and are not expanded.
+    let limit = if rank == Some(crate::sql::RankMode::Post)
+        && remaining.is_some()
+        && matches!(query.limit, Some(Expr::Value(Value::Number(..))))
+    {
+        let factor = if limit < 50 {
+            5.0
+        } else if limit < 100 {
+            2.0
+        } else if limit < 200 {
+            1.5
+        } else {
+            1.3
+        };
+        ((limit as f64 * factor) as u64).max(limit.saturating_add(10))
+    } else {
+        limit
+    };
     if limit == 0 || limit > MAX_CANDIDATE_LIMIT {
         return Ok(None);
     }
     let metric = Metric::new(&index.op_type)?;
     let table = view.read_key(name)?;
     if let Some(keys) = restricted_keys {
-        if keys.len() < limit as usize {
+        if prefilter.is_none() && keys.len() < limit as usize {
             return Ok(None);
         }
         let scan = CandidateScan {
@@ -1446,6 +1704,13 @@ fn plan_search(
             },
             wide,
             limit: keys.len(),
+            membership: None,
+            range: (!ranges.is_empty()).then_some(RangeFilter {
+                predicates: &ranges,
+                schema,
+                column: index.columns[0],
+                context,
+            }),
         };
         let found = match view {
             View::Read(tx, _, _) => scan_restricted_candidates(
@@ -1489,16 +1754,17 @@ fn plan_search(
         View::Read(tx, _, _) => load_centroids_read(tx, &table, index)?,
         View::Write(tx, _, _) => load_centroids(tx, &table, index)?,
     };
-    let mut probe_distances: Vec<(f64, u64)> = Vec::with_capacity(DEFAULT_PROBES + 1);
+    let probes = context.ivf_probe_limit;
+    let mut probe_distances: Vec<(f64, u64)> = Vec::new();
     if let Some(centroids) = &centroids {
         for (position, centroid) in centroids.values.iter().enumerate() {
             check_cancel(cancel)?;
             let distance = metric.distance(&query_vector, centroid, wide)?;
             let at =
                 probe_distances.partition_point(|(closer, _)| closer.total_cmp(&distance).is_le());
-            if at < DEFAULT_PROBES {
+            if at < probes {
                 probe_distances.insert(at, (distance, position as u64));
-                if probe_distances.len() > DEFAULT_PROBES {
+                if probe_distances.len() > probes {
                     probe_distances.pop();
                 }
             }
@@ -1523,6 +1789,13 @@ fn plan_search(
         },
         wide,
         limit: limit as usize,
+        membership: prefilter.as_ref().map(|keys| (table.as_str(), keys)),
+        range: (!ranges.is_empty()).then_some(RangeFilter {
+            predicates: &ranges,
+            schema,
+            column: index.columns[0],
+            context,
+        }),
     };
     let mut candidates = match view {
         View::Read(tx, _, _) => scan_candidates(
@@ -1539,6 +1812,17 @@ fn plan_search(
         )?,
     };
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
+    if crate::batch::telemetry_enabled() {
+        eprintln!(
+            "mors_ivfflat_ann mode={rank:?} probes={} selected_lists={} membership_keys={} range_predicates={} candidate_limit={} candidates={}",
+            probes,
+            selected.len(),
+            prefilter.as_ref().map_or(0, BTreeSet::len),
+            ranges.len(),
+            limit,
+            candidates.len()
+        );
+    }
     Ok(Some(Search {
         keys: candidates
             .into_iter()
@@ -1602,6 +1886,8 @@ mod tests {
             metric: Metric::L2,
             wide: false,
             limit: 1,
+            membership: None,
+            range: None,
         };
         for id in 0..3 {
             entries
