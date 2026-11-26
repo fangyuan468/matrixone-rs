@@ -343,7 +343,7 @@
 | [internal/gateway/insert_select_test.go](../internal/gateway/insert_select_test.go) | 37 |
 | [internal/gateway/integer_32_test.go](../internal/gateway/integer_32_test.go) | 62 |
 | [internal/gateway/json_test.go](../internal/gateway/json_test.go) | 234 |
-| [internal/gateway/local_load_test.go](../internal/gateway/local_load_test.go) | 225 |
+| [internal/gateway/local_load_test.go](../internal/gateway/local_load_test.go) | 315 |
 | [internal/gateway/login_control_test.go](../internal/gateway/login_control_test.go) | 173 |
 | [internal/gateway/long_data_budget_test.go](../internal/gateway/long_data_budget_test.go) | 229 |
 | [internal/gateway/mysqlproto/auth.go](../internal/gateway/mysqlproto/auth.go) | 184 |
@@ -526,6 +526,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 519 个代码文件，202220 行。
+合计 519 个代码文件，202310 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

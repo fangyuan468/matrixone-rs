@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,95 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	driver "github.com/go-sql-driver/mysql"
 )
+
+// cancelDuringUpload observes actual socket reads, so cancellation cannot fire
+// before the mysql client has started transferring its local file.
+type cancelDuringUpload struct {
+	net.Listener
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (l *cancelDuringUpload) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &cancelUploadConn{Conn: c, listener: l}, nil
+}
+
+type cancelUploadConn struct {
+	net.Conn
+	listener *cancelDuringUpload
+	read     int
+}
+
+func (c *cancelUploadConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read += n
+	if c.read >= 128*1024 {
+		c.listener.once.Do(c.listener.cancel)
+	}
+	return n, err
+}
+
+func TestLocalLoadRealMysqlCancelledDuringUpload(t *testing.T) {
+	mysqlBin, err := exec.LookPath("mysql")
+	if err != nil {
+		t.Skip("mysql client unavailable")
+	}
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.Execute(context.Background(), "CREATE TABLE cancel_t(id INT PRIMARY KEY, value TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	observed := &cancelDuringUpload{Listener: listener, cancel: cancel}
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, observed, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
+	var stopOnce sync.Once
+	var serveErr error
+	stop := func() { stopOnce.Do(func() { cancel(); serveErr = <-done }) }
+	defer stop()
+	path := filepath.Join(t.TempDir(), "cancel.csv")
+	var rows strings.Builder
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&rows, "%d,%s\n", i, strings.Repeat("x", 32))
+	}
+	if err := os.WriteFile(path, []byte(rows.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	clientCtx, clientCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer clientCancel()
+	cmd := exec.CommandContext(clientCtx, mysqlBin, "--no-defaults", "--protocol=tcp", "--ssl-mode=DISABLED", "--local-infile=1", "-h", "127.0.0.1", "-P", fmt.Sprint(port), "-u", "fixture", "default", "-e", fmt.Sprintf("LOAD DATA LOCAL INFILE '%s' INTO TABLE cancel_t FIELDS TERMINATED BY ','", path))
+	cmd.Env = append(os.Environ(), "MYSQL_PWD=fixture-only")
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == nil || clientCtx.Err() != nil || err == nil {
+		t.Fatalf("upload was not cancelled: context=%v client context=%v client=%v output=%s", ctx.Err(), clientCtx.Err(), err, out)
+	}
+	stop()
+	if serveErr != nil {
+		t.Fatal(serveErr)
+	}
+	reply, err := session.Execute(context.Background(), "SELECT count(*) FROM cancel_t")
+	if err != nil || len(reply.Rows) != 1 || string(reply.Rows[0][0].Value) != "0" {
+		t.Fatalf("cancelled upload left rows: %+v, %v", reply, err)
+	}
+}
 
 func TestLocalLoadRealMysqlAndDisconnect(t *testing.T) {
 	mysqlBin, err := exec.LookPath("mysql")
