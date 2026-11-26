@@ -127,7 +127,7 @@ PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和�
 
 ## 6. 事务与存储设计约束
 
-目标设计见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。同一个 RocksDB 主数据库内保存 MVCC 行增量、封存后的权威列块、目录和索引。RocksDB 负责同步 WAL、原子提交、原生快照和底层 SST 合并。Rust 负责列块编码、ZoneMap/Bloom、SQL 可见性、列裁剪与向量批，以及列块合并和历史回收。点查与扫描使用同一个读视图。
+目标设计见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。RocksDB 主数据库保存 MVCC 行增量、墓碑、对象引用目录和索引；封存权威列载荷保存在不可变本地对象中，后续对象存储沿用引用与范围读取语义。RocksDB 负责同步 WAL、原子提交、原生快照和底层 SST 合并。Rust 负责列块编码、ZoneMap/Bloom、SQL 可见性、列裁剪与向量批，以及列块合并和历史回收。点查与扫描使用同一个读视图。
 当前使用 RocksDB 原生事务，Schema、行和索引同事务提交。自增序号使用独立的 RocksDB 自治提交，业务回滚可留下空号。批量写入可生成派生列块，分析扫描可按列投影，权威数据仍在行表。见 [ADR 0173](adr/0173-rocksdb-sql.md) 和 [ADR 0004](adr/0004-local-auto-increment.md)。
 
 列式引擎集成分支已验证同一 RocksDB 快照下的目录读取、热行与封存列块扫描，以及候选格式的重开保护。启用权威布局还需接通 SQL 读写、冲突校验和事务内读己之写，并验收迁移和恢复。详见 [ADR 0178 的实现与验证状态](adr/0178-rocksdb-column-engine.md#实现与验证状态)。

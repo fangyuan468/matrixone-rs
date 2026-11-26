@@ -84,6 +84,16 @@ impl<'a> ReadView<'a> {
         self.snapshot.get()
     }
 
+    /// Resolve a transaction result in the same snapshot used to inspect its
+    /// published catalog. After an uncertain sync the database must be reopened.
+    pub(crate) fn committed_transaction(&self, id: u64) -> io::Result<Option<u64>> {
+        let result = read_u64(self.snapshot().column_get(txn_key(id))?)?;
+        if result.is_some_and(|seq| seq == 0 || seq > self.read_seq) {
+            return Err(invalid("column transaction result exceeds watermark"));
+        }
+        Ok(result)
+    }
+
     pub(crate) fn visible(&self, begin: u64, end: Option<u64>) -> bool {
         begin <= self.read_seq && end.is_none_or(|end| self.read_seq < end)
     }
@@ -178,12 +188,7 @@ impl<'a> Publisher<'a> {
     /// the original transaction ID. An I/O failure can leave a visible
     /// in-memory write without a confirmed WAL sync.
     pub(crate) fn resolve(&self, id: u64) -> io::Result<Option<u64>> {
-        let view = self.read_view()?;
-        let result = read_u64(view.snapshot().column_get(txn_key(id))?)?;
-        if result.is_some_and(|seq| seq == 0 || seq > view.read_seq) {
-            return Err(invalid("column transaction result exceeds watermark"));
-        }
-        Ok(result)
+        self.read_view()?.committed_transaction(id)
     }
 
     pub(crate) fn publish(
