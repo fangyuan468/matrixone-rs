@@ -24,6 +24,8 @@ mod accounts;
 mod bootstrap;
 #[cfg(test)]
 mod cancellation_tests;
+#[cfg(test)]
+mod column_txn_tests;
 mod derived_query;
 mod insert_select;
 mod login_control;

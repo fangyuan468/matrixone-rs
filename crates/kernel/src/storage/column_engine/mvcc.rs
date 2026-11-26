@@ -43,6 +43,21 @@ pub(crate) struct ReadView {
 }
 
 impl ReadView {
+    /// Bind column metadata to the physical snapshot already owned by the SQL
+    /// transaction. Taking another snapshot here could mix SQL and column data
+    /// from different commits.
+    pub(crate) fn from_snapshot(snapshot: ReadTransaction) -> io::Result<Self> {
+        let read_seq = read_u64(snapshot.column_get(WATERMARK)?)?
+            .ok_or_else(|| invalid("missing column commit watermark"))?;
+        let catalog_root = read_u64(snapshot.column_get(ROOT)?)?
+            .ok_or_else(|| invalid("missing column catalog root"))?;
+        Ok(Self {
+            snapshot,
+            read_seq,
+            catalog_root,
+        })
+    }
+
     pub(crate) fn snapshot(&self) -> &ReadTransaction {
         &self.snapshot
     }
@@ -127,16 +142,7 @@ impl<'a> Publisher<'a> {
     }
 
     pub(crate) fn read_view(&self) -> io::Result<ReadView> {
-        let snapshot = self.db.begin_read()?;
-        let read_seq = read_u64(snapshot.column_get(WATERMARK)?)?
-            .ok_or_else(|| invalid("missing column commit watermark"))?;
-        let catalog_root = read_u64(snapshot.column_get(ROOT)?)?
-            .ok_or_else(|| invalid("missing column catalog root"))?;
-        Ok(ReadView {
-            snapshot,
-            read_seq,
-            catalog_root,
-        })
+        ReadView::from_snapshot(self.db.begin_read()?)
     }
 
     /// After an unknown commit result, reopen the database before resolving
@@ -429,6 +435,18 @@ mod tests {
         committed(publisher.publish(1, None, None, |_, _| Ok(())));
         assert_eq!(rc.statement(&publisher).unwrap().read_seq, 1);
         assert_eq!(si.statement(&publisher).unwrap().read_seq, 0);
+    }
+
+    #[test]
+    fn existing_sql_snapshot_binds_its_own_watermark_and_root() {
+        let db = memory_db();
+        let publisher = Publisher::open(&db).unwrap();
+        let sql_snapshot = db.begin_read().unwrap();
+        committed(publisher.publish(1, None, Some(7), |_, _| Ok(())));
+        let old = ReadView::from_snapshot(sql_snapshot).unwrap();
+        let new = publisher.read_view().unwrap();
+        assert_eq!((old.read_seq, old.catalog_root), (0, 0));
+        assert_eq!((new.read_seq, new.catalog_root), (1, 7));
     }
 
     #[test]
