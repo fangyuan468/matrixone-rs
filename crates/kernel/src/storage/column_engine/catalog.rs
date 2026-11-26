@@ -50,7 +50,7 @@ fn head_key(tenant: u64, table: u64) -> Vec<u8> {
 }
 fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
-    key.push(5);
+    key.push(super::column_format::TABLE_LAYOUT_MARKER);
     key
 }
 

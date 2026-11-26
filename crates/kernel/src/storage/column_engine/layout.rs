@@ -35,10 +35,10 @@ fn meta_key(tenant: u64, table: u64, kind: u8, suffix: &[u8]) -> Vec<u8> {
     key
 }
 fn token_key(tenant: u64, table: u64) -> Vec<u8> {
-    meta_key(tenant, table, 5, &[])
+    meta_key(tenant, table, format::TABLE_CHANGE_TOKEN, &[])
 }
 fn head_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
-    meta_key(tenant, table, 6, &row.to_be_bytes())
+    meta_key(tenant, table, format::TABLE_ROW_HEAD, &row.to_be_bytes())
 }
 fn token(bytes: Option<Vec<u8>>) -> Result<u64> {
     bytes
@@ -848,7 +848,7 @@ mod tests {
         result
     }
     #[test]
-    fn rocks_committed_rows_sort_seal_scan_update_delete_reopen() {
+    fn rocks_enabled_layout_preserves_marker_through_writes_seal_and_reopen() {
         let dir = path("history");
         let (schema, cat) = schema();
         {
@@ -856,7 +856,9 @@ mod tests {
             let publisher = mvcc::Publisher::open(&db).unwrap();
             let tx = db.begin_write().unwrap();
             committed(mvcc::Publisher::publish_in(tx, 1, None, None, |tx, _| {
-                catalog::create(tx, 1, 2, &cat)
+                tx.open_table(crate::storage::CATALOG)?;
+                catalog::create(tx, 1, 2, &cat)?;
+                catalog::activate_new_table(tx, 1, 2)
             }));
             let a = put(&db, 2, 11, None, 9, Some(90));
             let b = put(&db, 3, 12, None, 2, Some(20));
@@ -873,6 +875,12 @@ mod tests {
                 prepare_seal(&old, 1, 2, 31, &[0], &[(11, a), (12, b)], 10, 65536, 10).unwrap();
             committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
             let sealed = publisher.read_view().unwrap();
+            let catalog::TableLayout::Column(directory) =
+                catalog::table_layout(&sealed, 1, 2).unwrap()
+            else {
+                panic!("authoritative layout marker was lost after sealing");
+            };
+            assert_eq!(directory.block_count, 1);
             assert!(matches!(
                 position(&sealed, 1, 2, 12, b).unwrap(),
                 Position::Block {
@@ -959,6 +967,12 @@ mod tests {
                 rows(&view, &schema),
                 vec![vec![Cell::Int(2), Cell::Int(20)]]
             );
+            let catalog::TableLayout::Column(directory) =
+                catalog::table_layout(&view, 1, 2).unwrap()
+            else {
+                panic!("authoritative layout marker was lost after reopen");
+            };
+            assert_eq!(directory.block_count, 2);
             assert_eq!(publisher.resolve(6).unwrap(), Some(6));
             assert!(matches!(
                 position(&view, 1, 2, 11, 5).unwrap(),

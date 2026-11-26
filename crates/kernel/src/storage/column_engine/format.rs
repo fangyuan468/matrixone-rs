@@ -49,6 +49,11 @@ pub(crate) const ROW_ID_COLUMN: u32 = 0;
 pub(crate) const BEGIN_SEQ_COLUMN: u32 = 1;
 pub(crate) const FIRST_USER_COLUMN: u32 = 2;
 
+// KeyKind::Table subkeys shared by the catalog and committed row layout.
+pub(crate) const TABLE_LAYOUT_MARKER: u8 = 0x05;
+pub(crate) const TABLE_ROW_HEAD: u8 = 0x06;
+pub(crate) const TABLE_CHANGE_TOKEN: u8 = 0x07;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum KeyKind {
