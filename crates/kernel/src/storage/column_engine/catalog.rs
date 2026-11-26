@@ -431,10 +431,10 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
     if block.schema_version != schema.version || block.rows == 0 {
         return Err(invalid("invalid block schema or row count"));
     }
-    if let (Some(min), Some(max)) = (&block.min_sort_key, &block.max_sort_key) {
-        if min > max {
-            return Err(invalid("invalid block sort bounds"));
-        }
+    if let (Some(min), Some(max)) = (&block.min_sort_key, &block.max_sort_key)
+        && min > max
+    {
+        return Err(invalid("invalid block sort bounds"));
     }
     let mut ids = BTreeSet::new();
     let mut bytes = 0u64;
@@ -1391,7 +1391,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         let block = stage(&tx, 9, &[0, 1, 2]);
-        publish(&tx, 1, 2, 0, &schema, &[block.clone()]).unwrap();
+        publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
         tx.commit().unwrap();
         schema.version = 2;
         schema.add(field("b")).unwrap();
@@ -1415,7 +1415,7 @@ mod tests {
         let tx = db.begin_write().unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         let block = stage(&tx, 9, &[0, 1, 2]);
-        publish(&tx, 1, 2, 0, &schema, &[block.clone()]).unwrap();
+        publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
         schema.version = 2;
         publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
         tx.commit().unwrap();

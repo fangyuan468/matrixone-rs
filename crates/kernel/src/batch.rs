@@ -77,7 +77,7 @@ enum Vector {
     Text(VectorData<String>),
     Binary(VectorData<RawCell>),
     Json(VectorData<RawCell>),
-    Vector(VectorData<RawCell>),
+    Float32(VectorData<RawCell>),
     Vector64(VectorData<RawCell>),
 }
 
@@ -102,7 +102,7 @@ impl Vector {
             Self::Text(v) => Self::Text(split(v, at)),
             Self::Binary(v) => Self::Binary(split(v, at)),
             Self::Json(v) => Self::Json(split(v, at)),
-            Self::Vector(v) => Self::Vector(split(v, at)),
+            Self::Float32(v) => Self::Float32(split(v, at)),
             Self::Vector64(v) => Self::Vector64(split(v, at)),
         }
     }
@@ -120,7 +120,7 @@ impl Vector {
             Self::Text(values) => values.validity.len(),
             Self::Binary(values) => values.validity.len(),
             Self::Json(values) => values.validity.len(),
-            Self::Vector(values) => values.validity.len(),
+            Self::Float32(values) => values.validity.len(),
             Self::Vector64(values) => values.validity.len(),
         }
     }
@@ -145,7 +145,7 @@ impl Vector {
             Self::Text(values) => clip(values, length),
             Self::Binary(values) => clip(values, length),
             Self::Json(values) => clip(values, length),
-            Self::Vector(values) => clip(values, length),
+            Self::Float32(values) => clip(values, length),
             Self::Vector64(values) => clip(values, length),
         }
     }
@@ -175,7 +175,7 @@ impl Vector {
             Kind::Time(_) => Self::Time(VectorData::new(capacity)),
             kind if kind.is_text() => Self::Text(VectorData::new(capacity)),
             Kind::Json => Self::Json(VectorData::new(capacity)),
-            Kind::Vector(_) => Self::Vector(VectorData::new(capacity)),
+            Kind::Vector(_) => Self::Float32(VectorData::new(capacity)),
             Kind::Vector64(_) => Self::Vector64(VectorData::new(capacity)),
             kind if kind.is_binary() => Self::Binary(VectorData::new(capacity)),
             _ => return None,
@@ -206,7 +206,7 @@ impl Vector {
             (
                 Self::Binary(values)
                 | Self::Json(values)
-                | Self::Vector(values)
+                | Self::Float32(values)
                 | Self::Vector64(values),
                 StoredValue::Null,
             ) => values.push(None),
@@ -216,7 +216,7 @@ impl Vector {
             (Self::Binary(values), StoredValue::Binary(v)) => {
                 values.push(Some(RawCell(Some(Cell::Binary(v)))))
             }
-            (Self::Vector(values), StoredValue::Vector(v)) => {
+            (Self::Float32(values), StoredValue::Vector(v)) => {
                 values.push(Some(RawCell(Some(Cell::Vector(v)))))
             }
             (Self::Vector64(values), StoredValue::Vector64(v)) => {
@@ -262,7 +262,7 @@ impl Vector {
                 .map_or(BatchValue::Null, |value| BatchValue::Text(value)),
             Self::Binary(values)
             | Self::Json(values)
-            | Self::Vector(values)
+            | Self::Float32(values)
             | Self::Vector64(values) => match values.get(row)? {
                 None => BatchValue::Null,
                 Some(RawCell(Some(value)))
@@ -270,7 +270,7 @@ impl Vector {
                         (self, value),
                         (Self::Binary(_), Cell::Binary(_))
                             | (Self::Json(_), Cell::Json(_))
-                            | (Self::Vector(_), Cell::Vector(_))
+                            | (Self::Float32(_), Cell::Vector(_))
                             | (Self::Vector64(_), Cell::Vector64(_))
                     ) =>
                 {

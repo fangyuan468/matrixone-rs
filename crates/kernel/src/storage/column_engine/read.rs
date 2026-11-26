@@ -403,6 +403,15 @@ pub(crate) struct ReadTrace {
     pub(crate) columns: Vec<(u64, u32)>,
 }
 
+pub(crate) struct ScanRequest<'a> {
+    pub(crate) schema: &'a crate::types::Schema,
+    pub(crate) projection: &'a [bool],
+    pub(crate) predicate_columns: &'a [bool],
+    pub(crate) inputs: &'a ScanInputs,
+    pub(crate) budget: usize,
+    pub(crate) cancel: &'a AtomicBool,
+}
+
 /// Scan immutable blocks from the catalog and independently supplied deltas.
 /// `may_match` is a conservative metadata-only test; `predicate` is evaluated
 /// again by the execution owner as a residual. Inputs must include all visible
@@ -414,12 +423,7 @@ pub(crate) fn scan(
     view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
-    schema: &crate::types::Schema,
-    projection: &[bool],
-    predicate_columns: &[bool],
-    inputs: &ScanInputs,
-    budget: usize,
-    cancel: &AtomicBool,
+    request: ScanRequest<'_>,
     mut may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     mut predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     mut emit: impl FnMut(crate::batch::DataBatch) -> Result<bool>,
@@ -429,6 +433,14 @@ pub(crate) fn scan(
     use crate::types::{Cell, Kind};
     use std::collections::BTreeMap;
 
+    let ScanRequest {
+        schema,
+        projection,
+        predicate_columns,
+        inputs,
+        budget,
+        cancel,
+    } = request;
     check_cancel(cancel)?;
     if projection.len() != schema.fields.len() || predicate_columns.len() != schema.fields.len() {
         return Err(corrupt("invalid column scan projection"));
@@ -845,12 +857,14 @@ mod rocks_scan_tests {
             &old,
             1,
             2,
-            &schema,
-            &[false, true, false, false, false, false, false],
-            &[true, false, false, false, false, false, false],
-            &inputs,
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, true, false, false, false, false, false],
+                predicate_columns: &[true, false, false, false, false, false, false],
+                inputs: &inputs,
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |_| Ok(true),
             |r| Ok(matches!(r[0], Cell::Int(n) if n >= 2)),
             |b| {
@@ -869,12 +883,14 @@ mod rocks_scan_tests {
             &view,
             1,
             2,
-            &schema,
-            &[false, true, false, false, false, false, false],
-            &[false, false, false, false, false, false, false],
-            &inputs,
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, true, false, false, false, false, false],
+                predicate_columns: &[false, false, false, false, false, false, false],
+                inputs: &inputs,
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |_| Ok(true),
             |_| Ok(true),
             |batch| {
@@ -896,12 +912,14 @@ mod rocks_scan_tests {
             &view,
             1,
             2,
-            &schema,
-            &[false, true, false, false, false, false, false],
-            &[true, false, false, false, false, false, false],
-            &inputs,
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, true, false, false, false, false, false],
+                predicate_columns: &[true, false, false, false, false, false, false],
+                inputs: &inputs,
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |block| {
                 Ok(prune.may_match(
                     block.rows,
@@ -945,12 +963,14 @@ mod rocks_scan_tests {
             &view,
             1,
             2,
-            &schema,
-            &[false, true, false, false, false, false, false],
-            &[false, false, false, false, false, false, false],
-            &many,
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, true, false, false, false, false, false],
+                predicate_columns: &[false, false, false, false, false, false, false],
+                inputs: &many,
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |_| Ok(false),
             |_| Ok(true),
             |batch| {
@@ -967,12 +987,14 @@ mod rocks_scan_tests {
             &old,
             1,
             2,
-            &schema,
-            &[false, false, false, true, true, true, true],
-            &[true, false, false, false, false, false, false],
-            &ScanInputs::default(),
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, false, false, true, true, true, true],
+                predicate_columns: &[true, false, false, false, false, false, false],
+                inputs: &ScanInputs::default(),
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |_| Ok(true),
             |row| Ok(matches!(row[0], Cell::Int(1 | 2))),
             |batch| {
@@ -1015,12 +1037,14 @@ mod rocks_scan_tests {
             &old,
             1,
             2,
-            &schema,
-            &[false, true, false, false, false, false, false],
-            &[true, false, false, false, false, false, false],
-            &inputs,
-            1_000_000,
-            &cancel,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, true, false, false, false, false, false],
+                predicate_columns: &[true, false, false, false, false, false, false],
+                inputs: &inputs,
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
             |_| Ok(true),
             |_| Ok(true),
             |b| {
@@ -1037,15 +1061,17 @@ mod rocks_scan_tests {
                 &view,
                 1,
                 2,
-                &schema,
-                &[true, true, true, true, true, true, true],
-                &[false, false, false, false, false, false, false],
-                &inputs,
-                1,
-                &cancel,
+                ScanRequest {
+                    schema: &schema,
+                    projection: &[true, true, true, true, true, true, true],
+                    predicate_columns: &[false, false, false, false, false, false, false],
+                    inputs: &inputs,
+                    budget: 1,
+                    cancel: &cancel
+                },
                 |_| Ok(true),
                 |_| Ok(true),
-                |_| Ok(true)
+                |_| Ok(true),
             )
             .is_err()
         );
@@ -1054,18 +1080,20 @@ mod rocks_scan_tests {
                 &old,
                 1,
                 2,
-                &schema,
-                &[false, true, false, false, false, false, false],
-                &[false, false, false, false, false, false, false],
-                &ScanInputs::default(),
-                1_000_000,
-                &cancel,
+                ScanRequest {
+                    schema: &schema,
+                    projection: &[false, true, false, false, false, false, false],
+                    predicate_columns: &[false, false, false, false, false, false, false],
+                    inputs: &ScanInputs::default(),
+                    budget: 1_000_000,
+                    cancel: &cancel
+                },
                 |_| Ok(true),
                 |_| Ok(true),
                 |_| {
                     cancel.store(true, Ordering::Release);
                     Ok(true)
-                }
+                },
             )
             .unwrap_err()
             .code,
@@ -1077,15 +1105,17 @@ mod rocks_scan_tests {
                 &view,
                 1,
                 2,
-                &schema,
-                &[true, true, true, true, true, true, true],
-                &[false, false, false, false, false, false, false],
-                &inputs,
-                1_000_000,
-                &cancel,
+                ScanRequest {
+                    schema: &schema,
+                    projection: &[true, true, true, true, true, true, true],
+                    predicate_columns: &[false, false, false, false, false, false, false],
+                    inputs: &inputs,
+                    budget: 1_000_000,
+                    cancel: &cancel
+                },
                 |_| Ok(true),
                 |_| Ok(true),
-                |_| Ok(true)
+                |_| Ok(true),
             )
             .unwrap_err()
             .code,
@@ -1093,7 +1123,6 @@ mod rocks_scan_tests {
         );
         drop(view);
         drop(old);
-        drop(publisher);
         drop(db);
         std::fs::remove_dir_all(dir).unwrap();
     }

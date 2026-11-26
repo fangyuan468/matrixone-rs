@@ -77,6 +77,13 @@ struct Head {
     blocks: Vec<BlockPosition>,
 }
 
+pub(crate) struct RowMutation {
+    pub(crate) row_id: u64,
+    pub(crate) expected: Option<u64>,
+    pub(crate) sort_key: Vec<u8>,
+    pub(crate) row: Option<Row>,
+}
+
 /// Call only inside `Publisher::publish_in` while holding the SQL row/key and
 /// constraint locks. expected=None means a never-used RowId, not a deleted row.
 /// `sort_key` is the canonical, self-delimiting primary key (empty without PK).
@@ -87,11 +94,14 @@ pub(crate) fn commit_row(
     table: u64,
     index: Option<u64>,
     seq: u64,
-    row_id: u64,
-    expected: Option<u64>,
-    sort_key: Vec<u8>,
-    row: Option<Row>,
+    mutation: RowMutation,
 ) -> Result<()> {
+    let RowMutation {
+        row_id,
+        expected,
+        sort_key,
+        row,
+    } = mutation;
     if seq == 0
         || index == Some(0)
         || (index.is_some() && sort_key.is_empty())
@@ -131,13 +141,13 @@ pub(crate) fn commit_row(
         return Err(invalid("row version already exists"));
     }
     if let Some(id) = index {
-        if let Some(ref previous) = old {
-            if previous.sort_key != sort_key || hot.row.is_none() {
-                tx.column_put(
-                    format::index_key(tenant, table, id, &previous.sort_key, row_id, seq),
-                    [0],
-                )?;
-            }
+        if let Some(ref previous) = old
+            && (previous.sort_key != sort_key || hot.row.is_none())
+        {
+            tx.column_put(
+                format::index_key(tenant, table, id, &previous.sort_key, row_id, seq),
+                [0],
+            )?;
         }
         if hot.row.is_some() {
             tx.column_put(
@@ -377,6 +387,12 @@ pub(crate) struct SealCandidate {
     columns: Vec<(u32, Vec<u8>)>,
 }
 
+pub(crate) struct SealBudget {
+    pub(crate) max_rows: usize,
+    pub(crate) max_bytes: usize,
+    pub(crate) max_blocks: usize,
+}
+
 /// Capture current live hot versions from one view and sort by canonical key,
 /// then RowId. Limits bound rows, persisted output bytes and directory entries;
 /// callers additionally account for decoded input and encoder scratch memory.
@@ -388,10 +404,13 @@ pub(crate) fn prepare_seal(
     block: u64,
     primary: &[usize],
     ids: &[(u64, u64)],
-    max_rows: usize,
-    max_bytes: usize,
-    max_blocks: usize,
+    budget: SealBudget,
 ) -> Result<SealCandidate> {
+    let SealBudget {
+        max_rows,
+        max_bytes,
+        max_blocks,
+    } = budget;
     if block == 0
         || ids.is_empty()
         || ids.len() > max_rows
@@ -806,10 +825,12 @@ mod tests {
                     2,
                     Some(7),
                     seq,
-                    row_id,
-                    expected,
-                    key(k),
-                    value.map(|v| vec![Cell::Int(k), Cell::Int(v)]),
+                    RowMutation {
+                        row_id,
+                        expected,
+                        sort_key: key(k),
+                        row: value.map(|v| vec![Cell::Int(k), Cell::Int(v)]),
+                    },
                 )
             },
         ))
@@ -821,12 +842,14 @@ mod tests {
             view,
             1,
             2,
-            schema,
-            &[true, true],
-            &[false, false],
-            &inputs,
-            1024 * 1024,
-            &AtomicBool::new(false),
+            super::super::column_engine_read::ScanRequest {
+                schema,
+                projection: &[true, true],
+                predicate_columns: &[false, false],
+                inputs: &inputs,
+                budget: 1024 * 1024,
+                cancel: &AtomicBool::new(false),
+            },
             |_| Ok(true),
             |_| Ok(true),
             |batch| {
@@ -871,8 +894,20 @@ mod tests {
                 read_version(&old, 1, 2, 11, a, 1024 * 1024).unwrap(),
                 Some(vec![Cell::Int(9), Cell::Int(90)])
             );
-            let candidate =
-                prepare_seal(&old, 1, 2, 31, &[0], &[(11, a), (12, b)], 10, 65536, 10).unwrap();
+            let candidate = prepare_seal(
+                &old,
+                1,
+                2,
+                31,
+                &[0],
+                &[(11, a), (12, b)],
+                SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
             committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
             let sealed = publisher.read_view().unwrap();
             let catalog::TableLayout::Column(directory) =
@@ -934,8 +969,20 @@ mod tests {
                     vec![Cell::Int(9), Cell::Int(90)]
                 ]
             );
-            let candidate =
-                prepare_seal(&updated, 1, 2, 32, &[0], &[(11, c)], 10, 65536, 10).unwrap();
+            let candidate = prepare_seal(
+                &updated,
+                1,
+                2,
+                32,
+                &[0],
+                &[(11, c)],
+                SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
             committed(publish_seal(db.begin_write().unwrap(), 6, 99, candidate));
             let d = put(&db, 7, 11, Some(c), 4, None);
             let deleted = publisher.read_view().unwrap();
@@ -994,9 +1041,52 @@ mod tests {
             committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
             let first = put(&db, 2, 1, None, 1, Some(10));
             let view = publisher.read_view().unwrap();
-            assert!(prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 0, 65536, 10).is_err());
-            assert!(prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 5, 1, 10).is_err());
-            let stale = prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 5, 65536, 10).unwrap();
+            assert!(
+                prepare_seal(
+                    &view,
+                    1,
+                    2,
+                    10,
+                    &[0],
+                    &[(1, first)],
+                    SealBudget {
+                        max_rows: 0,
+                        max_bytes: 65536,
+                        max_blocks: 10
+                    },
+                )
+                .is_err()
+            );
+            assert!(
+                prepare_seal(
+                    &view,
+                    1,
+                    2,
+                    10,
+                    &[0],
+                    &[(1, first)],
+                    SealBudget {
+                        max_rows: 5,
+                        max_bytes: 1,
+                        max_blocks: 10
+                    },
+                )
+                .is_err()
+            );
+            let stale = prepare_seal(
+                &view,
+                1,
+                2,
+                10,
+                &[0],
+                &[(1, first)],
+                SealBudget {
+                    max_rows: 5,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
             let second = put(&db, 3, 1, Some(first), 1, Some(11));
             assert!(matches!(
                 publish_seal(db.begin_write().unwrap(), 4, 99, stale),
@@ -1010,10 +1100,12 @@ mod tests {
                     2,
                     Some(7),
                     seq,
-                    1,
-                    Some(first),
-                    key(1),
-                    Some(vec![Cell::Int(1), Cell::Int(12)])
+                    RowMutation {
+                        row_id: 1,
+                        expected: Some(first),
+                        sort_key: key(1),
+                        row: Some(vec![Cell::Int(1), Cell::Int(12)])
+                    },
                 )),
                 mvcc::CommitOutcome::Rejected(_)
             ));
@@ -1025,10 +1117,12 @@ mod tests {
                         2,
                         Some(7),
                         seq,
-                        2,
-                        None,
-                        key(2),
-                        Some(vec![Cell::Int(2), Cell::Int(20)]),
+                        RowMutation {
+                            row_id: 2,
+                            expected: None,
+                            sort_key: key(2),
+                            row: Some(vec![Cell::Int(2), Cell::Int(20)]),
+                        },
                     )?;
                     Err(invalid("injected failure"))
                 }),
@@ -1065,10 +1159,12 @@ mod tests {
                         2,
                         None,
                         seq,
-                        row_id,
-                        None,
-                        vec![],
-                        Some(vec![Cell::Int(7), Cell::Int(7)]),
+                        RowMutation {
+                            row_id,
+                            expected: None,
+                            sort_key: vec![],
+                            row: Some(vec![Cell::Int(7), Cell::Int(7)]),
+                        },
                     )
                 }))
             };
@@ -1082,9 +1178,11 @@ mod tests {
                 9,
                 &[],
                 &[(15, first), (3, second)],
-                4,
-                65536,
-                4,
+                SealBudget {
+                    max_rows: 4,
+                    max_bytes: 65536,
+                    max_blocks: 4,
+                },
             )
             .unwrap();
             committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
