@@ -237,18 +237,29 @@ impl Engine {
         path: &Path,
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
-        Self::open_configured(path, default_isolation, false)
+        Self::open_configured(path, default_isolation, false, false)
     }
 
     /// Open the explicitly selected, experimental authoritative column layout.
     pub fn open_column_candidate(path: &Path) -> Result<Arc<Self>> {
-        Self::open_configured(path, TransactionIsolation::Snapshot, true)
+        Self::open_configured(path, TransactionIsolation::Snapshot, true, false)
+    }
+
+    /// Open the service layout selected by its persisted format. `new` is only
+    /// for an empty, privately staged service database.
+    pub fn open_service(
+        path: &Path,
+        isolation: TransactionIsolation,
+        new: bool,
+    ) -> Result<Arc<Self>> {
+        Self::open_configured(path, isolation, new, true)
     }
 
     fn open_configured(
         path: &Path,
         default_isolation: TransactionIsolation,
-        column_candidate: bool,
+        mut column_candidate: bool,
+        service: bool,
     ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
@@ -263,18 +274,30 @@ impl Engine {
             .set_cache_size(rocksdb_cache_bytes)
             .create(path.join(crate::storage::DATABASE_FILE))
             .map_err(storage)?;
-        if column_candidate {
-            db.enable_column_candidate();
-        }
         let tx = db.begin_write().map_err(storage)?;
         let version;
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
-            version = format
-                .get("version")
-                .map_err(storage)?
-                .map(|v| v.value())
-                .unwrap_or(1);
+            let stored_version = format.get("version").map_err(storage)?.map(|v| v.value());
+            version = stored_version.unwrap_or(1);
+            if service {
+                let marker = format
+                    .get("column_service")
+                    .map_err(storage)?
+                    .map(|v| v.value());
+                if marker.is_some_and(|v| v != 1) {
+                    return Err(storage("invalid column service marker"));
+                }
+                if column_candidate {
+                    if stored_version.is_some() || marker.is_some() {
+                        return Err(storage("new service database is not empty"));
+                    }
+                    format.insert("column_service", 1).map_err(storage)?;
+                } else {
+                    column_candidate = marker == Some(1)
+                        || version == crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION;
+                }
+            }
             let maximum = if column_candidate {
                 crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
             } else {
@@ -284,6 +307,9 @@ impl Engine {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
+        }
+        if column_candidate {
+            db.enable_column_candidate();
         }
         crate::account_privileges::validate_options_version(&tx, version)?;
         crate::table_privileges::validate_extended_version(&tx, version)?;

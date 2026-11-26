@@ -2,9 +2,12 @@
 //!
 //! All IDs are allocated by the caller. SQL values must already have been
 //! bound to the supplied Kind; no implicit SQL coercion is performed here.
+#[cfg(test)]
 use crate::batch::DataBatch;
 use crate::decimal::FixedDecimal;
-use crate::types::{Cell, Error, Kind, Result, Schema, bad, storage};
+#[cfg(test)]
+use crate::types::Schema;
+use crate::types::{Cell, Error, Kind, Result, bad, storage};
 use std::cmp::Ordering;
 use std::str::FromStr;
 
@@ -73,7 +76,7 @@ pub(crate) enum KeyKind {
     Private = 8,
 }
 
-/// The returned prefix can be used with `prefix_end` as a half-open range.
+/// Prefix shared by keys of the same table and kind.
 pub(crate) fn table_prefix(kind: KeyKind, tenant: u64, table: u64) -> Vec<u8> {
     let mut out = vec![1, kind as u8];
     out.extend_from_slice(&tenant.to_be_bytes());
@@ -81,6 +84,7 @@ pub(crate) fn table_prefix(kind: KeyKind, tenant: u64, table: u64) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 pub(crate) fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
     let index = end.iter().rposition(|byte| *byte != 255)?;
@@ -357,6 +361,7 @@ pub(crate) fn sort_key(kinds: &[Kind], values: &[Cell]) -> Result<Vec<u8>> {
 }
 /// Decode a complete sequence of bound fields and return consumed bytes; the
 /// caller may then decode the row ID and descending version suffix.
+#[cfg(test)]
 pub(crate) fn decode_sort_key(kinds: &[Kind], bytes: &[u8]) -> Result<(Vec<Cell>, usize)> {
     let mut pos = 0usize;
     let mut result = Vec::with_capacity(kinds.len());
@@ -646,6 +651,7 @@ pub(crate) struct EncodedColumn {
     pub(crate) bytes: Vec<u8>,
     pub(crate) stats: ColumnStats,
 }
+#[cfg(test)]
 pub(crate) struct EncodedBlock {
     pub(crate) rows: u32,
     pub(crate) columns: Vec<EncodedColumn>,
@@ -761,6 +767,7 @@ pub(crate) fn encode_column(
 
 /// Optional RLE compression (format compression code 1). The canonical
 /// `encode_column` remains uncompressed and matches the ADR byte fixture.
+#[cfg(test)]
 pub(crate) fn encode_column_rle(
     kind: &Kind,
     schema_version: u64,
@@ -789,6 +796,7 @@ pub(crate) fn encode_column_rle(
     Ok(column)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_block(
     schema: &Schema,
     schema_version: u64,
@@ -825,6 +833,7 @@ pub(crate) fn encode_block(
     Ok(EncodedBlock { rows, columns })
 }
 
+#[cfg(test)]
 pub(crate) fn decode_column(kind: &Kind, schema_version: u64, bytes: &[u8]) -> Result<Vec<Cell>> {
     decode_column_bounded(kind, schema_version, bytes, 16 * 1024 * 1024)
 }

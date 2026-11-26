@@ -107,6 +107,16 @@ func Open(path string) (*Engine, error) {
 }
 
 func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error) {
+	return open(path, isolation, false, false)
+}
+
+// OpenService routes persisted service layouts; newLayout is reserved for a
+// privately staged empty directory that has not yet been published.
+func OpenService(path string, isolation string, newLayout bool) (*Engine, error) {
+	return open(path, isolation, true, newLayout)
+}
+
+func open(path string, isolation string, service, newLayout bool) (*Engine, error) {
 	info, err := Info()
 	if err != nil {
 		return nil, err
@@ -118,6 +128,10 @@ func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error
 		return nil, errors.New("transaction isolation must be READ-COMMITTED or REPEATABLE-READ")
 	}
 	request := map[string]any{"op": "engine_open", "path": path}
+	if service {
+		request["op"] = "service_engine_open"
+		request["new"] = newLayout
+	}
 	if isolation != "" {
 		request["transaction_isolation"] = isolation
 	}
