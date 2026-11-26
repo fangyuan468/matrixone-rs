@@ -1,7 +1,12 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 #[test]
@@ -268,12 +273,24 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
     f.engine.take();
     let path = f.path.clone();
     let version = || {
-        let db = redb::Database::open(path.join("mors.redb")).unwrap();
-        let read = db.begin_read().unwrap();
-        let format = read
-            .open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        format.get("version").unwrap().unwrap().value()
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&path);
+            let bytes = db
+                .get(physical::key("format", b"version"))
+                .unwrap()
+                .unwrap();
+            u64::from_le_bytes(bytes.try_into().unwrap())
+        }
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = redb::Database::open(path.join("mors.redb")).unwrap();
+            let read = db.begin_read().unwrap();
+            let format = read
+                .open_table(TableDefinition::<&str, u64>::new("format"))
+                .unwrap();
+            format.get("version").unwrap().unwrap().value()
+        }
     };
     assert_eq!(version(), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
@@ -304,7 +321,9 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
 
 #[test]
 fn drop_does_not_hide_missing_or_extra_index_entries() {
+    #[cfg(not(feature = "rocks-sql"))]
     let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
+    #[cfg(not(feature = "rocks-sql"))]
     let entries = TableDefinition::<&str, u8>::new("secondary_indexes_v1");
     for corruption in ["missing", "extra"] {
         let mut f = Fixture::new();
@@ -314,6 +333,26 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
         drop(s);
         f.engine.take();
         let original;
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&f.path);
+            original = db
+                .get(physical::key("catalog_v1", b"default.t"))
+                .unwrap()
+                .unwrap();
+            let table = "secondary_indexes_v1";
+            if corruption == "missing" {
+                let key = physical::keys_in(&db, table).into_iter().next().unwrap();
+                db.delete(physical::key(table, key.as_bytes())).unwrap();
+            } else {
+                db.put(
+                    physical::key(table, b"default.t/idx/unexpected/8000000000000001"),
+                    [1],
+                )
+                .unwrap();
+            }
+        }
+        #[cfg(not(feature = "rocks-sql"))]
         {
             let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
             let tx = db.begin_write().unwrap();
@@ -354,17 +393,28 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
         assert!(error.message.contains("secondary index entry"), "{error:?}");
         drop(s);
         f.engine.take();
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let read = db.begin_read().unwrap();
+        #[cfg(feature = "rocks-sql")]
         assert_eq!(
-            read.open_table(catalog)
+            physical::open(&f.path)
+                .get(physical::key("catalog_v1", b"default.t"))
                 .unwrap()
-                .get("default.t")
-                .unwrap()
-                .unwrap()
-                .value(),
+                .unwrap(),
             original
         );
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+            let read = db.begin_read().unwrap();
+            assert_eq!(
+                read.open_table(catalog)
+                    .unwrap()
+                    .get("default.t")
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                original
+            );
+        }
     }
 }
 

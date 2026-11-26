@@ -1,12 +1,29 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Reply, Session};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("query_result_format");
+#[cfg(not(feature = "rocks-sql"))]
 const RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("query_result_records_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const SETTINGS: TableDefinition<u64, &[u8]> = TableDefinition::new("query_result_settings_v1");
+
+#[cfg(feature = "rocks-sql")]
+fn sidecar(path: &std::path::Path) -> rocksdb::DB {
+    rocksdb::DB::open(
+        &rocksdb::Options::default(),
+        path.join("query_results.rocks"),
+    )
+    .unwrap()
+}
 
 fn query_id(session: &mut Session, offset: i64) -> String {
     let reply = sql(session, &format!("SELECT last_query_id({offset})"));
@@ -18,6 +35,148 @@ fn query_id(session: &mut Session, offset: i64) -> String {
 
 fn scan(session: &mut Session, id: &str) -> Reply {
     sql(session, &format!("SELECT * FROM result_scan('{id}') AS t"))
+}
+
+#[test]
+fn empty_select_keeps_metadata_but_has_no_result_path() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE numbers(n INT)");
+    sql(&mut session, "SET save_query_result = ON");
+    let empty = sql(&mut session, "/* save_result */ SELECT n FROM numbers");
+    assert!(empty.rows.is_empty());
+    let id = query_id(&mut session, -1);
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT result_path, savedRowCount, queryRowCount FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![
+            Cell::Text(String::new()),
+            Cell::UInt(0),
+            Cell::UInt(0)
+        ]]
+    );
+    for prepare in [false, true] {
+        assert_eq!(
+            session
+                .execute(&format!("SELECT * FROM result_scan('{id}')"), &[], prepare)
+                .unwrap_err()
+                .message,
+            "invalid input: empty query result"
+        );
+    }
+    sql(
+        &mut session,
+        "/* save_result */ SELECT count(*) AS total FROM numbers",
+    );
+    let aggregate = query_id(&mut session, -1);
+    assert_eq!(
+        scan(&mut session, &aggregate).rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(
+        session
+            .execute("/* save_result */ SELECT missing FROM numbers", &[], false)
+            .is_err()
+    );
+    let failed = query_id(&mut session, -1);
+    assert!(
+        session
+            .execute(
+                &format!("SELECT * FROM result_scan('{failed}')"),
+                &[],
+                false
+            )
+            .unwrap_err()
+            .message
+            .contains("not found")
+    );
+}
+
+#[test]
+fn cte_marker_saves_result_and_rechecks_underlying_permissions() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE allowed(n INT)",
+        "CREATE TABLE other(n INT)",
+        "INSERT INTO allowed VALUES (7)",
+        "INSERT INTO other VALUES (7)",
+        "CREATE ROLE cte_reader",
+        "CREATE USER cte_user IDENTIFIED BY 'synthetic' DEFAULT ROLE cte_reader",
+        "GRANT SELECT ON TABLE default.allowed TO cte_reader",
+        "GRANT SELECT ON TABLE default.other TO cte_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "cte_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result = ON");
+    for statement in [
+        "WITH x AS (SELECT n FROM allowed) SELECT n FROM x",
+        "/* other */ WITH x AS (SELECT n FROM allowed) /* save_result */ SELECT n FROM x",
+    ] {
+        sql(&mut reader, statement);
+        let unsaved = query_id(&mut reader, -1);
+        assert!(
+            reader
+                .execute(
+                    &format!("SELECT * FROM result_scan('{unsaved}')"),
+                    &[],
+                    false
+                )
+                .unwrap_err()
+                .message
+                .contains("not found")
+        );
+    }
+    assert_eq!(sql(&mut reader, "WITH x AS (SELECT n FROM allowed), y AS (SELECT n FROM other) /* save_result */ SELECT x.n FROM x JOIN y ON x.n=y.n").rows, vec![vec![Cell::Int(7)]]);
+    let id = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &id).rows, vec![vec![Cell::Int(7)]]);
+    assert_eq!(
+        sql(
+            &mut reader,
+            &format!("SELECT tables FROM meta_scan('{id}')")
+        )
+        .rows,
+        vec![vec![Cell::Text("allowed, other".into())]]
+    );
+    sql(
+        &mut reader,
+        &format!("/* save_result */ SELECT n FROM result_scan('{id}') AS r"),
+    );
+    let nested = query_id(&mut reader, -1);
+    for table in ["allowed", "other"] {
+        sql(
+            &mut admin,
+            &format!("REVOKE SELECT ON TABLE default.{table} FROM cte_reader"),
+        );
+        for saved in [&id, &nested] {
+            for prepare in [false, true] {
+                assert!(
+                    reader
+                        .execute(
+                            &format!("SELECT * FROM result_scan('{saved}')"),
+                            &[],
+                            prepare
+                        )
+                        .is_err()
+                );
+            }
+        }
+        sql(
+            &mut admin,
+            &format!("GRANT SELECT ON TABLE default.{table} TO cte_reader"),
+        );
+    }
+    assert_eq!(scan(&mut reader, &nested).rows, vec![vec![Cell::Int(7)]]);
 }
 
 #[test]
@@ -228,14 +387,21 @@ fn tenant_isolation_drop_and_sidecar_reopen() {
     sql(&mut account, "SET save_query_result = ON");
     sql(&mut account, "/* save_result */ SELECT 42 AS answer");
     let id = query_id(&mut account, -1);
-    sql(&mut system, "SET save_query_result = ON");
-    assert!(
-        system
-            .execute(&format!("SELECT * FROM result_scan('{id}')"), &[], false)
-            .unwrap_err()
-            .message
-            .contains("not found")
+    sql(
+        &mut account,
+        "WITH x AS (SELECT 43 AS answer) /* save_result */ SELECT answer FROM x",
     );
+    let cte_id = query_id(&mut account, -1);
+    sql(&mut system, "SET save_query_result = ON");
+    for saved in [&id, &cte_id] {
+        assert!(
+            system
+                .execute(&format!("SELECT * FROM result_scan('{saved}')"), &[], false)
+                .unwrap_err()
+                .message
+                .contains("not found")
+        );
+    }
 
     drop(account);
     drop(system);
@@ -248,6 +414,7 @@ fn tenant_isolation_drop_and_sidecar_reopen() {
         vec![vec![Cell::Int(1)]]
     );
     assert_eq!(scan(&mut account, &id).rows, vec![vec![Cell::Int(42)]]);
+    assert_eq!(scan(&mut account, &cte_id).rows, vec![vec![Cell::Int(43)]]);
 
     let mut system = engine.session();
     sql(&mut system, "DROP ACCOUNT saved");
@@ -267,9 +434,14 @@ fn tenant_isolation_drop_and_sidecar_reopen() {
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     // Reopen once to exercise orphan cleanup, then close before inspecting the sidecar directly.
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("query_results.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 0);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(fixture.path.join("query_results.redb")).unwrap();
+        let tx = db.begin_read().unwrap();
+        assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 0);
+    }
+    #[cfg(feature = "rocks-sql")]
+    assert!(physical::keys_in(&sidecar(&fixture.path), "query_result_records_v1").is_empty());
 }
 
 #[test]
@@ -548,44 +720,90 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     drop(session);
     fixture.engine.take();
 
+    #[cfg(not(feature = "rocks-sql"))]
     let sidecar = fixture.path.join("query_results.redb");
+    #[cfg(not(feature = "rocks-sql"))]
     let db = Database::open(&sidecar).unwrap();
+    #[cfg(not(feature = "rocks-sql"))]
     let tx = db.begin_write().unwrap();
+    #[cfg(not(feature = "rocks-sql"))]
     let (key, original) = {
         let records = tx.open_table(RECORDS).unwrap();
         let (key, value) = records.iter().unwrap().next().unwrap().unwrap();
         (key.value().to_owned(), value.value().to_vec())
     };
+    #[cfg(feature = "rocks-sql")]
+    let (key, original) = {
+        let db = sidecar(&fixture.path);
+        let keys = physical::keys_in(&db, "query_result_records_v1");
+        assert_eq!(keys.len(), 1);
+        let key = keys.into_iter().next().unwrap();
+        let value = db
+            .get(physical::key("query_result_records_v1", key.as_bytes()))
+            .unwrap()
+            .unwrap();
+        (key, value)
+    };
     let mut json: serde_json::Value = serde_json::from_slice(&original).unwrap();
     json["query_id"] = serde_json::Value::String("d8fb97e7-e30e-11ed-8d80-d6aeb943c8b4".into());
     let corrupted = serde_json::to_vec(&json).unwrap();
-    tx.open_table(RECORDS)
-        .unwrap()
-        .insert(key.as_str(), corrupted.as_slice())
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        tx.open_table(RECORDS)
+            .unwrap()
+            .insert(key.as_str(), corrupted.as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    sidecar(&fixture.path)
+        .put(
+            physical::key("query_result_records_v1", key.as_bytes()),
+            &corrupted,
+        )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
     assert!(Engine::open(&fixture.path).is_err());
 
-    let db = Database::open(&sidecar).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(RECORDS)
-        .unwrap()
-        .insert(key.as_str(), original.as_slice())
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(&sidecar).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(RECORDS)
+            .unwrap()
+            .insert(key.as_str(), original.as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    sidecar(&fixture.path)
+        .put(
+            physical::key("query_result_records_v1", key.as_bytes()),
+            &original,
+        )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
     let engine = Engine::open(&fixture.path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "SET save_query_result = ON");
     assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
     drop((session, engine));
 
-    let db = Database::open(&sidecar).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(FORMAT).unwrap().insert("version", 2).unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(&sidecar).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT).unwrap().insert("version", 2).unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    sidecar(&fixture.path)
+        .put(
+            physical::key("query_result_format", b"version"),
+            2u64.to_le_bytes(),
+        )
+        .unwrap();
     assert!(
         Engine::open(&fixture.path)
             .err()
@@ -597,30 +815,70 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     let mut orphan: serde_json::Value = serde_json::from_slice(&original).unwrap();
     orphan["account_id"] = serde_json::Value::from(999);
     let orphan = serde_json::to_vec(&orphan).unwrap();
-    let db = Database::open(&sidecar).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(FORMAT).unwrap().insert("version", 1).unwrap();
-    tx.open_table(RECORDS)
-        .unwrap()
-        .insert(format!("{:016x}:{id}", 999).as_str(), orphan.as_slice())
-        .unwrap();
-    tx.open_table(SETTINGS)
-        .unwrap()
-        .insert(
-            999,
-            br#"{"enabled":true,"maxsize":100,"timeout":24}"#.as_slice(),
-        )
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(&sidecar).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT).unwrap().insert("version", 1).unwrap();
+        tx.open_table(RECORDS)
+            .unwrap()
+            .insert(format!("{:016x}:{id}", 999).as_str(), orphan.as_slice())
+            .unwrap();
+        tx.open_table(SETTINGS)
+            .unwrap()
+            .insert(
+                999,
+                br#"{"enabled":true,"maxsize":100,"timeout":24}"#.as_slice(),
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = sidecar(&fixture.path);
+        let mut batch = rocksdb::WriteBatch::default();
+        batch.put(
+            physical::key("query_result_format", b"version"),
+            1u64.to_le_bytes(),
+        );
+        batch.put(
+            physical::key(
+                "query_result_records_v1",
+                format!("{:016x}:{id}", 999).as_bytes(),
+            ),
+            &orphan,
+        );
+        batch.put(
+            physical::key("query_result_settings_v1", &999u64.to_le_bytes()),
+            br#"{"enabled":true,"maxsize":100,"timeout":24}"#,
+        );
+        db.write(batch).unwrap();
+    }
 
     let engine = Engine::open(&fixture.path).unwrap();
     let mut session = engine.session();
     sql(&mut session, "SET save_query_result = ON");
     assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
     drop((session, engine));
-    let db = Database::open(&sidecar).unwrap();
-    let tx = db.begin_read().unwrap();
-    assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 1);
-    assert!(tx.open_table(SETTINGS).unwrap().get(999).unwrap().is_none());
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(&sidecar).unwrap();
+        let tx = db.begin_read().unwrap();
+        assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 1);
+        assert!(tx.open_table(SETTINGS).unwrap().get(999).unwrap().is_none());
+    }
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = sidecar(&fixture.path);
+        assert_eq!(physical::keys_in(&db, "query_result_records_v1").len(), 1);
+        assert!(
+            db.get(physical::key(
+                "query_result_settings_v1",
+                &999u64.to_le_bytes()
+            ))
+            .unwrap()
+            .is_none()
+        );
+    }
 }

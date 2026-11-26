@@ -1,4 +1,8 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 use redb::ReadableDatabase;
@@ -1018,6 +1022,7 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
 }
 
 #[test]
+#[cfg(not(feature = "rocks-sql"))]
 fn sequence_store_format_identity_and_missing_file_fail_closed() {
     use redb::TableDefinition;
     let mut f = Fixture::new();
@@ -1082,6 +1087,81 @@ fn sequence_store_format_identity_and_missing_file_fail_closed() {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .open(&sidecar)
+        .unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(b"damaged!").unwrap();
+    drop(file);
+    assert!(
+        Engine::open(&f.path).is_err(),
+        "damaged counter header must be rejected"
+    );
+}
+
+#[test]
+#[cfg(feature = "rocks-sql")]
+fn sequence_store_format_identity_and_missing_file_fail_closed() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE generated(id INT AUTO_INCREMENT)");
+    sql(&mut s, "INSERT INTO generated VALUES()");
+    sql(&mut s, "CREATE TABLE vector64(v VECF64(1))");
+    drop(s);
+    f.engine.take();
+    {
+        let db = physical::open(&f.path);
+        assert_eq!(
+            db.get(physical::key("format", b"version"))
+                .unwrap()
+                .unwrap(),
+            67u64.to_le_bytes()
+        );
+    }
+    let sidecar = f.path.join("sequences.rocks");
+    let saved = f.path.join("saved-sequences.rocks");
+    std::fs::rename(&sidecar, &saved).unwrap();
+    assert!(
+        Engine::open(&f.path).is_err(),
+        "missing counter file must not reset numbers"
+    );
+    assert!(!sidecar.exists());
+    let mut other = Fixture::new();
+    let mut s = other.session();
+    sql(&mut s, "CREATE TABLE generated(id INT AUTO_INCREMENT)");
+    drop(s);
+    other.engine.take();
+    let other_sidecar = other.path.join("sequences.rocks");
+    std::fs::rename(&other_sidecar, &sidecar).unwrap();
+    assert!(
+        Engine::open(&f.path).is_err(),
+        "wrong counter identity must be rejected"
+    );
+    std::fs::rename(&sidecar, &other_sidecar).unwrap();
+    std::fs::rename(&saved, &sidecar).unwrap();
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(sql(&mut s, "INSERT INTO generated VALUES()").insert_id, 2);
+    drop(s);
+    f.engine.take();
+    let key = physical::key("meta_v1", b"version");
+    let version;
+    {
+        let db = rocksdb::DB::open(&rocksdb::Options::default(), &sidecar).unwrap();
+        version = db.get(&key).unwrap().unwrap();
+        db.put(&key, 999u64.to_le_bytes()).unwrap();
+    }
+    assert!(
+        Engine::open(&f.path).is_err(),
+        "unknown counter format must be rejected"
+    );
+    {
+        let db = rocksdb::DB::open(&rocksdb::Options::default(), &sidecar).unwrap();
+        db.put(&key, version).unwrap();
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(sidecar.join("CURRENT"))
         .unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
     file.write_all(b"damaged!").unwrap();

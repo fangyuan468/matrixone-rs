@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn defaults_apply_to_writes_alter_views_and_recovery() {
@@ -296,12 +298,7 @@ fn arithmetic_defaults_fold_for_create_alter_multi_update_and_restart() {
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let table = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    table.get("version").unwrap().unwrap().value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]

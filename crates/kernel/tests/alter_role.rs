@@ -1,7 +1,12 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, TableDefinition};
 
 #[test]
@@ -218,16 +223,26 @@ fn new_bit_is_rejected_in_an_old_format() {
     sql(&mut admin, "GRANT CREATE USER ON ACCOUNT * TO r");
     drop(admin);
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u8>::new(
-        "account_management_grants_v1",
-    ))
-    .unwrap()
-    .insert("0000000000000001", 32)
-    .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let key = physical::key("account_management_grants_v1", b"0000000000000001");
+        assert!(db.get(&key).unwrap().is_some());
+        db.put(key, [32]).unwrap();
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u8>::new(
+            "account_management_grants_v1",
+        ))
+        .unwrap()
+        .insert("0000000000000001", 32)
+        .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

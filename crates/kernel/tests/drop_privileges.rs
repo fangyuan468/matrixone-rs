@@ -1,7 +1,12 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, TableDefinition};
 
 #[test]
@@ -195,8 +200,10 @@ fn database_recreation_and_tenant_deletion_clean_only_their_own_grants() {
 
 #[test]
 fn malformed_drop_privilege_markers_fail_closed() {
+    #[cfg(not(feature = "rocks-sql"))]
     const GRANTS: TableDefinition<&str, u8> =
         TableDefinition::new("database_create_table_grants_v1");
+    #[cfg(not(feature = "rocks-sql"))]
     const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
     for (marker, downgrade) in [(64, false), (32, true)] {
         let mut fixture = Fixture::new();
@@ -206,20 +213,34 @@ fn malformed_drop_privilege_markers_fail_closed() {
         sql(&mut admin, "GRANT DROP TABLE ON DATABASE d TO r");
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(GRANTS)
-            .unwrap()
-            .insert("d/0000000000000001", marker)
-            .unwrap();
-        if downgrade {
-            tx.open_table(FORMAT)
-                .unwrap()
-                .insert("version", 21)
-                .unwrap();
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            let key = physical::key("database_create_table_grants_v1", b"d/0000000000000001");
+            assert!(db.get(&key).unwrap().is_some());
+            db.put(key, [marker]).unwrap();
+            if downgrade {
+                db.put(physical::key("format", b"version"), 21u64.to_le_bytes())
+                    .unwrap();
+            }
         }
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(GRANTS)
+                .unwrap()
+                .insert("d/0000000000000001", marker)
+                .unwrap();
+            if downgrade {
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .insert("version", 21)
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{marker} {downgrade}");
     }
 }

@@ -1,4 +1,8 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
@@ -700,18 +704,28 @@ fn modify_preserves_foreign_key_dependencies_and_restrict_writes() {
 
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
+    #[cfg(feature = "rocks-sql")]
     {
-        use redb::ReadableTable;
-        let mut format = tx
-            .open_table(redb::TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        assert_eq!(format.get("version").unwrap().unwrap().value(), 70);
-        format.insert("version", 69).unwrap();
+        let db = physical::open(&fixture.path);
+        let key = physical::key("format", b"version");
+        assert_eq!(db.get(&key).unwrap().unwrap(), 70u64.to_le_bytes());
+        db.put(key, 69u64.to_le_bytes()).unwrap();
     }
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            use redb::ReadableTable;
+            let mut format = tx
+                .open_table(redb::TableDefinition::<&str, u64>::new("format"))
+                .unwrap();
+            assert_eq!(format.get("version").unwrap().unwrap().value(), 70);
+            format.insert("version", 69).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+    }
     let error = match Engine::open(&fixture.path) {
         Err(error) => error,
         Ok(_) => panic!("v69 foreign-key metadata unexpectedly opened"),

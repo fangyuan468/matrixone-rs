@@ -1,5 +1,78 @@
 # Changelog
 
+### 2026-11-26 — 普通文本 LOAD DOUBLE
+
+- Fixed：普通无精度 DOUBLE 在文本 LOAD 中按有限十进制整字段解析，沿用既有列映射及写入路径。
+- Validation：双后端文本 LOAD 和批处理守护、严格 Clippy、真实 MySQL 合成输入通过；原始主文件 222 通过、141 失败、2 忽略，详见 backend-check RESULT。
+- Limitations：只接受无精度 DOUBLE 的有限十进制子集；非有限、十六进制、下划线和非零下溢到零明确拒绝，与 Go ParseFloat 支持范围不同。固定精度路径不变，OUTFILE 保持拒绝；完整门禁未运行。
+
+### 2026-11-26 — 非严格文本 LOAD 字段数
+
+- Fixed：会话不含 STRICT_TRANS_TABLES 时，文本 LOAD 将缺失的映射字段置 NULL、忽略多余字段；显式空字段仍按原类型和并行规则转换。
+- Validation：双后端、真实 MySQL 与原始官方文件结果见 backend-check RESULT。
+- Limitations：LOCAL、STRICT 子句、其他 sql_mode 和 OUTFILE 未因此支持；NOT NULL 等约束仍由既有写入路径检查，完整门禁未运行。
+
+### 2026-11-26 — 文本 LOAD 格式子句后的目标列
+
+- Fixed：支持在文本 LOAD 的 FIELDS、LINES 和 IGNORE 后声明目标列，复用现有列映射、权限、默认值和事务路径；变量列继续明确拒绝。
+- Validation：双后端文本 LOAD、授权和回滚测试及官方文件回放见 backend-check RESULT。
+- Limitations：非严格模式缺失字段、变量列和 SET 等形态仍未实现；OUTFILE 保持拒绝。完整门禁未运行。
+
+### 2026-11-26 — OUTFILE 拒绝路径守护
+
+- Changed：为尚未实现的 `SELECT INTO OUTFILE` 增加拒绝及文件无副作用测试，覆盖持有 SELECT 权限的用户、无权来源和不同租户，以及现有文件、路径穿越和符号链接。
+- Validation：两种后端的定向测试和 Clippy 结果见 backend-check RESULT；干净 tester 回放官方 `stage/export_format.sql` 为 22 通过、79 失败，0 忽略。
+- Limitations：本树尚无可复用的租户文件写入边界，OUTFILE 仍明确拒绝；没有实现导出、文件权限、CSV 写入或部分文件生命周期。完整门禁未运行。
+
+### 2026-11-26 — 文本 LOAD 空数值转换
+
+- Fixed：文本 LOAD 按目标列类型裁剪非文本字段，串行空数值转 NULL，显式请求并行时空数值转零；显式 NULL、文本空串及既有赋值、权限和事务约束保持原路径。
+- Validation：Rocks 文本 LOAD 13 项、redb 6 项通过，两后端并行批处理守护通过。干净官方 tester 上 `issue_24211.sql` 为 11/11，`load_data.sql` 为 210 通过、153 失败、2 忽略；Parquet 文件为 142 通过、46 失败。前后结果和构建证据见 backend-check RESULT。
+- Limitations：仍严格检查列数，未实现非严格缺失列、LOCAL、自定义 NULL 映射及 MO 的独立空数值配置；OUTFILE 和其他 LOAD 差异未完成。未运行完整门禁。
+
+### 2026-11-26 — 文本 LOAD 的 CSV 逻辑记录
+
+- Fixed：文本导入按带引号的逻辑记录分批，处理字段内分隔符、换行、双引号及默认转义；`IGNORE n LINES` 跳过完整记录，保持 NULL 与空串区分。单条记录预算及原事务、权限路径不变。
+- Validation：Rocks 11 项、redb 4 项文本 LOAD 测试通过；真实 Rocks 服务回放官方 LOAD 文件 201 通过、162 失败、2 忽略，同一二进制的 TPC-H 37 文件 1305/1305。详细证据见 backend-check RESULT。
+- Limitations：类型转换、OUTFILE 及其他文本选项未完成；TPC-H 原目录不含 LOAD，不能单独验证导入。未运行完整门禁。
+
+### 2026-11-26 — 保存查询结果路径与 CTE
+
+- Fixed：成功的零行 SELECT 保存空结果路径；WITH 后的首个保存标记生效，读取时复核展开后来源表及嵌套结果权限。Rocks 测试直接检查活动 sidecar，保留损坏、版本和租户清理检查。
+- Validation：Rocks 与 redb 的 `query_results` 各 11 项通过；同一 Rocks 候选以官方 tester 回放 `benchmark/tpch` 37 文件 1305/1305。构建与逐文件证据见 backend-check RESULT。
+- Limitations：官方 `query_result` 两文件各 38 项失败，`save_query_result` 文件 16 项失败；未运行完整门禁。未声明所有嵌套 WITH 或 MO 文件格式兼容。
+
+### 2026-11-26 — 派生表视图测试对齐
+
+- Fixed：依据 MO 原始视图用例，将派生表视图的过时拒绝断言改为创建、读取和列元数据检查；保留其他非法形态的拒绝，并验证定义者与调用者权限及重启。
+- Validation：Rocks 和 redb 的派生表测试结果见本阶段 RESULT；官方 COUNT 视图片段使用合成行对照原结果。
+- Limitations：未执行官方完整文件或项目聚合门禁，不据此声明完整 MO 视图兼容。
+
+### 2026-11-26 — 事务相关物理夹具续验
+
+- Fixed：权限缓存、发布订阅和自增序列槽测试检查或损坏活动 Rocks 存储，保留原 redb 路径、版本行为和故障断言。
+- Validation：两种后端的定向测试及损坏、回滚和重启结果见本阶段 RESULT。
+- Limitations：历史 reader 需要外部二进制；完整聚合门禁及派生表视图测试的契约差异待协调者和 SQL owner 处理。
+
+### 2026-11-26 — 数据库授权与类型物理测试续验
+
+- Fixed：数据库授权、显示与删除授权及扩展授权测试在 Rocks SQL 下破坏活动后端的原记录；日期、日期时间和小数的版本检查读取活动后端，保留原 redb 夹具与历史 reader 路径。
+- Validation：两种后端的定向测试、损坏拒绝和小数回滚恢复结果见本阶段 RESULT。
+- Limitations：历史 reader 需外部二进制；完整门禁及 20 万行 CLONE 用例仍待协调者在资源充足时验收。
+
+### 2026-11-26 — 物理测试续验
+
+- Changed：Unicode 恢复测试保留子进程标准错误，并在异常时报告退出状态及输出，便于区分进程异常与恢复失败；原检查和超时不变。
+- Fixed：外键、权限、引导元数据和旧格式损坏测试访问活动存储；序列库缺失、身份、版本和损坏检查覆盖实际 Rocks 序列库，并保留原 redb 夹具。版本读取和 CLONE/LIKE 目录检查复用活动后端的物理检查 helper。
+- Validation：独占构件目录下的恢复与后端测试结果见本阶段 RESULT。
+- Limitations：完整 Rocks 门禁及间歇性子进程异常的根因以本阶段 RESULT 为准。
+
+### 2026-11-26 — 活动存储的账户物理测试
+
+- Fixed：账户授权、管理权限、目录和删除测试以及列调整的版本与索引损坏测试在 Rocks SQL 下直接检查和破坏实际 RocksDB，保留 redb 历史夹具及损坏拒绝断言，并单独检查当前版本的非法授权位和租户数据的物理清理。
+- Validation：两种后端的账户授权和目录定向结果及项目门禁见本阶段 RESULT；旧 reader 测试仍需提供对应历史二进制。
+- Limitations：其他集成测试中对 redb 的物理访问尚需逐项分类和验证，本次不改变生产存储或兼容声明。
+
 ### 2026-11-25 — 持久普通视图绑定增量
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。

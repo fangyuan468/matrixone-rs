@@ -11,6 +11,828 @@ fn load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn ordinary_double_text_load_respects_mapping_and_transactions() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("doubles.csv");
+    std::fs::write(
+        &input,
+        "a,1.3,1.3,1.3\nb,-2.5e1,2.5,2.5\nc,\\N,\\N,\\N\nd,\" +1.25e-2 \",1,1\n",
+    )
+    .unwrap();
+    for (table, parallel, transaction) in [
+        ("d_serial", false, false),
+        ("d_parallel", true, false),
+        ("d_tx_serial", false, true),
+        ("d_tx_parallel", true, true),
+    ] {
+        sql(
+            &mut session,
+            &format!(
+                "CREATE TABLE {table}(id INT DEFAULT 9, d DOUBLE, f FLOAT, n DECIMAL(9,2), label VARCHAR(20))"
+            ),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' (label,d,f,n) PARALLEL '{parallel}'",
+            input.display()
+        );
+        if transaction {
+            sql(&mut session, "BEGIN");
+        }
+        assert_eq!(sql(&mut session, &statement).affected, 4);
+        let rows = sql(
+            &mut session,
+            &format!("SELECT id,d,label FROM {table} ORDER BY label"),
+        )
+        .rows;
+        assert_eq!(
+            rows,
+            vec![
+                vec![Cell::Int(9), Cell::Float(1.3), Cell::Text("a".into())],
+                vec![Cell::Int(9), Cell::Float(-25.0), Cell::Text("b".into())],
+                vec![Cell::Int(9), Cell::Null, Cell::Text("c".into())],
+                vec![Cell::Int(9), Cell::Float(0.0125), Cell::Text("d".into())],
+            ]
+        );
+        if transaction {
+            sql(&mut session, "ROLLBACK");
+            assert_eq!(
+                sql(&mut session, &format!("SELECT count(*) FROM {table}")).rows,
+                vec![vec![Cell::Int(0)]]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordinary_double_text_load_rejects_invalid_values_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("invalid-double.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE d_errors(id INT PRIMARY KEY, d DOUBLE NOT NULL)",
+    );
+    for parallel in [false, true] {
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE d_errors FIELDS TERMINATED BY ',' PARALLEL '{parallel}'",
+            input.display()
+        );
+        for invalid in [
+            "1.2tail", "NaN", "Inf", "1e9999", "1e-9999", "0x1p0", "1_0", "\\N",
+        ] {
+            let mut data = String::new();
+            for id in 1..=5000 {
+                data.push_str(&format!("{id},1.3\n"));
+            }
+            data.push_str(&format!("5001,{invalid}\n"));
+            std::fs::write(&input, data).unwrap();
+            assert!(
+                session.execute(&statement, &[], false).is_err(),
+                "accepted {invalid}"
+            );
+            assert_eq!(
+                sql(&mut session, "SELECT count(*) FROM d_errors").rows,
+                vec![vec![Cell::Int(0)]]
+            );
+        }
+        std::fs::write(&input, "1,1.3\n1,2.5\n").unwrap();
+        assert!(session.execute(&statement, &[], false).is_err());
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM d_errors").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+    }
+}
+
+#[test]
+fn ordinary_double_text_load_preserves_authorization_and_other_types() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = engine.session();
+    let input = fixture.path.join("double-auth.csv");
+    std::fs::write(&input, "1.3,1.3,1.3,1.3\n").unwrap();
+    sql(
+        &mut session,
+        "CREATE TABLE d_auth(d DOUBLE, f FLOAT, n DECIMAL(9,2), fixed DOUBLE(6,2))",
+    );
+    sql(&mut session, "CREATE ROLE d_loader");
+    sql(
+        &mut session,
+        "CREATE USER d_user IDENTIFIED BY 'synthetic' DEFAULT ROLE d_loader",
+    );
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "d_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE d_auth FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM d_auth").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut session,
+        "GRANT INSERT ON TABLE default.d_auth TO d_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT d,f,n,fixed FROM d_auth").rows,
+        vec![vec![
+            Cell::Float(1.3),
+            Cell::Float(1.3_f32 as f64),
+            Cell::Decimal("1.30".into()),
+            Cell::Float(1.3)
+        ]]
+    );
+}
+
+#[test]
+fn ordinary_double_text_load_crosses_record_buffer_and_transaction_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("double-buffer.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE d_buffer(id INT PRIMARY KEY, label TEXT, d DOUBLE NOT NULL)",
+    );
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE d_buffer FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    let label = "x".repeat(8190);
+    std::fs::write(&input, format!("1,{label},-2.5e1\n")).unwrap();
+    sql(&mut session, "BEGIN");
+    assert_eq!(sql(&mut session, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT d FROM d_buffer").rows,
+        vec![vec![Cell::Float(-25.0)]]
+    );
+    std::fs::write(&input, "2,ok,2.0\n3,bad,3.0tail\n").unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM d_buffer").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn nonstrict_text_load_handles_missing_and_extra_fields() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("nonstrict.csv");
+    std::fs::write(&input, "a,\nb,5\nc,\\N,9,extra\nd,\"\",\n").unwrap();
+    for (table, parallel, transaction) in [
+        ("ns_serial", false, false),
+        ("ns_parallel", true, false),
+        ("ns_tx_serial", false, true),
+        ("ns_tx_parallel", true, true),
+    ] {
+        sql(
+            &mut session,
+            &format!(
+                "CREATE TABLE {table}(id INT DEFAULT 9, label VARCHAR(20), value INT, other INT)"
+            ),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' (label,value,other) PARALLEL '{parallel}'",
+            input.display()
+        );
+        assert_eq!(
+            session.execute(&statement, &[], false).unwrap_err().code,
+            1136
+        );
+        sql(&mut session, "SET SESSION sql_mode=''");
+        if transaction {
+            sql(&mut session, "BEGIN");
+        }
+        assert_eq!(sql(&mut session, &statement).affected, 4);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id,label,value,other FROM {table} ORDER BY label")
+            )
+            .rows,
+            vec![
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("a".into()),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    Cell::Null
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("b".into()),
+                    Cell::Int(5),
+                    Cell::Null
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("c".into()),
+                    Cell::Null,
+                    Cell::Int(9)
+                ],
+                vec![
+                    Cell::Int(9),
+                    Cell::Text("d".into()),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    if parallel { Cell::Int(0) } else { Cell::Null }
+                ],
+            ]
+        );
+        if transaction {
+            sql(&mut session, "ROLLBACK");
+        }
+        sql(&mut session, "SET SESSION sql_mode='STRICT_TRANS_TABLES'");
+    }
+    std::fs::write(&input, "x,1,2,extra\n").unwrap();
+    let strict_extra = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE ns_serial FIELDS TERMINATED BY ',' (label,value,other)",
+        input.display()
+    );
+    assert_eq!(
+        session.execute(&strict_extra, &[], false).unwrap_err().code,
+        1136
+    );
+    sql(&mut session, "SET SESSION sql_mode=''");
+    std::fs::write(&input, "x,1,2,\"unterminated\n").unwrap();
+    assert!(session.execute(&strict_extra, &[], false).is_err());
+}
+
+#[test]
+fn nonstrict_text_load_keeps_constraints_and_atomicity() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = engine.session();
+    let input = fixture.path.join("nonstrict-errors.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE ns_required(id INT PRIMARY KEY, value INT NOT NULL)",
+    );
+    sql(
+        &mut session,
+        "SET SESSION sql_mode='ERROR_FOR_DIVISION_BY_ZERO'",
+    );
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE ns_required FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    std::fs::write(&input, "1\n").unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    let mut content = String::new();
+    for id in 1..=1100 {
+        content.push_str(&format!("{id},1,ignored\n"));
+    }
+    content.push_str("1101,bad,ignored\n");
+    std::fs::write(&input, &content).unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    content = content.replace("1101,bad,ignored", "1,2,ignored");
+    std::fs::write(&input, content).unwrap();
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM ns_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(
+        session
+            .execute("SET SESSION sql_mode='STRICT_ALL_TABLES'", &[], false)
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(
+                &format!(
+                    "LOAD DATA LOCAL INFILE '{}' INTO TABLE ns_required",
+                    input.display()
+                ),
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(&format!("{statement} STRICT 'false'"), &[], false)
+            .is_err()
+    );
+    sql(&mut session, "CREATE ROLE ns_loader");
+    sql(
+        &mut session,
+        "CREATE USER ns_user IDENTIFIED BY 'synthetic' DEFAULT ROLE ns_loader",
+    );
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "ns_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    sql(&mut user, "SET SESSION sql_mode=''");
+    std::fs::write(&input, "1,2,extra\n").unwrap();
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM ns_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut session,
+        "GRANT INSERT ON TABLE default.ns_required TO ns_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+}
+
+#[test]
+fn text_load_accepts_column_list_after_format_clauses() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("mapped.csv");
+    std::fs::write(&input, "header,header\n alpha ,\n beta ,7\n").unwrap();
+    for (table, parallel) in [("serial_mapping", false), ("parallel_mapping", true)] {
+        sql(
+            &mut session,
+            &format!("CREATE TABLE {table}(id INT DEFAULT 9, value INT, label VARCHAR(20))"),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' LINES TERMINATED BY '\\n' IGNORE 1 LINES (label,value) PARALLEL '{parallel}'",
+            input.display()
+        );
+        assert_eq!(sql(&mut session, &statement).affected, 2);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id,value,label FROM {table} ORDER BY label")
+            )
+            .rows,
+            vec![
+                vec![
+                    Cell::Int(9),
+                    if parallel { Cell::Int(0) } else { Cell::Null },
+                    Cell::Text(" alpha ".into())
+                ],
+                vec![Cell::Int(9), Cell::Int(7), Cell::Text(" beta ".into())]
+            ]
+        );
+    }
+    let prefix = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE serial_mapping",
+        input.display()
+    );
+    for suffix in [
+        "(id) FIELDS TERMINATED BY ',' (value)",
+        "FIELDS TERMINATED BY ',' ()",
+        "FIELDS TERMINATED BY ',' (value) SET value=NULLIF(value,'')",
+        "FIELDS TERMINATED BY ',' (missing)",
+        "FIELDS TERMINATED BY ',' (value,value)",
+    ] {
+        assert!(
+            session
+                .execute(&format!("{prefix} {suffix}"), &[], false)
+                .is_err()
+        );
+    }
+    let variable = session
+        .execute(
+            &format!("{prefix} FIELDS TERMINATED BY ',' (label,@value)"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        variable
+            .message
+            .contains("variable columns are not implemented")
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE mapped_required(id INT NOT NULL, value INT NOT NULL)",
+    );
+    std::fs::write(&input, "1,\n").unwrap();
+    let required = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE mapped_required FIELDS TERMINATED BY ',' (id,value)",
+        input.display()
+    );
+    assert!(session.execute(&required, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        sql(&mut session, &format!("{required} PARALLEL 'true'")).affected,
+        1
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    let mut content = String::new();
+    for id in 0..1100 {
+        content.push_str(&format!("{id},1\n"));
+    }
+    content.push_str("1100,invalid\n");
+    std::fs::write(&input, content).unwrap();
+    assert!(
+        session
+            .execute(&format!("{required} PARALLEL 'true'"), &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM mapped_required").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn text_load_tail_column_list_requires_insert_privilege() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE ROLE mapped_loader",
+        "CREATE USER mapped_user IDENTIFIED BY 'synthetic' DEFAULT ROLE mapped_loader",
+        "CREATE TABLE mapped_secure(id INT, value INT DEFAULT 7)",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut user = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "mapped_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    let input = fixture.path.join("mapped-secure.csv");
+    std::fs::write(&input, "3\n").unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE mapped_secure FIELDS TERMINATED BY ',' (id)",
+        input.display()
+    );
+    assert!(user.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut admin, "SELECT count(*) FROM mapped_secure").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut admin,
+        "GRANT INSERT ON TABLE default.mapped_secure TO mapped_loader",
+    );
+    assert_eq!(sql(&mut user, &statement).affected, 1);
+    assert_eq!(
+        sql(&mut admin, "SELECT id,value FROM mapped_secure").rows,
+        vec![vec![Cell::Int(3), Cell::Int(7)]]
+    );
+}
+
+#[test]
+fn outfile_is_rejected_without_filesystem_side_effects() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE outfile_source(id INT)",
+        "INSERT INTO outfile_source VALUES (1)",
+        "CREATE TABLE outfile_denied(id INT)",
+        "CREATE ROLE outfile_reader",
+        "CREATE USER outfile_user IDENTIFIED BY 'synthetic' DEFAULT ROLE outfile_reader",
+        "GRANT SELECT ON TABLE default.outfile_source TO outfile_reader",
+        "CREATE ACCOUNT outfile_tenant ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let mut reader = engine
+        .session_for_user(
+            engine
+                .internal_account_user("sys", "outfile_user", None)
+                .unwrap()
+                .unwrap()
+                .session,
+        )
+        .unwrap();
+    assert_eq!(
+        sql(&mut reader, "SELECT id FROM outfile_source").rows.len(),
+        1
+    );
+    let tenant = engine
+        .internal_account_admin("outfile_tenant", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut tenant_admin = engine.session_for_tenant(tenant).unwrap();
+    sql(&mut tenant_admin, "CREATE TABLE outfile_source(id INT)");
+    sql(&mut tenant_admin, "INSERT INTO outfile_source VALUES (2)");
+
+    let dir = fixture.path.join("out");
+    std::fs::create_dir(&dir).unwrap();
+    let existing = dir.join("existing.csv");
+    std::fs::write(&existing, b"sentinel").unwrap();
+    let fresh = dir.join("fresh.csv");
+    let traversed = dir.join("..").join("traversed.csv");
+    let mut paths = vec![fresh.clone(), existing.clone(), traversed];
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&fixture.path, &link).unwrap();
+        paths.push(link.join("linked.csv"));
+        let file_link = dir.join("existing-link.csv");
+        std::os::unix::fs::symlink(&existing, &file_link).unwrap();
+        paths.push(file_link);
+    }
+    for session in [&mut admin, &mut reader, &mut tenant_admin] {
+        for path in &paths {
+            for prepare in [false, true] {
+                let statement = format!(
+                    "SELECT id FROM outfile_source INTO OUTFILE '{}'",
+                    path.display()
+                );
+                assert!(session.execute(&statement, &[], prepare).is_err());
+            }
+        }
+    }
+    assert!(
+        reader
+            .execute("SELECT id FROM outfile_denied", &[], false)
+            .is_err()
+    );
+    let denied = dir.join("denied.csv");
+    assert!(
+        reader
+            .execute(
+                &format!(
+                    "SELECT id FROM outfile_denied INTO OUTFILE '{}'",
+                    denied.display()
+                ),
+                &[],
+                false,
+            )
+            .is_err()
+    );
+    assert!(!denied.exists());
+    assert_eq!(std::fs::read(&existing).unwrap(), b"sentinel");
+    assert!(!fresh.exists());
+    assert!(!fixture.path.join("traversed.csv").exists());
+    #[cfg(unix)]
+    assert!(!fixture.path.join("linked.csv").exists());
+}
+
+#[test]
+fn numeric_empty_fields_follow_requested_parallel_mode() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("numeric.csv");
+    std::fs::write(
+        &input,
+        "1, ,\"\",  ,,,,\"  \",\n2,\\N,\\N,\\N,\\N,\\N,\\N,\"\",\\N\n",
+    )
+    .unwrap();
+    for (table, parallel) in [("serial_numbers", false), ("parallel_numbers", true)] {
+        sql(
+            &mut session,
+            &format!(
+                "CREATE TABLE {table}(id INT PRIMARY KEY, b BOOL, i INT, u BIGINT UNSIGNED, f FLOAT, g DOUBLE, d DECIMAL(9,2), t VARCHAR(40), day DATE)"
+            ),
+        );
+        let statement = format!(
+            "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY ',' PARALLEL '{}'",
+            input.display(),
+            parallel
+        );
+        assert_eq!(sql(&mut session, &statement).affected, 2);
+        let rows = sql(
+            &mut session,
+            &format!("SELECT b,i,u,f,g,d,t,day FROM {table} ORDER BY id"),
+        )
+        .rows;
+        let expected_numeric = if parallel {
+            vec![
+                Cell::Int(0),
+                Cell::Int(0),
+                Cell::UInt(0),
+                Cell::Float(0.0),
+                Cell::Float(0.0),
+                Cell::Decimal("0.00".into()),
+            ]
+        } else {
+            vec![Cell::Null; 6]
+        };
+        assert_eq!(&rows[0][..6], expected_numeric);
+        assert_eq!(&rows[0][6..], &[Cell::Text("  ".into()), Cell::Null]);
+        assert_eq!(
+            rows[1],
+            vec![
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Text("".into()),
+                Cell::Null
+            ]
+        );
+    }
+}
+
+#[test]
+fn numeric_load_preserves_constraints_transactions_and_late_errors() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let input = fixture.path.join("numeric-constraints.csv");
+    sql(
+        &mut session,
+        "CREATE TABLE required_numbers(id INT PRIMARY KEY, value INT NOT NULL)",
+    );
+    std::fs::write(&input, "1,\n").unwrap();
+    let statement = |parallel| {
+        format!(
+            "LOAD DATA INFILE '{}' INTO TABLE required_numbers FIELDS TERMINATED BY ',' PARALLEL '{}'",
+            input.display(),
+            parallel
+        )
+    };
+    assert!(session.execute(&statement(false), &[], false).is_err());
+    sql(&mut session, "BEGIN");
+    assert_eq!(sql(&mut session, &statement(true)).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT value FROM required_numbers").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM required_numbers").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(
+        session
+            .execute("INSERT INTO required_numbers VALUES (2, '')", &[], false)
+            .is_err()
+    );
+    let mapped_null = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE required_numbers FIELDS TERMINATED BY ',' SET value=NULLIF(value,'')",
+        input.display()
+    );
+    assert!(session.execute(&mapped_null, &[], false).is_err());
+    std::fs::write(&input, "1\n").unwrap();
+    assert_eq!(
+        session
+            .execute(&statement(true), &[], false)
+            .unwrap_err()
+            .code,
+        1136
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE late_numbers(id INT PRIMARY KEY, value INT)",
+    );
+    let mut content = String::new();
+    for id in 1..=1_100 {
+        content.push_str(&format!("{id},\n"));
+    }
+    content.push_str("1101,not-an-integer\n");
+    std::fs::write(&input, content).unwrap();
+    let late = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE late_numbers FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    assert!(session.execute(&late, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM late_numbers").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE mapped_numbers(id INT DEFAULT 7, value INT, label VARCHAR(20))",
+    );
+    std::fs::write(&input, "  ,\n").unwrap();
+    let mapped = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE mapped_numbers (label,value) FIELDS TERMINATED BY ',' PARALLEL 'true'",
+        input.display()
+    );
+    assert_eq!(sql(&mut session, &mapped).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT id,value,label FROM mapped_numbers").rows,
+        vec![vec![Cell::Int(7), Cell::Int(0), Cell::Text("  ".into())]]
+    );
+}
+
+#[test]
+fn csv_logical_records_skip_header_and_preserve_fields() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_rows(id INT PRIMARY KEY, value TEXT, extra TEXT)",
+    );
+    let input = fixture.path.join("records.csv");
+    std::fs::write(&input, "\"header\ncontinued\",ignored,ignored\n1,\"inside,comma\",\"double \"\"quote\"\"\"\r\n2,\"line\nnext\",\\N\n3,\"\",NULL\n4,\\\\N,\"NULL\"\n5,\"a \" quote\",\"\\N\"\r").unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_rows FIELDS TERMINATED BY ',' IGNORE 1 LINES",
+        input.display()
+    );
+    assert_eq!(sql(&mut session, &statement).affected, 5);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,value,extra FROM csv_rows ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Text("inside,comma".into()),
+                Cell::Text("double \"quote\"".into())
+            ],
+            vec![Cell::Int(2), Cell::Text("line\nnext".into()), Cell::Null],
+            vec![Cell::Int(3), Cell::Text("".into()), Cell::Null],
+            vec![
+                Cell::Int(4),
+                Cell::Text("\\N".into()),
+                Cell::Text("NULL".into())
+            ],
+            vec![Cell::Int(5), Cell::Text("a \" quote".into()), Cell::Null],
+        ]
+    );
+}
+
+#[test]
+fn csv_late_unterminated_record_rolls_back_and_buffer_boundaries_work() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_atomic(id INT PRIMARY KEY, value TEXT)",
+    );
+    let input = fixture.path.join("atomic.csv");
+    // The doubled quote straddles BufReader's default 8192-byte boundary.
+    let large = "x".repeat(8_188);
+    let mut contents = format!("1,\"{large}\"\"quoted\ncontinued\"\n");
+    for id in 2..=1_100 {
+        contents.push_str(&format!("{id},ok\n"));
+    }
+    std::fs::write(&input, format!("{contents}1101,\"unfinished\n")).unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_atomic FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM csv_atomic").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    std::fs::write(&input, contents).unwrap();
+    assert_eq!(sql(&mut session, &statement).affected, 1_100);
+    assert_eq!(
+        sql(&mut session, "SELECT value FROM csv_atomic WHERE id=1").rows,
+        vec![vec![Cell::Text(format!("{large}\"quoted\ncontinued"))]]
+    );
+}
+
+#[test]
+fn csv_oversized_quoted_record_is_rejected_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE csv_limit(id INT PRIMARY KEY, value TEXT)",
+    );
+    let input = fixture.path.join("oversized.csv");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&input).unwrap());
+    use std::io::{Read, Write};
+    write!(file, "1,ok\n2,\"").unwrap();
+    std::io::copy(
+        &mut std::io::repeat(b'x').take(16 * 1024 * 1024 + 1),
+        &mut file,
+    )
+    .unwrap();
+    writeln!(file, "\"").unwrap();
+    drop(file);
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE csv_limit FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    assert!(session.execute(&statement, &[], false).is_err());
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM csv_limit").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn mo_text_load_batches_atomically_and_preserves_values() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

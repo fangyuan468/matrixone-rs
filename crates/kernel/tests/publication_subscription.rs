@@ -1,11 +1,18 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
 
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+#[cfg(not(feature = "rocks-sql"))]
 const PUBLICATIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("publications_v1");
 
 fn create_account(sys: &mut Session, name: &str) {
@@ -532,19 +539,30 @@ fn publication_ddl_rolls_back_and_corrupt_metadata_fails_closed() {
     );
     drop(sys);
     fixture.engine.take();
-    let database = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = database.begin_write().unwrap();
-    let key = {
-        let table = tx.open_table(PUBLICATIONS).unwrap();
-        let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
-        key.value().to_owned()
-    };
-    tx.open_table(PUBLICATIONS)
-        .unwrap()
-        .insert(key.as_str(), b"not-json".as_slice())
-        .unwrap();
-    tx.commit().unwrap();
-    drop(database);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let table = "publications_v1";
+        let key = physical::keys_in(&db, table).into_iter().next().unwrap();
+        db.put(physical::key(table, key.as_bytes()), b"not-json")
+            .unwrap();
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let database = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = database.begin_write().unwrap();
+        let key = {
+            let table = tx.open_table(PUBLICATIONS).unwrap();
+            let (key, _) = table.iter().unwrap().next().unwrap().unwrap();
+            key.value().to_owned()
+        };
+        tx.open_table(PUBLICATIONS)
+            .unwrap()
+            .insert(key.as_str(), b"not-json".as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        drop(database);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 
     let mut fixture = Fixture::new();
@@ -556,14 +574,23 @@ fn publication_ddl_rolls_back_and_corrupt_metadata_fails_closed() {
     );
     drop(sys);
     fixture.engine.take();
-    let database = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = database.begin_write().unwrap();
-    tx.open_table(FORMAT)
-        .unwrap()
-        .insert("version", 74)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(database);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        db.put(physical::key("format", b"version"), 74u64.to_le_bytes())
+            .unwrap();
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let database = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = database.begin_write().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 74)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(database);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

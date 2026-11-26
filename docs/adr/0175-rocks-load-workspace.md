@@ -1,5 +1,51 @@
 # ADR 0175 · Rocks 文本 LOAD 写工作区（第一阶段）
 
+## 2026-11-26：普通文本 LOAD 的 DOUBLE
+
+无精度声明的 DOUBLE 文本字段在 LOAD 解析阶段严格转换有限十进制数，
+非法尾缀、非有限值、溢出以及尚未验收的特殊语法明确拒绝；空字段和 NULL
+沿用现行规则。列信息跟随已有映射进入串行、并行及事务路径，后续权限、
+约束和原子提交沿用现有 owner。固定精度 DOUBLE、FLOAT、DECIMAL、Parquet
+和普通 SQL 赋值不改变。固定 MO `getColData` 对无固定精度使用 `ParseFloat`，
+本次仅接受其中经验证的有限十进制子集，未声明完整语法兼容。
+非零数下溢为零、非有限值、十六进制及下划线显式拒绝；当前 Go 标准库的
+`ParseFloat` 对其中部分形态接受，属于已知差异。仅声明宽度的 DOUBLE 暂不
+进入新转换，仍沿用原路径。
+
+## 2026-11-26：会话模式控制文本 LOAD 字段数
+
+普通文本 LOAD 使用当前会话已有的 `STRICT_TRANS_TABLES` 判断字段数；严格模式
+保留既有检查。非严格模式中缺失的映射字段为 NULL，多余字段丢弃，按完整记录
+检查词法；显式空字段仍按已有类型及并行选项转换。未映射列仍走 INSERT 默认值，
+约束、授权、事务和预算沿用原 owner。参考固定 MO `StrictSqlMode` 与
+`checkLineStrict/getOneRowData`；LOCAL、STRICT 子句及其他 sql_mode 不因本项开放。
+
+## 2026-11-26：文本 LOAD 格式子句后的目标列清单
+
+文本 LOAD 支持在 FIELDS、LINES 与 IGNORE 子句之后、PARALLEL 之前声明目标列，
+与固定 MO 的 `tail_param_opt` 顺序一致，并保留现有表名后的列清单写法。
+两种写法共用现有 INSERT 列绑定、授权、默认值、约束和事务；不接受多个列清单，
+也不因此支持变量列、SET、LOCAL、其他格式选项或非严格缺失列。
+
+## 2026-11-26：文本字段按目标类型处理空值
+
+文本 LOAD 在解析之后、既有 INSERT 赋值和约束之前，按选中列类型处理字段。
+字符串、二进制与 JSON 保留原内容；其他类型先去除首尾空白，空字段默认为
+NULL。用户显式请求 `PARALLEL 'true'` 时，bool、整数、浮点和 decimal 的
+空字段改为零；此处使用请求值，与实际 worker 数量无关。显式 `\N` 和未引用
+`NULL` 保持 NULL。参考固定 MO 的 `getColData`、`shouldLoadEmptyNumericAsZero`
+及规划器保留 `ParallelLoadRequested` 的行为。当前只接受严格列数，缺失列、
+自定义 NULL 映射与 LOCAL 的其他模式不在该增量范围；Parquet 路径不变。
+
+## 2026-11-26：文本读取按逻辑记录分批
+
+文本读取在现有权限检查及写入事务内部按 CSV 逻辑记录切批，默认双引号、
+双引号折叠与反斜杠转义；引号内分隔符和换行属于字段。`IGNORE n LINES`
+在解析记录后、字段数量及目标类型检查前跳过记录。单条记录仍受 16 MiB
+限制，错误和取消沿原 sink 事务传播。参考固定 MO 的 `NewCsvReader`、
+`makeBatchRows` 和 `csvparser`；OUTFILE、目标类型转换和其他文本选项仍
+是独立边界，不改变写入发布及持久格式。
+
 ## 2026-11-25：自动提交文本 LOAD 接入受限物理代
 
 自动提交文本 LOAD 在 Engine 写许可及原生写事务内完成租户、权限、表形状和空状态检查；
