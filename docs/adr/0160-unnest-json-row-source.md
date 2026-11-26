@@ -23,10 +23,10 @@ JSON/JSON 比较允许数组和对象保留规范化 JSON 文本，由既有 JSO
 
 ## 保留边界
 
-通用 SELECT CTE lowering 和多来源持久视图查询仍是既有独立边界；`WITH x AS (...) SELECT ... FROM x, UNNEST(...)` 及对应 CREATE VIEW 明确报错。本块不扩张 CTE/view 存储契约。普通 ON JOIN 不会被误判为 APPLY；OUTER APPLY、任意 lateral derived、动态路径参数、递归路径和其他表函数不在本块范围。
+合流后，`WITH x AS (...) SELECT ... FROM x, UNNEST(...)` 通过普通非递归 CTE 展开绑定到既有 APPLY 执行。以同一形态创建多来源持久视图仍会报错。普通 ON JOIN 不会被误判为 APPLY；OUTER APPLY、任意 lateral derived、动态路径参数、递归路径和其他表函数不在本块范围。
 
 ## 验证要求
 
-集中测试覆盖七列元数据、对象/数组、默认及派生列标签、标量/空容器 outer、SQL/JSON null、非法 JSON/path、参数文档、PREPARE、存储表/派生左源、CROSS APPLY、EXPLAIN、普通 ON JOIN 拒绝和上述 CTE/view 显式边界。Matrixflow 测试使用原 SQL 验证 `this` 父 JSON 相等和参数化 escaped LIKE。
+集中测试覆盖七列元数据、对象/数组、默认及派生列标签、标量/空容器 outer、SQL/JSON null、非法 JSON/path、参数文档、PREPARE、存储表/派生左源、CROSS APPLY、EXPLAIN、普通 ON JOIN 拒绝、CTE 返回路径和多来源持久视图拒绝。Matrixflow 测试使用原 SQL 验证 `this` 父 JSON 相等和参数化 escaped LIKE。
 
 相邻回归覆盖派生表、生成行源、JOIN、JSON、PREPARE 和视图权限。最终运行全目标 Clippy、release build、inventory 和静态检查；以第 90 块冻结程序采集 `function/table_func_unnest.test` 基线，再用本块同一冻结候选串行回放并逐语句比较成功 SQL 与完整错误块。官方文件未覆盖的 Matrixflow 原形状由 Rust 参数化测试验收。

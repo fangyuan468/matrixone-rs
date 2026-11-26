@@ -243,14 +243,15 @@ fn lateral_unnest_binds_stored_derived_and_cross_apply_sources() {
             Cell::Json("4".into()),
         ]]
     );
-    assert!(
-        session
-            .execute(
-                "WITH x AS (SELECT a,b FROM t WHERE b=2) SELECT x.b,u.path FROM x,unnest(x.a) u",
-                &[],
-                false,
-            )
-            .is_err()
+    assert_eq!(
+        sql(
+            &mut session,
+            "WITH x AS (SELECT a,b FROM t WHERE b=2) SELECT x.b,u.path FROM x,unnest(x.a) u",
+        )
+        .rows,
+        (0..7)
+            .map(|index| vec![Cell::Int(2), Cell::Text(format!("$[{index}]"))])
+            .collect::<Vec<_>>()
     );
     let prepared = session
         .execute("SELECT f.path FROM t,unnest(t.a,'$.b',false) f", &[], true)

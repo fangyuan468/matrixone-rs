@@ -788,11 +788,7 @@ impl View<'_> {
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
         #[cfg(feature = "rocks-sql")]
         if self.tenant() != 0 && self.virtual_system_table(name)? == Some(SystemTable::Pitr) {
-            return Err(Error::new(
-                1064,
-                "42000",
-                "system PITR catalog is not accessible",
-            ));
+            return Err(Error::new(1146, "42S02", format!("no such table {name}")));
         }
         if matches!(self, Self::Read(_, tenant, _) | Self::Write(_, tenant, _) if *tenant != 0)
             && self.virtual_system_table(name)? == Some(SystemTable::Account)
