@@ -278,10 +278,7 @@ pub(super) fn candidate(
                         crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
                     )
             })
-            && !match &view {
-                View::Read(tx, _, _) => tx.has_column_layout().map_err(storage)?,
-                View::Write(tx, _, _) => tx.has_column_layout().map_err(storage)?,
-            };
+            && !view.table_has_column_blocks(&name)?;
         if write && !schema.indexes.is_empty() && !shared_write {
             return Ok(None);
         }

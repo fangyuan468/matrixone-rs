@@ -10,6 +10,49 @@ use std::{
 };
 
 #[test]
+fn unrelated_column_blocks_do_not_serialize_point_writers() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "CREATE TABLE fact(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    let values = (0..640)
+        .map(|id| format!("({id},1)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut a, &format!("INSERT INTO fact VALUES {values}"));
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut b, "BEGIN");
+    sql(&mut b, "UPDATE t SET v=21 WHERE id=2");
+    // Reclassification from a write view must use the same table-scoped test.
+    sql(&mut a, "UPDATE t SET v=12 WHERE id=1");
+    sql(&mut b, "COMMIT");
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(21)]]
+    );
+    // A write against the block-owning table must not bypass another writer.
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    assert_eq!(
+        b.execute("UPDATE fact SET v=9 WHERE id=1", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut a, "ROLLBACK");
+    sql(&mut b, "UPDATE fact SET v=9 WHERE id=1");
+    assert_eq!(
+        sql(&mut b, "SELECT SUM(v) FROM fact").rows,
+        vec![vec![Cell::Int(648)]]
+    );
+}
+
+#[test]
 fn disjoint_delete_insert_transactions_keep_private_writes_and_commit() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();

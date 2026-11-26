@@ -1039,18 +1039,32 @@ impl View<'_> {
     }
     #[cfg(feature = "rocks-sql")]
     pub(crate) fn has_column_blocks(&self, name: &str) -> Result<bool> {
-        let Self::Read(tx, _, _) = self else {
+        if !matches!(self, Self::Read(..)) {
             return Ok(false);
-        };
-        if !tx.has_column_layout().map_err(storage)? {
+        }
+        self.table_has_column_blocks(name)
+    }
+
+    // Admission also needs the write overlay; unlike scan eligibility this
+    // does not permit column scans from a write transaction.
+    #[cfg(feature = "rocks-sql")]
+    pub(crate) fn table_has_column_blocks(&self, name: &str) -> Result<bool> {
+        let enabled = match self {
+            Self::Read(tx, _, _) => tx.has_column_layout(),
+            Self::Write(tx, _, _) => tx.has_column_layout(),
+        }
+        .map_err(storage)?;
+        if !enabled {
             return Ok(false);
         }
         let name = self.read_key(name)?;
         let start = format!("{name}/");
         let end = format!("{name}0");
-        let headers = tx
-            .open_table(crate::rocks::columns::BLOCKS)
-            .map_err(storage)?;
+        let headers = match self {
+            Self::Read(tx, _, _) => tx.open_table(crate::rocks::columns::BLOCKS),
+            Self::Write(tx, _, _) => tx.open_table(crate::rocks::columns::BLOCKS),
+        }
+        .map_err(storage)?;
         Ok(headers
             .range(start.as_str()..end.as_str())
             .map_err(storage)?
