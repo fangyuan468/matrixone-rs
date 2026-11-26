@@ -702,6 +702,40 @@ pub(crate) fn publish_seal(
     )
 }
 
+/// Locate the newest version visible in this snapshot, including tombstones.
+/// Uses the descending-sequence RowPosition index and examines at most one
+/// record. The caller must charge the returned key/value and RocksDB iterator
+/// scratch separately; max_bytes rejects oversized position records.
+pub(crate) fn visible_version(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    max_bytes: usize,
+) -> Result<Option<u64>> {
+    let start = format::row_position_key(tenant, table, row_id, view.read_seq);
+    let prefix = &start[..start.len() - 8];
+    let mut page = view.snapshot().column_page(prefix, &start, 1)?;
+    let Some(item) = page.next() else {
+        return Ok(None);
+    };
+    let (key, value) = item?;
+    if key.len() != start.len()
+        || key
+            .len()
+            .checked_add(value.len())
+            .is_none_or(|n| n > max_bytes)
+    {
+        return Err(invalid("invalid or oversized row position"));
+    }
+    let seq = !u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+    if seq == 0 || seq > view.read_seq {
+        return Err(invalid("invalid row position sequence"));
+    }
+    let _: Position = decode(&value)?;
+    Ok(Some(seq))
+}
+
 /// Fetch a specific logical row version through its snapshot-local location.
 pub(crate) fn read_version(
     view: &mvcc::ReadView<'_>,
