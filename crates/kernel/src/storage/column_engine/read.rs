@@ -316,6 +316,81 @@ pub(crate) struct DeltaRow {
     pub(crate) row: Option<crate::types::Row>,
 }
 
+/// A comparison already bound to a stable column ID and its exact SQL kind.
+/// Callers may construct numeric comparisons only when the binder has proved
+/// that SQL comparison and the column's sort/equality encoding agree (no
+/// coercion). Unsupported expressions must not be represented here.
+#[allow(dead_code)]
+pub(crate) enum PruneOp {
+    Eq(crate::types::Cell),
+    Lt(crate::types::Cell),
+    Le(crate::types::Cell),
+    Gt(crate::types::Cell),
+    Ge(crate::types::Cell),
+    IsNull,
+    IsNotNull,
+}
+
+#[allow(dead_code)]
+pub(crate) struct PrunePredicate {
+    pub(crate) column_id: u32,
+    pub(crate) kind: crate::types::Kind,
+    pub(crate) op: PruneOp,
+}
+
+impl PrunePredicate {
+    /// `encoded_stats` must be for this exact block, column, schema and kind,
+    /// atomically published with the column. Existing BlockMeta.statistics has
+    /// no column identity and must not be passed here without such a contract.
+    /// Missing, invalid, wrong-row-count or unsupported statistics retain the block.
+    /// Column identity and kind cannot be inferred from the encoded bytes.
+    #[allow(dead_code)]
+    pub(crate) fn may_match(&self, rows: u32, encoded_stats: Option<&[u8]>) -> bool {
+        use super::column_format as format;
+        use crate::types::{Cell, Kind};
+        let Some(stats) = encoded_stats.and_then(|s| format::decode_stats(s, rows).ok()) else {
+            return true;
+        };
+        match &self.op {
+            PruneOp::IsNull => stats.may_be_null(),
+            PruneOp::IsNotNull => stats.may_be_non_null(),
+            op => {
+                let value = match op {
+                    PruneOp::Eq(v)
+                    | PruneOp::Lt(v)
+                    | PruneOp::Le(v)
+                    | PruneOp::Gt(v)
+                    | PruneOp::Ge(v) => v,
+                    _ => unreachable!(),
+                };
+                // Only exact integer comparisons are established here. In
+                // particular, text collations and mixed numeric coercions are
+                // not inferred from the storage representation.
+                if !matches!(
+                    (&self.kind, value),
+                    (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_))
+                ) {
+                    return true;
+                }
+                let Ok(key) = format::sort_key_field(&self.kind, value) else {
+                    return true;
+                };
+                match op {
+                    PruneOp::Eq(_) => {
+                        stats.may_intersect(Some((&key, true)), Some((&key, true)))
+                            && stats.may_contain(&key)
+                    }
+                    PruneOp::Lt(_) => stats.may_intersect(None, Some((&key, false))),
+                    PruneOp::Le(_) => stats.may_intersect(None, Some((&key, true))),
+                    PruneOp::Gt(_) => stats.may_intersect(Some((&key, false)), None),
+                    PruneOp::Ge(_) => stats.may_intersect(Some((&key, true)), None),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ScanInputs {
     pub(crate) coverage: std::collections::BTreeMap<u64, Vec<Coverage>>,
@@ -555,11 +630,79 @@ mod rocks_scan_tests {
     use std::sync::atomic::Ordering;
 
     #[test]
+    fn bound_statistics_are_conservative_and_use_null_range_and_bloom() {
+        use PruneOp::*;
+        let encoded =
+            format::encode_column(&Kind::Int, 1, &[Cell::Int(1), Cell::Null, Cell::Int(100)])
+                .unwrap();
+        let bytes = format::encode_stats(&encoded.stats).unwrap();
+        let check = |op| {
+            PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op,
+            }
+            .may_match(3, Some(&bytes))
+        };
+        assert!(check(IsNull));
+        assert!(check(IsNotNull));
+        assert!(check(Eq(Cell::Int(1))));
+        assert!(!check(Lt(Cell::Int(1))));
+        assert!(check(Le(Cell::Int(1))));
+        assert!(!check(Gt(Cell::Int(100))));
+        assert!(check(Ge(Cell::Int(100))));
+        // Probe a gap inside the ZoneMap and find a definite Bloom miss.
+        assert!((2..100).any(|n| !check(Eq(Cell::Int(n)))));
+        let pred = PrunePredicate {
+            column_id: 2,
+            kind: Kind::Int,
+            op: Eq(Cell::Int(999)),
+        };
+        assert!(pred.may_match(3, None));
+        assert!(pred.may_match(4, Some(&bytes)));
+        let mut corrupt = bytes.clone();
+        corrupt[4] ^= 1;
+        assert!(pred.may_match(3, Some(&corrupt)));
+        let mixed = PrunePredicate {
+            column_id: 2,
+            kind: Kind::Int,
+            op: Eq(Cell::UInt(999)),
+        };
+        assert!(mixed.may_match(3, Some(&bytes)));
+        let nulls = format::encode_column(&Kind::Int, 1, &[Cell::Null, Cell::Null]).unwrap();
+        let null_bytes = format::encode_stats(&nulls.stats).unwrap();
+        assert!(
+            !PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: IsNotNull
+            }
+            .may_match(2, Some(&null_bytes))
+        );
+        assert!(
+            !PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: Eq(Cell::Int(1))
+            }
+            .may_match(2, Some(&null_bytes))
+        );
+        assert!(
+            PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: IsNull
+            }
+            .may_match(2, Some(&null_bytes))
+        );
+    }
+
+    #[test]
     fn real_catalog_pruning_projection_and_independent_delta() {
         let dir = std::env::temp_dir().join(format!("mors-column-read-{}", std::process::id()));
         let db = Database::builder().create(&dir).unwrap();
         let publisher = mvcc::Publisher::open(&db).unwrap();
-        let fields: Vec<Field> = ["k", "v", "unused"]
+        let mut fields: Vec<Field> = ["k", "v", "unused"]
             .iter()
             .map(|name| {
                 serde_json::from_value(
@@ -568,17 +711,44 @@ mod rocks_scan_tests {
                 .unwrap()
             })
             .collect();
+        for (name, kind) in [
+            ("bytes", Kind::Binary),
+            ("wide", Kind::Decimal(65, 2)),
+            ("json", Kind::Json),
+            ("vec", Kind::Vector64(2)),
+        ] {
+            fields.push(
+                serde_json::from_value(
+                    serde_json::json!({"name": name, "kind": kind, "nullable": true}),
+                )
+                .unwrap(),
+            );
+        }
         let schema: Schema =
             serde_json::from_value(serde_json::json!({"fields": fields, "primary": null})).unwrap();
         let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+        let stats = std::cell::RefCell::new(std::collections::BTreeMap::new());
         let make_block = |tx: &crate::kv::WriteTransaction,
                           id,
                           rows: Vec<Vec<Cell>>|
          -> std::io::Result<catalog::BlockMeta> {
             let mut refs = Vec::new();
             for (col, values) in rows.iter().enumerate() {
-                let kind = if col < 2 { Kind::Uint64 } else { Kind::Int };
-                let payload = format::encode_column(&kind, 1, values).unwrap().bytes;
+                let kind = match col {
+                    0 | 1 => Kind::Uint64,
+                    2..=4 => Kind::Int,
+                    5 => Kind::Binary,
+                    6 => Kind::Decimal(65, 2),
+                    7 => Kind::Json,
+                    8 => Kind::Vector64(2),
+                    _ => unreachable!(),
+                };
+                let encoded = format::encode_column(&kind, 1, values).unwrap();
+                stats.borrow_mut().insert(
+                    (id, col as u32),
+                    format::encode_stats(&encoded.stats).unwrap(),
+                );
+                let payload = encoded.bytes;
                 tx.column_put(format::column_key(1, 2, id, col as u32), &payload)?;
                 refs.push(catalog::ColumnRef {
                     column_id: col as u32,
@@ -611,6 +781,13 @@ mod rocks_scan_tests {
                         vec![Cell::Int(1), Cell::Int(2)],
                         vec![Cell::Int(11), Cell::Int(22)],
                         vec![Cell::Int(111), Cell::Int(222)],
+                        vec![Cell::Binary(vec![0, 255]), Cell::Null],
+                        vec![
+                            Cell::Decimal("1234567890123456789012345678901234567890.10".into()),
+                            Cell::Null,
+                        ],
+                        vec![Cell::Json("{\"v\":1}".into()), Cell::Null],
+                        vec![Cell::Vector64(vec![1.0, 2.0]), Cell::Null],
                     ],
                 )?;
                 catalog::publish(tx, 1, 2, 0, &cs, &[block])
@@ -626,29 +803,51 @@ mod rocks_scan_tests {
         let inputs = ScanInputs {
             coverage: [(
                 10,
-                vec![Coverage {
-                    offset: 0,
-                    row_id: 5,
-                    begin_seq: 2,
-                }],
+                vec![
+                    Coverage {
+                        offset: 0,
+                        row_id: 5,
+                        begin_seq: 2,
+                    },
+                    Coverage {
+                        offset: 1,
+                        row_id: 6,
+                        begin_seq: 2,
+                    },
+                ],
             )]
             .into_iter()
             .collect(),
-            deltas: vec![DeltaRow {
-                row_id: 5,
-                begin_seq: 2,
-                row: Some(vec![Cell::Int(9), Cell::Int(99), Cell::Int(999)]),
-            }],
+            deltas: vec![
+                DeltaRow {
+                    row_id: 5,
+                    begin_seq: 2,
+                    row: Some(vec![
+                        Cell::Int(9),
+                        Cell::Int(99),
+                        Cell::Int(999),
+                        Cell::Binary(vec![7]),
+                        Cell::Decimal("1.00".into()),
+                        Cell::Json("{}".into()),
+                        Cell::Vector64(vec![3.0, 4.0]),
+                    ]),
+                },
+                DeltaRow {
+                    row_id: 6,
+                    begin_seq: 2,
+                    row: None,
+                },
+            ],
         };
         let cancel = AtomicBool::new(false);
         let mut output = Vec::new();
         let trace = scan(
-            &view,
+            &old,
             1,
             2,
             &schema,
-            &[false, true, false],
-            &[true, false, false],
+            &[false, true, false, false, false, false, false],
+            &[true, false, false, false, false, false, false],
             &inputs,
             1_000_000,
             &cancel,
@@ -662,20 +861,56 @@ mod rocks_scan_tests {
             },
         )
         .unwrap();
-        assert_eq!(output, vec![Cell::Int(22), Cell::Int(99)]);
+        assert_eq!(output, vec![Cell::Int(22)]);
+        assert_eq!(trace.blocks, vec![10]);
         assert_eq!(trace.columns, vec![(10, 0), (10, 1), (10, 2), (10, 3)]);
         output.clear();
+        scan(
+            &view,
+            1,
+            2,
+            &schema,
+            &[false, true, false, false, false, false, false],
+            &[false, false, false, false, false, false, false],
+            &inputs,
+            1_000_000,
+            &cancel,
+            |_| Ok(true),
+            |_| Ok(true),
+            |batch| {
+                for i in 0..batch.rows() {
+                    output.push(batch.row(i).value(1)?.into_cell());
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(output, vec![Cell::Int(99)]); // update survives; deleted base is suppressed
+        output.clear();
+        let prune = PrunePredicate {
+            column_id: 2,
+            kind: Kind::Int,
+            op: PruneOp::Eq(Cell::Int(9)),
+        };
         let trace = scan(
             &view,
             1,
             2,
             &schema,
-            &[false, true, false],
-            &[true, false, false],
+            &[false, true, false, false, false, false, false],
+            &[true, false, false, false, false, false, false],
             &inputs,
             1_000_000,
             &cancel,
-            |_| Ok(false),
+            |block| {
+                Ok(prune.may_match(
+                    block.rows,
+                    stats
+                        .borrow()
+                        .get(&(block.block_id, prune.column_id))
+                        .map(Vec::as_slice),
+                ))
+            },
             |r| Ok(matches!(r[0], Cell::Int(9))),
             |b| {
                 output.push(b.row(0).value(1)?.into_cell());
@@ -683,16 +918,106 @@ mod rocks_scan_tests {
             },
         )
         .unwrap();
+        assert!(trace.blocks.is_empty());
         assert!(trace.columns.is_empty());
         assert_eq!(output, vec![Cell::Int(99)]);
+        // Backpressure stops after the first full batch, even with more deltas.
+        let many = ScanInputs {
+            deltas: (0..(crate::batch::BATCH_ROWS + 1))
+                .map(|i| DeltaRow {
+                    row_id: i as u64 + 100,
+                    begin_seq: 1,
+                    row: Some(vec![
+                        Cell::Int(i as i64),
+                        Cell::Int(i as i64),
+                        Cell::Null,
+                        Cell::Null,
+                        Cell::Null,
+                        Cell::Null,
+                        Cell::Null,
+                    ]),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut batches = Vec::new();
+        let trace = scan(
+            &view,
+            1,
+            2,
+            &schema,
+            &[false, true, false, false, false, false, false],
+            &[false, false, false, false, false, false, false],
+            &many,
+            1_000_000,
+            &cancel,
+            |_| Ok(false),
+            |_| Ok(true),
+            |batch| {
+                batches.push(batch.rows());
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(batches, vec![crate::batch::BATCH_ROWS]);
+        assert!(trace.blocks.is_empty() && trace.columns.is_empty());
         output.clear();
+        let mut wide_rows = Vec::new();
+        let trace = scan(
+            &old,
+            1,
+            2,
+            &schema,
+            &[false, false, false, true, true, true, true],
+            &[true, false, false, false, false, false, false],
+            &ScanInputs::default(),
+            1_000_000,
+            &cancel,
+            |_| Ok(true),
+            |row| Ok(matches!(row[0], Cell::Int(1 | 2))),
+            |batch| {
+                for i in 0..batch.rows() {
+                    wide_rows.push(
+                        (3..7)
+                            .map(|c| batch.row(i).value(c).unwrap().into_cell())
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            wide_rows,
+            vec![
+                vec![
+                    Cell::Binary(vec![0, 255]),
+                    Cell::Decimal("1234567890123456789012345678901234567890.10".into()),
+                    Cell::Json("{\"v\":1}".into()),
+                    Cell::Vector64(vec![1.0, 2.0])
+                ],
+                vec![Cell::Null, Cell::Null, Cell::Null, Cell::Null]
+            ]
+        );
+        assert_eq!(
+            trace.columns,
+            vec![
+                (10, 0),
+                (10, 1),
+                (10, 2),
+                (10, 5),
+                (10, 6),
+                (10, 7),
+                (10, 8)
+            ]
+        );
         scan(
             &old,
             1,
             2,
             &schema,
-            &[false, true, false],
-            &[true, false, false],
+            &[false, true, false, false, false, false, false],
+            &[true, false, false, false, false, false, false],
             &inputs,
             1_000_000,
             &cancel,
@@ -713,8 +1038,8 @@ mod rocks_scan_tests {
                 1,
                 2,
                 &schema,
-                &[true, true, true],
-                &[false, false, false],
+                &[true, true, true, true, true, true, true],
+                &[false, false, false, false, false, false, false],
                 &inputs,
                 1,
                 &cancel,
@@ -724,6 +1049,28 @@ mod rocks_scan_tests {
             )
             .is_err()
         );
+        assert_eq!(
+            scan(
+                &old,
+                1,
+                2,
+                &schema,
+                &[false, true, false, false, false, false, false],
+                &[false, false, false, false, false, false, false],
+                &ScanInputs::default(),
+                1_000_000,
+                &cancel,
+                |_| Ok(true),
+                |_| Ok(true),
+                |_| {
+                    cancel.store(true, Ordering::Release);
+                    Ok(true)
+                }
+            )
+            .unwrap_err()
+            .code,
+            1317
+        );
         cancel.store(true, Ordering::Release);
         assert_eq!(
             scan(
@@ -731,8 +1078,8 @@ mod rocks_scan_tests {
                 1,
                 2,
                 &schema,
-                &[true, true, true],
-                &[false, false, false],
+                &[true, true, true, true, true, true, true],
+                &[false, false, false, false, false, false, false],
                 &inputs,
                 1_000_000,
                 &cancel,

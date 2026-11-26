@@ -125,7 +125,7 @@
 | [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 1154 |
 | [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 1407 |
 | [crates/kernel/src/storage/column_engine/mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) | 785 |
-| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 753 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 1100 |
 | [crates/kernel/src/storage/column_engine/write.rs](../crates/kernel/src/storage/column_engine/write.rs) | 900 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -571,6 +571,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 16 |
 
-合计 564 个代码文件，226072 行。
+合计 564 个代码文件，226419 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
