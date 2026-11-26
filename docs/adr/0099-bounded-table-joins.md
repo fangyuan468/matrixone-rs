@@ -31,3 +31,7 @@ ON 的 AND 条件中，可证明同键表示的跨侧直接列等值使用标准
 ### 2026-11-26：有界 JOIN 键批和外连接匹配
 
 沿用同一事务视图、完整 ON 与原有逻辑预算：哈希构建使用键列批、分组 ID 和有序重复行选择列表；只读存储探测叶在固定宽度、DATE、DECIMAL 和经完整快照统计证明有界的文本投影上消费批。外连接只有 ON 全部成立后才标记构建行，并保留未命中行。简单确定性的只读 INNER JOIN 子树可缓冲有界行组提取键列，遇到不支持的类型、表达式或预算不足回退。溢写分区沿用既有序列化和预算，只复用新的有界构建；不改变存储格式、事务契约或公开 SQL 行为。固定 MO 参考 `pkg/common/hashmap/iterator.go::{Insert,Find}`、`pkg/sql/colexec/hashbuild/hashmap.go::buildHashmap` 和 `pkg/sql/colexec/hashjoin/join.go::probe`，仅适配机制，不复制其代码；上游 Apache-2.0。聚合批分组和通用批 spill 仍待实现。
+
+### 2026-11-26：外部 JOIN 稀疏分区（待验收）
+
+固定 MO `pkg/sql/colexec/hashjoin/spill.go::{makeSpillBucketWriters,container.flushBucketBuffer}` 在非空批首次写入时创建 spill 文件，并以文件生命周期清理；上游 Apache-2.0，本实现只借鉴按需分配机制，不复制 Go 代码。Rust 既有外部 JOIN 改为仅在某侧某分区首次写入时创建该分区的私有临时文件；空分区读取仍检查取消，退出时先关闭文件并丢弃未完成缓冲，只删除成功创建的路径，继续释放本算子已计入的共享 spill 费用。文件创建失败不会清理预先存在的同名文件。该变化不影响哈希分桶、残余、外连接匹配、快照和权限入口；所有分区均被写入时仍可打开原有数量的句柄，递归重分桶、统一请求内存预算和 MO 云端 spill 未实现。双后端定向分区及 SQL 测试已通过，真实 I/O 故障、权限和官方文件验收待完成。

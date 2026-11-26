@@ -1410,6 +1410,32 @@ fn external_join_preserves_outer_rows_nulls_duplicates_and_early_stop() {
             "{query}"
         );
     }
+    let residual = "SELECT COUNT(*),COUNT(l.payload),COUNT(r.payload) FROM \
+                    external_l l LEFT JOIN external_r r \
+                    ON l.id=r.id AND l.id<>1";
+    assert_eq!(
+        sql(&mut session, residual).rows,
+        vec![vec![Cell::Int(438), Cell::Int(438), Cell::Int(432)]]
+    );
+    let query = "SELECT COUNT(*),COUNT(l.payload),COUNT(r.payload) FROM \
+                 external_l l JOIN external_r r ON l.id=r.id";
+    let mut reader = fixture.session();
+    sql(&mut reader, "BEGIN");
+    let snapshot = sql(&mut reader, query).rows;
+    assert_eq!(
+        snapshot,
+        vec![vec![Cell::Int(441), Cell::Int(441), Cell::Int(441)]]
+    );
+    sql(
+        &mut session,
+        "INSERT INTO external_l VALUES(1,REPEAT('y',30000))",
+    );
+    assert_eq!(sql(&mut reader, query).rows, snapshot);
+    sql(&mut reader, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, query).rows,
+        vec![vec![Cell::Int(444), Cell::Int(444), Cell::Int(444)]]
+    );
     assert_eq!(
         sql(
             &mut session,
