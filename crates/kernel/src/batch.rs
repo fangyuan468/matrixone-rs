@@ -1263,18 +1263,6 @@ mod fast_scan_tests {
         for (i, value) in row.iter().enumerate() {
             assert_eq!(batch.row(0).value(i).unwrap().into_cell(), *value);
         }
-        let block =
-            crate::storage::column_format::encode_block(&schema, 7, &batch, 1_000_000).unwrap();
-        assert_eq!(block.rows, 1);
-        for (i, column) in block.columns.iter().enumerate() {
-            let decoded = crate::storage::column_format::decode_column(
-                &schema.fields[i].kind,
-                7,
-                &column.bytes,
-            )
-            .unwrap();
-            assert_eq!(decoded, vec![row[i].clone()]);
-        }
         let encoded: Vec<_> = (0..row.len())
             .map(|i| batch.column_bytes(i).unwrap())
             .collect();

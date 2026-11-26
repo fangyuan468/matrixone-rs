@@ -1294,27 +1294,53 @@ mod tests {
     }
     #[test]
     fn batch_entry_checks_budget_and_schema() {
-        let schema: Schema = serde_json::from_str(r#"{"fields":[{"name":"id","kind":"Int","nullable":false},{"name":"name","kind":"Text","nullable":true}]}"#).unwrap();
+        let values = [
+            (Kind::Int, Cell::Int(1)),
+            (Kind::Text, Cell::Text("one".into())),
+            (
+                Kind::Decimal(65, 2),
+                Cell::Decimal("123456789012345678901234567890123456789.12".into()),
+            ),
+            (Kind::Binary, Cell::Binary(vec![0, 255])),
+            (Kind::Json, Cell::Json(r#"{"a":1}"#.into())),
+            (Kind::Vector(2), Cell::Vector(vec![1.0, 2.0])),
+            (Kind::Vector64(2), Cell::Vector64(vec![3.0, 4.0])),
+        ];
+        let fields: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, _))| {
+                serde_json::json!({"name": format!("c{i}"), "kind": kind, "nullable": i != 0})
+            })
+            .collect();
+        let schema: Schema = serde_json::from_value(serde_json::json!({"fields": fields})).unwrap();
         let mut batch = DataBatch::new(&schema, None).unwrap();
-        for row in [
-            vec![Cell::Int(1), Cell::Text("one".into())],
-            vec![Cell::Int(2), Cell::Null],
-        ] {
-            for (i, v) in row.iter().enumerate() {
-                batch.push_projected_value(i, v).unwrap();
-            }
-            batch.finish_projected_row();
+        for (i, (_, value)) in values.iter().enumerate() {
+            batch.push_projected_value(i, value).unwrap();
         }
+        batch.finish_projected_row();
+        let second_row = [
+            Cell::Int(2),
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+        ];
+        for (i, value) in second_row.iter().enumerate() {
+            batch.push_projected_value(i, value).unwrap();
+        }
+        batch.finish_projected_row();
         let block = encode_block(&schema, 10, &batch, 4096).unwrap();
         assert_eq!(block.rows, 2);
-        assert_eq!(
-            decode_column(&Kind::Int, 10, &block.columns[0].bytes).unwrap(),
-            vec![Cell::Int(1), Cell::Int(2)]
-        );
-        assert_eq!(
-            decode_column(&Kind::Text, 10, &block.columns[1].bytes).unwrap(),
-            vec![Cell::Text("one".into()), Cell::Null]
-        );
+        assert_eq!(block.columns.len(), values.len());
+        for (i, (kind, value)) in values.into_iter().enumerate() {
+            assert_eq!(
+                decode_column(&kind, 10, &block.columns[i].bytes).unwrap(),
+                vec![value, second_row[i].clone()]
+            );
+        }
         assert!(encode_block(&schema, 10, &batch, 1).is_err());
     }
     #[test]
