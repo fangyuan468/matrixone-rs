@@ -236,6 +236,19 @@ impl Engine {
         path: &Path,
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
+        Self::open_configured(path, default_isolation, false)
+    }
+
+    /// Open the explicitly selected, experimental authoritative column layout.
+    pub fn open_column_candidate(path: &Path) -> Result<Arc<Self>> {
+        Self::open_configured(path, TransactionIsolation::Snapshot, true)
+    }
+
+    fn open_configured(
+        path: &Path,
+        default_isolation: TransactionIsolation,
+        column_candidate: bool,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
         if path
@@ -249,6 +262,9 @@ impl Engine {
             .set_cache_size(rocksdb_cache_bytes)
             .create(path.join(crate::storage::DATABASE_FILE))
             .map_err(storage)?;
+        if column_candidate {
+            db.enable_column_candidate();
+        }
         let tx = db.begin_write().map_err(storage)?;
         let version;
         {
@@ -258,7 +274,12 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !(1..=crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION).contains(&version) {
+            let maximum = if column_candidate {
+                crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
+            } else {
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            };
+            if !(1..=maximum).contains(&version) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -1497,6 +1518,7 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        let _column_access = view.column_access();
                         self.check_ctes(&cte_checks, &view, context, true)?;
                         if let Some((source, snapshot)) =
                             crate::snapshots::source(&query, &self.database)?
@@ -2033,6 +2055,9 @@ impl Session {
                                 | crate::sql::Command::Delete(..)
                                 | crate::sql::Command::MergeDataBranch { .. }
                         );
+                        let _column_access = matches!(command, crate::sql::Command::Insert(..))
+                            .then(|| view.column_access())
+                            .flatten();
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (&tx, &view),
@@ -2042,6 +2067,7 @@ impl Session {
                             &creator,
                             initialize_format,
                         )?;
+                        drop(_column_access);
                         restored_databases = dropped;
                         #[cfg(test)]
                         if owned_ddl {
@@ -2076,8 +2102,45 @@ impl Session {
                                 .map_err(|_| storage("temporary database versions lock poisoned"))
                         })
                         .transpose()?;
-                        tx.commit()
-                            .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                        let column_rows = tx.take_column_rows();
+                        if column_rows.is_empty() {
+                            tx.commit()
+                                .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                        } else {
+                            let id = *crate::object_ids::reserve_column_ids_in(
+                                &tx,
+                                crate::object_ids::ColumnIdKind::Transaction,
+                                1,
+                            )?
+                            .start();
+                            match crate::storage::column_mvcc::Publisher::publish_in(
+                                tx,
+                                id,
+                                None,
+                                None,
+                                |tx, seq| {
+                                    for (tenant, table, index, row) in column_rows {
+                                        crate::storage::column_layout::commit_row(
+                                            tx,
+                                            tenant,
+                                            table,
+                                            Some(index),
+                                            seq,
+                                            row,
+                                        )?;
+                                    }
+                                    Ok(())
+                                },
+                            ) {
+                                crate::storage::column_mvcc::CommitOutcome::Committed(_) => {}
+                                crate::storage::column_mvcc::CommitOutcome::Rejected(error) => {
+                                    return Err(storage(error));
+                                }
+                                crate::storage::column_mvcc::CommitOutcome::Unknown(error) => {
+                                    return Err(storage(format!("commit outcome unknown: {error}")));
+                                }
+                            }
+                        }
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {
                                 temporary::record_drop(versions, self.tenant, name)?;

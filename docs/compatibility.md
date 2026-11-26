@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**内部 SQL 候选（2026-11-27）：** 显式选择候选 Engine 后，真实 RocksDB SQL 会话定向测试覆盖单整型主键表的 CREATE、自动提交 INSERT VALUES、扫描与点查、重复键、跨会话及正常重开，断言列目录、热行、索引存在且旧 ROWS 无该表记录。默认 Engine 仍拒绝格式 84；显式写事务、对象发布恢复和完整 SQL 兼容尚未验收。
+
 **第六轮对象布局候选（2026-11-26）：** 目标封存载荷改为不可变本地对象，RocksDB 保存引用与热增量；SQL 格式门禁保持关闭。对象、发布和 SQL 分支尚需合流验证，不能据此声明 SQL 兼容或持久恢复能力。旧候选 MCOL 列值按旧格式识别，新对象引用损坏不回退。见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。
 
 **Partially confirmed（2026-11-26，RocksDB 列式引擎）：** 集成提交 `37a2015` 的 67 项定向测试通过。真实 RocksDB 夹具覆盖候选表的热行写入、点查、排序封存、扫描、更新删除和重开。内核 SQL 会话测试覆盖 READ COMMITTED 与 REPEATABLE READ 复用选定快照。生产 SQL 仍以行记录为权威，SQL Engine 仍拒绝候选格式 84。常规 SQL 建表、写入、查询、重启及同配置性能对比待验收。见 [ADR 0178](adr/0178-rocksdb-column-engine.md#实现与验证状态)。

@@ -1,5 +1,5 @@
 //! Integration fixtures for the SQL owner's native transaction and column MVCC.
-//! These exercise the proposed handoff; SQL does not yet call it in production.
+//! These exercise the SQL handoff and the underlying transaction primitives.
 
 use super::*;
 use crate::storage::column_mvcc::{CommitOutcome, Publisher, ReadView};
@@ -8,6 +8,105 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
     session
         .execute(statement, &[], false)
         .unwrap_or_else(|error| panic!("{statement}: {error:?}"))
+}
+
+#[test]
+fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
+    assert_eq!(
+        sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    let error = session
+        .execute("INSERT INTO t VALUES(3,30),(2,99)", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1062);
+    let error = session
+        .execute("INSERT INTO t VALUES(4,40),(4,41)", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1062);
+    for statement in [
+        "UPDATE t SET v=11 WHERE id=1",
+        "DELETE FROM t WHERE id=1",
+        "TRUNCATE TABLE t",
+        "INSERT IGNORE INTO t VALUES(5,50)",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "unexpected success: {statement}"
+        );
+    }
+    sql(&mut session, "BEGIN");
+    assert!(
+        session
+            .execute("INSERT INTO t VALUES(6,60)", &[], false)
+            .is_err()
+    );
+    sql(&mut session, "ROLLBACK");
+    let mut other = engine.session();
+    assert_eq!(
+        sql(&mut other, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    drop(other);
+    let snapshot = engine.db.begin_read().unwrap();
+    let catalog = snapshot.open_table(CATALOG).unwrap();
+    let encoded = catalog.get("default.t").unwrap().unwrap();
+    let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+    let id = schema.id.unwrap();
+    assert!(crate::storage::column_catalog::catalog_snapshot(&snapshot, 0, id).is_ok());
+    for kind in [KeyKind::Row, KeyKind::Index] {
+        let prefix = table_prefix(kind, 0, id);
+        assert_eq!(
+            snapshot.column_page(&prefix, &prefix, 10).unwrap().count(),
+            2
+        );
+    }
+    let rows = snapshot.open_table(ROWS).unwrap();
+    assert_eq!(rows.range("default.t/".."default.t0").unwrap().count(), 0);
+    drop(rows);
+    drop(encoded);
+    drop(catalog);
+    drop(snapshot);
+    drop(session);
+    drop(engine);
+    assert!(Engine::open(&path).is_err());
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

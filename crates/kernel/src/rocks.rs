@@ -8,7 +8,10 @@ use std::{
     cell::{Cell, RefCell},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 mod codec;
@@ -32,6 +35,7 @@ struct Inner {
     commit: Mutex<()>,
     // True after an auxiliary write has an uncertain sync outcome.
     column_aux: Mutex<bool>,
+    column_candidate: AtomicBool,
 }
 
 #[derive(Default)]
@@ -102,10 +106,14 @@ impl Builder {
             ready: Condvar::new(),
             commit: Mutex::new(()),
             column_aux: Mutex::new(false),
+            column_candidate: AtomicBool::new(false),
         })))
     }
 }
 impl Database {
+    pub(crate) fn enable_column_candidate(&self) {
+        self.0.column_candidate.store(true, Ordering::Release);
+    }
     pub(crate) fn builder() -> Builder {
         Builder { cache: 8 << 20 }
     }
@@ -192,6 +200,8 @@ impl Database {
             history: Default::default(),
             history_drop_savepoints: std::cell::Cell::new(0),
             poisoned: std::cell::Cell::new(false),
+            column_access: AtomicBool::new(false),
+            column_pending: RefCell::new(Vec::new()),
             statement_snapshot: None,
             #[cfg(test)]
             history_test_clock: None,
@@ -225,8 +235,12 @@ impl Drop for WriterLease {
 pub(crate) struct ReadTransaction {
     snapshot: SnapshotWithThreadMode<'static, TransactionDB>,
     _owner: Arc<Inner>,
+    pub(crate) column_access: AtomicBool,
 }
 impl ReadTransaction {
+    pub(crate) fn column_candidate(&self) -> bool {
+        self._owner.column_candidate.load(Ordering::Acquire)
+    }
     pub(crate) fn create_column_object_root(&self) -> Result<&Path> {
         self._owner.create_column_object_root()
     }
@@ -253,6 +267,7 @@ impl ReadTransaction {
         Self {
             snapshot,
             _owner: owner,
+            column_access: AtomicBool::new(false),
         }
     }
 }
@@ -273,6 +288,8 @@ pub(crate) struct WriteTransaction {
     column_fail_sync: Cell<u8>,
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
+    pub(crate) column_access: AtomicBool,
+    column_pending: RefCell<Vec<(u64, u64, u64, crate::storage::column_layout::RowMutation)>>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 struct StatementCheckpoint {
@@ -281,6 +298,30 @@ struct StatementCheckpoint {
     history: history::Statement,
 }
 impl WriteTransaction {
+    pub(crate) fn column_read_snapshot(&self) -> ReadTransaction {
+        ReadTransaction::new(self.lease.0.clone())
+    }
+
+    pub(crate) fn stage_column_row(
+        &self,
+        tenant: u64,
+        table: u64,
+        index: u64,
+        row: crate::storage::column_layout::RowMutation,
+    ) {
+        self.column_pending
+            .borrow_mut()
+            .push((tenant, table, index, row));
+    }
+
+    pub(crate) fn take_column_rows(
+        &self,
+    ) -> Vec<(u64, u64, u64, crate::storage::column_layout::RowMutation)> {
+        std::mem::take(&mut *self.column_pending.borrow_mut())
+    }
+    pub(crate) fn column_candidate(&self) -> bool {
+        self.lease.0.column_candidate.load(Ordering::Acquire)
+    }
     #[cfg(test)]
     pub(crate) fn history_pending_rows_for_test(&self) -> usize {
         self.history.row_count()

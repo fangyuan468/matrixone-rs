@@ -2506,6 +2506,72 @@ fn apply_referential_writes(
     cancel: &AtomicBool,
     mut pending: Option<&mut PendingColumns>,
 ) -> Result<u64> {
+    if roots.len() == 1
+        && let Some((tenant, schema)) = view.column_table(&roots[0].name)?
+    {
+        let root = &roots[0];
+        if root.operation != ReferentialOperation::Insert
+            || !schema.foreign_keys.is_empty()
+            || !crate::foreign_keys::dependents(view, &root.name)?.is_empty()
+            || root.changes.iter().any(|(_, value)| value.is_none())
+        {
+            return Err(Error::unsupported(
+                "column candidate only supports ordinary inserts",
+            ));
+        }
+        let table = schema.id.ok_or_else(|| storage("missing table identity"))?;
+        let index = schema
+            .primary_id
+            .ok_or_else(|| storage("missing primary index identity"))?;
+        let primary = schema
+            .single_primary()
+            .ok_or_else(|| storage("invalid column primary key"))?;
+        let snapshot = tx.column_read_snapshot();
+        let read =
+            crate::storage::column_mvcc::ReadView::borrow_snapshot(&snapshot).map_err(storage)?;
+        let mut staged = Vec::with_capacity(root.changes.len());
+        for (_, value) in &root.changes {
+            check_cancel(cancel)?;
+            let row: Row =
+                serde_json::from_slice(value.as_ref().expect("checked above")).map_err(storage)?;
+            let key = crate::storage::column_format::sort_key_field(
+                &schema.fields[primary].kind,
+                &row[primary],
+            )?;
+            if crate::storage::column_layout::lookup(
+                &read, tenant, table, index, &key, 100_000, MAX_SCAN,
+            )
+            .map_err(storage)?
+            .is_some()
+            {
+                return Err(duplicate_primary(&schema, &row)?);
+            }
+            staged.push((key, row));
+        }
+        if staged.is_empty() {
+            return Ok(0);
+        }
+        let ids = crate::object_ids::reserve_column_ids_in(
+            tx,
+            crate::object_ids::ColumnIdKind::Row,
+            staged.len() as u64,
+        )?;
+        let count = staged.len() as u64;
+        for ((sort_key, row), row_id) in staged.into_iter().zip(ids) {
+            tx.stage_column_row(
+                tenant,
+                table,
+                index,
+                crate::storage::column_layout::RowMutation {
+                    row_id,
+                    expected: None,
+                    sort_key,
+                    row: Some(row),
+                },
+            );
+        }
+        return Ok(count);
+    }
     let writes = prepare_referential_writes(view, roots, cancel)?;
     let mut prepared = Vec::with_capacity(writes.len());
     let mut blocks = Vec::new();
@@ -3244,6 +3310,41 @@ fn execute_with_columns(
                     crate::fulltext::postings::apply(tx, Some(&postings))?;
                 }
             }
+            if tx.column_candidate() && !create.temporary {
+                if schema.primary.len() != 1
+                    || !schema.indexes.is_empty()
+                    || !schema.foreign_keys.is_empty()
+                    || schema.sequence.is_some()
+                    || create.query.is_some()
+                    || create.clone.is_some()
+                    || schema
+                        .fields
+                        .iter()
+                        .any(|field| !matches!(field.kind, Kind::Int | Kind::Int32))
+                {
+                    return Err(Error::unsupported(
+                        "column candidate requires an integer single-primary-key table without secondary constraints",
+                    ));
+                }
+                let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+                let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+                    1,
+                    schema.fields.clone(),
+                    schema.indexes.clone(),
+                )
+                .map_err(storage)?;
+                initialize_format(tx, FormatFeature::BranchMetadata)?;
+                crate::storage::column_mvcc::Publisher::initialize_in(tx).map_err(storage)?;
+                crate::object_ids::reserve_column_ids_in(
+                    tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    1,
+                )?;
+                crate::storage::column_catalog::create(tx, context.tenant, id, &column_schema)
+                    .map_err(storage)?;
+                crate::storage::column_catalog::activate_new_table(tx, context.tenant, id)
+                    .map_err(storage)?;
+            }
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
                 .insert(key.as_str(), data.as_slice())
@@ -3843,6 +3944,20 @@ fn execute_with_columns(
             let mut requires_variable_vectors = false;
             match &command {
                 Command::Insert(insert, _) => {
+                    if view.column_table(&name)?.is_some()
+                        && (insert.ignore
+                            || insert.on.is_some()
+                            || insert.replace_into
+                            || insert.overwrite
+                            || insert.or.is_some()
+                            || !insert.source.as_ref().is_some_and(|source| {
+                                matches!(source.body.as_ref(), SetExpr::Values(_))
+                            }))
+                    {
+                        return Err(Error::unsupported(
+                            "column candidate supports INSERT VALUES only",
+                        ));
+                    }
                     let indices = insert_assignments(insert, &schema, context)?;
                     let conflict_assignments = duplicate_assignments(insert, &schema, context)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();

@@ -18,7 +18,11 @@ use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransactio
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::{fmt::Write as _, rc::Rc, sync::atomic::AtomicBool};
+use std::{
+    fmt::Write as _,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(test)]
 thread_local! {
@@ -502,6 +506,16 @@ pub(crate) enum View<'a> {
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
 
+pub(crate) struct ColumnAccess<'a> {
+    flag: &'a AtomicBool,
+    previous: bool,
+}
+impl Drop for ColumnAccess<'_> {
+    fn drop(&mut self) {
+        self.flag.store(self.previous, Ordering::Release);
+    }
+}
+
 // Join ordering needs a bounded heuristic. Large relations remain incomplete
 // instead of paying for a full statistics scan before the actual query scan.
 pub(crate) const STATS_SCAN_ROWS: usize = 1024;
@@ -563,6 +577,143 @@ impl<T: ReadableTable<&'static str, &'static [u8]>> PrimaryPrefixReader<T> {
 }
 
 impl View<'_> {
+    pub(crate) fn column_access(&self) -> Option<ColumnAccess<'_>> {
+        let flag = match self {
+            Self::Read(tx, _, _) if tx.column_candidate() => &tx.column_access,
+            Self::Write(tx, _, _) if tx.column_candidate() => &tx.column_access,
+            _ => return None,
+        };
+        Some(ColumnAccess {
+            flag,
+            previous: flag.swap(true, Ordering::AcqRel),
+        })
+    }
+
+    fn column_allowed(&self) -> bool {
+        match self {
+            Self::Read(tx, _, _) => {
+                tx.column_candidate() && tx.column_access.load(Ordering::Acquire)
+            }
+            Self::Write(tx, _, _) => {
+                tx.column_candidate() && tx.column_access.load(Ordering::Acquire)
+            }
+        }
+    }
+
+    pub(crate) fn column_table(&self, name: &str) -> Result<Option<(u64, Schema)>> {
+        let (schema, tenant) = self.schema_metadata(name)?;
+        let (Some(tenant), Some(id)) = (tenant, schema.id) else {
+            return Ok(None);
+        };
+        let key = column_catalog::layout_key(tenant, id);
+        let marker = match self {
+            Self::Read(tx, _, _) => tx.column_get(key),
+            Self::Write(tx, _, _) => tx.column_get(key),
+        }
+        .map_err(storage)?;
+        match marker.as_deref() {
+            None => Ok(None),
+            Some([1]) if self.column_allowed() => Ok(Some((tenant, schema))),
+            other => {
+                column_catalog::require_legacy_layout(other)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn column_scan(
+        &self,
+        name: &str,
+        tenant: u64,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        point: Option<&Cell>,
+        projection: Option<&[bool]>,
+        mut prefilter: Option<ScanPrefilter<'_>>,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        let Self::Read(tx, _, _) = self else {
+            return Err(Error::unsupported(
+                "column reads in a write transaction are not implemented",
+            ));
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
+        let table = schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let index = schema
+            .primary_id
+            .ok_or_else(|| storage("missing primary index identity"))?;
+        let primary = schema
+            .single_primary()
+            .ok_or_else(|| storage("invalid column primary key"))?;
+        let table_key = self.read_key(name)?;
+        let mut visit = |mut row: Row| -> Result<bool> {
+            check_cancel(cancel)?;
+            let key = primary_row_key(&table_key, schema, &row)?;
+            if let Some(filter) = prefilter.as_mut()
+                && !(filter.filter)(&row)?
+            {
+                return Ok(true);
+            }
+            if let Some(projection) = projection {
+                for (i, cell) in row.iter_mut().enumerate() {
+                    if !projection.get(i).copied().unwrap_or(true) {
+                        *cell = Cell::Null;
+                    }
+                }
+            }
+            emit((key, row))
+        };
+        if let Some(value) = point {
+            let key = column_format::sort_key_field(&schema.fields[primary].kind, value)?;
+            if let Some((id, seq)) =
+                column_layout::lookup(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
+                    .map_err(storage)?
+                && let Some(row) =
+                    column_layout::read_version(&view, tenant, table, id, seq, MAX_SCAN)
+                        .map_err(storage)?
+            {
+                visit(row)?;
+            }
+            return Ok(());
+        }
+        let inputs =
+            column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
+        let projection = vec![true; schema.fields.len()];
+        let predicates = vec![false; schema.fields.len()];
+        column_engine_read::scan_rows(
+            &view,
+            tenant,
+            table,
+            column_engine_read::ScanRowsRequest {
+                scan: column_engine_read::ScanRequest {
+                    schema,
+                    projection: &projection,
+                    predicate_columns: &predicates,
+                    inputs: &inputs,
+                    budget: MAX_SCAN,
+                    cancel,
+                },
+                private: &[],
+                target: None,
+            },
+            |_| Ok(true),
+            |_| Ok(true),
+            |batch, _| {
+                for i in 0..batch.rows() {
+                    let row = (0..schema.fields.len())
+                        .map(|column| batch.row(i).value(column).map(|value| value.into_cell()))
+                        .collect::<Result<Row>>()?;
+                    if !visit(row)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(())
+    }
     pub(crate) fn format_version(&self) -> Result<u64> {
         macro_rules! read {
             ($tx:expr) => {
@@ -807,12 +958,31 @@ impl View<'_> {
     }
 
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
+        let (schema, tenant) = self.schema_metadata(name)?;
+        if let (Some(tenant), Some(id)) = (tenant, schema.id) {
+            let marker_key = column_catalog::layout_key(tenant, id);
+            let marker = match self {
+                Self::Read(tx, _, _) => tx.column_get(marker_key),
+                Self::Write(tx, _, _) => tx.column_get(marker_key),
+            }
+            .map_err(storage)?;
+            if !(self.column_allowed() && marker.as_deref() == Some(&[1])) {
+                column_catalog::require_legacy_layout(marker.as_deref())?;
+            }
+        }
+        Ok(schema)
+    }
+
+    // The source tenant is returned with persisted metadata so a caller that
+    // implements a column-aware access path can resolve the matching layout.
+    // Temporary and virtual relations have no persistent layout marker.
+    fn schema_metadata(&self, name: &str) -> Result<(Schema, Option<u64>)> {
         if let Some(temporary) = self.temporary(name)? {
-            return temporary.schema(name);
+            return temporary.schema(name).map(|schema| (schema, None));
         }
         self.check_system_table_visibility(name)?;
         if let Some(table) = self.virtual_system_table(name)? {
-            return table.schema();
+            return table.schema().map(|schema| (schema, None));
         }
         if let Some((database, _)) = name.split_once('.') {
             self.database_exists(database)?;
@@ -833,16 +1003,7 @@ impl View<'_> {
             Self::Read(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
             Self::Write(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
         }?;
-        if let Some(id) = schema.id {
-            let marker_key = column_catalog::layout_key(tenant, id);
-            let marker = match self {
-                Self::Read(tx, _, _) => tx.column_get(marker_key),
-                Self::Write(tx, _, _) => tx.column_get(marker_key),
-            }
-            .map_err(storage)?;
-            column_catalog::require_legacy_layout(marker.as_deref())?;
-        }
-        Ok(schema)
+        Ok((schema, Some(tenant)))
     }
     pub(crate) fn scan_stats(
         &self,
@@ -850,6 +1011,11 @@ impl View<'_> {
         cancel: &AtomicBool,
         row_limit: usize,
     ) -> Result<ScanStats> {
+        if self.column_table(name)?.is_some() {
+            return Err(Error::unsupported(
+                "column scan statistics are not implemented",
+            ));
+        }
         if let Some(temporary) = self.temporary(name)? {
             return temporary.scan_stats(name, cancel, row_limit);
         }
@@ -903,6 +1069,11 @@ impl View<'_> {
         cancel: &AtomicBool,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
+        if self.column_table(name)?.is_some() {
+            return Err(Error::unsupported(
+                "column secondary index probes are not implemented",
+            ));
+        }
         if self.temporary(name)?.is_some() {
             return Err(storage("IVFFLAT candidate source is temporary"));
         }
@@ -948,6 +1119,23 @@ impl View<'_> {
         cancel: &AtomicBool,
         point: Option<i64>,
     ) -> Result<Vec<(String, Row)>> {
+        if let Some((tenant, schema)) = self.column_table(name)? {
+            let mut rows = Vec::new();
+            self.column_scan(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                point.map(Cell::Int).as_ref(),
+                None,
+                None,
+                &mut |row| {
+                    rows.push(row);
+                    Ok(true)
+                },
+            )?;
+            return Ok(rows);
+        }
         if let Some(temporary) = self.temporary(name)? {
             return temporary.rows(name, cancel, point);
         }
@@ -1038,6 +1226,11 @@ impl View<'_> {
         may_match: &column_blocks::MayMatch<'_>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
+        if self.column_table(name)?.is_some() {
+            return Err(Error::unsupported(
+                "column aggregate batch scans are not implemented",
+            ));
+        }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
             name: &str,
@@ -1197,6 +1390,18 @@ impl View<'_> {
         if let Some(temporary) = self.temporary(name)? {
             options.reuse = None;
             return temporary.scan_rows(name, cancel, options, prefilter, emit);
+        }
+        if let Some((tenant, schema)) = self.column_table(name)? {
+            return self.column_scan(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                options.point.map(Cell::Int).as_ref(),
+                options.projection,
+                prefilter,
+                emit,
+            );
         }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -1384,6 +1589,23 @@ impl View<'_> {
         projection: Option<&[bool]>,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
+        if let Some((tenant, schema)) = self.column_table(name)? {
+            if values.len() != 1 {
+                return Err(Error::unsupported(
+                    "column primary prefix scan is not implemented",
+                ));
+            }
+            return self.column_scan(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                values.first(),
+                projection,
+                None,
+                emit,
+            );
+        }
         if let Self::Write(tx, _, _) = self {
             if self.temporary(name)?.is_some() {
                 return Err(bad("temporary primary prefix scan is unavailable"));
@@ -1402,6 +1624,11 @@ impl View<'_> {
         &self,
         name: &str,
     ) -> Result<PrimaryPrefixReader<impl ReadableTable<&'static str, &'static [u8]> + '_>> {
+        if self.column_table(name)?.is_some() {
+            return Err(Error::unsupported(
+                "shared column primary probes are not implemented",
+            ));
+        }
         let Self::Read(tx, _, _) = self else {
             return Err(bad("a shared primary probe requires a read snapshot"));
         };

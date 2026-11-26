@@ -334,6 +334,11 @@ where
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
+    let ordered_source = ordered_source
+        && match &name {
+            Some(name) => view.column_table(name)?.is_none(),
+            None => true,
+        };
     if let (Some(from), Some(schema)) = (select.from.first(), schema.as_ref()) {
         crate::sql::validate_index_hints(from, schema)?;
     }
