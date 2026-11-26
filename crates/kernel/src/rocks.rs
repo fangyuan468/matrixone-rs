@@ -208,7 +208,9 @@ impl Database {
             history_drop_savepoints: std::cell::Cell::new(0),
             poisoned: std::cell::Cell::new(false),
             column_access: AtomicBool::new(false),
-            column_pending: RefCell::new(Vec::new()),
+            column_pending: RefCell::new(None),
+            sql_savepoints: RefCell::new(Vec::new()),
+            column_snapshot: ReadTransaction::new(self.0.clone()),
             statement_snapshot: None,
             #[cfg(test)]
             history_test_clock: None,
@@ -296,17 +298,27 @@ pub(crate) struct WriteTransaction {
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
     pub(crate) column_access: AtomicBool,
-    column_pending: RefCell<Vec<(u64, u64, u64, ColumnRowMutation)>>,
+    column_pending: RefCell<Option<crate::column_buffer::WriteBuffer>>,
+    sql_savepoints: RefCell<Vec<SqlSavepoint>>,
+    column_snapshot: ReadTransaction,
 }
 pub(crate) struct Savepoint(ReadTransaction);
+struct SqlSavepoint {
+    name: String,
+    native: usize,
+    column: u64,
+    columns: columns::ColumnWrites,
+    history: history::Pending,
+}
 struct StatementCheckpoint {
     native: usize,
     columns: columns::ColumnWrites,
     history: history::Statement,
+    column: u64,
 }
 impl WriteTransaction {
-    pub(crate) fn column_read_snapshot(&self) -> ReadTransaction {
-        ReadTransaction::new(self.lease.0.clone())
+    pub(crate) fn column_read_snapshot(&self) -> &ReadTransaction {
+        &self.column_snapshot
     }
 
     pub(crate) fn stage_column_row(
@@ -315,14 +327,151 @@ impl WriteTransaction {
         table: u64,
         index: u64,
         row: ColumnRowMutation,
-    ) {
-        self.column_pending
-            .borrow_mut()
-            .push((tenant, table, index, row));
+    ) -> Result<()> {
+        let mut pending = self.column_pending.borrow_mut();
+        if pending.is_none() {
+            *pending = Some(
+                crate::column_buffer::WriteBuffer::new(true, 65_536, crate::types::MAX_SCAN)
+                    .map_err(|e| io::Error::other(format!("column write budget: {e:?}")))?,
+            );
+        }
+        let mut key = Vec::with_capacity(24 + row.sort_key.len());
+        key.extend_from_slice(&tenant.to_be_bytes());
+        key.extend_from_slice(&table.to_be_bytes());
+        key.extend_from_slice(&index.to_be_bytes());
+        key.extend_from_slice(&row.sort_key);
+        let value = row
+            .row
+            .map(|row| serde_json::to_vec(&row))
+            .transpose()
+            .map_err(io::Error::other)?;
+        pending
+            .as_mut()
+            .unwrap()
+            .push_with_expected(
+                crate::column_buffer::Mutation {
+                    row_id: row.row_id,
+                    sort_key: key.into_boxed_slice(),
+                    value: value.map(Vec::into_boxed_slice),
+                },
+                row.expected,
+            )
+            .map_err(|(e, _)| io::Error::other(format!("column write budget: {e:?}")))?;
+        Ok(())
     }
 
-    pub(crate) fn take_column_rows(&self) -> Vec<(u64, u64, u64, ColumnRowMutation)> {
-        std::mem::take(&mut *self.column_pending.borrow_mut())
+    pub(crate) fn column_rows(&self) -> Result<Vec<(u64, u64, u64, ColumnRowMutation)>> {
+        let pending = self.column_pending.borrow();
+        let Some(buffer) = pending.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let mut rows = buffer.rows.clone();
+        rows.sort_unstable_by_key(|row| (row.mutation.row_id, row.sequence));
+        for pair in rows.windows(2) {
+            if pair[0].mutation.row_id == pair[1].mutation.row_id
+                && pair[0].expected != pair[1].expected
+            {
+                return Err(io::Error::other("inconsistent original row version"));
+            }
+        }
+        rows.dedup_by(|later, first| {
+            if later.mutation.row_id == first.mutation.row_id {
+                std::mem::swap(later, first);
+                true
+            } else {
+                false
+            }
+        });
+        rows.into_iter()
+            .map(|staged| {
+                let key = &staged.mutation.sort_key;
+                if key.len() < 24 {
+                    return Err(io::Error::other("invalid pending column key"));
+                }
+                let n = |start| u64::from_be_bytes(key[start..start + 8].try_into().unwrap());
+                let row = staged
+                    .mutation
+                    .value
+                    .map(|v| serde_json::from_slice(&v))
+                    .transpose()
+                    .map_err(io::Error::other)?;
+                Ok((
+                    n(0),
+                    n(8),
+                    n(16),
+                    ColumnRowMutation {
+                        row_id: staged.mutation.row_id,
+                        expected: staged.expected,
+                        sort_key: key[24..].to_vec(),
+                        row,
+                    },
+                ))
+            })
+            .collect()
+    }
+    fn column_checkpoint(&self) -> u64 {
+        self.column_pending
+            .borrow()
+            .as_ref()
+            .map_or(0, |buffer| buffer.savepoint())
+    }
+    fn rollback_column(&self, point: u64) -> Result<()> {
+        if let Some(buffer) = self.column_pending.borrow_mut().as_mut() {
+            buffer
+                .rollback(point)
+                .map_err(|e| io::Error::other(format!("column rollback: {e:?}")))?;
+        }
+        Ok(())
+    }
+    pub(crate) fn has_sql_savepoints(&self) -> bool {
+        !self.sql_savepoints.borrow().is_empty()
+    }
+    pub(crate) fn sql_savepoint(&self, name: String) -> Result<()> {
+        if self.statement.borrow().is_some() {
+            return Err(io::Error::other("active statement checkpoint"));
+        }
+        if self.native_savepoint_depth.get() >= 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "savepoint limit exceeded",
+            ));
+        }
+        let native = self.native_savepoint()?;
+        let mut points = self.sql_savepoints.borrow_mut();
+        points.retain(|point| point.name != name);
+        points.push(SqlSavepoint {
+            name,
+            native,
+            column: self.column_checkpoint(),
+            columns: self.columns.clone(),
+            history: self.history.clone(),
+        });
+        Ok(())
+    }
+    pub(crate) fn sql_rollback_to(&self, name: &str) -> Result<bool> {
+        let mut points = self.sql_savepoints.borrow_mut();
+        let Some(index) = points.iter().rposition(|point| point.name == name) else {
+            return Ok(false);
+        };
+        let point = &points[index];
+        self.rollback_native_savepoint(point.native)?;
+        self.rollback_column(point.column)?;
+        self.columns.restore(&point.columns);
+        self.history.restore(&point.history);
+        let native = self.native_savepoint()?;
+        points[index].native = native;
+        points.truncate(index + 1);
+        Ok(true)
+    }
+    pub(crate) fn sql_release(&self, name: &str) -> Result<bool> {
+        let mut points = self.sql_savepoints.borrow_mut();
+        let Some(index) = points.iter().rposition(|point| point.name == name) else {
+            return Ok(false);
+        };
+        // Native savepoints are stacked; retaining a released older point as an
+        // internal checkpoint leaves later named savepoints valid.
+        points.remove(index);
+        Ok(true)
     }
     pub(crate) fn column_candidate(&self) -> bool {
         self.lease.0.column_candidate.load(Ordering::Acquire)
@@ -376,6 +525,7 @@ impl WriteTransaction {
             native,
             columns: self.columns.clone(),
             history,
+            column: self.column_checkpoint(),
         }));
         Ok(())
     }
@@ -395,6 +545,7 @@ impl WriteTransaction {
         }
         if rollback {
             self.columns.restore(&checkpoint.columns);
+            self.rollback_column(checkpoint.column)?;
         }
         if let Err(error) = self.history.end_statement(checkpoint.history, rollback) {
             self.poisoned.set(true);
@@ -419,6 +570,7 @@ impl WriteTransaction {
     }
 
     pub(crate) fn refresh_statement_snapshot(&mut self) {
+        self.column_snapshot = ReadTransaction::new(self.lease.0.clone());
         if self.lease.1 {
             self.statement_snapshot = Some(ReadTransaction::new(self.lease.0.clone()));
         }

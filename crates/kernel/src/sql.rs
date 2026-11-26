@@ -1382,8 +1382,9 @@ pub(crate) enum Command {
     Begin(TransactionAccessMode),
     Commit,
     Rollback,
-    Savepoint,
-    ReleaseSavepoint,
+    Savepoint(String),
+    ReleaseSavepoint(String),
+    RollbackTo(String),
     SetAutocommit(bool),
     Use(String),
     Show(bool, Option<String>, Option<ShowStatementFilter>),
@@ -4931,12 +4932,10 @@ fn classify_with_index_options(
         } => Ok(Command::Rollback),
         Statement::Rollback {
             chain: false,
-            savepoint: Some(_),
-        } => Err(Error::unsupported(
-            "ROLLBACK TO SAVEPOINT is not implemented",
-        )),
-        Statement::Savepoint { .. } => Ok(Command::Savepoint),
-        Statement::ReleaseSavepoint { .. } => Ok(Command::ReleaseSavepoint),
+            savepoint: Some(name),
+        } => Ok(Command::RollbackTo(ident(&name.value)?)),
+        Statement::Savepoint { name } => Ok(Command::Savepoint(ident(&name.value)?)),
+        Statement::ReleaseSavepoint { name } => Ok(Command::ReleaseSavepoint(ident(&name.value)?)),
         Statement::Use(_) => {
             let name = statement.to_string();
             Ok(Command::Use(ident(

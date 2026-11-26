@@ -9,6 +9,7 @@ mod bind;
 mod boolean;
 mod branch_metadata;
 mod catalog_query;
+mod column_buffer;
 mod conditional;
 mod context;
 mod database_privileges;

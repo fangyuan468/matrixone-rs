@@ -11,6 +11,151 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_sql_transaction_insert_savepoint_and_reopen() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "txn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut a = engine.session();
+    let mut b = engine.session();
+    let mut c = engine.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "BEGIN");
+    assert_eq!(
+        a.execute("CREATE TABLE pending(id INT PRIMARY KEY)", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    sql(&mut a, "ROLLBACK");
+    sql(&mut b, "BEGIN");
+    sql(
+        &mut c,
+        "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+    );
+    sql(&mut c, "BEGIN");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT initial");
+    sql(&mut a, "INSERT INTO t VALUES(1,10)");
+    assert_eq!(
+        sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert!(sql(&mut b, "SELECT id FROM t").rows.is_empty());
+    sql(&mut a, "SAVEPOINT one");
+    sql(&mut a, "INSERT INTO t VALUES(2,20)");
+    assert_eq!(
+        a.execute("INSERT INTO t VALUES(3,30),(1,11)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT one");
+    assert_eq!(
+        sql(&mut a, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut a, "SAVEPOINT duplicate");
+    sql(&mut a, "INSERT INTO t VALUES(5,50)");
+    sql(&mut a, "SAVEPOINT duplicate");
+    sql(&mut a, "INSERT INTO t VALUES(6,60)");
+    sql(&mut a, "ROLLBACK TO SAVEPOINT duplicate");
+    sql(&mut a, "RELEASE SAVEPOINT duplicate");
+    assert_eq!(
+        a.execute("ROLLBACK TO SAVEPOINT duplicate", &[], false)
+            .unwrap_err()
+            .code,
+        1305
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT one");
+    {
+        let snapshot = engine.db.begin_read().unwrap();
+        let catalog = snapshot.open_table(CATALOG).unwrap();
+        let encoded = catalog.get("default.t").unwrap().unwrap();
+        let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+        for kind in [KeyKind::Row, KeyKind::Index] {
+            let prefix = table_prefix(kind, 0, schema.id.unwrap());
+            assert_eq!(
+                snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+                0
+            );
+        }
+        assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 0);
+    }
+    sql(&mut a, "COMMIT");
+    assert!(sql(&mut b, "SELECT id FROM t").rows.is_empty());
+    assert_eq!(
+        sql(&mut c, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut b, "ROLLBACK");
+    sql(&mut c, "ROLLBACK");
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "INSERT INTO t VALUES(4,40)");
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        sql(&mut b, "SELECT id FROM t").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    let catalog = snapshot.open_table(CATALOG).unwrap();
+    let encoded = catalog.get("default.t").unwrap().unwrap();
+    let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+    let table = schema.id.unwrap();
+    for kind in [KeyKind::Row, KeyKind::Index] {
+        let prefix = table_prefix(kind, 0, table);
+        assert_eq!(
+            snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+            1
+        );
+    }
+    assert_eq!(
+        snapshot
+            .open_table(ROWS)
+            .unwrap()
+            .range("default.t/".."default.t0")
+            .unwrap()
+            .count(),
+        0
+    );
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    assert_eq!(read.read_seq, 1);
+    drop(read);
+    drop(encoded);
+    drop(catalog);
+    drop(snapshot);
+    drop(a);
+    drop(b);
+    drop(c);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -72,11 +217,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         );
     }
     sql(&mut session, "BEGIN");
-    assert!(
-        session
-            .execute("INSERT INTO t VALUES(6,60)", &[], false)
-            .is_err()
-    );
+    sql(&mut session, "INSERT INTO t VALUES(6,60)");
     sql(&mut session, "ROLLBACK");
     let mut other = engine.session();
     assert_eq!(

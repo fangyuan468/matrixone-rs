@@ -633,12 +633,11 @@ impl View<'_> {
         mut prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
-        let Self::Read(tx, _, _) = self else {
-            return Err(Error::unsupported(
-                "column reads in a write transaction are not implemented",
-            ));
+        let snapshot = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => tx.column_read_snapshot(),
         };
-        let view = column_mvcc::ReadView::borrow_snapshot(tx).map_err(storage)?;
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         let table = schema
             .id
             .ok_or_else(|| storage("missing column table identity"))?;
@@ -648,6 +647,14 @@ impl View<'_> {
         let primary = schema
             .single_primary()
             .ok_or_else(|| storage("invalid column primary key"))?;
+        let pending = match self {
+            Self::Write(tx, _, _) => tx.column_rows().map_err(storage)?,
+            Self::Read(..) => Vec::new(),
+        };
+        let pending = pending
+            .into_iter()
+            .filter_map(|(t, relation, _, row)| (t == tenant && relation == table).then_some(row))
+            .collect::<Vec<_>>();
         let table_key = self.read_key(name)?;
         let mut visit = |mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
@@ -668,6 +675,12 @@ impl View<'_> {
         };
         if let Some(value) = point {
             let key = column_format::sort_key_field(&schema.fields[primary].kind, value)?;
+            if let Some(row) = pending.iter().find(|row| row.sort_key == key) {
+                if let Some(row) = &row.row {
+                    visit(row.clone())?;
+                }
+                return Ok(());
+            }
             if let Some((id, seq)) =
                 column_layout::lookup(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
                     .map_err(storage)?
@@ -683,6 +696,14 @@ impl View<'_> {
             column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
         let projection = vec![true; schema.fields.len()];
         let predicates = vec![false; schema.fields.len()];
+        let private = pending
+            .into_iter()
+            .map(|row| column_engine_read::PrivateRow {
+                row_id: row.row_id,
+                begin_seq: row.expected,
+                row: row.row,
+            })
+            .collect::<Vec<_>>();
         column_engine_read::scan_rows(
             &view,
             tenant,
@@ -696,7 +717,7 @@ impl View<'_> {
                     budget: MAX_SCAN,
                     cancel,
                 },
-                private: &[],
+                private: &private,
                 target: None,
             },
             |_| Ok(true),

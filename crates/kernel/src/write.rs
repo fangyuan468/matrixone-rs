@@ -2528,7 +2528,8 @@ fn apply_referential_writes(
             .ok_or_else(|| storage("invalid column primary key"))?;
         let snapshot = tx.column_read_snapshot();
         let read =
-            crate::storage::column_mvcc::ReadView::borrow_snapshot(&snapshot).map_err(storage)?;
+            crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let private = tx.column_rows().map_err(storage)?;
         let mut staged = Vec::with_capacity(root.changes.len());
         for (_, value) in &root.changes {
             check_cancel(cancel)?;
@@ -2538,7 +2539,12 @@ fn apply_referential_writes(
                 &schema.fields[primary].kind,
                 &row[primary],
             )?;
-            if crate::storage::column_layout::lookup(
+            if private.iter().any(|(t, relation, _, pending)| {
+                *t == tenant
+                    && *relation == table
+                    && pending.row.is_some()
+                    && pending.sort_key == key
+            }) || crate::storage::column_layout::lookup(
                 &read, tenant, table, index, &key, 100_000, MAX_SCAN,
             )
             .map_err(storage)?
@@ -2568,7 +2574,8 @@ fn apply_referential_writes(
                     sort_key,
                     row: Some(row),
                 },
-            );
+            )
+            .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
         }
         return Ok(count);
     }

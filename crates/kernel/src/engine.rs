@@ -126,6 +126,7 @@ pub struct Engine {
     db: Database,
     sequences: Sequences,
     default_isolation: TransactionIsolation,
+    column_candidate: bool,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: Mutex<usize>,
@@ -336,6 +337,7 @@ impl Engine {
             db,
             sequences,
             default_isolation,
+            column_candidate,
             writing: AtomicBool::new(false),
             write_gate: Mutex::new(0),
             logical_locks: Arc::default(),
@@ -924,6 +926,36 @@ fn execute_persistent_write(
     .map(|reply| (reply, Vec::new()))
 }
 
+fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
+    let rows = tx.column_rows().map_err(storage)?;
+    if rows.is_empty() {
+        return tx
+            .commit()
+            .map_err(|e| storage(format!("commit outcome unknown: {e}")));
+    }
+    let id = *crate::object_ids::reserve_column_ids_in(
+        &tx,
+        crate::object_ids::ColumnIdKind::Transaction,
+        1,
+    )?
+    .start();
+    match crate::storage::column_mvcc::Publisher::publish_in(tx, id, None, None, |tx, seq| {
+        for (tenant, table, index, row) in rows {
+            if row.expected.is_none() && row.row.is_none() {
+                continue;
+            }
+            crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)?;
+        }
+        Ok(())
+    }) {
+        crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(storage(error)),
+        crate::storage::column_mvcc::CommitOutcome::Unknown(error) => {
+            Err(storage(format!("commit outcome unknown: {error}")))
+        }
+    }
+}
+
 impl Session {
     /// Inspect and validate a LOCAL statement before requesting client data.
     pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
@@ -1095,8 +1127,9 @@ impl Session {
                 crate::sql::Command::Begin(_)
                     | crate::sql::Command::Commit
                     | crate::sql::Command::Rollback
-                    | crate::sql::Command::Savepoint
-                    | crate::sql::Command::ReleaseSavepoint
+                    | crate::sql::Command::Savepoint(_)
+                    | crate::sql::Command::ReleaseSavepoint(_)
+                    | crate::sql::Command::RollbackTo(_)
                     | crate::sql::Command::SetAutocommit(_)
             )
             && self.transaction.is_none()
@@ -1116,6 +1149,12 @@ impl Session {
             && matches!(&command, crate::sql::Command::Create(create, ..) if create.temporary)
             && self.temporary.is_none()
         {
+            if matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
+            {
+                return Err(Error::unsupported(
+                    "temporary tables are not supported while column savepoints are active",
+                ));
+            }
             let mut temporary = temporary::Temporary::new(self.tenant)?;
             if self.transaction.is_some() {
                 temporary.begin()?;
@@ -1124,6 +1163,15 @@ impl Session {
         }
         let mut statement_logical = None;
         let mut statement_shared = false;
+        if !prepare
+            && self.engine.column_candidate
+            && self.transaction.is_some()
+            && matches!(&command, crate::sql::Command::Create(create, ..) if !create.temporary)
+        {
+            return Err(Error::unsupported(
+                "column table creation in an explicit transaction is not implemented",
+            ));
+        }
         let write_temporary = if matches!(
             &command,
             crate::sql::Command::Create(..)
@@ -1152,6 +1200,13 @@ impl Session {
         ) {
             let temporary =
                 self.with_view(|view| temporary::target(&command, &view, &self.database))?;
+            if matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
+                && (temporary || !matches!(command, crate::sql::Command::Insert(..)))
+            {
+                return Err(Error::unsupported(
+                    "only persistent INSERT is supported while column savepoints are active",
+                ));
+            }
             if !prepare && !temporary {
                 if self.isolation == TransactionIsolation::ReadCommitted {
                     let (logical, shared) = self.acquire_sql_lock(&command, true)?;
@@ -1298,15 +1353,63 @@ impl Session {
                 self.finish_transaction(matches!(command, crate::sql::Command::Commit))?;
                 Ok(Reply::default())
             }
-            crate::sql::Command::Savepoint | crate::sql::Command::ReleaseSavepoint => {
+            crate::sql::Command::Savepoint(name) => {
                 if prepare {
                     return Err(Error::unsupported(
                         "transaction commands cannot be prepared",
                     ));
                 }
-                // Match the fixed MO frontend: these commands do not create
-                // restorable savepoints. ROLLBACK TO SAVEPOINT stays rejected.
+                if self.engine.column_candidate && self.transaction.is_some() {
+                    if self.temporary.is_some() || !self.dropped_databases.is_empty() {
+                        return Err(Error::unsupported(
+                            "column savepoints do not support temporary tables or database drops",
+                        ));
+                    }
+                    self.ensure_write_transaction(false)?;
+                    let Some(Transaction::Write(tx)) = &self.transaction else {
+                        unreachable!()
+                    };
+                    tx.end_statement(false).map_err(storage)?;
+                    tx.sql_savepoint(name).map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::OutOfMemory {
+                            Error::resource("savepoint limit exceeded")
+                        } else {
+                            storage(error)
+                        }
+                    })?;
+                }
                 Ok(Reply::default())
+            }
+            crate::sql::Command::ReleaseSavepoint(ref name)
+            | crate::sql::Command::RollbackTo(ref name) => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "transaction commands cannot be prepared",
+                    ));
+                }
+                let rollback = matches!(command, crate::sql::Command::RollbackTo(_));
+                if !self.engine.column_candidate {
+                    if rollback {
+                        return Err(Error::unsupported(
+                            "ROLLBACK TO SAVEPOINT is not implemented",
+                        ));
+                    }
+                    Ok(Reply::default())
+                } else {
+                    let Some(Transaction::Write(tx)) = &self.transaction else {
+                        return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
+                    };
+                    let found = if rollback {
+                        tx.sql_rollback_to(name)
+                    } else {
+                        tx.sql_release(name)
+                    }
+                    .map_err(storage)?;
+                    if !found {
+                        return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
+                    }
+                    Ok(Reply::default())
+                }
             }
             crate::sql::Command::Use(name) => {
                 self.with_view(|view| {
@@ -1920,6 +2023,9 @@ impl Session {
                             );
                         }
                         let creator = view_creator(&command, &view, self.principal.as_ref())?;
+                        let _column_access = matches!(command, crate::sql::Command::Insert(..))
+                            .then(|| view.column_access())
+                            .flatten();
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (tx, &view),
@@ -2102,47 +2208,7 @@ impl Session {
                                 .map_err(|_| storage("temporary database versions lock poisoned"))
                         })
                         .transpose()?;
-                        let column_rows = tx.take_column_rows();
-                        if column_rows.is_empty() {
-                            tx.commit()
-                                .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
-                        } else {
-                            let id = *crate::object_ids::reserve_column_ids_in(
-                                &tx,
-                                crate::object_ids::ColumnIdKind::Transaction,
-                                1,
-                            )?
-                            .start();
-                            match crate::storage::column_mvcc::Publisher::publish_in(
-                                tx,
-                                id,
-                                None,
-                                None,
-                                |tx, seq| {
-                                    for (tenant, table, index, row) in column_rows {
-                                        crate::storage::column_layout::commit_row(
-                                            tx,
-                                            tenant,
-                                            table,
-                                            Some(index),
-                                            seq,
-                                            row,
-                                        )?;
-                                    }
-                                    Ok(())
-                                },
-                            ) {
-                                crate::storage::column_mvcc::CommitOutcome::Committed(_) => {}
-                                crate::storage::column_mvcc::CommitOutcome::Rejected(error) => {
-                                    return Err(storage(error));
-                                }
-                                crate::storage::column_mvcc::CommitOutcome::Unknown(error) => {
-                                    return Err(storage(format!(
-                                        "commit outcome unknown: {error}"
-                                    )));
-                                }
-                            }
-                        }
+                        commit_sql_write(tx)?;
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {
                                 temporary::record_drop(versions, self.tenant, name)?;
@@ -2614,8 +2680,7 @@ impl Session {
                                     |_| storage("temporary database versions lock poisoned"),
                                 )?)
                             };
-                        tx.commit()
-                            .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                        commit_sql_write(*tx)?;
                         if let Some(versions) = &mut versions {
                             for (tenant, name) in &self.dropped_databases {
                                 temporary::record_drop(versions, *tenant, name)?;

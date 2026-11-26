@@ -439,8 +439,9 @@ pub(crate) fn authorize(
         Command::Begin(_)
         | Command::Commit
         | Command::Rollback
-        | Command::Savepoint
-        | Command::ReleaseSavepoint
+        | Command::Savepoint(_)
+        | Command::ReleaseSavepoint(_)
+        | Command::RollbackTo(_)
         | Command::SetAutocommit(_)
         | Command::CreateDatabase(..)
         | Command::MergeDataBranch { .. }

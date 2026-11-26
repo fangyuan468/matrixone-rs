@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-27 — SQL 列布局显式 INSERT 事务候选
+
+- Added：受控候选 Engine 将普通 INSERT 暂存在有界私有写集，同事务扫描和点查可读；自动提交与显式 COMMIT 共用 Publisher，在原生事务中发布行、主键索引和提交水位。
+- Changed：语句失败、ROLLBACK 和 SQL 保存点回滚同时撤销原生写入与私有行；同名保存点替换旧名称。
+- Validation：真实 RocksDB SQL 会话定向测试覆盖读己之写、RC/RR 跨会话可见性、重复键、保存点、回滚、旧 ROWS 缺失及正常重开；完整门禁结果见本轮日志。
+- Limitations：默认 Engine 仍拒绝格式 84；显式事务内创建列式表、保存点期间临时表和非 INSERT 持久变更均拒绝，私有写集有界且无溢写，UPDATE、DELETE、LOAD 及完整崩溃恢复尚未验收。
+
 ### 2026-11-27 — SQL 列布局受控候选
 
 - Added：显式候选 Engine 的单整型主键表支持普通 SQL 建表、自动提交 INSERT VALUES、扫描和主键点查；目录与行、索引分别在原生 SQL 事务中原子发布。
