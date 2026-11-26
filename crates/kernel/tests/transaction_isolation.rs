@@ -113,7 +113,7 @@ fn read_committed_lock_timeout_preserves_a_usable_snapshot() {
     sql(&mut second, "SET lock_wait_timeout=1");
     sql(&mut second, "BEGIN");
     let conflict: Error = second
-        .execute("INSERT INTO t VALUES(2)", &[], false)
+        .execute("INSERT INTO t VALUES(1)", &[], false)
         .unwrap_err();
     assert_eq!((conflict.code, conflict.state), (1205, "HY000"));
     assert_eq!(
@@ -145,7 +145,7 @@ fn read_committed_lock_wait_observes_cancellation_without_leaking_the_writer() {
     let (started_tx, started_rx) = mpsc::channel();
     let waiter = std::thread::spawn(move || {
         started_tx.send(()).unwrap();
-        second.execute("INSERT INTO t VALUES(2)", &[], false)
+        second.execute("INSERT INTO t VALUES(1)", &[], false)
     });
     started_rx.recv().unwrap();
     std::thread::sleep(Duration::from_millis(100));

@@ -23,8 +23,15 @@ type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 struct Inner {
     db: TransactionDB,
     persistent: bool,
-    writing: Mutex<bool>,
+    writing: Mutex<WriterState>,
     ready: Condvar,
+    commit: Mutex<()>,
+}
+
+#[derive(Default)]
+struct WriterState {
+    exclusive: bool,
+    shared: usize,
 }
 
 pub(crate) struct Database(Arc<Inner>);
@@ -79,8 +86,9 @@ impl Builder {
         Ok(Database(Arc::new(Inner {
             db,
             persistent,
-            writing: Mutex::new(false),
+            writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
+            commit: Mutex::new(()),
         })))
     }
 }
@@ -89,6 +97,16 @@ impl Database {
         Builder { cache: 8 << 20 }
     }
     pub(crate) fn begin_write(&self) -> Result<WriteTransaction> {
+        self.begin_write_mode(false)
+    }
+
+    // The caller must hold logical locks that exclude every conflicting row,
+    // metadata, index and generation change for the lifetime of this lease.
+    pub(crate) fn begin_shared_write(&self) -> Result<WriteTransaction> {
+        self.begin_write_mode(true)
+    }
+
+    fn begin_write_mode(&self, shared: bool) -> Result<WriteTransaction> {
         let mut guard = self
             .0
             .ready
@@ -97,12 +115,16 @@ impl Database {
                     .writing
                     .lock()
                     .map_err(|_| io::Error::other("writer gate poisoned"))?,
-                |busy| *busy,
+                |state| state.exclusive || (!shared && state.shared != 0),
             )
             .map_err(|_| io::Error::other("writer gate poisoned"))?;
-        *guard = true;
+        if shared {
+            guard.shared += 1;
+        } else {
+            guard.exclusive = true;
+        }
         drop(guard);
-        let lease = WriterLease(self.0.clone());
+        let lease = WriterLease(self.0.clone(), shared);
         let mut options = WriteOptions::default();
         options.set_sync(true);
         let tx = self
@@ -113,13 +135,21 @@ impl Database {
         // and dropped before lease, including on abort and error.
         let tx =
             unsafe { std::mem::transmute::<rocksdb::Transaction<'_, TransactionDB>, NativeTx>(tx) };
-        Ok(WriteTransaction {
+        let mut write = WriteTransaction {
             tx,
             lease,
             columns: Default::default(),
             private_generation: None,
+            generation_bytes: 0,
+            generation_count: 0,
+            native_savepoint_depth: 0,
             history: Default::default(),
-        })
+            statement_snapshot: None,
+            #[cfg(test)]
+            history_test_clock: None,
+        };
+        write.refresh_statement_snapshot();
+        Ok(write)
     }
 }
 pub(crate) trait ReadableDatabase {
@@ -130,11 +160,16 @@ impl ReadableDatabase for Database {
         Ok(ReadTransaction::new(self.0.clone()))
     }
 }
-struct WriterLease(Arc<Inner>);
+struct WriterLease(Arc<Inner>, bool);
 impl Drop for WriterLease {
     fn drop(&mut self) {
-        *self.0.writing.lock().unwrap_or_else(|err| err.into_inner()) = false;
-        self.0.ready.notify_one();
+        let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
+        if self.1 {
+            state.shared -= 1;
+        } else {
+            state.exclusive = false;
+        }
+        self.0.ready.notify_all();
     }
 }
 pub(crate) struct ReadTransaction {
@@ -167,11 +202,75 @@ pub(crate) struct WriteTransaction {
     lease: WriterLease,
     columns: columns::ColumnWrites,
     private_generation: Option<generation::Reference>,
+    generation_bytes: usize,
+    generation_count: usize,
+    native_savepoint_depth: usize,
     history: history::Pending,
+    statement_snapshot: Option<ReadTransaction>,
+    #[cfg(test)]
+    history_test_clock: Option<u64>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 impl WriteTransaction {
+    // RocksDB's C binding cannot pop a successful savepoint. Keep its depth
+    // so an enclosing native checkpoint can unwind every nested savepoint.
+    // This does not checkpoint the Rust-side transaction state.
+    fn native_savepoint(&mut self) -> Result<usize> {
+        let previous = self.native_savepoint_depth;
+        let next = previous
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("native savepoint depth exhausted"))?;
+        self.tx.set_savepoint();
+        self.native_savepoint_depth = next;
+        Ok(previous)
+    }
+
+    fn rollback_native_savepoint(&mut self, previous: usize) -> Result<()> {
+        if previous >= self.native_savepoint_depth {
+            return Err(io::Error::other("invalid native savepoint depth"));
+        }
+        while self.native_savepoint_depth > previous {
+            self.tx.rollback_to_savepoint().map_err(io::Error::other)?;
+            self.native_savepoint_depth -= 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn refresh_statement_snapshot(&mut self) {
+        if self.lease.1 {
+            self.statement_snapshot = Some(ReadTransaction::new(self.lease.0.clone()));
+        }
+    }
+
+    pub(crate) fn try_exclusive(&mut self) -> Result<bool> {
+        if !self.lease.1 {
+            return Ok(true);
+        }
+        let mut state = self
+            .lease
+            .0
+            .writing
+            .lock()
+            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+        if state.exclusive || state.shared != 1 {
+            return Ok(false);
+        }
+        state.shared = 0;
+        state.exclusive = true;
+        self.lease.1 = false;
+        self.statement_snapshot = None;
+        Ok(true)
+    }
+
     pub(crate) fn commit(self) -> Result<()> {
+        // PITR's clock and old values must be published in the same order as
+        // the corresponding durable RocksDB commits.
+        let _commit = self
+            .lease
+            .0
+            .commit
+            .lock()
+            .map_err(|_| io::Error::other("commit gate poisoned"))?;
         self.finish_history()?;
         self.tx.commit().map_err(io::Error::other)
     }

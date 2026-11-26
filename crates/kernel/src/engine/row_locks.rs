@@ -15,6 +15,7 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Lock {
     Row(Vec<u8>),
+    Range { start: Vec<u8>, end: Vec<u8> },
     Exclusive,
 }
 
@@ -22,7 +23,12 @@ impl Lock {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Row(a), Self::Row(b)) => a == b,
-            _ => true,
+            (Self::Row(key), Self::Range { start, end })
+            | (Self::Range { start, end }, Self::Row(key)) => start <= key && key <= end,
+            (Self::Range { start: a, end: b }, Self::Range { start: c, end: d }) => {
+                a <= d && c <= b
+            }
+            (Self::Exclusive, _) | (_, Self::Exclusive) => true,
         }
     }
 }
@@ -189,6 +195,49 @@ mod tests {
             Duration::from_secs(1),
             false,
         )
+    }
+
+    #[test]
+    fn ranges_conflict_at_inclusive_boundaries_only_with_overlapping_keys() {
+        let owner = Arc::new(Owner::default());
+        let a = owner.transaction().unwrap();
+        let b = owner.transaction().unwrap();
+        take(
+            &a,
+            Lock::Range {
+                start: vec![2],
+                end: vec![4],
+            },
+        )
+        .unwrap();
+        take(&b, Lock::Row(vec![1])).unwrap();
+        take(
+            &b,
+            Lock::Range {
+                start: vec![5],
+                end: vec![8],
+            },
+        )
+        .unwrap();
+        for lock in [
+            Lock::Row(vec![2]),
+            Lock::Row(vec![4]),
+            Lock::Range {
+                start: vec![0],
+                end: vec![2],
+            },
+            Lock::Range {
+                start: vec![3],
+                end: vec![6],
+            },
+        ] {
+            assert!(
+                b.acquire(lock, &AtomicBool::new(false), None, Duration::ZERO, false)
+                    .is_err()
+            );
+        }
+        drop(a);
+        take(&b, Lock::Row(vec![4])).unwrap();
     }
 
     #[test]
@@ -391,5 +440,37 @@ mod tests {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn cache_epoch_stays_uncacheable_until_last_shared_writer_finishes() {
+        use super::super::{Engine, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!(
+            "mors-shared-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        let sql = |session: &mut super::super::Session, statement: &str| {
+            session.execute(statement, &[], false).unwrap();
+        };
+        sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,v INT)");
+        sql(&mut a, "INSERT INTO t VALUES(1,1),(2,2)");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
+        sql(&mut a, "BEGIN");
+        sql(&mut b, "BEGIN");
+        sql(&mut a, "UPDATE t SET v=10 WHERE id=1");
+        sql(&mut b, "UPDATE t SET v=20 WHERE id=2");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        sql(&mut b, "COMMIT");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        sql(&mut a, "ROLLBACK");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
     }
 }

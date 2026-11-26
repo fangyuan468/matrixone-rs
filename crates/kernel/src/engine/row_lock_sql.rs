@@ -1,11 +1,21 @@
-//! Conservative SQL point-lock classification. MatrixOne lockop refreshes RC
+//! Conservative SQL primary-key lock classification. MatrixOne lockop refreshes RC
 //! snapshots after conflict (lock_op.go and txn/client/operator.go, Apache-2.0).
 use super::*;
 use sqlparser::ast::{
-    AssignmentTarget, BinaryOperator, Expr, FromTable, SetExpr, Statement, Value,
+    AssignmentTarget, BinaryOperator, Expr, FromTable, Ident, SetExpr, Statement, Value,
 };
 
-pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<Option<Vec<u8>>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Candidate {
+    pub(super) lock: row_locks::Lock,
+    pub(super) shared_write: bool,
+    pub(super) index_locks: Vec<row_locks::Lock>,
+}
+
+pub(super) fn candidate(
+    session: &Session,
+    command: &crate::sql::Command,
+) -> Result<Option<Candidate>> {
     let self_ = session;
     let password_policy = crate::password_policy::Policy::default();
     let like_patterns = crate::like::Patterns::default();
@@ -65,7 +75,7 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
         evaluation_cache: None,
         spill_budget: Some(&spill_budget),
     };
-    let (table, selection, assignments, write) = match command {
+    let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Ok(None);
@@ -73,7 +83,10 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
             let [table] = select.from.as_slice() else {
                 return Ok(None);
             };
-            (table, select.selection.as_ref(), None, false)
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
+            (relation, select.selection.as_ref(), None, None, false)
         }
         crate::sql::Command::Update(statement, limit, order, _)
             if limit.is_none() && order.is_empty() =>
@@ -88,10 +101,14 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
             else {
                 return Ok(None);
             };
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
             (
-                table,
+                relation,
                 selection.as_ref(),
                 Some(assignments.as_slice()),
+                None,
                 true,
             )
         }
@@ -110,33 +127,21 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
             {
                 return Ok(None);
             }
-            (table, delete.selection.as_ref(), None, true)
+            let Ok(relation) = crate::sql::relation(table) else {
+                return Ok(None);
+            };
+            (relation, delete.selection.as_ref(), None, None, true)
+        }
+        crate::sql::Command::Insert(insert, _)
+            if !insert.ignore && insert.on.is_none() && !insert.replace_into =>
+        {
+            (&insert.table_name, None, None, Some(insert), true)
         }
         _ => return Ok(None),
     };
-    // Limit classification to a single literal numeric equality. This avoids
-    // evaluating volatile expressions or silently accepting a partial key.
-    let Some(Expr::BinaryOp {
-        left,
-        op: BinaryOperator::Eq,
-        right,
-    }) = selection.map(crate::bind::unparenthesized)
-    else {
-        return Ok(None);
-    };
-    let literal = |e: &Expr| {
-        matches!(
-            crate::bind::unparenthesized(e),
-            Expr::Value(Value::Number(_, _))
-        )
-    };
-    let column = |e: &Expr| matches!(crate::bind::unparenthesized(e), Expr::Identifier(_));
-    if !(column(left) && literal(right) || column(right) && literal(left)) {
+    if selection.is_none() && insert.is_none() {
         return Ok(None);
     }
-    let Ok(relation) = crate::sql::relation(table) else {
-        return Ok(None);
-    };
     let name = crate::schema::table_name(relation, &self_.database)?;
     self_.with_view(|view| {
         if let Some(principal) = &self_.principal
@@ -173,8 +178,7 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
             return Ok(None);
         };
         if write {
-            if !schema.indexes.is_empty()
-                || !schema.foreign_keys.is_empty()
+            if !schema.foreign_keys.is_empty()
                 || !crate::foreign_keys::dependents(&view, &name)?.is_empty()
                 || schema.fields[primary].on_update.is_some()
             {
@@ -193,10 +197,287 @@ pub(super) fn point(session: &Session, command: &crate::sql::Command) -> Result<
                 }
             }
         }
-        let Some(id) = crate::expr::primary_key(selection, &schema, context) else {
+        let insert_predicate = if let Some(insert) = insert {
+            let Some(source) = &insert.source else {
+                return Ok(None);
+            };
+            let SetExpr::Values(values) = source.body.as_ref() else {
+                return Ok(None);
+            };
+            let [row] = values.rows.as_slice() else {
+                return Ok(None);
+            };
+            let position = if insert.columns.is_empty() {
+                primary
+            } else {
+                let Some(index) = insert.columns.iter().position(|column| {
+                    crate::schema::name_eq(&column.value, &schema.fields[primary].name)
+                }) else {
+                    return Ok(None);
+                };
+                index
+            };
+            let Some(value) = row.get(position) else {
+                return Ok(None);
+            };
+            Some(Expr::BinaryOp {
+                left: Box::new(Expr::Identifier(Ident::new(&schema.fields[primary].name))),
+                op: BinaryOperator::Eq,
+                right: Box::new(value.clone()),
+            })
+        } else {
+            None
+        };
+        let Some((start, end)) = bounds(
+            selection.or(insert_predicate.as_ref()).unwrap(),
+            &schema,
+            context,
+            true,
+        ) else {
             return Ok(None);
         };
-        let key = crate::storage::row_key(&view.key(&name), id);
-        Ok(Some(format!("{schema_id}:{key}").into_bytes()))
+        let key = |id| {
+            let key = crate::storage::row_key(&view.key(&name), id);
+            format!("{schema_id}:{key}").into_bytes()
+        };
+        let lock = if start == end {
+            row_locks::Lock::Row(key(start))
+        } else {
+            row_locks::Lock::Range {
+                start: key(start),
+                end: key(end),
+            }
+        };
+        let index_locks = if write && !schema.indexes.is_empty() {
+            let Some(locks) = index_locks(
+                &view,
+                &name,
+                &schema,
+                schema_id,
+                (start, end),
+                (assignments, insert),
+                context,
+            )?
+            else {
+                return Ok(None);
+            };
+            locks
+        } else {
+            Vec::new()
+        };
+        let shared_write = write
+            && start == end
+            && !schema.fields.iter().any(|field| {
+                field.auto_increment
+                    || field.on_update.is_some()
+                    || matches!(
+                        field.kind,
+                        crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
+                    )
+            })
+            && !match &view {
+                View::Read(tx, _, _) => tx.has_column_layout().map_err(storage)?,
+                View::Write(tx, _, _) => tx.has_column_layout().map_err(storage)?,
+            };
+        if write && !schema.indexes.is_empty() && !shared_write {
+            return Ok(None);
+        }
+        Ok(Some(Candidate {
+            lock,
+            shared_write,
+            index_locks,
+        }))
     })
+}
+
+// Keep the admitted index shape and lock count bounded. Unique locks use the
+// same canonical prefix as index validation, including its NULL semantics.
+fn index_locks(
+    view: &View<'_>,
+    name: &str,
+    schema: &crate::types::Schema,
+    schema_id: u64,
+    (start, end): (i64, i64),
+    (assignments, insert): (
+        Option<&[sqlparser::ast::Assignment]>,
+        Option<&sqlparser::ast::Insert>,
+    ),
+    context: EvalContext<'_>,
+) -> Result<Option<Vec<row_locks::Lock>>> {
+    if start != end
+        || schema.indexes.len() > 16
+        || schema.indexes.iter().any(|index| {
+            !index.is_regular()
+                || index.columns.len() != 1
+                || index.prefix_lengths.iter().any(Option::is_some)
+                || !schema
+                    .fields
+                    .get(index.columns[0])
+                    .is_some_and(|field| field.kind.is_integer())
+        })
+    {
+        return Ok(None);
+    }
+    let old = view
+        .rows(name, context.cancel, Some(start))?
+        .into_iter()
+        .next()
+        .map(|(_, row)| row);
+    let mut new = old.clone();
+    if let Some(insert) = insert {
+        let Some(source) = &insert.source else {
+            return Ok(None);
+        };
+        let SetExpr::Values(values) = source.body.as_ref() else {
+            return Ok(None);
+        };
+        let [values] = values.rows.as_slice() else {
+            return Ok(None);
+        };
+        if !values.iter().all(simple_literal) {
+            return Ok(None);
+        }
+        let Ok(columns) = crate::write::insert_columns(insert, schema) else {
+            return Ok(None);
+        };
+        if columns.len() != values.len() {
+            return Ok(None);
+        }
+        let mut row = vec![Cell::Null; schema.fields.len()];
+        for index in schema.indexes.iter().filter(|index| index.unique) {
+            let column = index.columns[0];
+            let Some(position) = columns.iter().position(|value| *value == column) else {
+                return Ok(None);
+            };
+            let Some(value) = crate::write::index_lock_literal(
+                &values[position],
+                &schema.fields[column],
+                context,
+            ) else {
+                return Ok(None);
+            };
+            row[column] = value;
+        }
+        new = Some(row);
+    } else if let Some(assignments) = assignments {
+        if !assignments
+            .iter()
+            .all(|assignment| simple_literal(&assignment.value))
+        {
+            return Ok(None);
+        }
+        for assignment in assignments {
+            let AssignmentTarget::ColumnName(target) = &assignment.target else {
+                return Ok(None);
+            };
+            let Some(field) = target.0.first() else {
+                return Ok(None);
+            };
+            let Some(column) = schema
+                .fields
+                .iter()
+                .position(|value| crate::schema::name_eq(&value.name, &field.value))
+            else {
+                return Ok(None);
+            };
+            if schema
+                .indexes
+                .iter()
+                .any(|index| index.unique && index.columns[0] == column)
+            {
+                let Some(value) = crate::write::index_lock_literal(
+                    &assignment.value,
+                    &schema.fields[column],
+                    context,
+                ) else {
+                    return Ok(None);
+                };
+                if let Some(row) = &mut new {
+                    row[column] = value;
+                }
+            }
+        }
+    } else {
+        new = None;
+    }
+    let table = view.key(name);
+    let mut locks = Vec::new();
+    for index in schema.indexes.iter().filter(|index| index.unique) {
+        for row in [old.as_ref(), new.as_ref()].into_iter().flatten() {
+            if let Some(unique) = crate::indexes::unique_key(&table, index, schema, row)? {
+                let lock = row_locks::Lock::Row(
+                    format!("\0index/{schema_id}/{}", unique.prefix).into_bytes(),
+                );
+                if !locks.contains(&lock) {
+                    locks.push(lock)
+                }
+            }
+        }
+    }
+    Ok(Some(locks))
+}
+
+fn simple_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Value(Value::Number(..) | Value::Null | Value::SingleQuotedString(_))
+    )
+}
+
+// Keep comparisons closed, including for < and >. This may serialize an
+// adjacent key but cannot omit a key affected by the SQL predicate.
+fn bounds(
+    expr: &Expr,
+    schema: &crate::types::Schema,
+    context: EvalContext<'_>,
+    standalone: bool,
+) -> Option<(i64, i64)> {
+    let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
+        return None;
+    };
+    if *op == BinaryOperator::And {
+        let (a, b) = bounds(left, schema, context, false)?;
+        let (c, d) = bounds(right, schema, context, false)?;
+        return (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d)));
+    }
+    let (column, value, reversed) = match (
+        crate::bind::unparenthesized(left),
+        crate::bind::unparenthesized(right),
+    ) {
+        (column @ Expr::Identifier(_), value @ Expr::Value(Value::Number(_, _))) => {
+            (column, value, false)
+        }
+        (value @ Expr::Value(Value::Number(_, _)), column @ Expr::Identifier(_)) => {
+            (column, value, true)
+        }
+        _ => return None,
+    };
+    let Expr::Value(Value::Number(number, _)) = value else {
+        unreachable!()
+    };
+    let equality = Expr::BinaryOp {
+        left: Box::new(column.clone()),
+        op: BinaryOperator::Eq,
+        right: Box::new(value.clone()),
+    };
+    let id = crate::expr::primary_key(Some(&equality), schema, context)?;
+    // Preserve the original single-equality point classification, including
+    // numeric forms outside the deliberately narrower range proof.
+    if standalone && *op == BinaryOperator::Eq {
+        return Some((id, id));
+    }
+    if number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || number.parse::<i64>().is_err()
+    {
+        return None;
+    }
+    match (op, reversed) {
+        (BinaryOperator::Eq, _) => Some((id, id)),
+        (BinaryOperator::Gt | BinaryOperator::GtEq, false)
+        | (BinaryOperator::Lt | BinaryOperator::LtEq, true) => Some((id, i64::MAX)),
+        (BinaryOperator::Lt | BinaryOperator::LtEq, false)
+        | (BinaryOperator::Gt | BinaryOperator::GtEq, true) => Some((i64::MIN, id)),
+        _ => None,
+    }
 }

@@ -1,5 +1,21 @@
 # MO 替代能力矩阵
 
+Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围，避免此前空范围提示掩盖新列块；失败不清除提示或减免累计代预算。通用语句 checkpoint 及普通事务溢写尚未实现。
+
+Rocks generation 暂存的原生保存点由事务 owner 跟踪深度，允许原生外层边界逐层回退内层暂存。该基础机制不提供 SQL 保存点或语句回滚，也不回退历史、列块和代预算等批外状态；成功保存点仍保留到事务结束。见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
+
+普通事务工作区的后续方向已确定为按语句边界溢写并统一原子提交，不新增事务总硬上限；此方向尚未实现。当前空表 LOAD 的物理代预算不约束普通写批、历史前像或进程总内存。具体所有权与未决实现边界见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
+
+**Partially confirmed（RC 整数索引点写并发，2026-11-26）：** Rocks RC 对受限单整数主键点 DML 和至多 16 个普通单列整数索引，按唯一值旧/新键持事务锁；不相交写入可并存，同一唯一值冲突立即返回 1205。真实 MySQL 会话及强杀恢复范围见事务交付记录；不支持的索引、表达式和依赖仍排他。普通写批预算、带索引大批工作区和完整 MO 兼容尚未完成，详见 [ADR 0174](adr/0174-local-row-locks.md)。
+
+**Partially confirmed（物理代预算与启动回收，2026-11-26）：** 每个 Rocks 写事务最多封存 256 MiB 物理代写批及创建 256 个代，超限报资源错误；重开数据库通过格式校验后，在接受会话前回收没有任何持久引用的代。旧活动快照、持久快照和克隆的验证范围及恢复证据见本轮事务交付记录。普通原生写批、Rocks 内存、WAL 和磁盘没有总上界；在线回收、一般事务工作区和带索引分段未实现。详见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
+
+**Partially confirmed（显式事务空表文本 LOAD，2026-11-26）：** Rocks 显式事务中符合物理代准入的持久空表可分段封存文本 LOAD，并与其他事务写入统一发布；失败语句不发布已封存的段，事务可读取自己的已暂存数据。目标表、外键和 PITR 等准入限制，以及仅启动时回收、保存点累积、整体事务无总上界等边界见 [ADR 0175](adr/0175-rocks-load-workspace.md)。本轮真实 SQL、故障注入和官方原文件的结果与未执行项见事务交付记录；不声明通用有界事务或完整 MO 兼容。
+
+**Partially confirmed（RC 主键点写并发，2026-11-26）：** Rocks SQL 对单整数主键字面量点 UPDATE/DELETE 和单行普通 INSERT，在无二级索引、外键、入向引用、自增、向量及 on-update 字段且整个数据库无列块布局时，允许不同键的事务同时持有原生写批；读己之写、外部隔离、提交和回滚通过真实 MySQL 两连接及提交前后进程强杀重开验证。同键沿用事务锁等待或既有错误规则；复杂写、目录、分支、索引及其他副作用仍排他。历史记录与同步提交按同一锁串行发布，PITR owner 不变。悲观写冲突官方文件 59/59；乐观写冲突、原子性、范围锁和 LOAD 官方文件仍未完整通过，定向测试及夹具失败见本轮 RESULT。通用有界大事务工作区、带索引并发和普通 LOAD 分段统一发布未实现，不声明完整 MO 兼容。详见 [ADR 0174](adr/0174-local-row-locks.md)。
+
+**Partially confirmed（RC 整数范围锁候选，2026-11-26）：** Rocks SQL 对可识别的单整数主键与非负、最多 i64 最大值的整数字面量比较及其合取使用闭区间，与现有点锁共享事务所有者；不相交范围可共存，重叠锁等待，RC 等待后刷新快照并校验表身份。严格不等式保守包含边界，复杂表达式和不安全写入仍使用全局锁。真实 MySQL 会话覆盖重叠等待、独立范围点写、提交和回滚；官方完整文件通过情况及超时见本次 RESULT。范围锁本身不改变原生写准入；主键点写的后续并发子集见上文。详见 [ADR 0174](adr/0174-local-row-locks.md)。
+
 **Partially confirmed（普通文本 LOAD DOUBLE，2026-11-26）：** 无精度 DOUBLE 接受有限十进制整字段，包括符号和指数，复用原列映射、权限及事务路径。双后端及真实 MySQL 合成输入通过；原始主文件 222 通过、141 失败、2 忽略，完整兼容未验收。非有限、十六进制、下划线和非零下溢到零明确拒绝；固定 MO 调用的 Go ParseFloat 还支持特殊值、十六进制和下划线，当前 Go 实现对极小值可下溢为零，故不宣称完整一致。固定精度和仅宽度声明的 DOUBLE 沿用原路径；OUTFILE 仍拒绝。详见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
 
 **Partially confirmed（LOAD 尾部列清单，2026-11-26）：** 文本 LOAD 可在字段与行格式及 IGNORE 子句后、PARALLEL 前声明目标列，沿用原列映射、授权、默认值与事务检查；变量列和 SET 仍拒绝，非严格缺失字段未实现。双后端及原始官方文件的范围和退出状态见 backend-check RESULT。
@@ -10,7 +26,7 @@
 
 **持久普通视图增量（2026-11-25，部分验证）：** 复用 SELECT／JOIN 绑定列并保存可重绑定义。支持有界单来源聚合、多普通底表的显式列 JOIN，以及视图 WHERE 中的标量、EXISTS、NOT EXISTS、IN 和 NOT IN。标量查询支持多表相关 MIN/MAX。创建与预编译检查查询来源，运行按视图定义者或调用者权限逐来源校验。相关查询仍可能逐行求值。普通非 LATERAL 派生表复用 SELECT 作用域和持久来源授权。支持有界 HAVING 子查询、视图内非递归 WITH 和自动投影列名。完整持久视图、多来源视图对象及通配投影仍受限。使用 RocksDB 的 v8 冻结 Linux arm64 构建，官方 SF1 的建库、八表导入和两轮各 22 题均通过，双方 88 份输出与固定 MO 参考 SHA-256 一致。合流候选使用 v82，并初始化 v80/v81 所需的目录。详见 [ADR](adr/persisted-bound-views.md)。
 
-**RocksDB SI 冲突候选（2026-11-25）：** 锁定读单独结束或原生写事务成功回滚不再使已有 SI 快照因写纪元变化而报假冲突；锁定读升级为写事务并提交后，SI 仍按全局纪元保守报冲突。提交结果未知及其他不能证明未发布的路径仍保守推进纪元。redb 行为不变。目录、索引、跨表约束和列块继续受全局写许可保护；不同行的物理写入仍串行。RC 整数主键点锁已接入逻辑锁 owner，范围锁尚未实现。见 [ADR 0173](adr/0173-rocksdb-sql.md)。
+**RocksDB SI 冲突候选（2026-11-25）：** 锁定读单独结束或原生写事务成功回滚不再使已有 SI 快照因写纪元变化而报假冲突；锁定读升级为写事务并提交后，SI 仍按全局纪元保守报冲突。提交结果未知及其他不能证明未发布的路径仍保守推进纪元。redb 行为不变。目录、索引、跨表约束和列块继续受排他写许可保护；RC 点写的后续并发子集见上文。见 [ADR 0173](adr/0173-rocksdb-sql.md)。
 
 **Partially confirmed（Rocks 文本 LOAD，2026-11-25）：** 自动提交的无索引、外键、自增和向量字段的持久空表可使用物理代分段封存，同批写入列块头和负载，并同步发布统一引用。支持现有主键、复合主键和隐藏行号的受限子集。适用列块提供投影和 DATE 范围裁剪，其余范围按行扫描。单行物理段超限会报错，未准入的目标使用原生事务。孤儿与旧代尚未回收，介质故障、旧二进制和项目门禁仍待验收。定向验证及缺口见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
 
@@ -2187,14 +2203,14 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
 | DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | BOOL、整数、DATE、DATETIME、TIMESTAMP 或 TIME 单列主键、无主键重复行 CRUD、有限整数自增及二级索引子集；非自增单列主键更新支持有限子集；完整自增/其他约束/索引 Gap | 二级索引条目事务性维护并检查唯一性，可展示、创建和删除已支持索引；部分主键与二级索引已接入查询访问路径，外键已有目录和写入检查子集。完整索引选择、ALTER INDEX、独立 INDEX 权限和其余外键语义仍有缺口。删除与回滚、范围清理和参考差异见 [ADR 0094](adr/0094-drop-index.md)、[ADR 0114](adr/0114-range-cleanup.md)，其余见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0092](adr/0092-show-index.md)、[ADR 0093](adr/0093-create-index.md)；P1/P2 |
-| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式及显式事务、RC 语句快照与部分事务 DDL 已实现。MO 并发锁和大事务工作区能力仍有缺口 | 已支持库、表、视图及索引 DDL 复用显式事务，可随行修改提交或回滚，限制见 [ADR 0095](adr/0095-explicit-transaction-ddl.md)。部分 SELECT 会占用唯一写许可。RocksDB 同步提交，RC 整数主键已接入逻辑点锁和等待，物理写仍由全局闸门串行化。适用空表的文本 LOAD 可分段同步封存，并一次发布行及列块。范围锁、真正的多写者并行、大事务通用工作区和孤儿回收仍待补齐。参见 [ADR 0174](adr/0174-local-row-locks.md) 和 [ADR 0175](adr/0175-rocks-load-workspace.md)。参见 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 和 [ADR 0173](adr/0173-rocksdb-sql.md)。P1/P2/P6 |
+| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 自动提交、隐式及显式事务、RC 语句快照、受限并发点写和部分事务 DDL 已实现；完整 MO 事务语义仍有缺口 | 显式事务 DDL 限制见 [ADR 0095](adr/0095-explicit-transaction-ddl.md)。Rocks 同步提交，受限整数主键范围锁及主键点写支持并发；部分整数索引点写在符合准入条件时使用唯一值锁，其他形状仍走排他路径，见 [ADR 0174](adr/0174-local-row-locks.md)。适用空表文本 LOAD 可分段封存并统一发布；仅物理代封存受累计预算限制，普通原生写批、历史暂存、总内存和磁盘无事务整体上限，孤儿仅在重开时保守回收。通用工作区及未决资源契约见 [ADR 0175](adr/0175-rocks-load-workspace.md)。P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | 普通表及非 LATERAL 派生来源有界连接、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、有界分组、派生表及独立/相关谓词子查询有子集；完整连接、聚合和其他查询形态仍未完成 | [ADR 0099](adr/0099-bounded-table-joins.md)：普通表及非 LATERAL 派生来源以递归 Node 树支持括号、逗号/CROSS 与 ON 内外连接，逐层绑定 ON、逐表鉴权并限定来源数和工作量；普通连接和部分分组已有外部溢写路径。复杂连接、LATERAL、部分多来源视图和完整子查询去关联仍需补齐，虚拟系统目录按既有投影接入。[ADR 0103](adr/0103-derived-table-sources.md)：单个非 LATERAL 派生来源复用同一事务视图和逐表鉴权，支持嵌套、部分列别名及既有分组；LATERAL、完整相关子查询和持久视图的派生来源待补，内层结果累计超 4 MiB 拒绝。[ADR 0106](adr/0106-independent-predicate-subqueries.md)记录独立及相关谓词子查询的作用域、权限、逻辑预算和剩余查询形状缺口。[ADR 0078](adr/0078-bounded-grouped-aggregation.md)、[ADR 0098](adr/0098-numeric-aggregates.md)：过滤、NULL、单表达式 DISTINCT、组键/别名/位置、HAVING、排序、prepare/参数和授权撤销已有有限路径；早期分组预算及限制见相应 ADR，现有部分分组路径支持溢写。数值聚合以固定源码的整数返回类型为基线，与所测 4.2.8 镜像不同；持久分组和聚合的受限范围见[持久绑定视图](adr/persisted-bound-views.md)。完整类型/转换、collation、标签及错误待对齐。官方结果见[回归记录](mo-regression.md)；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | 现有绑定计划具备部分统计估算、谓词下推及访问路径选择。RocksDB 有投影读取、DATE 块裁剪和安全的内连接运行时过滤，单有符号整数等值键有批探测子集 | 统一块统计与代价选择、通用子查询去关联、复合键和更多类型的批探测、计划可观测性和缓存失效；P3，[ADR 0173](adr/0173-rocksdb-sql.md) |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；部分[原始文件通过](mo-regression.md#单机提交可见性屏障阶段复测)，完整账号与连接能力 Gap | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)），多级继承仅支持部分建库和对象权限（[ADR 0033](adr/0033-role-inheritance.md)），普通用户会话支持有限主副角色切换（[ADR 0034](adr/0034-set-role.md)、[ADR 0036](adr/0036-secondary-roles.md)），库级建表授权/撤销有子集（[ADR 0035](adr/0035-database-create-table-grants.md)）；管理员及事务角色切换、完整副角色、其他通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现。持久 IVFFlat 已接入 SQL DDL 与近邻计划，见 [ADR 0153](adr/0153-transactional-ivfflat.md)。其他 ANN 和完整融合仍有缺口 | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
 | 全文与融合查询 | `pkg/fulltext/`；`fulltext` | default/ngram、自然语言/布尔 MATCH、TF-IDF/BM25 与当前事务行集子集 Verified；完整全文/融合 Gap | [本块六份官方回放](mo-regression.md#2026-11-16-fulltext-defaultngram-分词match-评分与事务行集)仅 index metadata 严格完整通过。已补 [default 持久 posting](adr/0152-parameterized-fulltext-match.md) 的受限子集。JSON/gojieba、索引的完整分词与统计、JOIN/派生/视图、LOAD DATA/EXPLAIN、关联与资源治理待对齐；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | JSON 列子集 Verified；函数和地理 Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |
-| LOAD/导入导出、Stage、外部数据 | `load_data`、`stage`、`save_query_result`、`query_result` | 本地文本、Parquet 和部分 S3 Parquet 已接入 SQL。历史分批 SF1 已运行。[Rocks 空表分段导入](adr/0175-rocks-load-workspace.md)已进入普通文本 LOAD，其余目标仍走有预算的原生写集 | 随同一提交生成列块、不可达代回收及剩余格式、Stage 和导出。P5，[ADR 0168](adr/0168-parquet-load-data.md) |
+| LOAD/导入导出、Stage、外部数据 | `load_data`、`stage`、`save_query_result`、`query_result` | 本地文本、Parquet 和部分 S3 Parquet 已接入 SQL。历史分批 SF1 已运行。[Rocks 空表分段导入](adr/0175-rocks-load-workspace.md)已进入符合准入条件的文本 LOAD；其余目标使用现有原生写集，单语句限制不构成事务总预算 | 随同一提交生成列块、不可达代回收及剩余格式、Stage 和导出。P5，[ADR 0168](adr/0168-parquet-load-data.md) |
 | UDF、过程及插件能力 | `udf`、`procedure`、`plugin` | Planned | 语言/协议覆盖、资源限制、安全与错误；P5 |
 | 备份/恢复、增量与灾难恢复 | `pkg/sql/parsers/tree/backup.go`；`snapshot`、`pitr` | Planned | 一致性点、格式、故障中断与恢复后校验；P5 |
 | 快照、时间旅行、分支/合并 | `snapshot`、`pitr`、`git4data` | [持久命名快照及恢复](adr/0172-durable-account-cluster-snapshots.md)、[直接父子分支合并](adr/data-branch-create-table.md)和 [Rocks 表级 PITR](adr/0176-table-pitr.md)各有受限子集。 | 通用分支图、历史保留与 GC、复杂依赖与多对象恢复、租户权限；P5 |

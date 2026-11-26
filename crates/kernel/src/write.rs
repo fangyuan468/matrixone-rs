@@ -202,6 +202,22 @@ fn assignment(
     eval(expr, schema, row, context)
 }
 
+// Index-lock admission uses precisely the same conversion as the DML owner.
+// Only side-effect-free literals are admitted; other expressions keep the
+// conservative exclusive writer path.
+#[cfg(feature = "rocks-sql")]
+pub(crate) fn index_lock_literal(
+    expr: &Expr,
+    field: &Field,
+    context: EvalContext<'_>,
+) -> Option<Cell> {
+    if !matches!(expr, Expr::Value(Value::Number(..) | Value::Null)) {
+        return None;
+    }
+    let value = assignment(expr, field, None, &[], context).ok()?;
+    coerce_in_session(value, field, context).ok()
+}
+
 pub(crate) fn validate_projected_assignment(
     expression: &Expr,
     input: &Kind,
@@ -886,6 +902,46 @@ pub(crate) fn execute_generation_load(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Reply> {
+    let mut generation = tx.begin_generation(&plan.key).map_err(storage)?;
+    let reply = generation_load_rows(plan, command, input, &mut generation, context, cancel)?;
+    generation
+        .publish()
+        .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+    Ok(reply)
+}
+
+#[cfg(feature = "rocks-sql")]
+pub(crate) fn stage_generation_load(
+    plan: GenerationLoad,
+    command: Command,
+    input: WriteInput,
+    tx: &mut WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
+    let mut generation = tx.begin_generation_borrowed(&plan.key).map_err(storage)?;
+    let result = generation_load_rows(plan, command, input, &mut generation, context, cancel);
+    match result {
+        Ok(reply) => {
+            generation.stage().map_err(storage)?;
+            Ok(reply)
+        }
+        Err(error) => {
+            generation.discard();
+            Err(error)
+        }
+    }
+}
+
+#[cfg(feature = "rocks-sql")]
+fn generation_load_rows<T: std::ops::DerefMut<Target = WriteTransaction>>(
+    plan: GenerationLoad,
+    command: Command,
+    input: WriteInput,
+    generation: &mut crate::rocks::generation::Generation<T>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Reply> {
     use crate::rocks::generation::{Change, Family};
     let Command::Insert(insert, _) = command else {
         return Err(storage("invalid generation command"));
@@ -900,7 +956,6 @@ pub(crate) fn execute_generation_load(
     let indices = insert_assignments(&insert, &plan.schema, context)?;
     duplicate_assignments(&insert, &plan.schema, context)?;
     let selected: HashSet<_> = indices.iter().copied().collect();
-    let mut generation = tx.begin_generation(&plan.key).map_err(storage)?;
     let mut affected = 0u64;
     let mut hidden = 1i64;
     let mut overlay: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -909,7 +964,7 @@ pub(crate) fn execute_generation_load(
     // Only successfully sealed keys contribute to this bound. Keys above it
     // cannot be in the private generation, even if later input is unordered.
     let mut sealed_max: Option<String> = None;
-    let flush = |generation: &mut crate::rocks::generation::Generation,
+    let flush = |generation: &mut crate::rocks::generation::Generation<T>,
                  overlay: &mut BTreeMap<String, Vec<u8>>,
                  bytes: &mut usize,
                  sealed: &mut usize,
@@ -974,7 +1029,7 @@ pub(crate) fn execute_generation_load(
             }
             if bytes.saturating_add(entry) > 512 * 1024 {
                 flush(
-                    &mut generation,
+                    generation,
                     &mut overlay,
                     &mut bytes,
                     &mut sealed,
@@ -986,7 +1041,7 @@ pub(crate) fn execute_generation_load(
             affected += 1;
         }
         flush(
-            &mut generation,
+            generation,
             &mut overlay,
             &mut bytes,
             &mut sealed,
@@ -994,16 +1049,8 @@ pub(crate) fn execute_generation_load(
         )
     })?;
     check_cancel(cancel)?;
-    crate::storage::column_blocks::seal_generation(
-        &mut generation,
-        &plan.key,
-        &plan.schema,
-        cancel,
-    )?;
+    crate::storage::column_blocks::seal_generation(generation, &plan.key, &plan.schema, cancel)?;
     check_cancel(cancel)?;
-    generation
-        .publish()
-        .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
     if crate::batch::telemetry_enabled() {
         eprintln!(
             "{{\"event\":\"load_generation\",\"rows\":{affected},\"sealed_bytes\":{sealed}}}"

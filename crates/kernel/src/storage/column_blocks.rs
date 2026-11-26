@@ -260,8 +260,8 @@ fn encode_range(
 
 /// Seal ordered private rows before their generation reference becomes visible.
 /// A fresh generation has no overlapping blocks, so it needs no invalidation.
-pub(crate) fn seal_generation(
-    generation: &mut crate::rocks::generation::Generation,
+pub(crate) fn seal_generation<T: std::ops::DerefMut<Target = crate::rocks::WriteTransaction>>(
+    generation: &mut crate::rocks::generation::Generation<T>,
     name: &str,
     schema: &Schema,
     cancel: &AtomicBool,

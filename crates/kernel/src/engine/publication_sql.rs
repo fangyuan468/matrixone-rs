@@ -647,8 +647,14 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
             let logical = session.acquire_logical_lock(super::row_locks::Lock::Exclusive)?;
             session.logical = Some(logical);
             session.refresh_read_committed_snapshot()?;
+            if session.permit.as_ref().is_some_and(|permit| permit.shared) {
+                session.upgrade_shared_writer()?;
+            }
         }
-        session.ensure_write_transaction()?;
+        session.ensure_write_transaction(
+            #[cfg(feature = "rocks-sql")]
+            false,
+        )?;
         let Some(Transaction::Write(tx)) = &session.transaction else {
             unreachable!("publication write upgrade installs a write transaction")
         };

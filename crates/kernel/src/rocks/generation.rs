@@ -5,6 +5,7 @@ use super::{
 };
 use rocksdb::{Direction, WriteBatchWithTransaction};
 use std::iter::Peekable;
+use std::ops::DerefMut;
 
 const REFS: &[u8] = b"\x03generation/ref/";
 const DATA: &[u8] = b"\x04generation/";
@@ -12,6 +13,115 @@ const NEXT: &[u8] = b"\x03generation/next";
 pub(super) const LAYOUT: &[u8] = b"&str:&[u8]+sql-columns-v5-generations";
 const FAMILIES: [&[u8]; 3] = [b"rows_v1", b"sql_column_blocks_v1", b"sql_columns_v1"];
 const SEGMENT_LIMIT: usize = 1024 * 1024;
+const WORKSPACE_BYTES_LIMIT: usize = 256 * 1024 * 1024;
+const WORKSPACE_GENERATION_LIMIT: usize = 256;
+
+/// Called only after the database has been opened exclusively and its format
+/// validated, before any session or snapshot can exist in this process.
+pub(crate) fn reclaim_unreferenced(db: &Database) -> Result<()> {
+    let raw = &db.0.db;
+    let next = raw.get(NEXT).map_err(io::Error::other)?;
+    let next = next
+        .map(|value| {
+            <[u8; 8]>::try_from(value.as_slice())
+                .map(u64::from_be_bytes)
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid generation counter")
+                })
+        })
+        .transpose()?;
+    if next == Some(0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid generation counter",
+        ));
+    }
+    let refs = || raw.iterator(IteratorMode::From(REFS, Direction::Forward));
+    // Validate all evidence before deleting anything, including references that
+    // happen to sort after the first candidate orphan.
+    for item in refs() {
+        let (key, value) = item.map_err(io::Error::other)?;
+        if !key.starts_with(REFS) {
+            break;
+        }
+        let reference = decode_reference(&key[REFS.len()..], &value)?;
+        if next.is_none_or(|next| u64::from_be_bytes(reference.id) >= next) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "generation reference beyond counter",
+            ));
+        }
+    }
+    let data = || raw.iterator(IteratorMode::From(DATA, Direction::Forward));
+    for item in data() {
+        let (key, _) = item.map_err(io::Error::other)?;
+        if !key.starts_with(DATA) {
+            break;
+        }
+        let Some(id) = key.get(DATA.len()..DATA.len() + 8) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid generation data key",
+            ));
+        };
+        let id = u64::from_be_bytes(id.try_into().unwrap());
+        let logical = &key[DATA.len() + 8..];
+        if id == 0
+            || next.is_none_or(|next| id >= next)
+            || key.len() + 16 > SEGMENT_LIMIT
+            || name_for_key(logical).is_none_or(|name| !valid_name(name))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid generation data key",
+            ));
+        }
+    }
+
+    let mut options = WriteOptions::default();
+    options.set_sync(true);
+    let mut batch = WriteBatchWithTransaction::<true>::default();
+    let mut current = None;
+    let mut live = false;
+    for item in data() {
+        let (key, _) = item.map_err(io::Error::other)?;
+        if !key.starts_with(DATA) {
+            break;
+        }
+        let id: [u8; 8] = key[DATA.len()..DATA.len() + 8].try_into().unwrap();
+        if current != Some(id) {
+            current = Some(id);
+            live = false;
+            for reference in refs() {
+                let (name, value) = reference.map_err(io::Error::other)?;
+                if !name.starts_with(REFS) {
+                    break;
+                }
+                if decode_reference(&name[REFS.len()..], &value)?.id == id {
+                    live = true;
+                    break;
+                }
+            }
+        }
+        if !live {
+            if batch.size_in_bytes() + key.len() + 16 > SEGMENT_LIMIT {
+                raw.write_opt(batch, &options).map_err(io::Error::other)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("generation_gc_batch")
+                    .map_err(|error| io::Error::other(error.message))?;
+                batch = WriteBatchWithTransaction::<true>::default();
+            }
+            batch.delete(key);
+        }
+    }
+    if !batch.is_empty() {
+        raw.write_opt(batch, &options).map_err(io::Error::other)?;
+        #[cfg(test)]
+        crate::ownership::checkpoint("generation_gc_batch")
+            .map_err(|error| io::Error::other(error.message))?;
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub(super) struct Reference {
@@ -253,12 +363,14 @@ pub(crate) struct Change<'a> {
     pub value: Option<&'a [u8]>,
 }
 #[allow(dead_code)]
-pub(crate) struct Generation {
-    tx: WriteTransaction,
+pub(crate) struct Generation<T: DerefMut<Target = WriteTransaction> = Box<WriteTransaction>> {
+    tx: T,
     reference: Reference,
     failed: bool,
     #[cfg(test)]
     fail_next_seal: bool,
+    #[cfg(test)]
+    fail_stage_after_reference: bool,
 }
 impl WriteTransaction {
     /// Check eligibility without consuming the writer or hiding storage errors.
@@ -266,6 +378,7 @@ impl WriteTransaction {
         if !self.lease.0.persistent
             || !valid_name(name.as_bytes())
             || self.history_registered(name)?
+            || self.private_generation.is_some()
         {
             return Ok(false);
         }
@@ -288,7 +401,36 @@ impl WriteTransaction {
     /// The caller must validate the SQL schema while holding this transaction.
     /// The writer lease remains held until publication or drop.
     #[allow(dead_code)]
-    pub(crate) fn begin_generation(self, name: &str) -> Result<Generation> {
+    pub(crate) fn begin_generation(mut self, name: &str) -> Result<Generation> {
+        let reference = self.prepare_generation(name)?;
+        Ok(Generation {
+            tx: Box::new(self),
+            reference,
+            failed: false,
+            #[cfg(test)]
+            fail_next_seal: false,
+            #[cfg(test)]
+            fail_stage_after_reference: false,
+        })
+    }
+
+    pub(crate) fn begin_generation_borrowed(
+        &mut self,
+        name: &str,
+    ) -> Result<Generation<&mut Self>> {
+        let reference = self.prepare_generation(name)?;
+        Ok(Generation {
+            tx: self,
+            reference,
+            failed: false,
+            #[cfg(test)]
+            fail_next_seal: false,
+            #[cfg(test)]
+            fail_stage_after_reference: false,
+        })
+    }
+
+    fn prepare_generation(&mut self, name: &str) -> Result<Reference> {
         if !self.lease.0.persistent {
             return Err(io::Error::other("generation requires persistent store"));
         }
@@ -298,6 +440,11 @@ impl WriteTransaction {
         if self.history_registered(name)? {
             return Err(io::Error::other(
                 "generation cannot replace PITR-protected rows",
+            ));
+        }
+        if self.private_generation.is_some() {
+            return Err(io::Error::other(
+                "transaction already has a private generation",
             ));
         }
         let tx = self;
@@ -323,7 +470,7 @@ impl WriteTransaction {
             })?),
         };
         if id == 0
-            || references(Source::Write(&tx))?
+            || references(Source::Write(tx))?
                 .iter()
                 .any(|reference| u64::from_be_bytes(reference.id) >= id)
         {
@@ -351,6 +498,11 @@ impl WriteTransaction {
         let following = id
             .checked_add(1)
             .ok_or_else(|| io::Error::other("generation IDs exhausted"))?;
+        if tx.generation_count >= WORKSPACE_GENERATION_LIMIT {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "transaction generation count exceeds 256",
+            )));
+        }
         let mut batch = WriteBatchWithTransaction::<true>::default();
         batch.put(NEXT, following.to_be_bytes());
         #[cfg(test)]
@@ -362,23 +514,17 @@ impl WriteTransaction {
             .db
             .write_opt(batch, &options)
             .map_err(io::Error::other)?;
+        tx.generation_count += 1;
         let reference = Reference {
             name: name.as_bytes().to_vec(),
             id: id.to_be_bytes(),
         };
-        let mut tx = tx;
         tx.private_generation = Some(reference.clone());
-        Ok(Generation {
-            tx,
-            reference,
-            failed: false,
-            #[cfg(test)]
-            fail_next_seal: false,
-        })
+        Ok(reference)
     }
 }
 #[allow(dead_code)]
-impl Generation {
+impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
     /// Synchronously seals a bounded write batch. Repeated keys fold in order;
     /// failure leaves the generation unpublished and prevents later publication.
     pub(crate) fn seal(&mut self, changes: &[Change<'_>]) -> Result<usize> {
@@ -424,6 +570,11 @@ impl Generation {
             }
         }
         let bytes = batch.size_in_bytes();
+        if self.tx.generation_bytes.saturating_add(bytes) > WORKSPACE_BYTES_LIMIT {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "transaction generation workspace exceeds 256 MiB",
+            )));
+        }
         let mut options = WriteOptions::default();
         options.set_sync(true);
         #[cfg(test)]
@@ -435,6 +586,7 @@ impl Generation {
             self.failed = true;
             return Err(io::Error::other(error));
         }
+        self.tx.generation_bytes += bytes;
         #[cfg(test)]
         eprintln!(
             "generation_sealed_records={} bytes={bytes} limit={SEGMENT_LIMIT}",
@@ -485,25 +637,49 @@ impl Generation {
                 .map(move |item| item.map(|(key, value)| (key[prefix_len..].into(), value))),
         )
     }
-    /// Publishes only the reference and layout, with the table markers created
-    /// during admission, in the existing WAL-synchronous native transaction.
-    pub(crate) fn publish(self) -> Result<()> {
+    /// Abandon an unreferenced generation while preserving the surrounding transaction.
+    pub(crate) fn discard(mut self) {
+        self.tx.private_generation = None;
+    }
+
+    /// Stage the reference in the transaction; sealed rows remain private until commit.
+    pub(crate) fn stage(mut self) -> Result<T> {
         if self.failed {
+            self.tx.private_generation = None;
             return Err(io::Error::other("generation write failed"));
         }
-        self.tx.put(
-            reference_key(&self.reference.name),
-            [b"P".as_slice(), &self.reference.id].concat(),
-        )?;
-        let prior_layout = self.tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
-        self.tx.put(
-            b"\0rows_v1",
-            super::history::preserve_layout(prior_layout.as_deref(), LAYOUT),
-        )?;
+        let savepoint = match self.tx.native_savepoint() {
+            Ok(savepoint) => savepoint,
+            Err(error) => {
+                self.tx.private_generation = None;
+                return Err(error);
+            }
+        };
+        let result = (|| {
+            self.tx.put(
+                reference_key(&self.reference.name),
+                [b"P".as_slice(), &self.reference.id].concat(),
+            )?;
+            #[cfg(test)]
+            if self.fail_stage_after_reference {
+                return Err(io::Error::other("injected generation stage failure"));
+            }
+            let prior_layout = self.tx.tx.get(b"\0rows_v1").map_err(io::Error::other)?;
+            self.tx.put(
+                b"\0rows_v1",
+                super::history::preserve_layout(prior_layout.as_deref(), LAYOUT),
+            )
+        })();
+        if let Err(error) = result {
+            self.tx.private_generation = None;
+            self.tx.rollback_native_savepoint(savepoint)?;
+            return Err(error);
+        }
+        self.tx.forget_column_hints();
         if crate::batch::telemetry_enabled() {
             let batch = self.tx.tx.get_writebatch();
             eprintln!(
-                "{{\"event\":\"generation_publish\",\"records\":{},\"bytes\":{}}}",
+                "{{\"event\":\"generation_stage\",\"records\":{},\"bytes\":{}}}",
                 batch.len(),
                 batch.size_in_bytes()
             );
@@ -512,18 +688,406 @@ impl Generation {
         {
             let batch = self.tx.tx.get_writebatch();
             eprintln!(
-                "generation_publish_records={} bytes={}",
+                "generation_stage_records={} bytes={}",
                 batch.len(),
                 batch.size_in_bytes()
             );
         }
-        self.tx.commit()
+        // The staged reference is now part of the native transaction and is
+        // resolved by ordinary transactional reads, including later writes.
+        self.tx.private_generation = None;
+        Ok(self.tx)
+    }
+}
+
+impl Generation {
+    pub(crate) fn publish(self) -> Result<()> {
+        self.stage()?.commit()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_checkpoint_unwinds_successful_nested_generation() -> Result<()> {
+        let root = path("nested-native-checkpoint")?;
+        let db_path = root.join("db");
+        let db = setup(&db_path)?;
+        let mut tx = db.begin_write()?;
+        tx.charge_column_bytes(123);
+        let column_budget = tx.column_budget_left();
+        let mut prior = tx.begin_generation_borrowed("target")?;
+        prior.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"prior"),
+        }])?;
+        prior.stage()?;
+        assert_eq!(tx.column_budget_left(), column_budget);
+        let checkpoint = tx.native_savepoint()?;
+        tx.tx
+            .put(b"statement-write", b"discard")
+            .map_err(io::Error::other)?;
+        let mut nested = tx.begin_generation_borrowed("second")?;
+        nested.seal(&[Change {
+            family: Family::Rows,
+            key: "second/0001",
+            value: Some(b"nested"),
+        }])?;
+        nested.stage()?;
+        assert_eq!(tx.column_budget_left(), column_budget);
+        assert_eq!(tx.native_savepoint_depth, checkpoint + 2);
+        assert_eq!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .unwrap()
+                .value(),
+            b"nested"
+        );
+        assert!(
+            db.begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .is_none()
+        );
+        tx.rollback_native_savepoint(checkpoint)?;
+        assert_eq!(tx.native_savepoint_depth, checkpoint);
+        assert!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .is_none()
+        );
+        assert_eq!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .unwrap()
+                .value(),
+            b"prior"
+        );
+        tx.commit()?;
+        drop(db);
+        let reopened = Database::builder().open(&db_path)?;
+        let read = reopened.begin_read()?;
+        let rows = read.open_table(crate::storage::ROWS)?;
+        assert_eq!(rows.get("target/0001")?.unwrap().value(), b"prior");
+        assert!(rows.get("second/0001")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn native_checkpoint_preserves_outer_scope_after_stage_failure() -> Result<()> {
+        let root = path("failed-native-stage")?;
+        let db_path = root.join("db");
+        let db = setup(&db_path)?;
+        let mut tx = db.begin_write()?;
+        tx.charge_column_bytes(123);
+        let column_budget = tx.column_budget_left();
+        tx.tx
+            .put(b"prior-write", b"prior")
+            .map_err(io::Error::other)?;
+        let checkpoint = tx.native_savepoint()?;
+        tx.tx
+            .put(b"statement-write", b"discard")
+            .map_err(io::Error::other)?;
+        let mut generation = tx.begin_generation_borrowed("target")?;
+        generation.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"discard"),
+        }])?;
+        generation.fail_stage_after_reference = true;
+        assert!(generation.stage().is_err());
+        assert_eq!(tx.column_budget_left(), column_budget);
+        assert_eq!(tx.native_savepoint_depth, checkpoint + 1);
+        assert!(
+            tx.tx
+                .get(reference_key(b"target"))
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert_eq!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"discard".as_slice())
+        );
+        tx.rollback_native_savepoint(checkpoint)?;
+        assert!(
+            tx.tx
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert_eq!(
+            tx.tx
+                .get(b"prior-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"prior".as_slice())
+        );
+        assert!(tx.private_generation.is_none());
+        tx.commit()?;
+        drop(db);
+        let reopened = Database::builder().open(&db_path)?;
+        assert_eq!(
+            reopened
+                .0
+                .db
+                .get(b"prior-write")
+                .map_err(io::Error::other)?
+                .as_deref(),
+            Some(b"prior".as_slice())
+        );
+        assert!(
+            reopened
+                .0
+                .db
+                .get(b"statement-write")
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(
+            reopened
+                .begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_budget_is_shared_across_generations_and_preserves_prior_stage() -> Result<()> {
+        let root = path("workspace-budget")?;
+        let db = setup(&root.join("db"))?;
+        let mut tx = db.begin_write()?;
+        let mut first = tx.begin_generation_borrowed("target")?;
+        first.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"kept"),
+        }])?;
+        first.stage()?;
+        assert_eq!(tx.generation_count, 1);
+        assert!(tx.generation_bytes > 0);
+        tx.generation_bytes = WORKSPACE_BYTES_LIMIT - 1;
+        let mut second = tx.begin_generation_borrowed("second")?;
+        let error = second
+            .seal(&[Change {
+                family: Family::Rows,
+                key: "second/0001",
+                value: Some(b"too much"),
+            }])
+            .unwrap_err();
+        let sql_error = crate::types::storage(error);
+        assert_eq!(sql_error.code, 1037);
+        assert!(!sql_error.fatal);
+        second.discard();
+        assert_eq!(tx.generation_count, 2);
+        assert_eq!(tx.generation_bytes, WORKSPACE_BYTES_LIMIT - 1);
+        tx.generation_count = WORKSPACE_GENERATION_LIMIT;
+        let error = match tx.begin_generation_borrowed("second") {
+            Ok(_) => panic!("generation count limit not enforced"),
+            Err(error) => error,
+        };
+        assert_eq!(crate::types::storage(error).code, 1037);
+        tx.commit()?;
+        let read = db.begin_read()?;
+        assert_eq!(
+            read.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .unwrap()
+                .value(),
+            b"kept"
+        );
+        assert!(
+            read.open_table(crate::storage::ROWS)?
+                .get("second/0001")?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn startup_reclaim_keeps_references_and_refuses_corrupt_evidence() -> Result<()> {
+        let root = path("gc-validation")?;
+        let db = setup(&root.join("db"))?;
+        let mut live = crate::storage::begin_empty_generation(&db, "target")?;
+        live.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"live"),
+        }])?;
+        let live_id = live.reference.id;
+        live.publish()?;
+        let mut abandoned = crate::storage::begin_empty_generation(&db, "second")?;
+        abandoned.seal(&[Change {
+            family: Family::Rows,
+            key: "second/0001",
+            value: Some(b"orphan"),
+        }])?;
+        let orphan_id = abandoned.reference.id;
+        drop(abandoned);
+        let live_key = [DATA, &live_id, Family::Rows.key("target/0001").as_slice()].concat();
+        let orphan_key = [DATA, &orphan_id, Family::Rows.key("second/0001").as_slice()].concat();
+        db.0.db
+            .put(reference_key(b"corrupt"), b"bad")
+            .map_err(io::Error::other)?;
+        assert!(reclaim_unreferenced(&db).is_err());
+        assert!(
+            db.0.db
+                .get(&orphan_key)
+                .map_err(io::Error::other)?
+                .is_some()
+        );
+        db.0.db
+            .delete(reference_key(b"corrupt"))
+            .map_err(io::Error::other)?;
+        reclaim_unreferenced(&db)?;
+        reclaim_unreferenced(&db)?;
+        assert!(
+            db.0.db
+                .get(&orphan_key)
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        assert!(db.0.db.get(&live_key).map_err(io::Error::other)?.is_some());
+        assert_eq!(
+            db.begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .unwrap()
+                .value(),
+            b"live"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gc_crash_child() -> Result<()> {
+        let Some(path) = std::env::var_os("MORS_GENERATION_GC_DB") else {
+            return Ok(());
+        };
+        let db = Database::builder().open(path)?;
+        reclaim_unreferenced(&db)
+    }
+
+    #[test]
+    fn interrupted_gc_retries_without_removing_published_generation() -> Result<()> {
+        use std::{
+            io::BufRead,
+            process::{Command, Stdio},
+        };
+        let root = path("gc-crash")?;
+        let dbpath = root.join("db");
+        let db = setup(&dbpath)?;
+        let mut live = crate::storage::begin_empty_generation(&db, "target")?;
+        live.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"live"),
+        }])?;
+        live.publish()?;
+        let mut orphan = crate::storage::begin_empty_generation(&db, "second")?;
+        let orphan_id = orphan.reference.id;
+        let keys: Vec<_> = (0..1600)
+            .map(|i| format!("second/{i:05}{}", "x".repeat(900)))
+            .collect();
+        for group in keys.chunks(400) {
+            let changes: Vec<_> = group
+                .iter()
+                .map(|key| Change {
+                    family: Family::Rows,
+                    key,
+                    value: Some(b"x"),
+                })
+                .collect();
+            orphan.seal(&changes)?;
+        }
+        drop(orphan);
+        drop(db);
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "rocks::generation::tests::gc_crash_child",
+                "--nocapture",
+            ])
+            .env("MORS_GENERATION_GC_DB", &dbpath)
+            .env("MORS_TEST_OWNERSHIP_CRASH", "generation_gc_batch")
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing child stdout"))?;
+        let mut ready = false;
+        for line in std::io::BufReader::new(stdout).lines() {
+            if line?.contains("ownership-checkpoint:generation_gc_batch") {
+                ready = true;
+                break;
+            }
+        }
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("GC child did not reach checkpoint"));
+        }
+        child.kill()?;
+        assert!(!child.wait()?.success());
+        let db = Database::builder().open(&dbpath)?;
+        let prefix = [DATA, &orphan_id].concat();
+        let remaining =
+            db.0.db
+                .iterator(IteratorMode::From(&prefix, Direction::Forward))
+                .take_while(|item| item.as_ref().is_ok_and(|(key, _)| key.starts_with(&prefix)))
+                .count();
+        assert!(
+            remaining > 0 && remaining < keys.len(),
+            "remaining={remaining}"
+        );
+        drop(db);
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "rocks::generation::tests::gc_crash_child",
+                "--nocapture",
+            ])
+            .env("MORS_GENERATION_GC_DB", &dbpath)
+            .env("MORS_TEST_OWNERSHIP_FAIL", "generation_gc_batch")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        assert!(!status.success(), "fault injection unexpectedly succeeded");
+        let db = Database::builder().open(&dbpath)?;
+        reclaim_unreferenced(&db)?;
+        assert!(
+            !db.0
+                .db
+                .iterator(IteratorMode::From(&prefix, Direction::Forward))
+                .next()
+                .transpose()
+                .map_err(io::Error::other)?
+                .is_some_and(|(key, _)| key.starts_with(&prefix))
+        );
+        assert_eq!(
+            db.begin_read()?
+                .open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .unwrap()
+                .value(),
+            b"live"
+        );
+        Ok(())
+    }
     use crate::rocks::{ReadableDatabase, ReadableTable};
 
     fn setup(path: &Path) -> Result<Database> {
@@ -559,6 +1123,53 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn borrowed_generation_sync_failure_preserves_existing_transaction() -> Result<()> {
+        const OTHER: TableDefinition<&str, &[u8]> = TableDefinition::new("workspace_other");
+        let root = path("borrowed-failure")?;
+        let path = root.join("db");
+        let db = setup(&path)?;
+        let mut tx = db.begin_write()?;
+        tx.open_table(OTHER)?
+            .insert("before", b"preserved".as_slice())?;
+        let mut generation = tx.begin_generation_borrowed("target")?;
+        generation.seal(&[Change {
+            family: Family::Rows,
+            key: "target/0001",
+            value: Some(b"orphan"),
+        }])?;
+        generation.fail_next_seal = true;
+        assert!(
+            generation
+                .seal(&[Change {
+                    family: Family::Rows,
+                    key: "target/0002",
+                    value: Some(b"failed"),
+                }])
+                .is_err()
+        );
+        generation.discard();
+        assert!(
+            tx.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        tx.commit()?;
+        drop(db);
+        let db = Database::builder().open(&path)?;
+        let read = db.begin_read()?;
+        assert_eq!(
+            read.open_table(OTHER)?.get("before")?.unwrap().value(),
+            b"preserved"
+        );
+        assert!(
+            read.open_table(crate::storage::ROWS)?
+                .get("target/0001")?
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn sync_segments_publish_snapshot_ranges_and_later_writes() -> Result<()> {
         let root = path("visibility")?;
