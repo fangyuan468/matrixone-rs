@@ -234,6 +234,12 @@ pub(crate) struct ColumnRef {
     pub checksum: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ColumnStatistics {
+    pub column_id: u32,
+    pub schema_version: u64,
+    pub payload: Vec<u8>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct BlockMeta {
     pub block_id: u64,
     pub schema_version: u64,
@@ -247,6 +253,9 @@ pub(crate) struct BlockMeta {
     /// Persisted A-owned statistics and filter bytes; absence means no pruning.
     pub statistics: Option<Vec<u8>>,
     pub filter: Option<Vec<u8>>,
+    /// Identity-bound statistics; absent in older directory records.
+    #[serde(default)]
+    pub column_statistics: Vec<ColumnStatistics>,
     pub columns: Vec<ColumnRef>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1226,6 +1235,7 @@ mod tests {
             coverage_token: None,
             statistics: None,
             filter: None,
+            column_statistics: Vec::new(),
             columns,
         }
     }

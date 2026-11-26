@@ -339,6 +339,35 @@ pub(crate) struct PrunePredicate {
 }
 
 impl PrunePredicate {
+    /// Use only a unique entry for the exact column and snapshot schema.
+    #[allow(dead_code)]
+    pub(crate) fn may_match_block(
+        &self,
+        block: &super::column_catalog::BlockMeta,
+        schema: &super::column_catalog::SchemaVersion,
+    ) -> bool {
+        if block.schema_version != schema.version
+            || !schema
+                .columns
+                .iter()
+                .any(|c| c.id == self.column_id && c.field.kind == self.kind)
+            || !block.columns.iter().any(|c| c.column_id == self.column_id)
+        {
+            return true;
+        }
+        let mut entries = block
+            .column_statistics
+            .iter()
+            .filter(|s| s.column_id == self.column_id);
+        let Some(entry) = entries.next() else {
+            return true;
+        };
+        if entries.next().is_some() || entry.schema_version != block.schema_version {
+            return true;
+        }
+        self.may_match(block.rows, Some(&entry.payload))
+    }
+
     /// `encoded_stats` must be for this exact block, column, schema and kind,
     /// atomically published with the column. Existing BlockMeta.statistics has
     /// no column identity and must not be passed here without such a contract.
@@ -404,8 +433,9 @@ pub(crate) struct ReadTrace {
 }
 
 /// Scan immutable blocks from the catalog and independently supplied deltas.
-/// `may_match` is a conservative metadata-only test; `predicate` is evaluated
-/// again by the execution owner as a residual. Inputs must include all visible
+/// `may_match` is a conservative metadata-only test; use
+/// `PrunePredicate::may_match_block` with this view's catalog schema for bound
+/// column statistics. `predicate` is evaluated as a residual. Inputs must include all visible
 /// coverage/deltas for this snapshot, including those whose old block is pruned.
 /// Versions moved into this layout must be removed from the delta input by the
 /// location owner; equal-version relocation is not a replacement.
@@ -453,11 +483,11 @@ pub(crate) fn scan(
         let Some(block) = page.into_iter().next() else {
             break;
         };
-        if !may_match(&block)? {
-            continue;
-        }
         if block.schema_version != catalog.schema.version {
             return Err(corrupt("historical column schema mapping is unavailable"));
+        }
+        if !may_match(&block)? {
+            continue;
         }
         trace.blocks.push(block.block_id);
         let mut used = 0usize;
@@ -766,6 +796,7 @@ mod rocks_scan_tests {
                 coverage_token: None,
                 statistics: None,
                 filter: None,
+                column_statistics: Vec::new(),
                 columns: refs,
             })
         };

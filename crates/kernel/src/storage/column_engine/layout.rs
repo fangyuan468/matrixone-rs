@@ -483,6 +483,7 @@ pub(crate) fn prepare_seal(
     rows.sort_unstable_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.row_id.cmp(&b.row_id)));
     let mut columns = Vec::new();
     let mut references = Vec::new();
+    let mut column_statistics = Vec::new();
     let mut total = 0usize;
     for (id, kind, values) in std::iter::once((
         format::ROW_ID_COLUMN,
@@ -519,9 +520,18 @@ pub(crate) fn prepare_seal(
                 return Err(invalid("NULL in non-nullable column"));
             }
         }
-        let bytes = format::encode_column(&kind, catalog.schema.version, &values)
-            .map_err(|e| invalid(e.message))?
-            .bytes;
+        let encoded = format::encode_column(&kind, catalog.schema.version, &values)
+            .map_err(|e| invalid(e.message))?;
+        let stats = format::encode_stats(&encoded.stats).map_err(|e| invalid(e.message))?;
+        total = total
+            .checked_add(stats.len())
+            .ok_or_else(|| invalid("seal output size overflow"))?;
+        column_statistics.push(catalog::ColumnStatistics {
+            column_id: id,
+            schema_version: catalog.schema.version,
+            payload: stats,
+        });
+        let bytes = encoded.bytes;
         total = total
             .checked_add(bytes.len())
             .ok_or_else(|| invalid("seal output size overflow"))?;
@@ -539,12 +549,13 @@ pub(crate) fn prepare_seal(
         block_id: block,
         schema_version: catalog.schema.version,
         rows: rows.len() as u32,
-        encoded_bytes: total as u64,
+        encoded_bytes: references.iter().map(|r| r.bytes).sum(),
         min_sort_key: Some(rows.first().unwrap().sort_key.clone()),
         max_sort_key: Some(rows.last().unwrap().sort_key.clone()),
         coverage_token: None,
         statistics: None,
         filter: None,
+        column_statistics,
         columns: references,
     };
     Ok(SealCandidate {
@@ -1045,6 +1056,249 @@ mod tests {
             );
             assert!(publisher.resolve(6).unwrap().is_none());
             assert!(scan_inputs(&current, 1, 2, 1, 10000).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_seal_statistics_reopen_prune_update_null_and_rollback() {
+        use super::super::column_engine_read::{self as read, PruneOp, PrunePredicate};
+        let dir = path("stats");
+        let (mut schema, _) = schema();
+        schema.fields[1].nullable = true;
+        let cat = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+        let run = |view: &mvcc::ReadView<'_>, pred: &PrunePredicate| {
+            let snapshot = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+            let inputs = scan_inputs(view, 1, 2, 100, 1_000_000).unwrap();
+            let mut result = Vec::new();
+            let trace = read::scan(
+                view,
+                1,
+                2,
+                &schema,
+                &[false, true],
+                &[true, false],
+                &inputs,
+                1_000_000,
+                &AtomicBool::new(false),
+                |block| Ok(pred.may_match_block(block, &snapshot.schema)),
+                |row| {
+                    Ok(match &pred.op {
+                        PruneOp::Eq(Cell::Int(v)) => row[0] == Cell::Int(*v),
+                        _ => false,
+                    })
+                },
+                |batch| {
+                    for i in 0..batch.rows() {
+                        result.push(batch.row(i).value(1)?.into_cell());
+                    }
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            (trace, result)
+        };
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let a = committed(publisher.publish(2, None, None, |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    1,
+                    None,
+                    key(1),
+                    Some(vec![Cell::Int(1), Cell::Null]),
+                )
+            }));
+            let b = put(&db, 3, 2, None, 9, Some(20));
+            let initial = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&initial, 1, 2, 10, &[0], &[(1, a), (2, b)], 10, 65536, 10).unwrap();
+            committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
+            let c = put(&db, 5, 3, None, 101, Some(1000));
+            let v = publisher.read_view().unwrap();
+            let candidate = prepare_seal(&v, 1, 2, 11, &[0], &[(3, c)], 10, 65536, 10).unwrap();
+            committed(publish_seal(db.begin_write().unwrap(), 6, 99, candidate));
+            let old = publisher.read_view().unwrap();
+            let eq = |n| PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: PruneOp::Eq(Cell::Int(n)),
+            };
+            let (trace, result) = run(&old, &eq(1));
+            assert_eq!(result, vec![Cell::Null]);
+            assert_eq!(trace.blocks, vec![10]);
+            assert_eq!(trace.columns, vec![(10, 0), (10, 1), (10, 2), (10, 3)]);
+            let directory = catalog::catalog_snapshot(old.snapshot(), 1, 2).unwrap();
+            let blocks = directory.block_pages().next_page(10).unwrap();
+            assert_eq!(blocks.len(), 2);
+            // All probes lie inside the persisted ZoneMap, so a miss is Bloom-only.
+            assert!((2..9).any(|n| !eq(n).may_match_block(&blocks[0], &directory.schema)));
+            let null = PrunePredicate {
+                column_id: 3,
+                kind: Kind::Int,
+                op: PruneOp::IsNull,
+            };
+            assert!(null.may_match_block(&blocks[0], &directory.schema));
+            assert!(!null.may_match_block(&blocks[1], &directory.schema));
+            let inputs = scan_inputs(&old, 1, 2, 100, 1_000_000).unwrap();
+            let mut projected = Vec::new();
+            let key_only = read::scan(
+                &old,
+                1,
+                2,
+                &schema,
+                &[true, false],
+                &[true, false],
+                &inputs,
+                1_000_000,
+                &AtomicBool::new(false),
+                |block| Ok(eq(1).may_match_block(block, &directory.schema)),
+                |row| Ok(row[0] == Cell::Int(1)),
+                |batch| {
+                    for i in 0..batch.rows() {
+                        projected.push(batch.row(i).value(0)?.into_cell());
+                    }
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(projected, vec![Cell::Int(1)]);
+            assert_eq!(key_only.columns, vec![(10, 0), (10, 1), (10, 2)]);
+            let mut null_rows = Vec::new();
+            let null_trace = read::scan(
+                &old,
+                1,
+                2,
+                &schema,
+                &[true, false],
+                &[false, true],
+                &inputs,
+                1_000_000,
+                &AtomicBool::new(false),
+                |block| Ok(null.may_match_block(block, &directory.schema)),
+                |row| Ok(matches!(row[1], Cell::Null)),
+                |batch| {
+                    for i in 0..batch.rows() {
+                        null_rows.push(batch.row(i).value(0)?.into_cell());
+                    }
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(null_rows, vec![Cell::Int(1)]);
+            assert_eq!(null_trace.blocks, vec![10]);
+            assert!(!null_trace.columns.iter().any(|(id, _)| *id == 11));
+            let mut legacy = blocks[0].clone();
+            legacy.statistics = Some(legacy.column_statistics[0].payload.clone());
+            legacy.column_statistics.clear();
+            assert!(eq(100).may_match_block(&legacy, &directory.schema));
+            let json = serde_json::to_value(&legacy).unwrap();
+            let mut json = json.as_object().unwrap().clone();
+            json.remove("column_statistics");
+            let decoded: catalog::BlockMeta = serde_json::from_value(json.into()).unwrap();
+            assert!(eq(100).may_match_block(&decoded, &directory.schema));
+            let mut damaged = blocks[0].clone();
+            damaged
+                .column_statistics
+                .iter_mut()
+                .find(|s| s.column_id == 2)
+                .unwrap()
+                .payload[4] ^= 1;
+            assert!(eq(100).may_match_block(&damaged, &directory.schema));
+            let mut duplicate = blocks[0].clone();
+            duplicate.column_statistics.push(
+                duplicate
+                    .column_statistics
+                    .iter()
+                    .find(|s| s.column_id == 2)
+                    .unwrap()
+                    .clone(),
+            );
+            assert!(eq(100).may_match_block(&duplicate, &directory.schema));
+            let mut wrong_version = blocks[0].clone();
+            wrong_version
+                .column_statistics
+                .iter_mut()
+                .find(|s| s.column_id == 2)
+                .unwrap()
+                .schema_version += 1;
+            assert!(eq(100).may_match_block(&wrong_version, &directory.schema));
+            let wrong_kind = PrunePredicate {
+                column_id: 2,
+                kind: Kind::Uint64,
+                op: PruneOp::Eq(Cell::UInt(100)),
+            };
+            assert!(wrong_kind.may_match_block(&blocks[0], &directory.schema));
+            let _updated = put(&db, 7, 1, Some(a), 100, Some(999));
+            let current = publisher.read_view().unwrap();
+            let (trace, mut result) = run(&current, &eq(100));
+            result.sort_by_key(|c| match c {
+                Cell::Int(n) => *n,
+                _ => 0,
+            });
+            assert_eq!(result, vec![Cell::Int(999)]);
+            assert!(trace.blocks.is_empty());
+            let (trace_101, result_101) = run(&current, &eq(101));
+            assert_eq!(trace_101.blocks, vec![11]);
+            assert_eq!(result_101, vec![Cell::Int(1000)]);
+            assert!(!trace.columns.iter().any(|(id, _)| *id == 10));
+            assert_eq!(run(&old, &eq(1)).1, vec![Cell::Null]);
+            put(&db, 8, 2, Some(b), 9, None);
+            let deleted = publisher.read_view().unwrap();
+            assert!(run(&deleted, &eq(9)).1.is_empty());
+            assert_eq!(run(&old, &eq(9)).1, vec![Cell::Int(20)]);
+            let d = put(&db, 9, 4, None, 4, Some(40));
+            let before = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&before, 1, 2, 12, &[0], &[(4, d)], 10, 65536, 10).unwrap();
+            assert!(matches!(
+                publisher.publish(10, None, None, |tx, _| {
+                    candidate.apply(tx)?;
+                    Err(invalid("injected after seal publication"))
+                }),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            let after = publisher.read_view().unwrap();
+            assert!(
+                after
+                    .snapshot()
+                    .column_get(format::column_key(1, 2, 12, 2))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                catalog::catalog_snapshot(after.snapshot(), 1, 2)
+                    .unwrap()
+                    .block_count,
+                2
+            );
+            assert!(matches!(
+                position(&after, 1, 2, 4, d).unwrap(),
+                Position::Hot { .. }
+            ));
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            let pred = PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: PruneOp::Eq(Cell::Int(100)),
+            };
+            let (trace, mut result) = run(&view, &pred);
+            result.sort_by_key(|c| match c {
+                Cell::Int(n) => *n,
+                _ => 0,
+            });
+            assert!(trace.blocks.is_empty());
+            assert_eq!(result, vec![Cell::Int(999)]);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
