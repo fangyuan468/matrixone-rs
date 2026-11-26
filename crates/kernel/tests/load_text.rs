@@ -538,17 +538,17 @@ fn text_load_accepts_column_list_after_format_clauses() {
                 .is_err()
         );
     }
-    let variable = session
-        .execute(
-            &format!("{prefix} FIELDS TERMINATED BY ',' (label,@value)"),
-            &[],
-            false,
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("{prefix} FIELDS TERMINATED BY ',' IGNORE 1 LINES (label,@value)")
         )
-        .unwrap_err();
-    assert!(
-        variable
-            .message
-            .contains("variable columns are not implemented")
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @value").rows,
+        vec![vec![Cell::Text("7".into())]]
     );
     sql(
         &mut session,
