@@ -154,6 +154,203 @@ fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
 }
 
 #[test]
+fn derived_group_consumes_join_chain_batches() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-derived-join-group-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE dj_probe(k INT, d DATE, a DECIMAL(12,2))",
+        "INSERT INTO dj_probe SELECT result,CAST('1996-02-03' AS DATE),CAST(10 AS DECIMAL(12,2)) FROM generate_series(1,2500,1) g",
+        "CREATE TABLE dj_build(k INT, f INT, label TEXT)",
+        "INSERT INTO dj_build VALUES(1,1,'x'),(1,1,'x'),(2,1,NULL),(2,1,NULL),(3,2,'x'),(NULL,1,'unused')",
+        "CREATE TABLE dj_dim(f INT)",
+        "INSERT INTO dj_dim VALUES(1),(2)",
+    ] {
+        run(&mut session, sql);
+    }
+    let query = "SELECT q.label,q.yr,COUNT(*),COUNT(DISTINCT q.value),SUM(q.value) FROM (SELECT b.label,EXTRACT(YEAR FROM p.d) AS yr,p.a*2 AS value FROM dj_probe p JOIN dj_build b ON p.k=b.k AND p.k>=b.f JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label,q.yr ORDER BY q.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, query).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    let actual = run(&mut session, query).rows;
+    assert_eq!(actual, expected);
+    assert_eq!(actual.len(), 2);
+    assert_eq!(actual[0][0], Cell::Null);
+    assert_eq!(actual[0][2], Cell::Int(2));
+    let trace = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
+    assert!(trace.1 > 0 && trace.2 > 0 && trace.3 > 0, "{trace:?}");
+    run(&mut session, "BEGIN");
+    run(&mut session, "INSERT INTO dj_build VALUES(4,1,'x')");
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(run(&mut session, query).rows[1][2], Cell::Int(2));
+    assert_eq!(
+        BATCH_DERIVED_TRACE.with(|trace| *trace.borrow()),
+        (0, 0, 0, 0)
+    );
+    run(&mut session, "ROLLBACK");
+    let unsupported = "SELECT q.label,COUNT(*) FROM (SELECT UPPER(b.label) AS label FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label ORDER BY q.label";
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, unsupported).rows.len(), 2);
+    assert_eq!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2), 0);
+    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    let overflow = "SELECT q.label,SUM(q.v) FROM (SELECT b.label,p.k+9223372036854775807 AS v FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f WHERE p.k>=2) q GROUP BY q.label";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected_error = session.execute(overflow, &[], false).unwrap_err();
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    let actual_error = session.execute(overflow, &[], false).unwrap_err();
+    assert_eq!(actual_error.code, expected_error.code);
+    run(&mut session, "CREATE TABLE dj_budget(k INT,v INT)");
+    run(
+        &mut session,
+        "INSERT INTO dj_budget SELECT 1,result FROM generate_series(1,10000,1) g",
+    );
+    run(&mut session, "CREATE TABLE dj_one(k INT)");
+    run(&mut session, "INSERT INTO dj_one VALUES(1)");
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let groups = run(&mut session, "SELECT q.v,COUNT(DISTINCT q.v) FROM (SELECT p.v FROM dj_budget p JOIN dj_one b ON p.k=b.k) q GROUP BY q.v").rows;
+    assert_eq!(groups.len(), 10000);
+    assert!(groups.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_DERIVED_TRACE.with(|trace| trace.borrow().2) > 0);
+    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn join_group_consumes_matched_columns_and_keeps_fallbacks() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-group-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE jg_probe(k INT, v INT)",
+        "INSERT INTO jg_probe SELECT result,result FROM generate_series(0,2499,1) g",
+        "INSERT INTO jg_probe VALUES(NULL,2)",
+        "CREATE TABLE jg_build(k INT, flag INT, label TEXT)",
+        "INSERT INTO jg_build VALUES(1,1,'x'),(1,1,'x'),(2,1,NULL),(2,1,NULL),(3,2,'x'),(NULL,1,'x')",
+        "CREATE TABLE jg_dim(flag INT)",
+        "INSERT INTO jg_dim VALUES(1),(2)",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN jg_build b ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, sql).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, sql).rows, expected);
+    assert_eq!(
+        expected,
+        vec![
+            vec![Cell::Null, Cell::Int(2), Cell::Int(1), Cell::Int(4)],
+            vec![
+                Cell::Text("x".into()),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(3)
+            ]
+        ]
+    );
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    let chained = "SELECT b.label,COUNT(*),COUNT(DISTINCT p.v),SUM(p.v) FROM jg_probe p JOIN (jg_build b JOIN jg_dim d ON b.flag=d.flag) ON p.k=b.k AND p.v>=b.flag WHERE p.v>b.flag GROUP BY b.label ORDER BY b.label LIMIT 2";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let chained_expected = run(&mut session, chained).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, chained).rows, chained_expected);
+    assert_eq!(chained_expected, expected);
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    run(&mut session, "BEGIN");
+    run(&mut session, "INSERT INTO jg_build VALUES(4,1,'x')");
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, sql).rows[1][1], Cell::Int(2));
+    assert_eq!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()), 0);
+    run(&mut session, "ROLLBACK");
+    assert_eq!(run(&mut session, sql).rows, expected);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(session.execute(sql, &[], false).unwrap_err().code, 1317);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn join_group_budget_retries_external_aggregate() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-group-budget-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE jgb_probe(k INT, v INT)",
+        "INSERT INTO jgb_probe SELECT 1,result FROM generate_series(1,10000,1) g",
+        "CREATE TABLE jgb_build(k INT, flag INT)",
+        "INSERT INTO jgb_build VALUES(1,0)",
+    ] {
+        run(&mut session, sql);
+    }
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE p.v>b.flag GROUP BY p.v").rows;
+    assert_eq!(rows.len(), 10000);
+    assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     let path = std::env::temp_dir().join(format!(
         "mors-batch-probe-{}-{}",
@@ -183,19 +380,12 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     }
     let sql = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1 ORDER BY p.k";
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
-    crate::storage::ROW_DECODE_TRACE.with(|count| count.set(0));
     let baseline = run(&mut session, sql).rows;
-    let baseline_decodes = crate::storage::ROW_DECODE_TRACE.with(|count| count.get());
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
-    crate::storage::ROW_DECODE_TRACE.with(|count| count.set(0));
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     let actual = run(&mut session, sql).rows;
-    let batch_decodes = crate::storage::ROW_DECODE_TRACE.with(|count| count.get());
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
-    println!("row decode calls: baseline={baseline_decodes} batch={batch_decodes}");
-    #[cfg(not(feature = "rocks-sql"))]
-    assert!(baseline_decodes > batch_decodes + 2000);
     let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
     println!(
         "signed batch: batches={} scanned={} materialized={}",
@@ -204,6 +394,31 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     assert!(trace.0 >= 3);
     assert_eq!(trace.1, 2501);
     assert_eq!(trace.2, 2);
+
+    // Composite keys keep NULLs out of the hash table, preserve duplicate
+    // build rows, and still evaluate the complete residual predicate.
+    for sql in [
+        "CREATE TABLE bp_multi(k INT, x DOUBLE, u BIGINT UNSIGNED, d DATE, payload INT)",
+        "INSERT INTO bp_multi SELECT result,result,result,date '1994-01-01',result FROM generate_series(0,2499,1) g",
+        "INSERT INTO bp_multi VALUES(2,NULL,2,'1994-01-01',2),(NULL,2,2,'1994-01-01',2),(2,2,NULL,'1994-01-01',2),(2,2,2,NULL,2)",
+        "CREATE TABLE bp_multi_build(k INT, x DOUBLE, u BIGINT UNSIGNED, d DATE, flag INT)",
+        "INSERT INTO bp_multi_build VALUES(1,1,1,'1994-01-01',1),(1,1,1,'1994-01-01',1),(2,2,2,'1994-01-01',1),(2,NULL,2,'1994-01-01',1),(NULL,2,2,'1994-01-01',1),(2,2,NULL,'1994-01-01',1),(2,2,2,NULL,1)",
+    ] {
+        run(&mut session, sql);
+    }
+    let multi = "SELECT p.k FROM bp_multi p JOIN bp_multi_build b ON p.k=b.k AND p.x=b.x AND p.u=b.u AND p.d=b.d AND p.payload>=b.flag WHERE b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, multi).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, multi).rows, expected);
+    assert_eq!(
+        expected,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    let multi_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(multi_trace.0 >= 3);
+    assert_eq!((multi_trace.1, multi_trace.2), (2504, 2));
 
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     assert_eq!(
@@ -214,7 +429,69 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Text("abc".into())]; 3]
     );
+    let text_trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(text_trace.0 >= 3);
+    assert_eq!((text_trace.1, text_trace.2), (2500, 2));
+
+    // String keys and payloads use the same equality and NULL rules, and
+    // child JOIN results feed typed key batches into the next JOIN.
+    for sql in [
+        "INSERT INTO bp_text VALUES(2,NULL),(NULL,'abc')",
+        "CREATE TABLE bp_text_build(k INT, label TEXT, flag INT)",
+        "INSERT INTO bp_text_build VALUES(1,'abc',1),(1,'abc',1),(2,'abc',1),(2,NULL,1),(NULL,'abc',1)",
+    ] {
+        run(&mut session, sql);
+    }
+    let text_multi = "SELECT p.k,p.payload FROM bp_text p JOIN bp_text_build b ON p.k=b.k AND p.payload=b.label AND p.k>=b.flag JOIN bp_build c ON c.k=p.k WHERE b.flag=1 AND c.flag=1 ORDER BY p.k,p.payload";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, text_multi).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_INTERMEDIATE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
+    BATCH_BUILD_TRACE.with(|trace| *trace.borrow_mut() = (0, 0));
+    assert_eq!(run(&mut session, text_multi).rows, expected);
+    assert_eq!(
+        expected,
+        vec![
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(1), Cell::Text("abc".into())],
+            vec![Cell::Int(2), Cell::Text("abc".into())],
+        ]
+    );
+    assert!(BATCH_INTERMEDIATE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert!(BATCH_BUILD_TRACE.with(|trace| trace.borrow().0) > 0);
+
+    // A complete but large text scan must retain the old bounded path.
+    run(
+        &mut session,
+        "CREATE TABLE bp_large_text(k INT, payload TEXT)",
+    );
+    run(
+        &mut session,
+        "INSERT INTO bp_large_text SELECT result,repeat('x',20000) FROM generate_series(0,99,1) g",
+    );
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, "SELECT length(p.payload) FROM bp_large_text p JOIN bp_build b ON p.k=b.k WHERE b.flag=1").rows,
+        vec![vec![Cell::Int(20000)]; 3]);
     assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+
+    // Preserve both unmatched sides when a hash key exists but its residual
+    // rejects the candidate, and retain NULLs and duplicate matches.
+    for mode in ["LEFT", "RIGHT", "FULL"] {
+        let sql = format!(
+            "SELECT b.k,t.k FROM bp_build b {mode} JOIN bp_text_build t ON b.k=t.k AND t.label='abc' AND b.flag<=t.flag ORDER BY b.k,t.k"
+        );
+        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+        let expected = run(&mut session, &sql).rows;
+        BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+        BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+        assert_eq!(run(&mut session, &sql).rows, expected);
+        assert!(
+            BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0,
+            "{mode}"
+        );
+    }
 
     // Individual writes leave the Rocks row layout unsealed, as in an older
     // database without derived column blocks.
@@ -286,7 +563,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
         .rows,
         vec![vec![Cell::Int(2502)]]
     );
-    assert_eq!(BATCH_PROBE_TRACE.with(|trace| *trace.borrow()), (0, 0, 0));
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

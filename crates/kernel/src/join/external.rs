@@ -27,6 +27,7 @@ struct Partition {
     path: PathBuf,
     bytes: usize,
     writer: Option<BufWriter<File>>,
+    created: bool,
 }
 
 struct Partitions {
@@ -38,8 +39,15 @@ struct Partitions {
 
 impl Drop for Partitions {
     fn drop(&mut self) {
-        for partition in self.left.iter().chain(&self.right) {
-            let _ = std::fs::remove_file(&partition.path);
+        for partition in self.left.iter_mut().chain(&mut self.right) {
+            // An incomplete buffer is discarded rather than flushed on error.
+            if let Some(writer) = partition.writer.take() {
+                let (file, _) = writer.into_parts();
+                drop(file);
+            }
+            if partition.created {
+                let _ = std::fs::remove_file(&partition.path);
+            }
         }
         self.budget
             .set(self.budget.get().saturating_sub(self.spilled));
@@ -47,7 +55,7 @@ impl Drop for Partitions {
 }
 
 impl Partitions {
-    fn new(budget: SpillBudget) -> Result<Self> {
+    fn new(budget: SpillBudget) -> Self {
         let id = TEMP_SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed);
         let prefix = std::env::temp_dir().join(format!("mors-join-{}-{id}", std::process::id()));
         let mut result = Self {
@@ -62,22 +70,15 @@ impl Partitions {
                     "{}.{index}.tmp",
                     if right { "right" } else { "left" }
                 ));
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                let file = options.open(&path).map_err(temporary)?;
                 result.side_mut(right).push(Partition {
                     path,
                     bytes: 0,
-                    writer: Some(BufWriter::new(file)),
+                    writer: None,
+                    created: false,
                 });
             }
         }
-        Ok(result)
+        result
     }
 
     fn side(&self, right: bool) -> &[Partition] {
@@ -109,6 +110,18 @@ impl Partitions {
             ));
         }
         let partition = &mut self.side_mut(right)[index];
+        if !partition.created {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let file = options.open(&partition.path).map_err(temporary)?;
+            partition.created = true;
+            partition.writer = Some(BufWriter::new(file));
+        }
         partition.bytes = partition.bytes.saturating_add(charge);
         let writer = partition
             .writer
@@ -137,6 +150,10 @@ fn read(
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(Row) -> Result<bool>,
 ) -> Result<bool> {
+    check_cancel(cancel)?;
+    if !partition.created {
+        return Ok(true);
+    }
     let mut reader = BufReader::new(File::open(&partition.path).map_err(temporary)?);
     loop {
         check_cancel(cancel)?;
@@ -183,10 +200,11 @@ pub(super) fn execute(
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     let budget = context.spill_budget.cloned().unwrap_or_default();
-    let mut partitions = Partitions::new(budget)?;
+    let mut partitions = Partitions::new(budget);
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {
         execute_node(
             node,
+            None,
             view,
             context,
             cancel,
@@ -209,6 +227,13 @@ pub(super) fn execute(
         )?;
     }
     partitions.finish_writers()?;
+    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+        eprintln!(
+            "join_spill_partitions left={} right={}",
+            partitions.left.iter().filter(|p| p.created).count(),
+            partitions.right.iter().filter(|p| p.created).count()
+        );
+    }
 
     for index in 0..PARTITIONS {
         let build_right = partitions.right[index].bytes < partitions.left[index].bytes;
@@ -223,7 +248,15 @@ pub(super) fn execute(
             push(&mut build_rows, row, &mut build_bytes)?;
             Ok(true)
         })?;
-        let table = build_hash(&build_rows, build_columns, cancel)?;
+        let build_node = if build_right { right } else { left };
+        let build_schema = schema(&sources[build_node.start..build_node.end]);
+        let table = build_hash(
+            &build_rows,
+            build_columns,
+            &build_schema,
+            build_bytes,
+            cancel,
+        )?;
         let mut matched = vec![false; build_rows.len()];
         let completed = read(
             &partitions.side(!build_right)[index],
@@ -315,10 +348,87 @@ mod tests {
     }
 
     #[test]
+    fn sparse_partitions_are_created_on_first_write_and_empty_reads_cancel() {
+        let cancel = AtomicBool::new(false);
+        let budget = SpillBudget::default();
+        let mut partitions = Partitions::new(budget.clone());
+        assert!(
+            partitions
+                .left
+                .iter()
+                .chain(&partitions.right)
+                .all(|p| !p.created)
+        );
+        assert!(read(&partitions.right[0], &cancel, &mut |_| unreachable!()).unwrap());
+        cancel.store(true, AtomicOrdering::Release);
+        assert_eq!(
+            read(&partitions.right[0], &cancel, &mut |_| unreachable!())
+                .unwrap_err()
+                .code,
+            1317
+        );
+        cancel.store(false, AtomicOrdering::Release);
+        let key = Some(HashKey::Scalar(Key::Int(1)));
+        partitions.write(false, &key, &vec![Cell::Int(1)]).unwrap();
+        partitions.write(false, &key, &vec![Cell::Int(2)]).unwrap();
+        assert_eq!(partitions.left.iter().filter(|p| p.created).count(), 1);
+        assert!(partitions.right.iter().all(|p| !p.created));
+        let path = partitions
+            .left
+            .iter()
+            .find(|p| p.created)
+            .unwrap()
+            .path
+            .clone();
+        assert!(path.exists());
+        partitions.finish_writers().unwrap();
+        let partition = partitions.left.iter().find(|p| p.created).unwrap();
+        let mut rows = Vec::new();
+        read(partition, &cancel, &mut |row| {
+            rows.push(row);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+        drop(partitions);
+        assert!(!path.exists());
+        assert_eq!(budget.get(), 0);
+    }
+
+    #[test]
+    fn failed_create_does_not_remove_a_file_owned_by_someone_else() {
+        let budget = SpillBudget::default();
+        let mut partitions = Partitions::new(budget.clone());
+        let key = Some(HashKey::Scalar(Key::Int(1)));
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let index = hasher.finish() as usize % PARTITIONS;
+        let path = partitions.left[index].path.clone();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"existing").unwrap();
+        drop(file);
+        assert_eq!(
+            partitions
+                .write(false, &key, &vec![Cell::Int(1)])
+                .unwrap_err()
+                .code,
+            1105
+        );
+        drop(partitions);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        assert_eq!(budget.get(), 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn early_stop_and_cancel_remove_partitions_and_release_budget() {
         let cancel = AtomicBool::new(false);
         let budget = SpillBudget::default();
-        let mut partitions = Partitions::new(budget.clone()).unwrap();
+        let mut partitions = Partitions::new(budget.clone());
         for key in 0..4 {
             partitions
                 .write(
@@ -360,8 +470,17 @@ mod tests {
     #[test]
     fn spill_budget_failure_cleans_files_and_preserves_other_charges() {
         let budget = SpillBudget::default();
+        let mut partitions = Partitions::new(budget.clone());
+        partitions
+            .write(
+                false,
+                &Some(HashKey::Scalar(Key::Int(1))),
+                &vec![Cell::Int(1)],
+            )
+            .unwrap();
+        assert!(partitions.left.iter().any(|partition| partition.created));
+        let other_charges = MAX_SPILL_BYTES - partitions.spilled;
         budget.set(MAX_SPILL_BYTES);
-        let mut partitions = Partitions::new(budget.clone()).unwrap();
         let paths = paths(&partitions);
         assert_eq!(
             partitions
@@ -376,6 +495,6 @@ mod tests {
         );
         drop(partitions);
         assert!(paths.iter().all(|path| !path.exists()));
-        assert_eq!(budget.get(), MAX_SPILL_BYTES);
+        assert_eq!(budget.get(), other_charges);
     }
 }

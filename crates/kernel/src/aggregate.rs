@@ -1,4 +1,6 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
+#[cfg(test)]
+mod batch_tests;
 pub(crate) mod external;
 
 use crate::bind::validate_expr_in;
@@ -942,6 +944,13 @@ struct Group {
 }
 
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
+type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
+
+#[cfg(test)]
+thread_local! {
+    static GROUP_BATCH_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    pub(crate) static GROUP_BATCH_FALLBACK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn eval_input(
     row: crate::batch::RowRef<'_>,
@@ -2074,26 +2083,103 @@ impl Plan {
             matches!(crate::bind::unparenthesized(expr), Expr::Identifier(name)
                 if crate::schema::field_index(source, &name.value).is_ok())
         });
-        let partial = self.aggregates.iter().all(|aggregate| {
-            !aggregate.distinct
-                && match aggregate.operation {
-                    Operation::Count => true,
-                    Operation::Sum | Operation::Avg => aggregate
-                        .argument_kind
-                        .as_ref()
-                        .is_some_and(|kind| kind.is_integer() || matches!(kind, Kind::Decimal(..))),
-                    _ => false,
-                }
-        });
         direct_groups
-            && (self.groups.is_empty() || partial)
             && self.aggregates.iter().all(|aggregate| {
-                aggregate.constant.is_some()
-                    || aggregate
-                        .compiled
-                        .as_ref()
-                        .is_some_and(crate::expr::CompiledExpr::batch_support)
+                !matches!(aggregate.operation, Operation::Concat)
+                    && (aggregate.argument.is_none()
+                        || aggregate.constant.is_some()
+                        || aggregate
+                            .compiled
+                            .as_ref()
+                            .is_some_and(crate::expr::CompiledExpr::batch_support))
             })
+    }
+
+    pub(crate) fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    // MO group/exec2.go inserts vector keys to obtain group IDs before
+    // BatchFill. Use the existing equality and aggregate states; if their
+    // budget is exhausted the caller can retry through the external owner.
+    pub(crate) fn execute_group_batches<F>(
+        &self,
+        input: F,
+        source: &Schema,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut AggregateBatchVisitor<'_>) -> Result<()>,
+    {
+        let columns = self
+            .groups
+            .iter()
+            .map(|expr| {
+                let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+                    return Err(bad("batch group requires direct columns"));
+                };
+                crate::schema::field_index(source, &name.value)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut groups = Vec::<Group>::new();
+        let mut indices = HashMap::<Vec<Key>, usize>::new();
+        let mut bytes = 0;
+        let mut batches = 0usize;
+        let mut rows = 0usize;
+        input(&mut |batch, selection| {
+            check_cancel(cancel)?;
+            let id_bytes = selection.len().saturating_mul(std::mem::size_of::<usize>());
+            charge(&mut bytes, id_bytes)?;
+            let mut ids = Vec::with_capacity(selection.len());
+            for &offset in selection {
+                check_cancel(cancel)?;
+                let row = batch.row(offset as usize);
+                let values = columns
+                    .iter()
+                    .map(|&column| row.value(column).map(|v| v.into_cell()))
+                    .collect::<Result<Row>>()?;
+                let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                let id = if let Some(&id) = indices.get(&keys) {
+                    id
+                } else {
+                    let id = groups.len();
+                    groups.push(self.group(values, &mut bytes)?);
+                    indices.insert(keys, id);
+                    id
+                };
+                ids.push(id);
+            }
+            for (&offset, &id) in selection.iter().zip(&ids) {
+                check_cancel(cancel)?;
+                self.add_row(
+                    &mut groups[id],
+                    crate::batch::RowRef::Batch(batch.row(offset as usize)),
+                    Some(source),
+                    context,
+                    &mut bytes,
+                )?;
+            }
+            bytes -= id_bytes;
+            batches += 1;
+            rows += selection.len();
+            Ok(true)
+        })?;
+        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+            eprintln!(
+                "batch_group batches={batches} rows={rows} groups={}",
+                groups.len()
+            );
+        }
+        #[cfg(test)]
+        GROUP_BATCH_TRACE.with(|trace| trace.set((batches, rows)));
+        groups
+            .into_iter()
+            .map(|group| {
+                check_cancel(cancel)?;
+                self.finish_group(group)
+            })
+            .collect()
     }
 
     pub(crate) fn execute_batch_with<F>(

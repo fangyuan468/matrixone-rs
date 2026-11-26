@@ -1071,13 +1071,16 @@ impl View<'_> {
             use crate::batch::{BATCH_BYTES, BATCH_ROWS, DataBatch};
             use std::time::{Duration, Instant};
 
-            let started = Instant::now();
+            let telemetry = crate::batch::telemetry_enabled();
+            let started = telemetry.then(Instant::now);
             let mut decode_time = Duration::ZERO;
             let mut emit_time = Duration::ZERO;
             let mut emit_batch = |batch| {
-                let emitting = Instant::now();
+                let emitting = telemetry.then(Instant::now);
                 let result = emit(batch);
-                emit_time += emitting.elapsed();
+                if let Some(emitting) = emitting {
+                    emit_time += emitting.elapsed();
+                }
                 result
             };
             let mut range = table.range(range).map_err(storage)?.peekable();
@@ -1107,9 +1110,11 @@ impl View<'_> {
                         break;
                     }
                 }
-                let decoding = Instant::now();
+                let decoding = telemetry.then(Instant::now);
                 crate::batch::decode_into(&mut batch, value.value())?;
-                decode_time += decoding.elapsed();
+                if let Some(decoding) = decoding {
+                    decode_time += decoding.elapsed();
+                }
                 rows += 1;
                 encoded_bytes = encoded_bytes.saturating_add(value.value().len());
             }
@@ -1119,11 +1124,11 @@ impl View<'_> {
                 batches += 1;
                 accepting = emit_batch(batch)?;
             }
-            if crate::batch::telemetry_enabled() {
+            if telemetry {
                 let columns = projection.map_or(schema.fields.len(), |projection| {
                     projection.iter().filter(|&&selected| selected).count()
                 });
-                let total_time = started.elapsed();
+                let total_time = started.unwrap().elapsed();
                 let range_time = total_time.saturating_sub(emit_time);
                 let query_id = crate::batch::telemetry_query_id();
                 eprintln!(

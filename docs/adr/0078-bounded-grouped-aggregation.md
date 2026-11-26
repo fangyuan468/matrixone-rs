@@ -31,3 +31,19 @@
 `crates/kernel/tests/aggregate.rs` 验证空表、NULL、重复、过滤、分组、HAVING、别名/位置、嵌入表达式、prepare/参数、非法形状、正负零、事务回滚/重启、真实身份授权及撤权、资源拒绝和取消。默认门禁、失败及跳过情况见 CHANGELOG 和回归文档。
 
 2026-11-12 受限环境中全部 72 领域启动尝试均被 `listen tcp 127.0.0.1:0: bind: operation not permitted` 阻塞，1009 份文件未进入 JDBC 比较。解除限制后，30 份历史守护文件重新比较，之前通过的八份全部保持通过；COUNT/MIN/MAX 三份官方原文件均实际比较但仍失败，统计和根因证据见[回归记录](../mo-regression.md#2026-11-12-聚合阶段恢复执行)。`SELECT COUNT(NULL)` 已确认结果值为 0，但字段标签及 JDBC precision 与官方预期不同：当前宽度为 20，官方为 64。未修改原始预期，全量结果仍须单独执行。
+
+## 2026-11-26：有界列批分组
+
+固定 MO `pkg/sql/colexec/group/exec2.go::Group.prepareGroupAndAggArg` 为组键和聚合参数准备向量求值器，`Group.buildOneBatch` 使用 `Itr.Insert` 的分组 ID 和聚合器 `BatchFill`，具体实现可见 `pkg/sql/colexec/aggexec/count2.go` 和 `sumavg2.go`；上游 Apache-2.0。Rust 单表普通查询在已有同视图批扫描和过滤选择向量入口，将直接列组键规范化为既有 `EqualityKey`，按输入批生成组 ID，再按原输入顺序调用现有聚合状态。支持已绑定且可在批上求值的 COUNT、DISTINCT、MIN、MAX、SUM、AVG 和 ANY_VALUE；NULL 分组及数值结果类型沿用现有语义。只在整个聚合完成后输出；若逻辑状态或临时 ID 预算耗尽，丢弃尚未输出的状态，从相同事务视图重扫并使用现有外部聚合与 spill 预算。取消和其他错误直接返回，不重试。此路径不改变磁盘格式、事务发布、ABI 或依赖；直接列以外组键、未编译表达式、GROUP_CONCAT、顺序分组和不支持的扫描仍走既有入口。尚未实现 MO 的批式 spill 协议或通用表达式向量化。关闭批遥测时扫描及聚合入口不采集耗时。
+
+## 2026-11-26：有界 JOIN 输入列批
+
+固定 MO `group/exec2.go::Group.Call` 从子算子取得批，`buildOneBatch` 使用 `group/types2.go::evaluateGroupByAndAggArgs` 产生向量并将 `Itr.Insert` 的 group ID 交给聚合器；`group/helper.go::{spillDataToDisk,loadSpilledData}` 分桶并合并聚合状态，`hashjoin/spill.go::{shouldReSpill,rebuildHashmapForBucket,scatterBatchToFiles}` 根据构建预算递归分桶。Rust 此增量不复制源码或移植该 spill 协议：正常 JOIN 对确定性的只读存储表 INNER 子树，在顶层存储批探测命中且预算允许时，以探测向量位置和构建行位置直接收集列，完成完整 ON 后传入 WHERE 选择向量及已有 group ID 聚合。组键仍限直接列，聚合参数仍使用既有批支持，状态更新逐行。构建侧可以为多级 JOIN 子树；中间 JOIN 输出、主键查找、外连接及其他上游不提供此产批契约。
+
+仅完整聚合成功后输出；遇到上游行式输出或组状态预算 1037，丢弃中间状态并在同一只读视图重跑原 JOIN 和既有外部聚合，继续使用已有 spill 预算及清理。取消和其他错误返回。JOIN 扫描/构建、临时列批和聚合各有既有逻辑预算，未形成统一请求级内存配额；无通用云端批 spill、非直接组键或完整 MO 算子框架。复用相同排序和 LIMIT owner；不改变事务发布、持久格式、ABI 或依赖。实际覆盖和官方结果以 RESULT 为准。
+
+## 2026-11-26：派生关系上的 JOIN 列批分组
+
+固定 MO `pkg/sql/colexec/projection/projection.go::{Prepare,Call}` 对子批逐表达式求值并维持行数；`group/types2.go::evaluateGroupByAndAggArgs` 与 `group/exec2.go::buildOneBatch` 将这些向量和插入得到的 group ID 交给聚合状态。上游为 Apache-2.0；此处采用算子交接机制，未复制其 Go 实现。
+
+Rust 在已授权并绑定的非横向派生 SELECT 上，仅为确定性的存储表 INNER 子树传递实际匹配列批：中间哈希 JOIN 以子批位置和构建行号枚举重复项，完整主键探测从同一视图读取目标行，二者均复核完整 ON；WHERE 再产生选择，支持的直接列、常量、定点运算与 EXTRACT 逐值写入派生结果向量。完整输入行仅用于残余和 ON 的现有求值，不转置为输出批。外层对直接列组键和既有批聚合状态使用 group ID，HAVING、排序和 LIMIT 仍由现有查询 owner 处理。完整聚合前不输出；上游行式输出、不支持形状或预算耗尽时丢弃状态，从同一视图交回原 JOIN 和外部聚合；取消及其他错误继续返回。写事务、外连接、复杂或非确定性投影、派生表内部排序/限制及其他未准入形状不使用此链。各算子的有界费用仍分别计算，不是统一请求预算；未移植 MO 通用云端批 spill。无磁盘格式、事务发布、ABI 或依赖变化。Q9、双会话和官方回放的实际证据及未完成项见本阶段 RESULT。

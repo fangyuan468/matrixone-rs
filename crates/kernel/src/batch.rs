@@ -271,6 +271,10 @@ impl DataBatch {
         Self::with_capacity(schema, projection, BATCH_ROWS)
     }
 
+    pub(crate) fn new_gather(schema: &Schema) -> Result<Self> {
+        Self::with_capacity(schema, None, 0)
+    }
+
     fn with_capacity(
         schema: &Schema,
         projection: Option<&[bool]>,
@@ -330,6 +334,22 @@ impl DataBatch {
     }
 
     #[cfg(feature = "rocks-sql")]
+    pub(crate) fn integer_bounds(&self) -> Vec<Option<(i64, i64)>> {
+        self.columns
+            .iter()
+            .map(|column| {
+                let Vector::Int(values) = column else {
+                    return None;
+                };
+                if values.validity.contains(&false) {
+                    return None;
+                }
+                Some((*values.values.iter().min()?, *values.values.iter().max()?))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "rocks-sql")]
     pub(crate) fn load_columns(
         schema: &Schema,
         projection: Option<&[bool]>,
@@ -358,18 +378,160 @@ impl DataBatch {
         Ok(batch)
     }
 
+    /// Materialize only key vectors from an intermediate row group. The rows
+    /// remain owned by the caller for residual evaluation and output.
+    pub(crate) fn from_key_rows(
+        schema: &Schema,
+        keys: &[usize],
+        rows: &[Row],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        let mut projection = vec![false; schema.fields.len()];
+        for &index in keys {
+            *projection
+                .get_mut(index)
+                .ok_or_else(|| bad("invalid batch key column"))? = true;
+        }
+        let mut batch = Self::with_capacity(schema, Some(&projection), rows.len())?;
+        for row in rows {
+            check_cancel(cancel)?;
+            if row.len() != schema.fields.len() {
+                return Err(bad("invalid intermediate batch row width"));
+            }
+            for (index, &selected) in projection.iter().enumerate() {
+                if !selected {
+                    continue;
+                }
+                let value = match &row[index] {
+                    Cell::Null => StoredValue::Null,
+                    Cell::Int(v) => StoredValue::Int(*v),
+                    Cell::UInt(v) => StoredValue::UInt(*v),
+                    Cell::Float(v) => StoredValue::Float(*v),
+                    Cell::Decimal(v) => StoredValue::Decimal(StoredDecimal(
+                        FixedDecimal::parse(v)
+                            .map(DecimalValue::Fixed)
+                            .unwrap_or_else(|| DecimalValue::Wide(v.clone())),
+                    )),
+                    Cell::Date(v) => StoredValue::Date(v.clone()),
+                    Cell::DateTime(v) => StoredValue::DateTime(v.clone()),
+                    Cell::Timestamp(v) => StoredValue::Timestamp(v.clone()),
+                    Cell::Time(v) => StoredValue::Time(*v),
+                    Cell::Text(v) => StoredValue::Text(v.clone()),
+                    _ => return Err(bad("unsupported intermediate batch key")),
+                };
+                batch.columns[index].push(value).map_err(storage)?;
+            }
+            batch.rows += 1;
+        }
+        Ok(batch)
+    }
+
+    // Gather matched columns directly from the probe vectors and selected
+    // build row. The temporary joined row used for ON evaluation is not the
+    // input to this batch.
+    pub(crate) fn push_join_match(
+        &mut self,
+        probe: BatchRow<'_>,
+        probe_columns: Option<&[usize]>,
+        build: &[Cell],
+        build_right: bool,
+    ) -> Result<()> {
+        let probe_width = probe_columns.map_or(probe.batch.columns.len(), <[usize]>::len);
+        if self.columns.len() != probe_width + build.len() {
+            return Err(bad("invalid joined batch width"));
+        }
+        for (index, vector) in self.columns.iter_mut().enumerate() {
+            let (is_probe, offset) = if build_right {
+                (
+                    index < probe_width,
+                    if index < probe_width {
+                        index
+                    } else {
+                        index - probe_width
+                    },
+                )
+            } else {
+                (
+                    index >= build.len(),
+                    if index >= build.len() {
+                        index - build.len()
+                    } else {
+                        index
+                    },
+                )
+            };
+            let value = if is_probe {
+                probe.value(probe_columns.map_or(offset, |columns| columns[offset]))?
+            } else {
+                BatchValue::from_cell(&build[offset])
+            };
+            let value = match value {
+                BatchValue::Null => StoredValue::Null,
+                BatchValue::Int(v) => StoredValue::Int(v),
+                BatchValue::UInt(v) => StoredValue::UInt(v),
+                BatchValue::Float(v) => StoredValue::Float(v),
+                BatchValue::Decimal(v) => {
+                    StoredValue::Decimal(StoredDecimal(DecimalValue::Fixed(v)))
+                }
+                BatchValue::DecimalText(v) => {
+                    StoredValue::Decimal(StoredDecimal(DecimalValue::Wide(v.to_owned())))
+                }
+                BatchValue::Date(v) => StoredValue::Date(v.to_owned()),
+                BatchValue::DateTime(v) => StoredValue::DateTime(v.to_owned()),
+                BatchValue::Timestamp(v) => StoredValue::Timestamp(v.to_owned()),
+                BatchValue::Time(v) => StoredValue::Time(v),
+                BatchValue::Text(v) => StoredValue::Text(v.to_owned()),
+                BatchValue::Cell(_) => return Err(bad("unsupported joined batch value")),
+            };
+            vector.push(value).map_err(storage)?;
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    // Projection evaluates directly into the destination vectors. A failed
+    // expression discards the entire unfinished batch in the caller.
+    pub(crate) fn push_projected_value(&mut self, column: usize, value: &Cell) -> Result<()> {
+        let value = match value {
+            Cell::Null => StoredValue::Null,
+            Cell::Int(v) => StoredValue::Int(*v),
+            Cell::UInt(v) => StoredValue::UInt(*v),
+            Cell::Float(v) => StoredValue::Float(*v),
+            Cell::Decimal(v) => StoredValue::Decimal(StoredDecimal(
+                FixedDecimal::parse(v)
+                    .map(DecimalValue::Fixed)
+                    .unwrap_or_else(|| DecimalValue::Wide(v.clone())),
+            )),
+            Cell::Date(v) => StoredValue::Date(v.clone()),
+            Cell::DateTime(v) => StoredValue::DateTime(v.clone()),
+            Cell::Timestamp(v) => StoredValue::Timestamp(v.clone()),
+            Cell::Time(v) => StoredValue::Time(*v),
+            Cell::Text(v) => StoredValue::Text(v.clone()),
+            _ => return Err(bad("unsupported projected batch value")),
+        };
+        self.columns
+            .get_mut(column)
+            .ok_or_else(|| bad("invalid projected batch column"))?
+            .push(value)
+            .map_err(storage)
+    }
+
+    pub(crate) fn finish_projected_row(&mut self) {
+        self.rows += 1;
+    }
+
     pub(crate) fn rows(&self) -> usize {
         self.rows
     }
 
-    pub(crate) fn signed_column(&self, column: usize) -> Result<(&[i64], &[bool])> {
+    pub(crate) fn signed_column(&self, column: usize) -> Option<(&[i64], &[bool])> {
         match self.columns.get(column) {
             Some(Vector::Int(data))
                 if data.values.len() == self.rows && data.validity.len() == self.rows =>
             {
-                Ok((&data.values, &data.validity))
+                Some((&data.values, &data.validity))
             }
-            _ => Err(storage("invalid signed batch column")),
+            _ => None,
         }
     }
 
@@ -1023,6 +1185,22 @@ mod fast_scan_tests {
             field("amount", Kind::Decimal(15, 2)),
             field("day", Kind::Date),
         ])
+    }
+
+    #[test]
+    fn intermediate_key_columns_respect_selection_and_cancellation() {
+        let schema = mixed_schema();
+        let rows = vec![mixed_row(), vec![Cell::Null; schema.fields.len()]];
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let batch = DataBatch::from_key_rows(&schema, &[0, 2, 3], &rows, &cancel).unwrap();
+        assert_eq!(batch.rows(), 2);
+        assert_eq!(batch.row(0).value(0).unwrap().into_cell(), rows[0][0]);
+        assert_eq!(batch.row(0).value(2).unwrap().into_cell(), rows[0][2]);
+        assert_eq!(batch.row(0).value(3).unwrap().into_cell(), rows[0][3]);
+        assert!(batch.row(0).value(1).unwrap().is_null());
+        assert!(batch.row(1).value(2).unwrap().is_null());
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(DataBatch::from_key_rows(&schema, &[0, 2], &rows, &cancel).is_err());
     }
 
     fn mixed_row() -> crate::types::Row {

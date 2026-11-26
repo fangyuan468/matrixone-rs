@@ -1881,7 +1881,12 @@ impl Session {
                         #[cfg(feature = "rocks-sql")]
                         let generation_context = context;
                         if matches!(command, crate::sql::Command::CreateView(..)) {
-                            self.check_ctes(&cte_checks, &view.without_temporary(), context, false)?;
+                            self.check_ctes(
+                                &cte_checks,
+                                &view.without_temporary(),
+                                context,
+                                false,
+                            )?;
                         } else {
                             self.check_ctes(&cte_checks, &view, context, false)?;
                         }
