@@ -1,5 +1,5 @@
+use super::codec::{Key, Value};
 use super::*;
-use redb::{Key, Value};
 use rocksdb::ReadOptions;
 use std::{
     borrow::Borrow,
@@ -128,11 +128,7 @@ impl<'a> Source<'a> {
         // internal static descriptors and cannot contain a NUL.
         let name = def.name().as_bytes();
         let marker = [b"\0".as_slice(), name].concat();
-        let types = format!(
-            "{}:{}",
-            std::any::type_name::<K>(),
-            std::any::type_name::<V>()
-        );
+        let types = format!("{}:{}", K::NAME, V::NAME);
         match self.get(&marker)? {
             Some(found)
                 if found == types.as_bytes()
@@ -217,16 +213,11 @@ pub(crate) struct AccessGuard<'a, V: 'static> {
 }
 impl<V: Value + 'static> AccessGuard<'_, V> {
     fn new(raw: Vec<u8>) -> Result<Self> {
-        let corrupt = || io::Error::new(io::ErrorKind::InvalidData, "invalid typed table value");
-        if V::fixed_width().is_some_and(|n| raw.len() != n) {
-            return Err(corrupt());
-        }
-        match std::any::type_name::<V>() {
-            "&str" => {
-                std::str::from_utf8(&raw).map_err(|_| corrupt())?;
-            }
-            "bool" if !matches!(raw.as_slice(), [0] | [1]) => return Err(corrupt()),
-            _ => (),
+        if !V::valid(&raw) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid typed table value",
+            ));
         }
         Ok(Self {
             raw,
@@ -246,7 +237,7 @@ fn key_bytes<K: Key + 'static>(prefix: &[u8], key: &K::SelfType<'_>) -> Vec<u8> 
     let raw = K::as_bytes(key);
     let mut out = Vec::with_capacity(prefix.len() + raw.as_ref().len());
     out.extend_from_slice(prefix);
-    if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+    if K::REVERSE_BYTES {
         out.extend(raw.as_ref().iter().rev());
     } else {
         out.extend_from_slice(raw.as_ref());
@@ -291,7 +282,7 @@ impl<K: Key + 'static, V: Value + 'static> Range<'_, K, V> {
             return None;
         }
         let mut decoded = key[self.prefix_len..].to_vec();
-        if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+        if K::REVERSE_BYTES {
             decoded.reverse();
         }
         if reverse {
@@ -345,7 +336,7 @@ pub(crate) trait ReadableTable<K: Key + 'static, V: Value + 'static> {
             .map(|item| {
                 let (key, value) = item.map_err(io::Error::other)?;
                 let mut decoded = key[t.prefix.len()..].to_vec();
-                if std::any::TypeId::of::<K>() == std::any::TypeId::of::<u64>() {
+                if K::REVERSE_BYTES {
                     decoded.reverse();
                 }
                 Ok((

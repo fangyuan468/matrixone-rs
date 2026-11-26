@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
 
 #[test]
 fn scoped_grants_inherit_revoke_and_follow_database_lifecycle() {
@@ -223,9 +220,6 @@ fn account_deletion_keeps_other_tenant_grants() {
 
 #[test]
 fn orphan_or_corrupt_database_grants_fail_closed() {
-    #[cfg(not(feature = "rocks-sql"))]
-    const GRANTS: TableDefinition<&str, u8> =
-        TableDefinition::new("database_create_table_grants_v1");
     for (key, marker) in [
         ("d/000000000000ffff", 1),
         ("missing/0000000000000001", 1),
@@ -239,7 +233,6 @@ fn orphan_or_corrupt_database_grants_fail_closed() {
         sql(&mut admin, "GRANT CREATE TABLE ON DATABASE d TO r");
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             assert!(
@@ -253,30 +246,18 @@ fn orphan_or_corrupt_database_grants_fail_closed() {
             )
             .unwrap();
         }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(GRANTS).unwrap().insert(key, marker).unwrap();
-            tx.commit().unwrap();
-            drop(db);
-        }
         assert!(Engine::open(&fixture.path).is_err(), "{key} {marker}");
     }
 }
 
 #[test]
 fn duplicate_wildcard_catalog_is_rejected_on_reopen() {
-    #[cfg(not(feature = "rocks-sql"))]
-    const GRANTS: TableDefinition<&str, u8> =
-        TableDefinition::new("database_create_table_grants_v1");
     let mut fixture = Fixture::new();
     let mut admin = fixture.session();
     sql(&mut admin, "CREATE ROLE r");
     sql(&mut admin, "GRANT CREATE TABLE ON DATABASE * TO r");
     drop(admin);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         assert!(
@@ -289,17 +270,6 @@ fn duplicate_wildcard_catalog_is_rejected_on_reopen() {
             [1],
         )
         .unwrap();
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(GRANTS)
-            .unwrap()
-            .insert("*.*/0000000000000001", 1)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
     }
     assert!(Engine::open(&fixture.path).is_err());
 }

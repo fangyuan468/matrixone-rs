@@ -11,11 +11,12 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
+mod codec;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
 mod table;
-pub(crate) use redb::{Durability, TableDefinition, TableHandle};
+pub(crate) use codec::TableDefinition;
 pub(crate) use table::*;
 pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
@@ -409,12 +410,6 @@ impl WriteTransaction {
     fn delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
         let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;
         self.tx.delete(key).map_err(io::Error::other)?;
-        Ok(())
-    }
-    pub(crate) fn set_durability(&mut self, mode: Durability) -> Result<()> {
-        if !matches!(mode, Durability::Immediate) {
-            return Err(io::Error::other("only synchronous SQL commits supported"));
-        }
         Ok(())
     }
     // Temporary tables alone restore across multiple statement commits. The

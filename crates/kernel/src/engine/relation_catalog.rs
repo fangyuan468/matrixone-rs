@@ -1,4 +1,4 @@
-//! Read-only MO database and relation projections from the current redb snapshot.
+//! Read-only MO database and relation projections from the current transaction snapshot.
 use super::*;
 use crate::types::{Field, Kind, MAX_SCAN, Row, Schema};
 use std::collections::{BTreeMap, BTreeSet};

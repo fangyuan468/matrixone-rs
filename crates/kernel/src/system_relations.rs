@@ -53,7 +53,6 @@ pub(crate) enum SystemTable {
     RoleRule,
     Publications,
     Subscriptions,
-    #[cfg(feature = "rocks-sql")]
     Pitr,
     InformationColumns,
     InformationSchemata,
@@ -91,7 +90,6 @@ impl SystemTable {
             | Self::RoleRule
             | Self::Publications
             | Self::Subscriptions => MO_CATALOG,
-            #[cfg(feature = "rocks-sql")]
             Self::Pitr => MO_CATALOG,
             Self::InformationColumns
             | Self::InformationSchemata
@@ -117,7 +115,6 @@ impl SystemTable {
             Self::RoleRule => "mo_role_rule",
             Self::Publications => "mo_pubs",
             Self::Subscriptions => "mo_subs",
-            #[cfg(feature = "rocks-sql")]
             Self::Pitr => "mo_pitr",
             Self::InformationColumns => "columns",
             Self::InformationSchemata => "schemata",
@@ -165,7 +162,6 @@ impl SystemTable {
     pub(crate) fn schema(self) -> Result<Schema> {
         match self {
             Self::Static(relation) => relation_schema(relation),
-            #[cfg(feature = "rocks-sql")]
             Self::Pitr => Ok(basic_schema(vec![
                 field("pitr_id", Kind::Varchar(36), true),
                 field("pitr_name", Kind::Varchar(5000), true),
@@ -562,7 +558,6 @@ pub(crate) fn lookup(qualified: &str) -> Option<SystemTable> {
         "mo_catalog.mo_role_rule" => SystemTable::RoleRule,
         "mo_catalog.mo_pubs" => SystemTable::Publications,
         "mo_catalog.mo_subs" => SystemTable::Subscriptions,
-        #[cfg(feature = "rocks-sql")]
         "mo_catalog.mo_pitr" => SystemTable::Pitr,
         "information_schema.columns" => SystemTable::InformationColumns,
         "information_schema.schemata" => SystemTable::InformationSchemata,

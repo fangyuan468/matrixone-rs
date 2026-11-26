@@ -20,6 +20,9 @@ jobs:
           cache: false
       - name: Install pinned Rust
         run: rustup show
+      - name: Install RocksDB build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - name: Check SQL, native and recovery contracts
         run: make check
       - name: Run component experiments

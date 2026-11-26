@@ -21,9 +21,7 @@ func seedTenantFixture(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	args := []string{"test", "--locked", "-q", "-p", "mors-bridge", "--lib"}
-	if _, err = os.Stat(filepath.Join(path, "mors.rocks", "CURRENT")); err == nil {
-		args = append(args, "--features", "rocks-sql")
-	} else if !os.IsNotExist(err) {
+	if _, err = os.Stat(filepath.Join(path, "mors.rocks", "CURRENT")); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("cargo", append(args, "database::tests::seed_tenant_fixture", "--", "--exact", "--ignored")...)

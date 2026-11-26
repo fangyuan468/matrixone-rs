@@ -1433,7 +1433,6 @@ pub(crate) enum Command {
         if_exists: bool,
     },
     ShowSnapshots,
-    #[cfg(feature = "rocks-sql")]
     ShowPitr(Option<Expr>),
     RestoreAccount {
         account: String,
@@ -3937,7 +3936,6 @@ fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> 
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
     }
-    #[cfg(feature = "rocks-sql")]
     if snapshot_word(&tokens, 0, "show") && snapshot_word(&tokens, 1, "pitr") {
         if tokens.len() == 2 {
             return Ok(Some(Command::ShowPitr(None)));

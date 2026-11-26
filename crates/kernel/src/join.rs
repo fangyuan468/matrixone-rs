@@ -3045,11 +3045,9 @@ struct ProbePrefilter<'a> {
     columns: Vec<usize>,
     table: &'a HashTable,
     cache_key: Option<crate::storage::ScanCacheKey>,
-    #[cfg(feature = "rocks-sql")]
     date_range: Option<(usize, &'a str, &'a str)>,
 }
 
-#[cfg(feature = "rocks-sql")]
 impl ProbePrefilter<'_> {
     fn date_may_match(&self, zones: &[Option<(String, String)>]) -> bool {
         let may_match = self.date_range.is_none_or(|(column, low, high)| {
@@ -3120,7 +3118,6 @@ fn join_probe_prefilter<'a>(
             .collect(),
         &kinds,
     );
-    #[cfg(feature = "rocks-sql")]
     let date_range = (|| {
         let [column] = storage_columns.as_slice() else {
             return None;
@@ -3144,7 +3141,6 @@ fn join_probe_prefilter<'a>(
         columns: storage_columns,
         table,
         cache_key,
-        #[cfg(feature = "rocks-sql")]
         date_range,
     })
 }
@@ -3350,7 +3346,6 @@ fn execute_node(
             };
             // A hash probe only consumes row values. Scan the stored vectors
             // in key order, materializing projected SQL cells only on hits.
-            #[cfg(feature = "rocks-sql")]
             if reuse.is_none()
                 && matches!(view, View::Read(..))
                 && view.temporary(name)?.is_none()
@@ -4242,10 +4237,7 @@ fn execute_node(
             // execution batches. Reserve for vector slots and bounded values;
             // variable text additionally requires complete, snapshot-local row
             // statistics, so a large or incomplete scan keeps the row path.
-            #[cfg(feature = "rocks-sql")]
             let scan_rows = crate::storage::column_blocks::PHYSICAL_ROWS;
-            #[cfg(not(feature = "rocks-sql"))]
-            let scan_rows = crate::batch::BATCH_ROWS;
             let mut selected_columns = 0usize;
             let mut extra_per_row = 0usize;
             let mut text_projection = false;
@@ -4338,7 +4330,6 @@ fn execute_node(
                     &stored,
                     cancel,
                     projection,
-                    #[cfg(feature = "rocks-sql")]
                     &|zones, _| !matches!(mode, Mode::Inner) || prefilter.date_may_match(zones),
                     &mut |batch| {
                         check_cancel(cancel)?;

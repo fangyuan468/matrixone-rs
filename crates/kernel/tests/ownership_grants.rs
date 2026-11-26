@@ -1,18 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableTable, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
 fn public_ownership_is_tenant_scoped_and_dropped_with_database() {
@@ -98,7 +90,6 @@ fn corrupted_or_misversioned_ownership_grants_fail_closed() {
         );
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             if corruption == "version" {
@@ -117,53 +108,6 @@ fn corrupted_or_misversioned_ownership_grants_fail_closed() {
                 db.put(physical::key("object_owners_v1", key.as_bytes()), [value])
                     .unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if corruption == "version" {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 29)
-                    .unwrap();
-            } else {
-                let key = {
-                    let owners = tx.open_table(OWNERS).unwrap();
-                    owners
-                        .iter()
-                        .unwrap()
-                        .next()
-                        .unwrap()
-                        .unwrap()
-                        .0
-                        .value()
-                        .to_owned()
-                };
-                let mut owners = tx.open_table(OWNERS).unwrap();
-                match corruption {
-                    "unknown-bit" => {
-                        owners.insert(key.as_str(), 17).unwrap();
-                    }
-                    "no-grant" => {
-                        owners.insert(key.as_str(), 4).unwrap();
-                    }
-                    "missing-role" => {
-                        owners.insert("@d:*/000000000000ffff", 1).unwrap();
-                    }
-                    "missing-tenant" => {
-                        owners
-                            .insert("\u{1}000000000000ffff/@d:*/ffffffffffffffff", 1)
-                            .unwrap();
-                    }
-                    "missing-database" => {
-                        owners.insert("@t:missing.*/ffffffffffffffff", 1).unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

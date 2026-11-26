@@ -4,8 +4,6 @@ mod common;
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
 
 #[test]
 fn varchar_unicode_parameters_atomic_writes_and_restart() {
@@ -164,7 +162,7 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     drop(s);
     assert_eq!(version(&mut f), 67);
     assert!(
-        !f.path.join("sequences.redb").exists(),
+        !f.path.join("sequences.rocks").exists(),
         "VARCHAR-only store must remain single-file"
     );
     let mut s = f.session();
@@ -191,38 +189,13 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     f.engine.take();
     // Corrupt the format metadata as a fault fixture. Existing auto schemas may
     // not become unbound merely because v4 also supports non-sequence stores.
-    #[cfg(feature = "rocks-sql")]
     physical::open(&f.path)
         .delete(physical::key("format", b"sequence_id_hi"))
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        let mut format = tx
-            .open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        format.remove("sequence_id_hi").unwrap();
-        drop(format);
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&f.path).is_err(), "partial identity accepted");
-    #[cfg(feature = "rocks-sql")]
     physical::open(&f.path)
         .delete(physical::key("format", b"sequence_id_lo"))
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .remove("sequence_id_lo")
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(
         Engine::open(&f.path).is_err(),
         "auto schema with both identities missing accepted"

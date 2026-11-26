@@ -4,8 +4,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableDatabase, ReadableTable};
 
 fn ids(reply: mors_kernel::engine::Reply) -> Vec<i64> {
     reply
@@ -824,73 +822,7 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
         );
         drop(session);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         corrupt_rocks_index(&fixture.path, corruption);
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match corruption {
-                "missing" => {
-                    tx.delete_table(redb::TableDefinition::<&str, &[u8]>::new(
-                        "ivfflat_entries_v2",
-                    ))
-                    .unwrap();
-                }
-                "locator" => {
-                    let mut table = tx
-                        .open_table(redb::TableDefinition::<&str, u64>::new(
-                            "ivfflat_locations_v2",
-                        ))
-                        .unwrap();
-                    let key = table
-                        .iter()
-                        .unwrap()
-                        .next()
-                        .unwrap()
-                        .unwrap()
-                        .0
-                        .value()
-                        .to_owned();
-                    table.insert(key.as_str(), 999).unwrap();
-                }
-                "mixed" => {
-                    tx.open_table(redb::TableDefinition::<&str, &[u8]>::new(
-                        "ivfflat_entries_v1",
-                    ))
-                    .unwrap();
-                }
-                "downgraded" => {
-                    tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
-                        .unwrap()
-                        .insert("version", 68)
-                        .unwrap();
-                }
-                "centroids" | "entry" => {
-                    let name = if corruption == "centroids" {
-                        "ivfflat_centroids_v1"
-                    } else {
-                        "ivfflat_entries_v2"
-                    };
-                    let mut table = tx
-                        .open_table(redb::TableDefinition::<&str, &[u8]>::new(name))
-                        .unwrap();
-                    let key = table
-                        .iter()
-                        .unwrap()
-                        .next()
-                        .unwrap()
-                        .unwrap()
-                        .0
-                        .value()
-                        .to_owned();
-                    table.insert(key.as_str(), &[0u8, 1, 2][..]).unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
-        }
         let error = match Engine::open(&fixture.path) {
             Ok(_) => panic!("corrupt IVFFLAT storage opened: {corruption}"),
             Err(error) => error,
@@ -911,7 +843,6 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
     );
     drop(session);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     assert_eq!(
         physical::open(&fixture.path)
             .get(physical::key("format", b"version"))
@@ -919,20 +850,6 @@ fn storage_format_rejects_missing_downgraded_and_corrupt_ivfflat_metadata() {
             .unwrap(),
         1u64.to_le_bytes()
     );
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let read = db.begin_read().unwrap();
-        assert_eq!(
-            read.open_table(redb::TableDefinition::<&str, u64>::new("format"))
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            1
-        );
-    }
 }
 
 #[test]
@@ -980,7 +897,7 @@ fn assert_old_reader_rejects_v2(binary_env: &str, expected: &str) {
         .arg(&fixture.path)
         .args(["--listen", "127.0.0.1:0", "--user", "fixture"])
         .env("MORS_PASSWORD", "synthetic-test-only")
-        .env_remove("MORS_REDB_CACHE_MIB")
+        .env_remove("MORS_ROCKSDB_CACHE_MIB")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1063,7 +980,6 @@ fn like_truncate_reshape_and_validation_keep_index_invariants() {
     }
 }
 
-#[cfg(feature = "rocks-sql")]
 fn corrupt_rocks_index(path: &std::path::Path, corruption: &str) {
     let db = physical::open(path);
     match corruption {

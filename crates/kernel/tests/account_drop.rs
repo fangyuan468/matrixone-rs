@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableDatabase, TableDefinition};
 
 #[test]
 fn deletion_revokes_old_sessions_and_isolates_recreated_account() {
@@ -121,7 +118,6 @@ fn deletion_revokes_old_sessions_and_isolates_recreated_account() {
     fixture.engine.take();
 
     // Verify physical tenant-key removal, not just that new IDs hide old rows.
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         for name in ["catalog_v1", "rows_v1", "account_admins_v1", "databases_v1"] {
@@ -132,25 +128,6 @@ fn deletion_revokes_old_sessions_and_isolates_recreated_account() {
                 "remaining tenant key in {name}"
             );
         }
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        for name in ["catalog_v1", "rows_v1", "account_admins_v1"] {
-            let table = tx
-                .open_table(TableDefinition::<&str, &[u8]>::new(name))
-                .unwrap();
-            if let Some(entry) = table.range("\x01".."\x02").unwrap().next() {
-                let (key, _) = entry.unwrap();
-                panic!("remaining key in {name}: {:?}", key.value());
-            }
-        }
-        let databases = tx
-            .open_table(TableDefinition::<&str, u8>::new("databases_v1"))
-            .unwrap();
-        assert!(databases.range("\x01".."\x02").unwrap().next().is_none());
-        drop((databases, tx, db));
     }
 
     // v9 allows the last account and namespace to be removed without making

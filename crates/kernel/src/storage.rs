@@ -1,4 +1,3 @@
-#[cfg(feature = "rocks-sql")]
 pub(crate) mod column_blocks;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
@@ -191,77 +190,10 @@ fn decode_candidate(
     Ok(Some(decode_row(bytes, projection).map_err(storage)?))
 }
 
-// redb allows only one open handle for a table in a write transaction. SQL
-// tables share ROWS, and a scan consumer can read another SQL table through
-// the same View. Release the handle before invoking any consumer or filter.
-#[cfg(not(feature = "rocks-sql"))]
-fn scan_write_range(
-    tx: &WriteTransaction,
-    start: &str,
-    end: &str,
-    descending: bool,
-    cancel: &AtomicBool,
-    emit: &mut dyn FnMut(String, Vec<u8>) -> Result<bool>,
-) -> Result<()> {
-    use std::ops::Bound::{Excluded, Included};
-
-    let mut cursor: Option<String> = None;
-    loop {
-        check_cancel(cancel)?;
-        let rows = {
-            let table = tx.open_table(ROWS).map_err(storage)?;
-            let lower = if descending {
-                Included(start)
-            } else {
-                cursor.as_deref().map_or(Included(start), Excluded)
-            };
-            let upper = if descending {
-                cursor.as_deref().map_or(Excluded(end), Excluded)
-            } else {
-                Excluded(end)
-            };
-            let mut range = table.range::<&str>((lower, upper)).map_err(storage)?;
-            let mut rows = Vec::new();
-            let mut bytes = 0usize;
-            loop {
-                check_cancel(cancel)?;
-                let entry = if descending {
-                    range.next_back()
-                } else {
-                    range.next()
-                };
-                let Some(entry) = entry else { break };
-                let (key, value) = entry.map_err(storage)?;
-                let size = key.value().len().saturating_add(value.value().len());
-                if !rows.is_empty() && bytes.saturating_add(size) > crate::batch::BATCH_BYTES {
-                    break;
-                }
-                bytes = bytes.saturating_add(size);
-                rows.push((key.value().to_owned(), value.value().to_vec()));
-                if rows.len() >= crate::batch::BATCH_ROWS || bytes >= crate::batch::BATCH_BYTES {
-                    break;
-                }
-            }
-            rows
-        };
-        if rows.is_empty() {
-            return Ok(());
-        }
-        cursor = rows.last().map(|(key, _)| key.clone());
-        for (key, value) in rows {
-            check_cancel(cancel)?;
-            if !emit(key, value)? {
-                return Ok(());
-            }
-        }
-    }
-}
-
 pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
 pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
 
 /// Inspect the same transaction that will be transferred to the generation.
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn generation_candidate(tx: &WriteTransaction, name: &str) -> std::io::Result<bool> {
     let catalog = tx.open_table(CATALOG)?;
     let mut found = false;
@@ -292,7 +224,6 @@ pub(crate) fn generation_candidate(tx: &WriteTransaction, name: &str) -> std::io
 
 /// Admit only an ordinary empty SQL table while holding the storage writer.
 /// Session/engine callers must also retain their existing SQL write permit.
-#[cfg(feature = "rocks-sql")]
 #[allow(dead_code)]
 pub(crate) fn begin_empty_generation(
     db: &crate::rocks::Database,
@@ -306,16 +237,8 @@ pub(crate) fn begin_empty_generation(
 }
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
 pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
-pub(crate) const DATABASE_FILE: &str = if cfg!(feature = "rocks-sql") {
-    "mors.rocks"
-} else {
-    "mors.redb"
-};
-pub(crate) const OTHER_DATABASE_FILE: &str = if cfg!(feature = "rocks-sql") {
-    "mors.redb"
-} else {
-    "mors.rocks"
-};
+pub(crate) const DATABASE_FILE: &str = "mors.rocks";
+pub(crate) const LEGACY_DATABASE_FILE: &str = "mors.redb";
 
 #[cfg(test)]
 pub(crate) fn open_test_database(path: &std::path::Path) -> crate::kv::Database {
@@ -791,7 +714,6 @@ impl View<'_> {
     }
 
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
-        #[cfg(feature = "rocks-sql")]
         if self.tenant() != 0 && self.virtual_system_table(name)? == Some(SystemTable::Pitr) {
             return Err(Error::new(1146, "42S02", format!("no such table {name}")));
         }
@@ -1042,7 +964,6 @@ impl View<'_> {
             }
         }
     }
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn has_column_blocks(&self, name: &str) -> Result<bool> {
         if !matches!(self, Self::Read(..)) {
             return Ok(false);
@@ -1052,7 +973,6 @@ impl View<'_> {
 
     // Admission also needs the write overlay; unlike scan eligibility this
     // does not permit column scans from a write transaction.
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn table_has_column_blocks(&self, name: &str) -> Result<bool> {
         let enabled = match self {
             Self::Read(tx, _, _) => tx.has_column_layout(),
@@ -1086,7 +1006,7 @@ impl View<'_> {
         schema: &Schema,
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
-        #[cfg(feature = "rocks-sql")] may_match: &column_blocks::MayMatch<'_>,
+        may_match: &column_blocks::MayMatch<'_>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
         fn scan(
@@ -1187,7 +1107,6 @@ impl View<'_> {
         match self {
             Self::Read(tx, _, _) => {
                 let table = tx.open_table(ROWS).map_err(storage)?;
-                #[cfg(feature = "rocks-sql")]
                 if tx.has_column_layout().map_err(storage)? {
                     return column_blocks::scan(
                         tx,
@@ -1414,7 +1333,6 @@ impl View<'_> {
                 prefilter,
                 emit,
             ),
-            #[cfg(feature = "rocks-sql")]
             Self::Write(tx, _, _) => scan(
                 &tx.open_table(ROWS).map_err(storage)?,
                 &name,
@@ -1423,41 +1341,6 @@ impl View<'_> {
                 prefilter,
                 emit,
             ),
-            #[cfg(not(feature = "rocks-sql"))]
-            Self::Write(tx, _, _) => {
-                let mut prefilter = prefilter;
-                let mut visit = |key: String, bytes: Vec<u8>| {
-                    let Some(row) = decode_candidate(&bytes, options.projection, &mut prefilter)?
-                    else {
-                        return Ok(true);
-                    };
-                    emit((key, row))
-                };
-                if let Some(id) = options.point {
-                    check_cancel(cancel)?;
-                    let key = row_key(&name, id);
-                    let value = {
-                        let table = tx.open_table(ROWS).map_err(storage)?;
-                        table
-                            .get(key.as_str())
-                            .map_err(storage)?
-                            .map(|v| v.value().to_vec())
-                    };
-                    if let Some(value) = value {
-                        visit(key, value)?;
-                    }
-                    Ok(())
-                } else {
-                    scan_write_range(
-                        tx,
-                        &format!("{name}/"),
-                        &format!("{name}0"),
-                        options.ascending == Some(false),
-                        cancel,
-                        &mut visit,
-                    )
-                }
-            }
         }
     }
 
@@ -1476,39 +1359,6 @@ impl View<'_> {
             if self.temporary(name)?.is_some() {
                 return Err(bad("temporary primary prefix scan is unavailable"));
             }
-            #[cfg(not(feature = "rocks-sql"))]
-            {
-                let name = self.read_key(name)?;
-                let start = primary_key_prefix(&name, schema, values)?;
-                if values.len() == schema.primary.len() {
-                    check_cancel(cancel)?;
-                    let value = {
-                        let table = tx.open_table(ROWS).map_err(storage)?;
-                        table
-                            .get(start.as_str())
-                            .map_err(storage)?
-                            .map(|v| v.value().to_vec())
-                    };
-                    if let Some(value) = value {
-                        emit((start, decode_row(&value, projection).map_err(storage)?))?;
-                    }
-                    return Ok(());
-                }
-                return scan_write_range(
-                    tx,
-                    &start,
-                    &format!("{name}0"),
-                    false,
-                    cancel,
-                    &mut |key, value| {
-                        if !key.starts_with(&start) {
-                            return Ok(false);
-                        }
-                        emit((key, decode_row(&value, projection).map_err(storage)?))
-                    },
-                );
-            }
-            #[cfg(feature = "rocks-sql")]
             return PrimaryPrefixReader {
                 name: self.read_key(name)?,
                 table: tx.open_table(ROWS).map_err(storage)?,
@@ -1925,76 +1775,6 @@ pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(feature = "rocks-sql"))]
-    #[test]
-    fn write_range_releases_table_between_pages_and_on_cancel() {
-        use std::sync::atomic::Ordering;
-        let path = std::env::temp_dir().join(format!(
-            "mors-write-range-{}-{}.redb",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let db = redb::Database::create(&path).unwrap();
-        let tx = db.begin_write().unwrap();
-        {
-            let mut table = tx.open_table(ROWS).unwrap();
-            for i in 0..2050 {
-                table
-                    .insert(format!("t/{i:04}").as_str(), b"row".as_slice())
-                    .unwrap();
-            }
-        }
-        let cancel = AtomicBool::new(false);
-        for descending in [false, true] {
-            let mut seen = Vec::new();
-            scan_write_range(&tx, "t/", "t0", descending, &cancel, &mut |key, _| {
-                let table = tx.open_table(ROWS).unwrap();
-                assert!(table.get(key.as_str()).unwrap().is_some());
-                seen.push(key);
-                Ok(true)
-            })
-            .unwrap();
-            let expected = (0..2050).map(|i| format!("t/{i:04}"));
-            let expected: Vec<_> = if descending {
-                expected.rev().collect()
-            } else {
-                expected.collect()
-            };
-            assert_eq!(seen, expected);
-        }
-        let mut visited = 0;
-        scan_write_range(&tx, "t/", "t0", false, &cancel, &mut |_, _| {
-            visited += 1;
-            Ok(false)
-        })
-        .unwrap();
-        assert_eq!(visited, 1);
-        visited = 0;
-        let result = scan_write_range(&tx, "t/", "t0", false, &cancel, &mut |_, _| {
-            visited += 1;
-            if visited == 1030 {
-                cancel.store(true, Ordering::Release);
-            }
-            Ok(true)
-        });
-        assert_eq!(result.unwrap_err().code, 1317);
-        assert_eq!(visited, 1030);
-        cancel.store(false, Ordering::Release);
-        assert!(
-            tx.open_table(ROWS)
-                .unwrap()
-                .get("t/0000")
-                .unwrap()
-                .is_some()
-        );
-        tx.abort().unwrap();
-        drop(db);
-        std::fs::remove_file(path).unwrap();
-    }
 
     #[test]
     fn projected_decode_preserves_source_positions_and_trailing_columns() {

@@ -1,7 +1,6 @@
 //! Name metadata and its reader gate must have the same commit boundary.
 use crate::engine::{Engine, Session};
 use crate::kv::ReadableDatabase;
-#[cfg(feature = "rocks-sql")]
 use crate::kv::ReadableTable;
 use std::{
     fs,

@@ -199,12 +199,11 @@ impl Engine {
             }
         };
         let start = tenant_key(account.tenant, "");
-        #[cfg(feature = "rocks-sql")]
         tx.history_check_account_drop(account.tenant)
             .map_err(storage)?;
         let end = format!("\x01{:016x}0", account.tenant);
         check_cancel(cancel)?;
-        // redb performs range removal within this single transaction. If a
+        // RocksDB performs range removal within this single transaction. If a
         // later step fails or cancellation arrives, dropping tx rolls it back.
         tx.open_table(ROWS)
             .map_err(storage)?

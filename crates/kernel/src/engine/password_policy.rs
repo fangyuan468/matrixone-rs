@@ -545,13 +545,7 @@ mod tests {
             let engine = Engine::open(&path).unwrap();
             sql(&mut engine.session(), "SET GLOBAL validate_password = on");
             drop(engine);
-            let db = Database::builder()
-                .create(path.join(if cfg!(feature = "rocks-sql") {
-                    "mors.rocks"
-                } else {
-                    "mors.redb"
-                }))
-                .unwrap();
+            let db = Database::builder().create(path.join("mors.rocks")).unwrap();
             let tx = db.begin_write().unwrap();
             {
                 let mut table = tx.open_table(FORMAT).unwrap();

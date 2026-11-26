@@ -116,7 +116,7 @@ def idle_sample(p):
 def storage_experiments(directory):
     binary = ROOT / "target/release/storage-lab"
     reports = []
-    for backend in ["redb", "sqlite"]:
+    for backend in ["rocksdb", "sqlite"]:
         print(f"Running {backend} transactions / process-crash recovery", flush=True)
         benches = []
         for run in range(3):
@@ -147,7 +147,7 @@ def storage_experiments(directory):
         command([binary, backend, "seed", original])
         corrupt = directory / backend / "format-corrupt"
         shutil.copytree(original, corrupt)
-        filename = "data.redb" if backend == "redb" else "data.sqlite"
+        filename = "data.rocks/CURRENT" if backend == "rocksdb" else "data.sqlite"
         with (corrupt / filename).open("r+b") as file:
             file.write(b"\xa5" * 32)
         rejected = command([binary, backend, "check", corrupt, "0"], check=False)

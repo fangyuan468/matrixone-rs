@@ -1,19 +1,11 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableDatabase, TableDefinition, TableHandle};
 use std::sync::Arc;
-
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
-#[cfg(not(feature = "rocks-sql"))]
-const SETTINGS: TableDefinition<u64, &str> = TableDefinition::new("protected_databases_v1");
 
 fn text(reply: &mors_kernel::engine::Reply, row: usize, column: usize) -> &str {
     match &reply.rows[row][column] {
@@ -238,7 +230,6 @@ fn matrixflow_read_modify_write_is_scoped_durable_and_deleted_with_account() {
     drop((system, existing, fresh, admin, other, user, engine));
     fixture.engine.take();
 
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         let v = db
@@ -251,22 +242,6 @@ fn matrixflow_read_modify_write_is_scoped_durable_and_deleted_with_account() {
                 .unwrap()
                 .is_none()
         );
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            76
-        );
-        assert!(tx.open_table(SETTINGS).unwrap().get(a).unwrap().is_none());
-        drop((tx, db));
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
@@ -385,7 +360,6 @@ fn empty_assignment_does_not_create_v71_metadata() {
     sql(&mut session, "SET GLOBAL protected_databases = ''");
     drop(session);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         assert_eq!(
@@ -395,26 +369,6 @@ fn empty_assignment_does_not_create_v71_metadata() {
             1u64.to_le_bytes()
         );
         assert!(db.get(b"\0protected_databases_v1").unwrap().is_none());
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            1
-        );
-        assert!(
-            !tx.list_tables()
-                .unwrap()
-                .any(|table| table.name() == SETTINGS.name())
-        );
-        drop((tx, db));
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     assert_eq!(variable(&mut fixture.session(), "global"), "");
@@ -428,7 +382,6 @@ fn unexpected_or_orphaned_settings_are_rejected_on_reopen() {
         sql(&mut session, "SET GLOBAL protected_databases = 'd'");
         drop(session);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             if orphan {
@@ -441,24 +394,6 @@ fn unexpected_or_orphaned_settings_are_rejected_on_reopen() {
                 db.put(physical::key("format", b"version"), 70u64.to_le_bytes())
                     .unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if orphan {
-                tx.open_table(SETTINGS)
-                    .unwrap()
-                    .insert(u64::MAX, "orphan")
-                    .unwrap();
-            } else {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 70)
-                    .unwrap();
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "orphan={orphan}");
     }

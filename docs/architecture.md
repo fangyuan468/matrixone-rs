@@ -1,6 +1,6 @@
 # 架构设计
 
-> 2026-11-25 本地候选已有 Go MySQL 接入、Rust SQL/事务、redb 和可选 RocksDB、事务 IVFFLAT、命名快照与本地发布订阅。RC 整数主键点锁、运行时过滤与批探测、持久全文索引、分段文本导入、表级 PITR 和直接父子分支创建及合并的覆盖范围见 [能力矩阵](compatibility.md)。
+> 2026-11-25 本地候选已有 Go MySQL 接入、Rust SQL/事务、RocksDB、事务 IVFFLAT、命名快照与本地发布订阅。RC 整数主键点锁、运行时过滤与批探测、持久全文索引、分段文本导入、表级 PITR 和直接父子分支创建及合并的覆盖范围见 [能力矩阵](compatibility.md)。
 > 本文分层表和完整查询/授权流程是目标架构，未全部落地；实际文件见 [代码组织](code-layout.md)，当前取舍见 [ADR 0003](adr/0003-local-sql-vertical-slice.md)。
 
 
@@ -129,7 +129,7 @@ PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和�
 
 存储候选为 MVCC 增量数据 + 不可变列式段 + 主键定位索引，使点查写入与分析扫描共享事务视图。
 LSM/B-tree、具体列式编码、对象存储格式、压缩与 compaction 策略尚未定案，需读写放大、恢复和本地资源实验后更新 ADR。
-当前本地路径已接入 redb 事务组件，schema/行和主键定位同事务，详见 ADR 0003；自增序号使用独立 redb 自主提交以跨业务回滚保留，详见 [ADR 0004](adr/0004-local-auto-increment.md)。列式段/后台合并尚未实现。
+当前使用 RocksDB 原生事务，Schema、行和索引同事务提交。自增序号使用独立的 RocksDB 自治提交，业务回滚可留下空号。批量写入可生成派生列块，分析扫描可按列投影，权威数据仍在行表。见 [ADR 0173](adr/0173-rocksdb-sql.md) 和 [ADR 0004](adr/0004-local-auto-increment.md)。
 VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不降；无自增 v4 不需要序号文件，已有自增身份仍必须匹配，见 [ADR 0005](adr/0005-varchar-and-reader-gates.md)。
 写入长度与声明不同的类型化向量时，同一事务提升最低读取版本至 v5；回滚不升级，旧读取器拒绝，见 [ADR 0011](adr/0011-vector-slice.md)。
 创建 FLOAT 列时，同一事务提升最低读取版本至 v6；旧读取器拒绝该目录，新读取器保留 v1–v5 支持，见 [ADR 0013](adr/0013-scalar-float.md)。
@@ -150,7 +150,7 @@ VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不
 
 隔离级别、锁/乐观冲突规则、死锁处理、autocommit、savepoint 和 DDL 提交语义必须通过 MO 并发历史验证后固化。
 当前不能仅凭 MO 包名或 README 判定其所有隔离行为，标记 **Unverified**。
-2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定 redb 快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。显式 RC 会话在每条命令刷新未升级快照，首次持久写可等待活跃写者并响应取消与 `lock_wait_timeout`；SI 保持稳定快照和 20619，见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。当前仍是全局单写者，没有行/表/范围锁或完整死锁矩阵；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
+2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定存储快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。显式 RC 会话在每条命令刷新未升级快照，首次持久写可等待活跃写者并响应取消与 `lock_wait_timeout`；SI 保持稳定快照和 20619，见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。当前仍是全局单写者，没有行/表/范围锁或完整死锁矩阵；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
 [PostgreSQL WAL 原理](https://www.postgresql.org/docs/18/wal-intro.html)是持久化顺序参考，不是本项目已实现恢复能力的证据。
 
 ## 7. 向量、全文与融合查询
@@ -161,7 +161,7 @@ Rust 统一处理标量谓词、向量/全文检索和关联查询，不能把�
 距离函数、排序、top-k、分词、评分、NULL、过滤顺序和索引 DDL 以 MO 外部行为及测试为验收对象。
 HNSW/IVF/全文库先评估更新删除、持久化、租户隔离、内存计费及许可证，再决定复用，不先建插件框架。
 
-组件实验已接入 USearch Rust binding（底层 C++），并用 redb 读快照验证版本候选过滤。
+组件实验已接入 USearch Rust binding（底层 C++），并用存储读快照验证版本候选过滤。
 1% 租户选择率的实测显示：全局 top-k 后过滤严重缺项，原生过滤 HNSW 的延迟又高于过滤后的精确扫描。
 因此向量选型从 P1 开始，查询路径需比较候选量、召回目标与过滤代价，不能一律走 ANN。
 这不是 MO 向量 SQL 已兼容，也未验证索引/主存储的持久化原子性、恢复重建与版本回收。

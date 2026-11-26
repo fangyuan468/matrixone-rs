@@ -1,5 +1,3 @@
-//go:build mors_rocks
-
 package kernel
 
 import (

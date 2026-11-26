@@ -1,5 +1,5 @@
 //! Transactional account/database grants, keyed by tenant, scope and role ID.
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::ident;
 use crate::storage::{DATABASES, FORMAT, View, tenant_key};
 use crate::types::{Result, storage};

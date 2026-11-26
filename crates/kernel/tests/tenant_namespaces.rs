@@ -5,8 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
 
 #[test]
 fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
@@ -190,10 +188,6 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
 
 #[test]
 fn corrupt_namespace_metadata_is_rejected_without_repairing_it() {
-    #[cfg(not(feature = "rocks-sql"))]
-    const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
-    #[cfg(not(feature = "rocks-sql"))]
-    const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
     for fault in [
         "missing_table",
         "missing_marker",
@@ -208,7 +202,6 @@ fn corrupt_namespace_metadata_is_rejected_without_repairing_it() {
             .create_tenant_namespace(42)
             .unwrap();
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             match fault {
@@ -227,30 +220,6 @@ fn corrupt_namespace_metadata_is_rejected_without_repairing_it() {
                     .unwrap(),
                 _ => unreachable!(),
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match fault {
-                "missing_table" => {
-                    tx.delete_table(TENANTS).unwrap();
-                }
-                "missing_marker" => {
-                    tx.open_table(TENANTS).unwrap().remove(42).unwrap();
-                }
-                "bad_marker" => {
-                    tx.open_table(TENANTS).unwrap().insert(42, 2).unwrap();
-                }
-                "missing_default" => {
-                    tx.open_table(DATABASES)
-                        .unwrap()
-                        .remove("\x01000000000000002a/default")
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
         }
         assert!(Engine::open(&fixture.path).is_err(), "accepted {fault}");
         assert!(

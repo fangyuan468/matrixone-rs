@@ -1,8 +1,5 @@
 use crate::context::EvalContext;
-use crate::kv::{
-    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableHandle,
-    WriteTransaction,
-};
+use crate::kv::{Database, ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 pub use crate::types::{
@@ -25,7 +22,7 @@ use std::{
 mod account_sql;
 mod accounts;
 mod bootstrap;
-#[cfg(all(test, feature = "rocks-sql"))]
+#[cfg(test)]
 mod cancellation_tests;
 mod derived_query;
 mod insert_select;
@@ -33,7 +30,6 @@ mod login_control;
 pub(crate) mod multi_update;
 mod password_history;
 mod password_policy;
-#[cfg(feature = "rocks-sql")]
 mod pitr_sql;
 mod privilege_cache;
 mod privilege_catalog;
@@ -45,9 +41,7 @@ mod relation_catalog;
 mod role_rules;
 mod role_sql;
 mod roles;
-#[cfg(feature = "rocks-sql")]
 mod row_lock_sql;
-#[cfg(feature = "rocks-sql")]
 mod row_locks;
 mod session_prepare;
 mod session_roles;
@@ -80,80 +74,46 @@ impl TransactionIsolation {
 }
 
 const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 31_536_000;
-const DEFAULT_REDB_CACHE_MIB: usize = 8;
-const MAX_REDB_CACHE_MIB: usize = 256;
+const DEFAULT_ROCKSDB_CACHE_MIB: usize = 8;
+const MAX_ROCKSDB_CACHE_MIB: usize = 256;
 const MIB: usize = 1024 * 1024;
 
-fn redb_cache_size(value: Option<std::ffi::OsString>) -> Result<usize> {
+fn rocksdb_cache_size(value: Option<std::ffi::OsString>) -> Result<usize> {
     let mib = match value {
         Some(value) => value
             .to_str()
             .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (1..=MAX_REDB_CACHE_MIB).contains(value))
+            .filter(|value| (1..=MAX_ROCKSDB_CACHE_MIB).contains(value))
             .ok_or_else(|| {
                 Error::unsupported(format!(
-                    "MORS_REDB_CACHE_MIB must be an integer from 1 through {MAX_REDB_CACHE_MIB}"
+                    "MORS_ROCKSDB_CACHE_MIB must be an integer from 1 through {MAX_ROCKSDB_CACHE_MIB}"
                 ))
             })?,
-        None => DEFAULT_REDB_CACHE_MIB,
+        None => DEFAULT_ROCKSDB_CACHE_MIB,
     };
     mib.checked_mul(MIB)
-        .ok_or_else(|| Error::unsupported("MORS_REDB_CACHE_MIB exceeds the supported size"))
-}
-
-#[cfg(not(feature = "rocks-sql"))]
-#[derive(Clone, Copy)]
-struct CacheSnapshot {
-    read_hits: u64,
-    read_misses: u64,
-    write_hits: u64,
-    write_misses: u64,
-    evictions: u64,
-    used_bytes: usize,
-}
-
-#[cfg(not(feature = "rocks-sql"))]
-impl CacheSnapshot {
-    fn capture(db: &Database) -> Self {
-        let stats = db.cache_stats();
-        Self {
-            read_hits: stats.read_hits(),
-            read_misses: stats.read_misses(),
-            write_hits: stats.write_hits(),
-            write_misses: stats.write_misses(),
-            evictions: stats.evictions(),
-            used_bytes: stats.used_bytes(),
-        }
-    }
-
-    fn delta(self, before: Self) -> Self {
-        Self {
-            read_hits: self.read_hits.saturating_sub(before.read_hits),
-            read_misses: self.read_misses.saturating_sub(before.read_misses),
-            write_hits: self.write_hits.saturating_sub(before.write_hits),
-            write_misses: self.write_misses.saturating_sub(before.write_misses),
-            evictions: self.evictions.saturating_sub(before.evictions),
-            used_bytes: self.used_bytes,
-        }
-    }
+        .ok_or_else(|| Error::unsupported("MORS_ROCKSDB_CACHE_MIB exceeds the supported size"))
 }
 
 #[cfg(test)]
 mod cache_config_tests {
     #[test]
-    fn redb_cache_is_defaulted_and_bounded() {
-        use super::{DEFAULT_REDB_CACHE_MIB, MAX_REDB_CACHE_MIB, MIB, redb_cache_size};
+    fn rocksdb_cache_is_defaulted_and_bounded() {
+        use super::{DEFAULT_ROCKSDB_CACHE_MIB, MAX_ROCKSDB_CACHE_MIB, MIB, rocksdb_cache_size};
         use std::ffi::OsString;
 
-        assert_eq!(redb_cache_size(None).unwrap(), DEFAULT_REDB_CACHE_MIB * MIB);
-        assert_eq!(redb_cache_size(Some(OsString::from("1"))).unwrap(), MIB);
         assert_eq!(
-            redb_cache_size(Some(OsString::from("256"))).unwrap(),
-            MAX_REDB_CACHE_MIB * MIB
+            rocksdb_cache_size(None).unwrap(),
+            DEFAULT_ROCKSDB_CACHE_MIB * MIB
+        );
+        assert_eq!(rocksdb_cache_size(Some(OsString::from("1"))).unwrap(), MIB);
+        assert_eq!(
+            rocksdb_cache_size(Some(OsString::from("256"))).unwrap(),
+            MAX_ROCKSDB_CACHE_MIB * MIB
         );
         for invalid in ["0", "257", "-1", "8.5", "8 MiB", ""] {
             assert!(
-                redb_cache_size(Some(OsString::from(invalid))).is_err(),
+                rocksdb_cache_size(Some(OsString::from(invalid))).is_err(),
                 "{invalid}"
             );
         }
@@ -163,15 +123,10 @@ mod cache_config_tests {
 pub struct Engine {
     db: Database,
     sequences: Sequences,
-    #[cfg(not(feature = "rocks-sql"))]
-    redb_cache_bytes: usize,
-    #[cfg(not(feature = "rocks-sql"))]
-    redb_page_bytes: usize,
     default_isolation: TransactionIsolation,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: Mutex<usize>,
-    #[cfg(feature = "rocks-sql")]
     logical_locks: Arc<row_locks::Owner>,
     write_available: Condvar,
     // Advances before a potentially publishing write permit is released.
@@ -187,19 +142,13 @@ pub struct Engine {
 }
 struct Permit {
     engine: Arc<Engine>,
-    #[cfg(feature = "rocks-sql")]
     shared: bool,
-    #[cfg(feature = "rocks-sql")]
     may_publish: bool,
-    #[cfg(feature = "rocks-sql")]
     _logical: Arc<row_locks::Transaction>,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        #[cfg(feature = "rocks-sql")]
         let advance = self.may_publish;
-        #[cfg(not(feature = "rocks-sql"))]
-        let advance = true;
         if advance {
             let _ = self
                 .engine
@@ -211,10 +160,7 @@ impl Drop for Permit {
             .write_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        #[cfg(feature = "rocks-sql")]
         let shared = self.shared;
-        #[cfg(not(feature = "rocks-sql"))]
-        let shared = false;
         if shared {
             *gate -= 1;
         } else {
@@ -263,7 +209,6 @@ pub struct Session {
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<(u64, String)>,
     permit: Option<Permit>,
-    #[cfg(feature = "rocks-sql")]
     logical: Option<Arc<row_locks::Transaction>>,
     autocommit: bool,
     isolation: TransactionIsolation,
@@ -290,20 +235,19 @@ impl Engine {
         default_isolation: TransactionIsolation,
     ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(path).map_err(storage)?;
-        let redb_cache_bytes = redb_cache_size(std::env::var_os("MORS_REDB_CACHE_MIB"))?;
+        let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
         if path
-            .join(crate::storage::OTHER_DATABASE_FILE)
+            .join(crate::storage::LEGACY_DATABASE_FILE)
             .try_exists()
             .map_err(storage)?
         {
             return Err(storage("data directory belongs to another storage engine"));
         }
         let db = Database::builder()
-            .set_cache_size(redb_cache_bytes)
+            .set_cache_size(rocksdb_cache_bytes)
             .create(path.join(crate::storage::DATABASE_FILE))
             .map_err(storage)?;
-        let mut tx = db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = db.begin_write().map_err(storage)?;
         let version;
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
@@ -356,15 +300,11 @@ impl Engine {
             .insert("default", 1)
             .map_err(storage)?;
         crate::object_ids::migrate(&tx)?;
-        #[cfg(feature = "rocks-sql")]
         tx.upgrade_no_primary_history().map_err(storage)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
-        #[cfg(not(feature = "rocks-sql"))]
-        let redb_page_bytes = tx.stats().map_err(storage)?.page_size();
         #[cfg(test)]
         crate::ownership::checkpoint("ivfflat_layout_before_commit")?;
         tx.commit().map_err(storage)?;
-        #[cfg(feature = "rocks-sql")]
         crate::rocks::generation::reclaim_unreferenced(&db).map_err(storage)?;
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
@@ -372,14 +312,9 @@ impl Engine {
         let engine = Arc::new(Self {
             db,
             sequences,
-            #[cfg(not(feature = "rocks-sql"))]
-            redb_cache_bytes,
-            #[cfg(not(feature = "rocks-sql"))]
-            redb_page_bytes,
             default_isolation,
             writing: AtomicBool::new(false),
             write_gate: Mutex::new(0),
-            #[cfg(feature = "rocks-sql")]
             logical_locks: Arc::default(),
             write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
@@ -390,15 +325,6 @@ impl Engine {
             temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped: AtomicBool::new(false),
         });
-        #[cfg(not(feature = "rocks-sql"))]
-        if crate::batch::redb_telemetry_enabled() {
-            eprintln!(
-                "{{\"event\":\"redb_config\",\"cache_bytes\":{},\"cache_limit_bytes\":{},\"page_size\":{}}}",
-                engine.redb_cache_bytes,
-                MAX_REDB_CACHE_MIB * MIB,
-                engine.redb_page_bytes,
-            );
-        }
         Ok(engine)
     }
     pub fn session(self: &Arc<Self>) -> Session {
@@ -430,7 +356,6 @@ impl Engine {
             temporary: None,
             dropped_databases: Vec::new(),
             permit: None,
-            #[cfg(feature = "rocks-sql")]
             logical: None,
             autocommit: true,
             isolation: self.default_isolation,
@@ -551,7 +476,6 @@ impl Engine {
         cancel: &AtomicBool,
         timeout_seconds: u64,
     ) -> Result<(WriteTransaction, Permit)> {
-        #[cfg(feature = "rocks-sql")]
         let logical = {
             let transaction = Arc::new(self.logical_locks.transaction()?);
             transaction.acquire(
@@ -564,24 +488,16 @@ impl Engine {
             transaction
         };
         match isolation {
-            TransactionIsolation::ReadCommitted => self.write_wait(
-                cancel,
-                timeout_seconds,
-                #[cfg(feature = "rocks-sql")]
-                logical,
-                #[cfg(feature = "rocks-sql")]
-                false,
-            ),
-            TransactionIsolation::Snapshot => self.write_nowait(
-                #[cfg(feature = "rocks-sql")]
-                logical,
-            ),
+            TransactionIsolation::ReadCommitted => {
+                self.write_wait(cancel, timeout_seconds, logical, false)
+            }
+            TransactionIsolation::Snapshot => self.write_nowait(logical),
         }
     }
 
     fn write_nowait(
         self: &Arc<Self>,
-        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
+        logical: Arc<row_locks::Transaction>,
     ) -> Result<(WriteTransaction, Permit)> {
         let gate = self
             .write_gate
@@ -607,23 +523,16 @@ impl Engine {
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
-        self.open_write(
-            #[cfg(feature = "rocks-sql")]
-            logical,
-            #[cfg(feature = "rocks-sql")]
-            false,
-        )
+        self.open_write(logical, false)
     }
 
     fn write_wait(
         self: &Arc<Self>,
         cancel: &AtomicBool,
         timeout_seconds: u64,
-        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
-        #[cfg(feature = "rocks-sql")] shared: bool,
+        logical: Arc<row_locks::Transaction>,
+        shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
-        #[cfg(not(feature = "rocks-sql"))]
-        let shared = false;
         let started = Instant::now();
         let timeout = Duration::from_secs(timeout_seconds);
         let mut gate = self
@@ -648,12 +557,7 @@ impl Engine {
                             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
                 }
                 drop(gate);
-                return self.open_write(
-                    #[cfg(feature = "rocks-sql")]
-                    logical,
-                    #[cfg(feature = "rocks-sql")]
-                    shared,
-                );
+                return self.open_write(logical, shared);
             }
             let elapsed = started.elapsed();
             if elapsed >= timeout {
@@ -673,8 +577,7 @@ impl Engine {
     }
 
     fn write_transaction(&self) -> Result<WriteTransaction> {
-        let mut tx = self.db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = self.db.begin_write().map_err(storage)?;
         Ok(tx)
     }
 
@@ -684,28 +587,20 @@ impl Engine {
 
     fn open_write(
         self: &Arc<Self>,
-        #[cfg(feature = "rocks-sql")] logical: Arc<row_locks::Transaction>,
-        #[cfg(feature = "rocks-sql")] shared: bool,
+        logical: Arc<row_locks::Transaction>,
+        shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
         let permit = Permit {
             engine: self.clone(),
-            #[cfg(feature = "rocks-sql")]
             shared,
-            #[cfg(feature = "rocks-sql")]
             may_publish: true,
-            #[cfg(feature = "rocks-sql")]
             _logical: logical,
         };
-        #[cfg(feature = "rocks-sql")]
         let tx = if shared {
-            let mut tx = self.db.begin_shared_write().map_err(storage)?;
-            tx.set_durability(Durability::Immediate).map_err(storage)?;
-            tx
+            self.db.begin_shared_write().map_err(storage)?
         } else {
             self.write_transaction()?
         };
-        #[cfg(not(feature = "rocks-sql"))]
-        let tx = self.write_transaction()?;
         Ok((tx, permit))
     }
 }
@@ -745,7 +640,6 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::RoleRule => role_rules::rows(view, cancel)?,
         crate::storage::SystemTable::Publications => publication::catalog_publications(view)?,
         crate::storage::SystemTable::Subscriptions => publication::catalog_subscriptions(view)?,
-        #[cfg(feature = "rocks-sql")]
         crate::storage::SystemTable::Pitr => pitr_sql::catalog(view, cancel)?,
         crate::storage::SystemTable::InformationColumns => relation_catalog::rows(
             view,
@@ -1051,10 +945,6 @@ impl Session {
         }
         let query_id = self.begin_query_result()?;
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
-        #[cfg(not(feature = "rocks-sql"))]
-        let cache_before = crate::batch::redb_telemetry_enabled()
-            .then(|| (Instant::now(), CacheSnapshot::capture(&self.engine.db)));
-        #[allow(unused_mut)]
         let mut result = self
             .execute_inner(sql, params, prepare)
             .and_then(|mut reply| {
@@ -1071,7 +961,6 @@ impl Session {
                 reply.autocommit = self.autocommit;
                 Ok(reply)
             });
-        #[cfg(feature = "rocks-sql")]
         if let Some(Transaction::Write(tx)) = &self.transaction
             && let Err(error) = tx.end_statement(result.is_err())
         {
@@ -1082,34 +971,10 @@ impl Session {
             self.engine.stopped.store(true, Ordering::Release);
             self.transaction.take();
             self.permit.take();
-            #[cfg(feature = "rocks-sql")]
             self.logical.take();
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        if let Some((started, before)) = cache_before {
-            let after = CacheSnapshot::capture(&self.engine.db);
-            let delta = after.delta(before);
-            let status = if result.is_ok() { "ok" } else { "error" };
-            let miss_bytes = delta
-                .read_misses
-                .saturating_mul(self.engine.redb_page_bytes as u64);
-            eprintln!(
-                "{{\"event\":\"redb_cache\",\"query_id\":\"{query_id}\",\"status\":\"{status}\",\"cache_bytes\":{},\"page_size\":{},\"read_hits\":{},\"read_misses\":{},\"read_miss_page_bytes\":{},\"write_hits\":{},\"write_misses\":{},\"evictions\":{},\"used_bytes\":{},\"statement_ms\":{:.3}}}",
-                self.engine.redb_cache_bytes,
-                self.engine.redb_page_bytes,
-                delta.read_hits,
-                delta.read_misses,
-                miss_bytes,
-                delta.write_hits,
-                delta.write_misses,
-                delta.evictions,
-                after.used_bytes,
-                started.elapsed().as_secs_f64() * 1000.0,
-            );
         }
         result
     }
-    #[cfg_attr(not(feature = "rocks-sql"), allow(unused_labels))]
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
         self.refresh_read_committed_snapshot()?;
@@ -1127,17 +992,13 @@ impl Session {
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        #[cfg(feature = "rocks-sql")]
         if let Some(reply) = pitr_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
         if let Some(reply) = publication_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
-        #[cfg(feature = "rocks-sql")]
         let pitr_show = pitr_sql::is_show(sql);
-        #[cfg(not(feature = "rocks-sql"))]
-        let pitr_show = false;
         if !pitr_show && let Some(reply) = query_result::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -1238,9 +1099,7 @@ impl Session {
             }
             self.temporary = Some(temporary);
         }
-        #[cfg(feature = "rocks-sql")]
         let mut statement_logical = None;
-        #[cfg(feature = "rocks-sql")]
         let mut statement_shared = false;
         let write_temporary = if matches!(
             &command,
@@ -1271,7 +1130,6 @@ impl Session {
             let temporary =
                 self.with_view(|view| temporary::target(&command, &view, &self.database))?;
             if !prepare && !temporary {
-                #[cfg(feature = "rocks-sql")]
                 if self.isolation == TransactionIsolation::ReadCommitted {
                     let (logical, shared) = self.acquire_sql_lock(&command, true)?;
                     statement_shared = shared;
@@ -1281,10 +1139,7 @@ impl Session {
                         statement_logical = Some(logical);
                     }
                 }
-                self.ensure_write_transaction(
-                    #[cfg(feature = "rocks-sql")]
-                    statement_shared,
-                )?;
+                self.ensure_write_transaction(statement_shared)?;
             }
             Some(temporary)
         } else {
@@ -1303,7 +1158,6 @@ impl Session {
         if finish_select_lock {
             self.begin_transaction(false)?;
         }
-        #[cfg(feature = "rocks-sql")]
         let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
             self.ensure_transaction_writable().and_then(|()| {
                 let (logical, _) = self.acquire_sql_lock(&command, false)?;
@@ -1311,12 +1165,6 @@ impl Session {
                 Ok(())
             })
         } else if select_lock {
-            self.ensure_select_lock()
-        } else {
-            Ok(())
-        };
-        #[cfg(not(feature = "rocks-sql"))]
-        let lock_result = if select_lock {
             self.ensure_select_lock()
         } else {
             Ok(())
@@ -1482,7 +1330,6 @@ impl Session {
                     )
                 })
             }
-            #[cfg(feature = "rocks-sql")]
             crate::sql::Command::ShowPitr(ref filter) => {
                 self.with_view(|view| pitr_sql::show(&view, context, filter.as_ref(), prepare))
             }
@@ -1991,7 +1838,6 @@ impl Session {
                             )?;
                         }
                         let view = View::Write(tx, self.tenant, temporary.as_ref());
-                        #[cfg(feature = "rocks-sql")]
                         let generation_context = context;
                         if matches!(command, crate::sql::Command::CreateView(..)) {
                             self.check_ctes(
@@ -2029,7 +1875,6 @@ impl Session {
                             false,
                             &load_variables,
                         )?;
-                        #[cfg(feature = "rocks-sql")]
                         if let Some(plan) = crate::write::generation_load_candidate(
                             &command,
                             &selected_rows,
@@ -2064,7 +1909,6 @@ impl Session {
                         Ok(reply)
                     }
                 } else {
-                    #[cfg(feature = "rocks-sql")]
                     let (tx, _permit) = if let Some(logical) = statement_logical {
                         self.engine.write_wait(
                             &self.cancel,
@@ -2079,12 +1923,6 @@ impl Session {
                             self.lock_wait_timeout,
                         )?
                     };
-                    #[cfg(not(feature = "rocks-sql"))]
-                    let (tx, _permit) = self.engine.write_with_policy(
-                        self.isolation,
-                        &self.cancel,
-                        self.lock_wait_timeout,
-                    )?;
                     self.invalidate_temporary()?;
                     let temporary = self
                         .temporary
@@ -2115,7 +1953,6 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
-                    #[cfg(feature = "rocks-sql")]
                     let generation_context = context;
                     if let crate::sql::Command::CreateView(_, query, _) = &command {
                         view_query::authorize_create_subqueries(self, &view, query, context)?;
@@ -2145,7 +1982,6 @@ impl Session {
                     )?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     'persistent_write: {
-                        #[cfg(feature = "rocks-sql")]
                         if let Some(plan) = crate::write::generation_load_candidate(
                             &command,
                             &selected_rows,
@@ -2439,7 +2275,6 @@ impl Session {
     }
 
     fn refresh_read_committed_snapshot(&mut self) -> Result<()> {
-        #[cfg(feature = "rocks-sql")]
         if self.isolation == TransactionIsolation::ReadCommitted
             && let Some(Transaction::Write(tx)) = &mut self.transaction
         {
@@ -2485,7 +2320,6 @@ impl Session {
         }
     }
 
-    #[cfg(feature = "rocks-sql")]
     fn acquire_sql_lock(
         &mut self,
         command: &crate::sql::Command,
@@ -2545,7 +2379,6 @@ impl Session {
         Ok((logical, shared))
     }
 
-    #[cfg(feature = "rocks-sql")]
     fn acquire_logical_lock(&self, lock: row_locks::Lock) -> Result<Arc<row_locks::Transaction>> {
         self.ensure_transaction_writable()?;
         let logical = match &self.logical {
@@ -2562,7 +2395,6 @@ impl Session {
         Ok(logical)
     }
 
-    #[cfg(feature = "rocks-sql")]
     fn upgrade_shared_writer(&mut self) -> Result<()> {
         let Some(Transaction::Write(tx)) = &mut self.transaction else {
             return Err(storage("shared write permit without transaction"));
@@ -2601,7 +2433,6 @@ impl Session {
         let (tx, mut permit) =
             self.engine
                 .write_with_policy(self.isolation, &self.cancel, self.lock_wait_timeout)?;
-        #[cfg(feature = "rocks-sql")]
         {
             // This native transaction is discarded without issuing writes.
             permit.may_publish = false;
@@ -2614,7 +2445,7 @@ impl Session {
             return Err(Error::new(20619, "HY000", "w-w conflict"));
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
-        // Keep the read view: nested SELECTs cannot share redb's write-table guard.
+        // Keep the same committed snapshot for nested SELECTs.
         drop(tx);
         if self.isolation == TransactionIsolation::ReadCommitted {
             let write_epoch = self.engine.write_epoch.load(Ordering::Acquire);
@@ -2625,14 +2456,10 @@ impl Session {
         Ok(())
     }
 
-    fn ensure_write_transaction(
-        &mut self,
-        #[cfg(feature = "rocks-sql")] shared: bool,
-    ) -> Result<()> {
+    fn ensure_write_transaction(&mut self, shared: bool) -> Result<()> {
         self.ensure_transaction_writable()?;
         let write_epoch = match &self.transaction {
             Some(Transaction::Write(_tx)) => {
-                #[cfg(feature = "rocks-sql")]
                 _tx.begin_statement().map_err(storage)?;
                 return Ok(());
             }
@@ -2643,7 +2470,6 @@ impl Session {
             // A preceding locking read already owns this transaction's permit.
             (self.engine.open_write_transaction()?, None)
         } else {
-            #[cfg(feature = "rocks-sql")]
             let (tx, permit) = if let Some(logical) = &self.logical {
                 self.engine.write_wait(
                     &self.cancel,
@@ -2658,12 +2484,6 @@ impl Session {
                     self.lock_wait_timeout,
                 )?
             };
-            #[cfg(not(feature = "rocks-sql"))]
-            let (tx, permit) = self.engine.write_with_policy(
-                self.isolation,
-                &self.cancel,
-                self.lock_wait_timeout,
-            )?;
             (tx, Some(permit))
         };
         if self.isolation == TransactionIsolation::Snapshot
@@ -2675,11 +2495,9 @@ impl Session {
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
         self.transaction = Some(Transaction::Write(Box::new(tx)));
-        #[cfg(feature = "rocks-sql")]
         if let Some(Transaction::Write(tx)) = &self.transaction {
             tx.begin_statement().map_err(storage)?;
         }
-        #[cfg(feature = "rocks-sql")]
         if let Some(permit) = &mut self.permit {
             permit.may_publish = true;
         }
@@ -2747,7 +2565,6 @@ impl Session {
             })();
         self.dropped_databases.clear();
         self.transaction_read_only = false;
-        #[cfg(feature = "rocks-sql")]
         if !commit
             && result.is_ok()
             && let Some(permit) = &mut self.permit
@@ -2756,7 +2573,6 @@ impl Session {
             permit.may_publish = false;
         }
         self.permit.take();
-        #[cfg(feature = "rocks-sql")]
         self.logical.take();
         if let Some(temporary) = &mut self.temporary {
             temporary.finish(commit && result.is_ok())?;
@@ -2768,7 +2584,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.transaction.take();
         self.permit.take();
-        #[cfg(feature = "rocks-sql")]
         self.logical.take();
     }
 }

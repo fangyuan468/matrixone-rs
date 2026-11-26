@@ -37,9 +37,9 @@
 先完成选型实验：候选 parser 的 MO 语法覆盖、Arrow 类型/生命周期、执行框架与写事务/内存预算的组合、存储组件的持久化与格式能力。
 按实验结果更新 ADR，再进入内核实现；不先把所有候选依赖装进主分支。
 
-已运行：FFI 批量/取消、redb COW 与 SQLite WAL 事务/强杀恢复、USearch 向量召回/过滤/快照组合。
+已运行：FFI 批量/取消、早期 redb COW 与 SQLite WAL 事务/强杀恢复、USearch 向量召回/过滤/快照组合。
 向量实验提前纳入本地内核选型，不等到 P4 才发现过滤和事务可见性的问题。
-真实 MySQL 驱动/CLI → Rust SQL → 默认 redb 或可选 RocksDB → 查询已接通，见 [ADR 0173](adr/0173-rocksdb-sql.md)。
+真实 MySQL 驱动/CLI → Rust SQL → RocksDB → 查询已接通，见 [ADR 0173](adr/0173-rocksdb-sql.md)。
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
 当前版本/能力为 ABI 13.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；TIME、JSON、BIGINT UNSIGNED、TIMESTAMP、DATETIME、DATE、DECIMAL、CHAR、FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
@@ -86,7 +86,7 @@ ALTER TABLE 的数据库级授撤、单列加列、删除和重命名已有[有�
 
 CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。[视图 SELECT 转授](adr/0075-view-select-grant-option.md)及[显式视图 OWNERSHIP](adr/0076-view-ownership.md)支持已验证的作用域与角色路径；视图 ALL、非管理员撤权、完整 SQL 和依赖变更后的完整重绑定仍缺失，视图原 case 仍失败。
 
-库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象按已验证边界拒绝，视图所有权子集见 [ADR 0076](adr/0076-view-ownership.md)。权限和角色状态由 redb 原子持久化，视图所有权使用 v45 门禁；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出库表边界及仍失败的用例。
+库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象按已验证边界拒绝，视图所有权子集见 [ADR 0076](adr/0076-view-ownership.md)。权限和角色状态由原生事务原子持久化，视图所有权使用 v45 门禁；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出库表边界及仍失败的用例。
 
 用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；密码强度和临时锁有有限子集，完整系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)和[ADR 0067](adr/0067-login-retry.md)。
 

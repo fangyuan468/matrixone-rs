@@ -1,18 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableTable, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_view_grants_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
 fn view_ddl_delegation_is_scoped_inherited_revocable_and_persistent() {
@@ -121,7 +113,6 @@ fn corrupt_or_misversioned_view_grants_fail_closed() {
         );
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let table = "database_view_grants_v1";
@@ -147,47 +138,6 @@ fn corrupt_or_misversioned_view_grants_fail_closed() {
                 }
             }
         }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if corruption == "version" || corruption == "version-old" {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", if corruption == "version" { 32 } else { 1 })
-                    .unwrap();
-            } else if corruption == "missing-table" {
-                tx.delete_table(GRANTS).unwrap();
-            } else {
-                let mut grants = tx.open_table(GRANTS).unwrap();
-                let key = grants
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                match corruption {
-                    "option-only" => {
-                        grants.insert(key.as_str(), 8).unwrap();
-                    }
-                    "unknown-bit" => {
-                        grants.insert(key.as_str(), 128).unwrap();
-                    }
-                    "unknown-role" => {
-                        grants.insert("d/000000000000ffff", 1).unwrap();
-                    }
-                    "unknown-database" => {
-                        grants.insert("absent/0000000000000001", 1).unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
-        }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }
@@ -205,7 +155,6 @@ fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             assert_eq!(
@@ -230,38 +179,6 @@ fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
                 }],
             )
             .unwrap();
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            {
-                let format = tx.open_table(FORMAT).unwrap();
-                assert_eq!(
-                    format.get("version").unwrap().unwrap().value(),
-                    if corruption == "old-version" { 39 } else { 40 }
-                );
-            }
-            {
-                let mut grants = tx.open_table(GRANTS).unwrap();
-                let key = grants
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                grants
-                    .insert(
-                        key.as_str(),
-                        if corruption == "old-version" { 65 } else { 129 },
-                    )
-                    .unwrap();
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

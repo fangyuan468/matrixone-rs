@@ -1,16 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
 
 #[test]
 fn grants_control_real_user_and_role_operations_across_restart() {
@@ -151,7 +145,6 @@ fn invalid_directory_records_fail_closed() {
         sql(&mut admin, "GRANT CREATE USER ON ACCOUNT * TO r");
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let table = "account_management_grants_v1";
@@ -171,35 +164,6 @@ fn invalid_directory_records_fail_closed() {
                 db.put(physical::key(table, key.as_bytes()), [bits])
                     .unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if corruption == "missing" {
-                tx.delete_table(GRANTS).unwrap();
-            } else {
-                let mut grants = tx.open_table(GRANTS).unwrap();
-                match corruption {
-                    "unknown-bit" => {
-                        grants.insert("0000000000000001", 128).unwrap();
-                    }
-                    "zero" => {
-                        grants.insert("0000000000000001", 0).unwrap();
-                    }
-                    "orphan" => {
-                        grants.insert("000000000000fabc", 1).unwrap();
-                    }
-                    "wrong-tenant" => {
-                        grants
-                            .insert("\x010000000000000001/0000000000000001", 1)
-                            .unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

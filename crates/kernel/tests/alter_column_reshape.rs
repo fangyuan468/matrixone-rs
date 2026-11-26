@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 #[test]
 fn drop_column_checks_indexes_before_mutation_and_rebuilds_them() {
@@ -273,24 +270,12 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
     f.engine.take();
     let path = f.path.clone();
     let version = || {
-        #[cfg(feature = "rocks-sql")]
-        {
-            let db = physical::open(&path);
-            let bytes = db
-                .get(physical::key("format", b"version"))
-                .unwrap()
-                .unwrap();
-            u64::from_le_bytes(bytes.try_into().unwrap())
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(path.join("mors.redb")).unwrap();
-            let read = db.begin_read().unwrap();
-            let format = read
-                .open_table(TableDefinition::<&str, u64>::new("format"))
-                .unwrap();
-            format.get("version").unwrap().unwrap().value()
-        }
+        let db = physical::open(&path);
+        let bytes = db
+            .get(physical::key("format", b"version"))
+            .unwrap()
+            .unwrap();
+        u64::from_le_bytes(bytes.try_into().unwrap())
     };
     assert_eq!(version(), 67);
     f.engine = Some(Engine::open(&f.path).unwrap());
@@ -321,10 +306,6 @@ fn drop_upgrades_sequence_slots_only_on_commit() {
 
 #[test]
 fn drop_does_not_hide_missing_or_extra_index_entries() {
-    #[cfg(not(feature = "rocks-sql"))]
-    let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
-    #[cfg(not(feature = "rocks-sql"))]
-    let entries = TableDefinition::<&str, u8>::new("secondary_indexes_v1");
     for corruption in ["missing", "extra"] {
         let mut f = Fixture::new();
         let mut s = f.session();
@@ -333,7 +314,6 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
         drop(s);
         f.engine.take();
         let original;
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&f.path);
             original = db
@@ -352,38 +332,6 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
                 .unwrap();
             }
         }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            original = tx
-                .open_table(catalog)
-                .unwrap()
-                .get("default.t")
-                .unwrap()
-                .unwrap()
-                .value()
-                .to_vec();
-            let mut index = tx.open_table(entries).unwrap();
-            if corruption == "missing" {
-                let key = index
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                index.remove(key.as_str()).unwrap();
-            } else {
-                index
-                    .insert("default.t/idx/unexpected/8000000000000001", 1)
-                    .unwrap();
-            }
-            drop(index);
-            tx.commit().unwrap();
-        }
         f.engine = Some(Engine::open(&f.path).unwrap());
         let mut s = f.session();
         let error = s
@@ -393,7 +341,6 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
         assert!(error.message.contains("secondary index entry"), "{error:?}");
         drop(s);
         f.engine.take();
-        #[cfg(feature = "rocks-sql")]
         assert_eq!(
             physical::open(&f.path)
                 .get(physical::key("catalog_v1", b"default.t"))
@@ -401,20 +348,6 @@ fn drop_does_not_hide_missing_or_extra_index_entries() {
                 .unwrap(),
             original
         );
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let read = db.begin_read().unwrap();
-            assert_eq!(
-                read.open_table(catalog)
-                    .unwrap()
-                    .get("default.t")
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                original
-            );
-        }
     }
 }
 

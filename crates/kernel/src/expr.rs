@@ -430,7 +430,6 @@ enum CompiledFilterKind {
 
 impl CompiledFilter {
     /// Only the leading conjunct may prune before subsequent SQL expressions run.
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn may_match_block(
         &self,
         zones: &[Option<(String, String)>],

@@ -1,6 +1,6 @@
 //! Synthetic HNSW experiment: exact ground truth, tenant filters, reload and delete.
 //! USearch's Rust binding uses C++; this does not implement a Rust vector engine.
-use redb::{Database, ReadableDatabase, TableDefinition};
+use rocksdb::{Options, SnapshotWithThreadMode, TransactionDB};
 use serde_json::json;
 use std::{error::Error, path::Path, time::Instant};
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
@@ -13,8 +13,9 @@ const QUERIES: usize = 40;
 
 fn visibility_experiment(dir: &Path) -> Result<serde_json::Value> {
     // ANN version keys are candidates; a real metadata snapshot is authoritative.
-    const VERSIONS: TableDefinition<u64, u64> = TableDefinition::new("visible_versions");
-    let db = Database::create(dir.join("visibility.redb"))?;
+    let mut options = Options::default();
+    options.create_if_missing(true);
+    let db = TransactionDB::open(&options, &Default::default(), dir.join("visibility.rocks"))?;
     let index = Index::new(&IndexOptions {
         dimensions: 1,
         metric: MetricKind::L2sq,
@@ -22,66 +23,56 @@ fn visibility_experiment(dir: &Path) -> Result<serde_json::Value> {
         ..Default::default()
     })?;
     index.reserve(34)?;
-    let tx = db.begin_write()?;
-    {
-        let mut table = tx.open_table(VERSIONS)?;
-        for id in 0..32u64 {
-            table.insert(id, id)?;
-            index.add(id, &[id as f32])?;
-        }
+    let tx = db.transaction();
+    for id in 0..32u64 {
+        tx.put(id.to_be_bytes(), id.to_le_bytes())?;
+        index.add(id, &[id as f32])?;
     }
     tx.commit()?;
-    let old = db.begin_read()?;
-    let old_table = old.open_table(VERSIONS)?;
-    let writer = db.begin_write()?;
-    {
-        let mut table = writer.open_table(VERSIONS)?;
-        table.insert(0, 32)?; // row 0 new vector version
-        table.remove(1)?; // delete row 1, retain stale ANN entry
-    }
+    let old = db.snapshot();
+    let writer = db.transaction();
+    writer.put(0u64.to_be_bytes(), 32u64.to_le_bytes())?;
+    writer.delete(1u64.to_be_bytes())?; // Leave the stale ANN entry for filtering.
     index.add(32, &[-1.0f32])?;
-    let visible = |table: &redb::ReadOnlyTable<u64, u64>, key: u64| {
-        table
-            .get(key % 32)
+    let visible = |snapshot: &SnapshotWithThreadMode<'_, TransactionDB>, key: u64| {
+        snapshot
+            .get((key % 32).to_be_bytes())
             .expect("metadata lookup")
-            .is_some_and(|v| v.value() == key)
+            .is_some_and(|v| v.as_slice() == key.to_le_bytes())
     };
     assert_eq!(
         index
-            .filtered_search(&[-1.0f32], 5, |key| visible(&old_table, key))?
+            .filtered_search(&[-1.0f32], 5, |key| visible(&old, key))?
             .keys,
         vec![0, 1, 2, 3, 4]
     );
     writer.commit()?;
     assert_eq!(
         index
-            .filtered_search(&[-1.0f32], 5, |key| visible(&old_table, key))?
+            .filtered_search(&[-1.0f32], 5, |key| visible(&old, key))?
             .keys,
         vec![0, 1, 2, 3, 4]
     );
-    let current = db.begin_read()?;
-    let current_table = current.open_table(VERSIONS)?;
+    let current = db.snapshot();
     assert_eq!(
         index
-            .filtered_search(&[-1.0f32], 5, |key| visible(&current_table, key))?
+            .filtered_search(&[-1.0f32], 5, |key| visible(&current, key))?
             .keys,
         vec![32, 2, 3, 4, 5]
     );
-    let aborted = db.begin_write()?;
-    {
-        aborted.open_table(VERSIONS)?.insert(1, 33)?;
-    }
+    let aborted = db.transaction();
+    aborted.put(1u64.to_be_bytes(), 33u64.to_le_bytes())?;
     index.add(33, &[-2.0f32])?;
-    aborted.abort()?;
+    aborted.rollback()?;
     assert_eq!(index.search(&[-2.0f32], 1)?.keys, vec![33]);
     assert_eq!(
         index
-            .filtered_search(&[-2.0f32], 1, |key| visible(&current_table, key))?
+            .filtered_search(&[-2.0f32], 1, |key| visible(&current, key))?
             .keys,
         vec![32]
     );
     Ok(
-        json!({"metadata_engine": "redb MVCC", "old_snapshot_after_update_delete": "passed",
+        json!({"metadata_engine": "RocksDB snapshots", "old_snapshot_after_update_delete": "passed",
         "new_snapshot_update_delete": "passed", "uncommitted_and_aborted_index_entries": "excluded",
         "scope": "small in-process composition with retained version keys; not a durable vector transaction engine or index recovery protocol"}),
     )
@@ -225,7 +216,7 @@ fn main() -> Result<()> {
         "metric": "squared L2", "dtype": "f32", "connectivity": 16,
         "expansion_add": 128, "dataset": "uniform independent synthetic [-1,1], single-threaded",
         "metadata_visibility_experiment": visibility_experiment(dir)?,
-        "transaction_visibility": "Partially confirmed: version predicates with redb snapshots; durable vector/index atomicity remains Unverified",
+        "transaction_visibility": "Partially confirmed: version predicates with RocksDB snapshots; durable vector/index atomicity remains Unverified",
         "runs": reports})
     );
     Ok(())

@@ -1,4 +1,4 @@
-//! Narrow role/user catalog. All mutations and authorization checks use redb transactions.
+//! Narrow role/user catalog. All mutations and authorization checks use the transaction view.
 use super::*;
 use crate::kv::{ReadTransaction, TableDefinition};
 use serde::{Deserialize, Serialize};

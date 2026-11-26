@@ -1,16 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
 
 #[test]
 fn initialization_preserves_identity_and_refuses_legacy_collisions() {
@@ -121,7 +115,6 @@ fn corrupt_bootstrap_metadata_is_rejected_on_restart() {
         );
         engine.initialize_bootstrap("root", [1; 20]).unwrap();
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let table = "system_bootstrap_v1";
@@ -140,33 +133,6 @@ fn corrupt_bootstrap_metadata_is_rejected_on_restart() {
                 };
                 db.put(physical::key(table, key), value).unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if corrupt == "missing" {
-                tx.delete_table(BOOTSTRAP).unwrap();
-            } else {
-                let mut table = tx.open_table(BOOTSTRAP).unwrap();
-                match corrupt {
-                    "name" => {
-                        table.insert("name", "sys:root".as_bytes()).unwrap();
-                    }
-                    "short" => {
-                        table.insert("verifier", &[1, 2][..]).unwrap();
-                    }
-                    "extra" => {
-                        table.insert("extra", &[0][..]).unwrap();
-                    }
-                    "collision" => {
-                        table.insert("name", "existing".as_bytes()).unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corrupt}");
     }

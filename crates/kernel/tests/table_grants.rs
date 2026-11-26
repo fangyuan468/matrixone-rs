@@ -1,20 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
 
 #[test]
 fn scoped_grants_follow_roles_objects_transactions_and_restart() {
@@ -257,7 +247,6 @@ fn corrupt_extended_privileges_fail_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             if corruption == "old-version" {
                 physical::downgrade_v67_metadata(&fixture.path, 41);
@@ -275,34 +264,6 @@ fn corrupt_extended_privileges_fail_closed() {
                     _ => unreachable!(),
                 }
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match corruption {
-                "missing" => {
-                    tx.delete_table(EXTENDED_GRANTS).unwrap();
-                }
-                "old-version" => {
-                    common::downgrade_v67_metadata(&tx, 41);
-                }
-                "invalid-marker" => {
-                    tx.open_table(EXTENDED_GRANTS)
-                        .unwrap()
-                        .insert("d.t/0000000000000001", 2)
-                        .unwrap();
-                }
-                "orphan-role" => {
-                    tx.open_table(EXTENDED_GRANTS)
-                        .unwrap()
-                        .insert("d.t/000000000000fabc", 1)
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
@@ -354,7 +315,6 @@ fn corrupt_privilege_and_uninitialized_identity_metadata_fail_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             match corruption {
@@ -386,46 +346,6 @@ fn corrupt_privilege_and_uninitialized_identity_metadata_fail_closed() {
                     .unwrap(),
                 _ => unreachable!(),
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match corruption {
-                "missing-grants" => {
-                    tx.delete_table(GRANTS).unwrap();
-                }
-                "missing-bootstrap" => {
-                    tx.delete_table(BOOTSTRAP).unwrap();
-                }
-                "invalid-uninitialized" => {
-                    tx.open_table(BOOTSTRAP)
-                        .unwrap()
-                        .insert("uninitialized", &[2][..])
-                        .unwrap();
-                }
-                other => {
-                    let mut grants = tx.open_table(GRANTS).unwrap();
-                    let role = 1u64;
-                    let key = format!("d.t/{role:016x}");
-                    match other {
-                        "invalid-marker" => {
-                            grants.insert(key.as_str(), 0xf0).unwrap();
-                        }
-                        "orphan-table" => {
-                            grants
-                                .insert(format!("d.missing/{role:016x}").as_str(), 1)
-                                .unwrap();
-                        }
-                        "orphan-role" => {
-                            grants.insert("d.t/000000000000fabc", 1).unwrap();
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

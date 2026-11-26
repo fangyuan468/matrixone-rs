@@ -3,7 +3,7 @@
 目标：对外替代 MatrixOne（MO），内部采用 **Go 应用层 + Rust 数据库内核**。
 借鉴 MO 及成熟数据库的设计，允许重新设计内部组件、数据结构和存储格式。
 
-**当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL、事务、存储和查询执行。默认构建用 redb，RocksDB 构建已接入真实 SQL。**
+**当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL、事务、存储和查询执行。RocksDB 是唯一内置存储后端。**
 已有精确向量、事务性 IVFFlat、有限的持久全文倒排、命名快照和本地发布订阅。RocksDB 候选还接入了空表分段文本导入、表级时间点恢复和同库直接父子分支合并。能力范围、验证证据和替换门禁见[兼容矩阵](docs/compatibility.md)。完整功能、性能和迁移验收仍待完成。
 
 ## 设计入口
@@ -14,7 +14,7 @@
 | [架构](docs/architecture.md) | 职责、依赖、数据流、事务、存储、资源与隔离 |
 | [目录及代码文件组织](docs/code-layout.md) | 实际文件、职责、组合与禁止依赖 |
 | [每个代码文件行数](docs/code-size-report.md) | `make inventory` 自动生成 |
-| [本地实现决策](docs/adr/0003-local-sql-vertical-slice.md) | redb、SQL 子集、事务、向量、ABI 与已知边界 |
+| [本地实现决策](docs/adr/0003-local-sql-vertical-slice.md) | 早期存储决策、SQL 子集、事务、向量与 ABI |
 | [自增存储决策](docs/adr/0004-local-auto-increment.md) | 独立序号提交、读取版本与会话生成键 |
 | [VARCHAR 决策](docs/adr/0005-varchar-and-reader-gates.md) | Unicode 长度、类型元数据及单调读取门禁 |
 | [目录元数据与主键错误](docs/adr/0006-catalog-metadata-and-duplicate-keys.md) | 隔离 MO 4.2.8 差分及协议行为 |
@@ -47,8 +47,8 @@ Rust：SQL → 绑定/优化 → 执行 → 事务/MVCC → 存储/恢复
 
 ## 本地构建
 
-需要 Go 1.25.7、Rust 1.97.1、Python 3.11+、C 链接工具链与 Make；启用 cgo。
-默认构建使用嵌入式 redb。使用 `make build STORAGE=rocks-sql` 构建嵌入式 RocksDB 版本，并使用独立数据目录。RocksDB 私有布局和迁移边界见 [ADR 0173](docs/adr/0173-rocksdb-sql.md)。
+需要 Go 1.25.7、Rust 1.97.1、Python 3.11+、C/C++ 链接工具链、libclang 与 Make；启用 cgo。
+使用 `make build` 构建嵌入式 RocksDB 版本。已有 RocksDB 数据目录沿用原布局，旧 redb 目录会被拒绝且不会自动迁移。布局和迁移边界见 [ADR 0173](docs/adr/0173-rocksdb-sql.md)。
 SQLite 和 USearch 仅可选组件实验，需要 C/C++ 编译工具链。
 
 ```sh
@@ -85,8 +85,8 @@ DECIMAL/NUMERIC 已支持精确列值、有限比较和聚合；算术、CAST、
 已支持现有表类型的 DESC、无过滤 SHOW [FULL] COLUMNS 和 SHOW CREATE TABLE；指定样例的结果字段已和隔离的 MO 4.2.8 对照，标识符原始大小写及其他元数据仍有差异，SHOW CREATE 不用于备份自增水位。
 保持默认会话状态选项的 Connector/J 8.0.15 已验证连接、查询及 `setAutoCommit`/提交/回滚，探针另外设置 UTC 和 `useServerPrepStmts=true`；原始用例回放使用 `useLocalSessionState=true`。关闭自动提交后查询也会占用唯一写者，其他写事务返回 1205，完整并发与事务隔离尚未对齐。
 自有存储格式仍处于 alpha。Go 网关与 Rust 内核须使用匹配的 ABI。兼容版本和历史升级条件见[兼容矩阵](docs/compatibility.md)。升级前需保留一致备份。
-自增目录包含 mors.redb 与独立 sequences.redb，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
-仅含 VARCHAR 而从未启用自增的目录不创建 sequences.redb。
+自增目录包含 mors.rocks 与独立 sequences.rocks，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
+仅含 VARCHAR 而从未启用自增的目录不创建 sequences.rocks。
 
 本地当前已验证 macOS arm64；已配置 Linux/macOS CI，但首次远端运行在启动阶段失败，未执行平台测试，见 [CHANGELOG](CHANGELOG.md)。
 

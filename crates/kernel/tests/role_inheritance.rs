@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-use redb::{Database, TableDefinition};
 
 #[test]
 fn inherited_privileges_are_scoped_atomic_revocable_and_durable() {
@@ -136,7 +138,7 @@ fn inherited_privileges_are_scoped_atomic_revocable_and_durable() {
 
 #[test]
 fn malformed_or_cyclic_inheritance_catalog_fails_closed() {
-    const EDGES: TableDefinition<&str, &str> = TableDefinition::new("role_inheritance_v1");
+    const EDGES: &str = "role_inheritance_v1";
     for corruption in ["cycle", "orphan", "name", "key"] {
         let mut fixture = Fixture::new();
         let mut admin = fixture.session();
@@ -144,32 +146,15 @@ fn malformed_or_cyclic_inheritance_catalog_fails_closed() {
         sql(&mut admin, "GRANT r TO s");
         drop(admin);
         fixture.engine.take();
-        let db = Database::create(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        {
-            let mut edges = tx.open_table(EDGES).unwrap();
-            match corruption {
-                "cycle" => {
-                    edges
-                        .insert("0000000000000001/0000000000000002", "s")
-                        .unwrap();
-                }
-                "orphan" => {
-                    edges
-                        .insert("0000000000000002/000000000000ffff", "r")
-                        .unwrap();
-                }
-                "name" => {
-                    edges
-                        .insert("0000000000000002/0000000000000001", "s")
-                        .unwrap();
-                }
-                _ => {
-                    edges.insert("malformed", "r").unwrap();
-                }
-            }
-        }
-        tx.commit().unwrap();
+        let db = physical::open(&fixture.path);
+        let (key, value) = match corruption {
+            "cycle" => ("0000000000000001/0000000000000002", "s"),
+            "orphan" => ("0000000000000002/000000000000ffff", "r"),
+            "name" => ("0000000000000002/0000000000000001", "s"),
+            _ => ("malformed", "r"),
+        };
+        db.put(physical::key(EDGES, key.as_bytes()), value.as_bytes())
+            .unwrap();
         drop(db);
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

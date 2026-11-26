@@ -157,7 +157,7 @@ fn temporary_transactions_restore_ddl_data_and_keep_statement_atomicity() {
     sql(&mut s, "ROLLBACK");
     assert_eq!(sql(&mut s, "INSERT INTO seq VALUES(NULL)").insert_id, 2);
     assert!(
-        !f.path.join("sequences.redb").exists(),
+        !f.path.join("sequences.rocks").exists(),
         "temporary sequences escaped to disk"
     );
 }
@@ -620,7 +620,7 @@ fn temporary_types_leave_the_durable_reader_version_and_catalog_unchanged() {
     );
     drop(s);
     f.engine.take();
-    assert!(!f.path.join("sequences.redb").exists());
+    assert!(!f.path.join("sequences.rocks").exists());
     assert_eq!(physical::format_version(&f.path), 1);
     assert!(physical::catalog_schemas(&f.path).is_empty());
 }

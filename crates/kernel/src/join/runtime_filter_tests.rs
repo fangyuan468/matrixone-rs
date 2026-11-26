@@ -128,7 +128,6 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
 }
 
 #[test]
-#[cfg(feature = "rocks-sql")]
 fn date_runtime_filter_prunes_blocks_and_preserves_join_semantics() {
     let path = std::env::temp_dir().join(format!(
         "mors-rf-date-{}-{}",
@@ -715,7 +714,6 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     );
     assert_eq!(legacy, (1, 100, 2));
 
-    #[cfg(feature = "rocks-sql")]
     {
         let fields = (0..20)
             .map(|i| format!("v{i} INT"))

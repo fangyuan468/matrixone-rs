@@ -1,7 +1,6 @@
 //! Exercise the existing transactional fault points with byte-string schemas/rows.
 use crate::engine::{Cell, Engine, Session};
 use crate::kv::ReadableDatabase;
-#[cfg(feature = "rocks-sql")]
 use crate::kv::ReadableTable;
 use std::{
     fs,

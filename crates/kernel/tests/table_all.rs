@@ -1,16 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableTable, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const ALL: TableDefinition<&str, u8> = TableDefinition::new("table_all_grants_v1");
 
 #[test]
 fn upgrade_from_database_all_preserves_existing_privileges() {
@@ -220,7 +214,6 @@ fn corrupt_or_misversioned_table_all_metadata_fails_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             {
                 let db = physical::open(&fixture.path);
@@ -236,27 +229,6 @@ fn corrupt_or_misversioned_table_all_metadata_fails_closed() {
                 }
             }
             physical::downgrade_v67_metadata(&fixture.path, version);
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if remove_table {
-                tx.delete_table(ALL).unwrap();
-            } else {
-                let key = {
-                    let grants = tx.open_table(ALL).unwrap();
-                    let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
-                    key.value().to_owned()
-                };
-                tx.open_table(ALL)
-                    .unwrap()
-                    .insert(key.as_str(), marker)
-                    .unwrap();
-            }
-            common::downgrade_v67_metadata(&tx, version);
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(
             Engine::open(&fixture.path).is_err(),

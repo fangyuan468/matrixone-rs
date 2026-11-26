@@ -703,14 +703,6 @@ fn binary_schema_with_downgraded_format_is_rejected() {
     sql(&mut s, "CREATE TABLE t(b BINARY(2))");
     drop(s);
     f.engine.take();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        common::downgrade_v67_metadata(&tx, 60);
-        tx.commit().unwrap();
-    }
-    #[cfg(feature = "rocks-sql")]
     physical::downgrade_v67_metadata(&f.path, 60);
     let error = match Engine::open(&f.path) {
         Ok(_) => panic!("binary schema with v60 format must be rejected"),

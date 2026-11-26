@@ -52,7 +52,6 @@ fn secondary_index_fault_child() {
 
 #[test]
 fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
-    #[cfg(feature = "rocks-sql")]
     use crate::kv::ReadableTable;
     use crate::kv::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 
@@ -1159,7 +1158,6 @@ fn alter_recovery(kinds: &[&str]) {
                     drop((session, engine));
                     if kind != "int" {
                         use crate::kv::ReadableDatabase;
-                        #[cfg(feature = "rocks-sql")]
                         use crate::kv::ReadableTable;
                         let db = crate::storage::open_test_database(&path);
                         let tx = db.begin_read().unwrap();
@@ -1222,7 +1220,6 @@ fn alter_reshape_fault_child() {
 
 #[test]
 fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
-    #[cfg(feature = "rocks-sql")]
     use crate::kv::ReadableTable;
     use crate::kv::{ReadableDatabase, TableDefinition};
     let executable = std::env::current_exe().unwrap();
@@ -1465,7 +1462,7 @@ fn ivfflat_layout_upgrade_child() {
 
 #[test]
 fn ivfflat_layout_upgrade_is_atomic_at_failure_and_process_death() {
-    use crate::kv::{Durability, ReadableDatabase, ReadableTable, TableDefinition};
+    use crate::kv::{ReadableDatabase, ReadableTable, TableDefinition};
     use std::{
         fs,
         process::{Command, Stdio},
@@ -1500,8 +1497,7 @@ fn ivfflat_layout_upgrade_is_atomic_at_failure_and_process_death() {
         }
         drop((session, engine));
         let db = crate::storage::open_test_database(&path);
-        let mut tx = db.begin_write().unwrap();
-        tx.set_durability(Durability::Immediate).unwrap();
+        let tx = db.begin_write().unwrap();
         let entries = tx.open_table(ENTRIES).unwrap();
         {
             let mut legacy = tx.open_table(LEGACY_ENTRIES).unwrap();
@@ -1631,7 +1627,6 @@ fn ivfflat_fault_child() {
 
 #[test]
 fn ivfflat_recovers_entries_centroids_and_catalog_after_faults() {
-    #[cfg(feature = "rocks-sql")]
     use crate::kv::ReadableTable;
     use crate::kv::{ReadableDatabase, ReadableTableMetadata, TableDefinition};
 
@@ -2299,11 +2294,7 @@ fn fulltext_posting_fault_cases(json_value: bool) {
                 }
                 drop((session, engine));
                 if operation == "update" || committed {
-                    let file = path.join(if cfg!(feature = "rocks-sql") {
-                        "mors.rocks"
-                    } else {
-                        "mors.redb"
-                    });
+                    let file = path.join("mors.rocks");
                     let db = crate::kv::Database::builder().open(&file).unwrap();
                     let read = db.begin_read().unwrap();
                     let postings = read.open_table(POSTINGS).unwrap();
@@ -2348,11 +2339,7 @@ fn fulltext_candidate_reads_committed_backend_postings() {
         .execute("CREATE FULLTEXT INDEX ft ON t(body)", &[], false)
         .unwrap();
     drop((session, engine));
-    let file = path.join(if cfg!(feature = "rocks-sql") {
-        "mors.rocks"
-    } else {
-        "mors.redb"
-    });
+    let file = path.join("mors.rocks");
     let db = crate::kv::Database::builder().open(&file).unwrap();
     let tx = db.begin_write().unwrap();
     let mut postings = tx.open_table(POSTINGS).unwrap();

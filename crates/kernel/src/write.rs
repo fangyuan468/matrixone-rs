@@ -14,7 +14,6 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-#[cfg(feature = "rocks-sql")]
 fn history_drop_error(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::Unsupported {
         Error::unsupported(error.to_string())
@@ -214,7 +213,6 @@ fn assignment(
 // Index-lock admission uses precisely the same conversion as the DML owner.
 // Only side-effect-free literals are admitted; other expressions keep the
 // conservative exclusive writer path.
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn index_lock_literal(
     expr: &Expr,
     field: &Field,
@@ -866,14 +864,12 @@ fn prepare_selected_insert_row(
         .collect()
 }
 
-#[cfg(feature = "rocks-sql")]
 pub(crate) struct GenerationLoad {
     schema: Schema,
     key: String,
     scope: Vec<OuterColumn>,
 }
 
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn generation_load_candidate(
     command: &Command,
     input: &Option<WriteInput>,
@@ -905,7 +901,6 @@ pub(crate) fn generation_load_candidate(
     Ok(Some(GenerationLoad { schema, key, scope }))
 }
 
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn execute_generation_load(
     plan: GenerationLoad,
     command: Command,
@@ -922,7 +917,6 @@ pub(crate) fn execute_generation_load(
     Ok(reply)
 }
 
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn stage_generation_load(
     plan: GenerationLoad,
     command: Command,
@@ -952,12 +946,11 @@ pub(crate) fn stage_generation_load(
     }
 }
 
-#[cfg(all(test, feature = "rocks-sql"))]
+#[cfg(test)]
 thread_local! {
     pub(crate) static CANCEL_AFTER_GENERATION_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(feature = "rocks-sql")]
 fn generation_load_rows<T: std::ops::DerefMut<Target = WriteTransaction>>(
     plan: GenerationLoad,
     command: Command,
@@ -2503,7 +2496,6 @@ fn prepare_referential_writes(
 
 #[derive(Default)]
 struct PendingColumns {
-    #[cfg(feature = "rocks-sql")]
     inner: crate::storage::column_blocks::Pending,
 }
 
@@ -2516,7 +2508,6 @@ fn apply_referential_writes(
 ) -> Result<u64> {
     let writes = prepare_referential_writes(view, roots, cancel)?;
     let mut prepared = Vec::with_capacity(writes.len());
-    #[cfg(feature = "rocks-sql")]
     let mut blocks = Vec::new();
     for write in writes {
         let table_key = view.key(&write.name);
@@ -2529,7 +2520,6 @@ fn apply_referential_writes(
         )?;
         let indexes =
             crate::indexes::prepare(tx, &table_key, &write.schema, &write.changes, cancel)?;
-        #[cfg(feature = "rocks-sql")]
         if let Some(prefixes) = crate::storage::column_blocks::dense_prefixes(&write.changes) {
             blocks.push((write.schema, prefixes));
         }
@@ -2583,7 +2573,7 @@ fn apply_referential_writes(
         #[cfg(test)]
         crate::ownership::checkpoint("index_entries_written")?;
     }
-    #[cfg(all(test, feature = "rocks-sql"))]
+    #[cfg(test)]
     if !blocks.is_empty() {
         CANCEL_AFTER_ROWS.with(|armed| {
             if armed.replace(false) {
@@ -2591,7 +2581,6 @@ fn apply_referential_writes(
             }
         });
     }
-    #[cfg(feature = "rocks-sql")]
     for (schema, prefixes) in blocks {
         if let Some(pending) = pending.as_deref_mut() {
             pending.inner.add(tx, schema, prefixes, cancel)?;
@@ -2601,8 +2590,6 @@ fn apply_referential_writes(
             pending.flush(tx, cancel)?;
         }
     }
-    #[cfg(not(feature = "rocks-sql"))]
-    let _ = &mut pending;
     Ok(prepared
         .iter()
         .map(|(_, changes, _, _)| {
@@ -2611,7 +2598,7 @@ fn apply_referential_writes(
         .sum())
 }
 
-#[cfg(all(test, feature = "rocks-sql"))]
+#[cfg(test)]
 thread_local! {
     pub(crate) static CANCEL_AFTER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -2869,7 +2856,6 @@ fn execute_with_columns(
                 }
                 Ok(())
             })?;
-            #[cfg(feature = "rocks-sql")]
             columns.inner.flush(tx, cancel)?;
             if batches == 0 {
                 return execute(
@@ -2944,7 +2930,6 @@ fn execute_with_columns(
             } else {
                 view.tables(&name)?
             };
-            #[cfg(feature = "rocks-sql")]
             tx.history_check_database_drop(
                 context.tenant,
                 crate::object_ids::database_id(tx, &view.key(&name))?,
@@ -3003,7 +2988,7 @@ fn execute_with_columns(
                     Err(Error::new(1007, "HY000", "database already exists"))
                 };
             }
-            // Database metadata is part of the same durable redb transaction.
+            // Database metadata is part of the same durable transaction.
             let dbs = tx.open_table(DATABASES).map_err(storage)?;
             let key = view.key(&name);
             if dbs.get(key.as_str()).map_err(storage)?.is_some() {
@@ -3648,7 +3633,6 @@ fn execute_with_columns(
             if crate::views::definition(&view, &name)?.is_none() {
                 return Err(storage("missing view definition"));
             }
-            #[cfg(feature = "rocks-sql")]
             tx.history_check_drop(&view.key(&name))
                 .map_err(history_drop_error)?;
             check_cancel(cancel)?;
@@ -3676,12 +3660,10 @@ fn execute_with_columns(
                     Err(e) => return Err(e),
                 };
                 crate::foreign_keys::reject_drop(&view, &name)?;
-                #[cfg(feature = "rocks-sql")]
                 tx.history_check_drop(&view.key(&name))
                     .map_err(history_drop_error)?;
                 let start = format!("{}/", view.key(&name));
                 let end = format!("{}0", view.key(&name));
-                #[cfg(feature = "rocks-sql")]
                 if tx.history_registered(&view.key(&name)).map_err(storage)? {
                     crate::branch_metadata::reject_history_drop_with_branch(
                         tx,
@@ -3710,8 +3692,6 @@ fn execute_with_columns(
                         }
                     }
                 }
-                #[cfg(not(feature = "rocks-sql"))]
-                let _ = schema;
                 check_cancel(cancel)?;
                 tx.open_table(ROWS)
                     .map_err(storage)?
@@ -3722,7 +3702,6 @@ fn execute_with_columns(
                 crate::indexes::cleanup_range(tx, &start, &end)?;
                 #[cfg(test)]
                 crate::ownership::checkpoint("cleanup_indexes_removed")?;
-                #[cfg(feature = "rocks-sql")]
                 let archived = {
                     let db = name
                         .split_once('.')
@@ -3732,8 +3711,6 @@ fn execute_with_columns(
                     tx.history_drop_catalog(&view.key(&name), db_id)
                         .map_err(history_drop_error)?
                 };
-                #[cfg(not(feature = "rocks-sql"))]
-                let archived = false;
                 if !archived {
                     tx.open_table(CATALOG)
                         .map_err(storage)?
@@ -3747,14 +3724,7 @@ fn execute_with_columns(
                 crate::ownership::checkpoint("table_grants_removed")?;
                 Ok(Reply::default())
             };
-            #[cfg(feature = "rocks-sql")]
-            {
-                tx.history_drop_statement(&view.key(&name), drop_table)
-            }
-            #[cfg(not(feature = "rocks-sql"))]
-            {
-                drop_table()
-            }
+            tx.history_drop_statement(&view.key(&name), drop_table)
         }
         Command::DropMany(names, if_exists) => {
             let mut tables = Vec::with_capacity(names.len());
@@ -3776,7 +3746,6 @@ fn execute_with_columns(
                     }
                     Err(error) => return Err(error),
                 }
-                #[cfg(feature = "rocks-sql")]
                 {
                     tx.history_check_drop(&view.key(&name))
                         .map_err(history_drop_error)?;

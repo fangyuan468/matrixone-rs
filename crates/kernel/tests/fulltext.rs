@@ -695,10 +695,7 @@ fn scalar_match_where_uses_scores_and_boolean_positions_use_membership() {
 #[test]
 fn json_fulltext_indexes_search_values_in_the_transaction_view() {
     let mut fixture = Fixture::new();
-    #[cfg(feature = "rocks-sql")]
     assert!(fixture.path.join("mors.rocks").is_dir());
-    #[cfg(not(feature = "rocks-sql"))]
-    assert!(fixture.path.join("mors.redb").is_file());
     let mut s = fixture.session();
     sql(
         &mut s,
@@ -1565,10 +1562,6 @@ fn natural_phrase_with_relational_predicates_matches_scan_across_rollback() {
 
 #[test]
 fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
-    #[cfg(not(feature = "rocks-sql"))]
-    use redb::{ReadableTable, TableDefinition};
-    #[cfg(not(feature = "rocks-sql"))]
-    const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
     let mut fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
@@ -1576,7 +1569,6 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
     sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
     drop(s);
     drop(fixture.engine.take());
-    #[cfg(feature = "rocks-sql")]
     let marker = {
         let db = physical::open(&fixture.path);
         let entries = physical::keys_in(&db, "fulltext_postings_v1");
@@ -1591,32 +1583,6 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
             .unwrap();
         db.delete(physical::key("fulltext_postings_v1", red.as_bytes()))
             .unwrap();
-        marker
-    };
-    #[cfg(not(feature = "rocks-sql"))]
-    let marker = {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        let mut postings = tx.open_table(POSTINGS).unwrap();
-        let entries = postings
-            .iter()
-            .unwrap()
-            .map(|item| item.unwrap().0.value().to_owned())
-            .collect::<Vec<_>>();
-        let marker = entries
-            .iter()
-            .find(|key| key.ends_with('!'))
-            .unwrap()
-            .clone();
-        let red = entries
-            .iter()
-            .find(|key| key.contains("/w/726564/"))
-            .unwrap()
-            .clone();
-        postings.remove(red.as_str()).unwrap();
-        drop(postings);
-        tx.commit().unwrap();
-        drop(db);
         marker
     };
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
@@ -1650,21 +1616,9 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
     );
     drop(s);
     drop(fixture.engine.take());
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .delete(physical::key("fulltext_postings_v1", marker.as_bytes()))
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(POSTINGS)
-            .unwrap()
-            .remove(marker.as_str())
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(
@@ -1685,39 +1639,15 @@ fn committed_postings_drive_candidates_and_missing_marker_scans_legacy() {
 
 #[test]
 fn fulltext_format_gate_rejects_missing_posting_table() {
-    #[cfg(not(feature = "rocks-sql"))]
-    use redb::{ReadableTable, TableDefinition};
-    #[cfg(not(feature = "rocks-sql"))]
-    const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
-    #[cfg(not(feature = "rocks-sql"))]
-    const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
     let mut fixture = Fixture::new();
     let mut s = fixture.session();
     sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
     sql(&mut s, "CREATE FULLTEXT INDEX ft ON docs(body)");
     drop(s);
     drop(fixture.engine.take());
-    #[cfg(feature = "rocks-sql")]
     {
         assert_eq!(physical::format_version(&fixture.path), 80);
         physical::delete_table(&physical::open(&fixture.path), "fulltext_postings_v1");
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            80
-        );
-        assert!(tx.delete_table(POSTINGS).unwrap());
-        tx.commit().unwrap();
-        drop(db);
     }
     let error = match Engine::open(&fixture.path) {
         Ok(_) => panic!("v80 without posting table must fail closed"),

@@ -15,7 +15,7 @@ make check
 `MO_SOURCE` 可省略，此时仅跳过 MO 依赖图调查。
 默认结果在 `target/experiments/results.json`；数据文件测试结束后删除。
 默认构建不启用实验：Rust `experiments` feature、Go `experiments` build tag 各自显式开启。
-redb 已成为正式依赖；SQLite/USearch 仍限实验。当前正式 ABI/能力位已推进到 1.1/3。
+当前实验使用 RocksDB 进行事务和快照验证。SQLite 与 USearch 仍限实验。下方 redb 测量来自早期冻结构建。
 
 ## 1. 能否直接搬 MO Go 前端
 
@@ -109,7 +109,7 @@ connectivity=16、expansion_add=128，单线程加入与查询。每个配置完
 索引 `memory_usage()` 报告 16,859,072 B，保存文件 6,604,040 B；前者为组件估算，不是进程 RSS，也不包含本实验额外保留的 ground-truth 数据。
 两参数组均通过保存重载后结果一致、删除后排除、重插后可检索、维度不符拒绝。
 
-额外组合实验使用真实 redb 读快照和 32 个一维向量，ANN key 携带版本：
+历史组合实验使用 redb 读快照和 32 个一维向量，ANN key 携带版本：
 
 - 写事务更新向量、删除另一行，索引保留旧条目；提交前和提交后，旧快照均返回旧视图。
 - 新快照返回新版本，排除已删除行与旧版本索引候选。

@@ -1,16 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_create_table_grants_v1");
 
 #[test]
 fn delegation_obeys_scope_inheritance_secondary_revocation_and_restart() {
@@ -165,23 +159,11 @@ fn corrupt_option_without_privilege_is_rejected() {
     );
     drop(admin);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         let key = physical::key("database_create_table_grants_v1", b"*/0000000000000001");
         assert!(db.get(&key).unwrap().is_some());
         db.put(key, [16]).unwrap();
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(GRANTS)
-            .unwrap()
-            .insert("*/0000000000000001", 16)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
     }
     assert!(Engine::open(&fixture.path).is_err());
 }

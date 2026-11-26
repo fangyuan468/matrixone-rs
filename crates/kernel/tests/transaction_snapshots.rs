@@ -2,7 +2,6 @@ mod common;
 use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_si_snapshot_survives_lock_only_and_aborted_transactions() {
     let f = Fixture::new();
@@ -37,7 +36,6 @@ fn rocks_si_snapshot_survives_lock_only_and_aborted_transactions() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_si_snapshot_still_conflicts_after_lock_holder_commits_a_write() {
     let f = Fixture::new();

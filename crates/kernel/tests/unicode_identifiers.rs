@@ -5,8 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableTable, TableDefinition};
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
@@ -351,41 +349,7 @@ fn persisted_unicode_metadata_cannot_be_opened_under_a_forged_older_version() {
         let mut f = Fixture::new();
         sql(&mut f.session(), statement);
         f.engine.take();
-        #[cfg(feature = "rocks-sql")]
         physical::downgrade_v67_metadata(&f.path, 62);
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
-            let entries = tx
-                .open_table(catalog)
-                .unwrap()
-                .iter()
-                .unwrap()
-                .map(|entry| {
-                    let (key, value) = entry.unwrap();
-                    (key.value().to_owned(), value.value().to_vec())
-                })
-                .collect::<Vec<_>>();
-            let mut table = tx.open_table(catalog).unwrap();
-            for (key, value) in entries {
-                let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
-                schema.as_object_mut().unwrap().remove("created_time");
-                table
-                    .insert(
-                        key.as_str(),
-                        serde_json::to_vec(&schema).unwrap().as_slice(),
-                    )
-                    .unwrap();
-            }
-            drop(table);
-            tx.open_table(TableDefinition::<&str, u64>::new("format"))
-                .unwrap()
-                .insert("version", 62)
-                .unwrap();
-            tx.commit().unwrap();
-        }
         match Engine::open(&f.path) {
             Ok(_) => panic!("forged version opened: {statement}"),
             Err(e) => assert!(e.message.contains("requires storage format v63"), "{e:?}"),

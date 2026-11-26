@@ -70,7 +70,7 @@ crates/kernel/src/
   engine/derived_query.rs       有界派生来源执行、真实来源鉴权与事务快照
   engine/subquery.rs            同一事务内的独立谓词/标量子查询、逐来源鉴权、缓存和预算
   engine/insert_select.rs       同一授权事务内的来源物化、类型化赋值与直接字面量转换
-  engine/temporary.rs           会话私有 redb、临时表路由、事务保存点、数据库代际及预算
+  engine/temporary.rs           会话私有 RocksDB、临时表路由、事务保存点、数据库代际及预算
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
@@ -100,7 +100,7 @@ crates/kernel/src/
   window.rs                     有界 ROW_NUMBER 绑定、过滤后物化、分区排序与稳定编号
   aggregate.rs                  标量/列批输入共用组键与聚合状态机、分组/DISTINCT 预算及 spill
   write.rs                      DDL/DML 校验、准备/执行共享目标与赋值绑定、写集合与原子应用
-  storage.rs                    redb 租户键与视图、目录读取、行定位、标量扫描与同事务列批扫描
+  storage.rs                    RocksDB 租户键与视图、目录读取、行定位、标量扫描与同事务列批扫描
   load.rs                       文本/Parquet 导入、有序并行文本批解析与原单写事务写回
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配
   vector.rs                     f32/f64 文本解析、向量解码/转换、切片、维度/有限值、abs/sqrt 与 L2/L2²
@@ -230,7 +230,7 @@ bridge 的句柄表只管理现有引擎、会话、缓冲区的实际所有权�
 |---|---|---|
 | MySQL 包/结果编码 | gateway | SQL 求值、磁盘格式 |
 | ABI 布局/缓冲区释放 | bridge + internal/kernel | Rust SQL/存储语义 |
-| 标量运算 | bind + expr；向量计算归 vector / vector_metrics / vector_ops | Go 不计算 SQL、redb 行格式不变 |
+| 标量运算 | bind + expr；向量计算归 vector / vector_metrics / vector_ops | Go 不计算 SQL、行格式不变 |
 | VARCHAR 类型/长度 | types + schema；write 原子提高最低读取版本 | Go 不检查字符长度；Cell::Text 不新增副本类型 |
 | SQL 形状 | sql + query/write 用例 | Go 不增加第二套 parser |
 | 行定位/目录读取 | storage | wire protocol |

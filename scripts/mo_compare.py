@@ -274,8 +274,7 @@ def run(args):
             created_volumes.append(volumes[kind])
             result["resources"].setdefault("container_ids", {})[kind] = container_id
         forwards = start_loopback_forwards(ports, output)
-        persistence = ("RocksDB TransactionDB with synchronous WAL" if args.mors_storage == "rocks-sql"
-                       else "redb Durability::Immediate")
+        persistence = "RocksDB TransactionDB with synchronous WAL"
         config = {
             "run_id": label,
             "client": {"driver": "github.com/go-sql-driver/mysql", "allow_native_passwords": True,
@@ -319,7 +318,7 @@ def run(args):
         readiness_exit = run_logged(readiness_command, output / "readiness.log", env=env)
         result["readiness_exit_code"] = readiness_exit
         if readiness_exit == 0:
-            marker = "mors.rocks/CURRENT" if args.mors_storage == "rocks-sql" else "mors.redb"
+            marker = "mors.rocks/CURRENT"
             checked(["docker", "exec", names["rust"], "test", "-f", "/var/lib/mors/" + marker])
         if readiness_exit != 0:
             raise RuntimeError(f"target readiness failed with exit {readiness_exit}; see readiness.log")
@@ -391,7 +390,7 @@ def main():
     parser.add_argument("--workload", type=Path, default=ROOT / "compatibility/workloads/stage103.json")
     parser.add_argument("--compare-binary", type=Path, required=True)
     parser.add_argument("--mors-image", required=True)
-    parser.add_argument("--mors-storage", choices=["redb", "rocks-sql"], default="redb")
+    parser.add_argument("--mors-storage", choices=["rocks-sql"], default="rocks-sql")
     parser.add_argument("--mo-image", default="matrixorigin/matrixone:4.2.8")
     parser.add_argument("--label", required=True)
     parser.add_argument("--output", type=Path, required=True)

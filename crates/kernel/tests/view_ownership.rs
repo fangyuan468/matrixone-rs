@@ -1,17 +1,11 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
-
-#[cfg(not(feature = "rocks-sql"))]
-const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
 
 fn user(engine: &Arc<Engine>, tenant: &str, name: &str) -> Session {
     let identity = engine
@@ -267,7 +261,6 @@ fn corrupted_or_misversioned_view_ownership_fails_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         if corruption == "old-version" {
             physical::downgrade_v67_metadata(&fixture.path, 44);
         } else {
@@ -290,51 +283,6 @@ fn corrupted_or_misversioned_view_ownership_fails_closed() {
                 }
                 _ => unreachable!(),
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            let key = {
-                let owners = tx.open_table(OWNERS).unwrap();
-                owners
-                    .iter()
-                    .unwrap()
-                    .find_map(|entry| {
-                        let (key, _) = entry.unwrap();
-                        key.value()
-                            .starts_with("@v:d.v/")
-                            .then(|| key.value().to_owned())
-                    })
-                    .unwrap()
-            };
-            match corruption {
-                "old-version" => {
-                    common::downgrade_v67_metadata(&tx, 44);
-                }
-                "orphan-role" => {
-                    tx.open_table(OWNERS)
-                        .unwrap()
-                        .insert("@v:d.v/000000000000fabc", 1)
-                        .unwrap();
-                }
-                "unknown-bit" => {
-                    tx.open_table(OWNERS)
-                        .unwrap()
-                        .insert(key.as_str(), 8)
-                        .unwrap();
-                }
-                "table-target" => {
-                    let role = key.rsplit('/').next().unwrap();
-                    tx.open_table(OWNERS)
-                        .unwrap()
-                        .insert(format!("@v:d.t/{role}").as_str(), 1)
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

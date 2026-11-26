@@ -1,5 +1,5 @@
 //! Account-management privileges keyed by tenant and immutable role ID.
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::storage::{FORMAT, View, tenant_key};
 use crate::types::{Result, storage};
 

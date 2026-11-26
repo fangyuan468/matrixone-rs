@@ -1,8 +1,6 @@
 //! Transactional IVFFLAT metadata, entries, construction and candidate search.
 use crate::context::EvalContext;
-use crate::kv::{
-    ReadableTable, ReadableTableMetadata, Table, TableDefinition, TableHandle, WriteTransaction,
-};
+use crate::kv::{ReadableTable, ReadableTableMetadata, Table, TableDefinition, WriteTransaction};
 use crate::storage::{FORMAT, View};
 use crate::types::*;
 use serde::{Deserialize, Serialize};

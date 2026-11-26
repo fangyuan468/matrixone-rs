@@ -1,17 +1,11 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
-
-#[cfg(not(feature = "rocks-sql"))]
-const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
 
 fn user(engine: &Arc<Engine>, name: &str) -> Session {
     let identity = engine
@@ -221,7 +215,6 @@ fn invalid_or_misversioned_view_option_fails_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             if corruption == "old-version" {
                 physical::downgrade_v67_metadata(&fixture.path, 43);
@@ -251,42 +244,6 @@ fn invalid_or_misversioned_view_option_fails_closed() {
                     _ => unreachable!(),
                 }
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            let key = {
-                let grants = tx.open_table(GRANTS).unwrap();
-                let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
-                key.value().to_owned()
-            };
-            match corruption {
-                "option-only" => {
-                    tx.open_table(GRANTS)
-                        .unwrap()
-                        .insert(key.as_str(), 4)
-                        .unwrap();
-                }
-                "unknown-bit" => {
-                    tx.open_table(GRANTS)
-                        .unwrap()
-                        .insert(key.as_str(), 8)
-                        .unwrap();
-                }
-                "old-version" => {
-                    common::downgrade_v67_metadata(&tx, 43);
-                }
-                "orphan-role" => {
-                    tx.open_table(GRANTS)
-                        .unwrap()
-                        .insert("d.v/000000000000fabc", 5)
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

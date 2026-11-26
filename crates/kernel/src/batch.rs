@@ -1,5 +1,4 @@
 //! Typed column batches shared by storage scans and compiled execution.
-#[cfg(feature = "rocks-sql")]
 mod packed;
 use crate::decimal::FixedDecimal;
 use crate::types::*;
@@ -76,7 +75,6 @@ enum Vector {
 }
 
 impl Vector {
-    #[cfg(feature = "rocks-sql")]
     fn split_off(&mut self, at: usize) -> Self {
         fn split<T>(data: &mut VectorData<T>, at: usize) -> VectorData<T> {
             VectorData {
@@ -234,7 +232,6 @@ pub(crate) struct DataBatch {
 }
 
 impl DataBatch {
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn into_execution_batches(mut self) -> Vec<Self> {
         let mut batches = Vec::new();
         while self.rows > BATCH_ROWS {
@@ -301,7 +298,6 @@ impl DataBatch {
         })
     }
 
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn column_bytes(&self, column: usize) -> Result<Vec<u8>> {
         if let Some(bytes) = packed::encode(&self.columns[column]) {
             return Ok(bytes);
@@ -309,12 +305,10 @@ impl DataBatch {
         serde_json::to_vec(&self.columns[column]).map_err(storage)
     }
 
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn complete_columns(&self) -> bool {
         self.columns.iter().all(|c| c.len() == self.rows)
     }
 
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn date_bounds(&self) -> Vec<Option<(String, String)>> {
         self.columns
             .iter()
@@ -333,7 +327,6 @@ impl DataBatch {
             .collect()
     }
 
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn integer_bounds(&self) -> Vec<Option<(i64, i64)>> {
         self.columns
             .iter()
@@ -349,7 +342,6 @@ impl DataBatch {
             .collect()
     }
 
-    #[cfg(feature = "rocks-sql")]
     pub(crate) fn load_columns(
         schema: &Schema,
         projection: Option<&[bool]>,
@@ -1095,11 +1087,6 @@ fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
 
 pub(crate) fn telemetry_enabled() -> bool {
     std::env::var_os("MORS_BATCH_TELEMETRY").is_some_and(|value| value == "1")
-}
-
-#[cfg(not(feature = "rocks-sql"))]
-pub(crate) fn redb_telemetry_enabled() -> bool {
-    std::env::var_os("MORS_REDB_TELEMETRY").is_some_and(|value| value == "1")
 }
 
 thread_local! {
