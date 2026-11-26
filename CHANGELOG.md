@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — RocksDB 列式引擎设计
+
+- Changed：在 [ADR 0178](docs/adr/0178-rocksdb-column-engine.md) 记录权威列块、事务可见性、原子发布、目录统计、合并回收及迁移契约。同步架构、目录职责和五模块并行计划。
+- Validation：核对固定 MO 源码与仓库文档链接。能力状态保持待实现及验收。
+
 ### 2026-11-26 — SQL 统一使用 RocksDB
 
 - Changed：默认构建、容器、实验和测试统一使用 RocksDB，移除运行时 redb 依赖和双后端分支。

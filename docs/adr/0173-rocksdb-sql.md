@@ -1,5 +1,7 @@
 # ADR 0173 · SQL 有序表的 RocksDB 接入
 
+本文记录已接入的行存布局及派生列块。新列式引擎的目标布局、MVCC 和迁移契约见 [ADR 0178](0178-rocksdb-column-engine.md)。
+
 在单实例测试库中保留 Go MySQL、Rust Session、动态 Schema、索引维护及租户键。
 参考 MO f964de9 的 disttae/txn_table.go（Write）、disttae/txn.go（Commit）和
 tae/rpc/handle.go（HandleCommit），存储发布的单位是事务。目录、行、普通索引与

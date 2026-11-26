@@ -94,7 +94,7 @@ DDL 的语法、依赖、目录变更、数据格式影响在 Rust 内核执行�
 |---|---|---|
 | types | 标量、列、批次、稳定 ID、逻辑类型 | 标准库；后续评估的列式类型库 |
 | runtime | 内存租约、取消、调度、指标 | types；不依赖 SQL/存储 |
-| storage | 字节记录、段读取、日志追加、恢复事实 | types、runtime |
+| storage | RocksDB 键值、列块、事务原子写入、恢复状态 | types、runtime |
 | txn | 事务 ID、读快照、冲突检查、原子提交 | storage、types、runtime |
 | catalog | 不可变目录快照、元数据变更 | txn、types；通过事务持久化，不绕过提交 |
 | index | 索引读写与候选定位 | txn/storage 视图、types、runtime；不解释 SQL |
@@ -123,12 +123,11 @@ DDL 的语法、依赖、目录变更、数据格式影响在 Rust 内核执行�
 
 候选复用 [DataFusion](https://datafusion.apache.org/user-guide/introduction.html) 的规划/执行能力，或借鉴成熟向量执行设计。
 这是待验证选型：DataFusion 的查询框架不能直接证明具备 MO 的方言、事务、系统目录和完整存储语义。
-PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和内存计费；未过门禁不引入大型依赖。当前实际执行仍为 `Row=Vec<Cell>`，没有列式、向量化或 spill 执行器；DuckDB/DataFusion 的限定采用边界与失败条件见 [ADR 0122 D7](adr/0122-single-node-transaction-evolution.md#d7行执行redb-与向量化执行未来列式存储)。
+PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和内存计费；未过门禁不引入大型依赖。当前执行保留 `Row=Vec<Cell>` 通用路径，部分扫描、连接及聚合已有 `DataBatch` 和 spill；DuckDB/DataFusion 的限定采用边界与失败条件见 [ADR 0122 D7](adr/0122-single-node-transaction-evolution.md#d7行执行redb-与向量化执行未来列式存储)。
 
 ## 6. 事务与存储设计约束
 
-存储候选为 MVCC 增量数据 + 不可变列式段 + 主键定位索引，使点查写入与分析扫描共享事务视图。
-LSM/B-tree、具体列式编码、对象存储格式、压缩与 compaction 策略尚未定案，需读写放大、恢复和本地资源实验后更新 ADR。
+目标设计见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。同一个 RocksDB 主数据库内保存 MVCC 行增量、封存后的权威列块、目录和索引。RocksDB 负责同步 WAL、原子提交、原生快照和底层 SST 合并。Rust 负责列块编码、ZoneMap/Bloom、SQL 可见性、列裁剪与向量批，以及列块合并和历史回收。点查与扫描使用同一个读视图。
 当前使用 RocksDB 原生事务，Schema、行和索引同事务提交。自增序号使用独立的 RocksDB 自治提交，业务回滚可留下空号。批量写入可生成派生列块，分析扫描可按列投影，权威数据仍在行表。见 [ADR 0173](adr/0173-rocksdb-sql.md) 和 [ADR 0004](adr/0004-local-auto-increment.md)。
 VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不降；无自增 v4 不需要序号文件，已有自增身份仍必须匹配，见 [ADR 0005](adr/0005-varchar-and-reader-gates.md)。
 写入长度与声明不同的类型化向量时，同一事务提升最低读取版本至 v5；回滚不升级，旧读取器拒绝，见 [ADR 0011](adr/0011-vector-slice.md)。
@@ -150,7 +149,7 @@ VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不
 
 隔离级别、锁/乐观冲突规则、死锁处理、autocommit、savepoint 和 DDL 提交语义必须通过 MO 并发历史验证后固化。
 当前不能仅凭 MO 包名或 README 判定其所有隔离行为，标记 **Unverified**。
-2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定存储快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。显式 RC 会话在每条命令刷新未升级快照，首次持久写可等待活跃写者并响应取消与 `lock_wait_timeout`；SI 保持稳定快照和 20619，见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。当前仍是全局单写者，没有行/表/范围锁或完整死锁矩阵；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
+2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。2026-11-16 起只读事务从 BEGIN 持有稳定存储快照，首次持久写才取得单写许可并用进程内写纪元检测并发收尾，见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。显式 RC 会话在每条命令刷新未升级快照，首次持久写可等待活跃写者并响应取消与 `lock_wait_timeout`；SI 保持稳定快照和 20619，见 [ADR 0125](adr/0125-read-committed-snapshot-and-writer-wait.md)。当前部分 RocksDB RC 主键路径已有行锁、范围锁和受限并发，其他路径仍会取得排他写许可，详见 [ADR 0174](adr/0174-local-row-locks.md)。完整 SQL 并发语义及任何集群能力仍须通过对应的并发、故障和协议门禁。
 [PostgreSQL WAL 原理](https://www.postgresql.org/docs/18/wal-intro.html)是持久化顺序参考，不是本项目已实现恢复能力的证据。
 
 ## 7. 向量、全文与融合查询
