@@ -670,6 +670,7 @@ impl SealCandidate {
                 return Err(invalid("seal row changed"));
             }
         }
+        catalog::mark_object_block(tx, self.tenant, self.table, self.meta.block_id)?;
         for (id, location) in &self.locations {
             let key = format::column_key(self.tenant, self.table, self.meta.block_id, *id);
             if tx.column_lock(&key)?.is_some() {
@@ -1020,6 +1021,18 @@ mod tests {
                         committed(publisher.publish(3, None, None, |_, _| panic!("retry applied"))),
                         3
                     );
+                    let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+                    let block = directory.block_pages().next_page(1).unwrap().remove(0);
+                    let reference = block.columns.iter().find(|r| r.column_id == 2).unwrap();
+                    let old_payload =
+                        catalog::read_column(view.snapshot(), 1, 2, 31, reference, 65536).unwrap();
+                    let tx = db.begin_write().unwrap();
+                    tx.column_put(format::column_key(1, 2, 31, 2), old_payload)
+                        .unwrap();
+                    tx.commit().unwrap();
+                    let damaged_view = publisher.read_view().unwrap();
+                    assert!(read_version(&damaged_view, 1, 2, 11, 2, 65536).is_err());
+                    assert!(read_version(&view, 1, 2, 11, 2, 65536).is_ok());
                     let object = root.join("db/column-objects/000000000000001f.mobj");
                     let mut damaged = std::fs::read(&object).unwrap();
                     damaged[0] ^= 1;

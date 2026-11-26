@@ -54,6 +54,28 @@ fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
     key
 }
 
+// This marker is published with the block. It prevents a damaged object
+// reference from being interpreted as an older inline MCOL value.
+fn object_block_key(tenant: u64, table: u64, block: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
+    key.push(8);
+    key.extend_from_slice(&block.to_be_bytes());
+    key
+}
+
+pub(crate) fn mark_object_block(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+) -> Result<()> {
+    let key = object_block_key(tenant, table, block);
+    if tx.column_lock(&key)?.is_some() {
+        return Err(invalid("object block ID reused"));
+    }
+    tx.column_put(key, [1])
+}
+
 pub(crate) enum TableLayout<'a> {
     Rocks,
     Column(CatalogSnapshot<'a>),
@@ -259,12 +281,10 @@ fn object_location(
     block: u64,
     reference: &ColumnRef,
 ) -> Result<Option<ObjectLocation>> {
-    if bytes.starts_with(b"MCOL") {
+    if !bytes.starts_with(OBJECT_REFERENCE) {
         return Ok(None);
     }
-    let record = bytes
-        .strip_prefix(OBJECT_REFERENCE)
-        .ok_or_else(|| invalid("unknown column location format"))?;
+    let record = &bytes[OBJECT_REFERENCE.len()..];
     let location: ObjectLocation = decode(record)?;
     if location.object_id == 0
         || location.block_id != block
@@ -276,6 +296,21 @@ fn object_location(
         return Err(invalid("invalid published object location"));
     }
     Ok(Some(location))
+}
+
+fn resolve_location(
+    marker: Option<&[u8]>,
+    bytes: &[u8],
+    block: u64,
+    reference: &ColumnRef,
+) -> Result<Option<ObjectLocation>> {
+    match marker {
+        None => Ok(None),
+        Some([1]) => object_location(bytes, block, reference)?
+            .map(Some)
+            .ok_or_else(|| invalid("object block has no object reference")),
+        Some(_) => Err(invalid("unknown object block format")),
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ColumnStatistics {
@@ -615,6 +650,7 @@ pub(crate) fn publish(
             old
         };
         validate_block(block, &block_schema)?;
+        let marker = tx.column_get(object_block_key(tenant, table, block.block_id))?;
         for reference in &block.columns {
             let payload = tx.column_get(column_key(
                 tenant,
@@ -623,7 +659,8 @@ pub(crate) fn publish(
                 reference.column_id,
             ))?;
             let payload = payload.ok_or_else(|| invalid("missing published column location"))?;
-            if object_location(&payload, block.block_id, reference)?.is_none() {
+            let object = resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
+            if object.is_none() {
                 check_payload(Some(payload), reference)?;
             }
         }
@@ -692,7 +729,9 @@ pub(crate) fn read_column(
     let bytes = view
         .column_get_bounded(key, size.max(1024))?
         .ok_or_else(|| invalid("missing published column location"))?;
-    match object_location(&bytes, block, reference)? {
+    let marker = view.column_get(object_block_key(tenant, table, block))?;
+    let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    match location {
         None => check_payload(Some(bytes), reference),
         Some(location) => {
             let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
@@ -1619,7 +1658,13 @@ mod tests {
         let mut damaged = encoded;
         *damaged.last_mut().unwrap() ^= 1;
         assert!(object_location(&damaged, 8, &reference).is_err());
-        assert!(object_location(b"unknown", 8, &reference).is_err());
+        assert!(
+            object_location(b"unknown", 8, &reference)
+                .unwrap()
+                .is_none()
+        );
         assert!(object_location(b"MCOL", 8, &reference).unwrap().is_none());
+        assert!(resolve_location(Some(&[1]), b"MCOL", 8, &reference).is_err());
+        assert!(resolve_location(Some(&[2]), b"MCOL", 8, &reference).is_err());
     }
 }
