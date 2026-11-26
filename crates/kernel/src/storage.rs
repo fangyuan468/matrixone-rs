@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "storage/column_engine/write.rs"]
+pub(crate) mod column_write;
+
 pub(crate) mod column_blocks;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
