@@ -2,8 +2,9 @@
 //! belonging to the SQL transaction owner; this module never commits it.
 #![allow(dead_code)]
 
+use super::column_format::{KeyKind, block_key, column_key, table_prefix};
+use crate::kv::{ReadTransaction, WriteTransaction};
 use crate::types::{Field, Index};
-use rocksdb::{Direction, IteratorMode, SnapshotWithThreadMode, Transaction, TransactionDB};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,8 +12,6 @@ use std::{
 };
 
 type Result<T> = io::Result<T>;
-type Tx<'a> = Transaction<'a, TransactionDB>;
-type Snapshot<'a> = SnapshotWithThreadMode<'a, TransactionDB>;
 const MAGIC: &[u8; 4] = b"MCAT";
 const VERSION: u16 = 1;
 const HEADER: usize = 10;
@@ -41,44 +40,17 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     }
     serde_json::from_slice(&bytes[HEADER..]).map_err(|error| invalid(error.to_string()))
 }
-fn table_prefix(tenant: u64, table: u64) -> Vec<u8> {
-    let mut key = vec![1, 1];
-    key.extend_from_slice(&tenant.to_be_bytes());
-    key.extend_from_slice(&table.to_be_bytes());
-    key
-}
 fn head_key(tenant: u64, table: u64) -> Vec<u8> {
-    let mut key = table_prefix(tenant, table);
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(0);
     key
 }
 fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
-    let mut key = table_prefix(tenant, table);
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(1);
     key.extend_from_slice(&version.to_be_bytes());
     key
 }
-fn block_prefix(tenant: u64, table: u64, generation: u64) -> Vec<u8> {
-    let mut key = vec![1, 2];
-    key.extend_from_slice(&tenant.to_be_bytes());
-    key.extend_from_slice(&table.to_be_bytes());
-    key.extend_from_slice(&generation.to_be_bytes());
-    key
-}
-fn block_key(tenant: u64, table: u64, generation: u64, block: u64) -> Vec<u8> {
-    let mut key = block_prefix(tenant, table, generation);
-    key.extend_from_slice(&block.to_be_bytes());
-    key
-}
-fn column_key(tenant: u64, table: u64, block: u64, column: u32) -> Vec<u8> {
-    let mut key = vec![1, 3];
-    key.extend_from_slice(&tenant.to_be_bytes());
-    key.extend_from_slice(&table.to_be_bytes());
-    key.extend_from_slice(&block.to_be_bytes());
-    key.extend_from_slice(&column.to_be_bytes());
-    key
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Column {
     pub id: u32,
@@ -208,17 +180,15 @@ pub(crate) struct CatalogSnapshot {
     pub blocks: Vec<BlockMeta>,
 }
 
-fn load_tx<T: DeserializeOwned>(tx: &Tx<'_>, key: &[u8]) -> Result<T> {
+fn load_tx<T: DeserializeOwned>(tx: &WriteTransaction, key: &[u8]) -> Result<T> {
     let bytes = tx
-        .get(key)
-        .map_err(io::Error::other)?
+        .column_get(key)?
         .ok_or_else(|| invalid("missing published catalog reference"))?;
     decode(&bytes)
 }
-fn load_snapshot<T: DeserializeOwned>(view: &Snapshot<'_>, key: &[u8]) -> Result<T> {
+fn load_snapshot<T: DeserializeOwned>(view: &ReadTransaction, key: &[u8]) -> Result<T> {
     let bytes = view
-        .get(key)
-        .map_err(io::Error::other)?
+        .column_get(key)?
         .ok_or_else(|| invalid("missing published catalog reference"))?;
     decode(&bytes)
 }
@@ -252,7 +222,7 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
     }
     Ok(())
 }
-fn check_payload(bytes: Option<Vec<u8>>, reference: &ColumnRef) -> Result<()> {
+fn check_payload(bytes: Option<Vec<u8>>, reference: &ColumnRef) -> Result<Vec<u8>> {
     let bytes = bytes.ok_or_else(|| invalid("missing published column payload"))?;
     if u64::try_from(bytes.len()).ok() != Some(reference.bytes)
         || crc32fast::hash(&bytes) != reference.checksum
@@ -261,24 +231,24 @@ fn check_payload(bytes: Option<Vec<u8>>, reference: &ColumnRef) -> Result<()> {
             "published column payload checksum or length mismatch",
         ));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// Create a catalog without touching the legacy SQL catalog. The caller must
 /// migrate and validate old data before publishing this record with D.
-pub(crate) fn create(tx: &Tx<'_>, tenant: u64, table: u64, schema: &SchemaVersion) -> Result<()> {
+pub(crate) fn create(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    schema: &SchemaVersion,
+) -> Result<()> {
     schema.validate()?;
     let key = head_key(tenant, table);
-    if tx
-        .get_for_update(&key, true)
-        .map_err(io::Error::other)?
-        .is_some()
-    {
+    if tx.column_lock(&key)?.is_some() {
         return Err(invalid("column catalog already exists"));
     }
-    tx.put(schema_key(tenant, table, schema.version), encode(schema)?)
-        .map_err(io::Error::other)?;
-    tx.put(
+    tx.column_put(schema_key(tenant, table, schema.version), encode(schema)?)?;
+    tx.column_put(
         key,
         encode(&Head {
             schema_version: schema.version,
@@ -286,14 +256,13 @@ pub(crate) fn create(tx: &Tx<'_>, tenant: u64, table: u64, schema: &SchemaVersio
             blocks: Vec::new(),
         })?,
     )
-    .map_err(io::Error::other)
 }
 
 /// Publish a complete generation in the caller's transaction. Column bytes must
 /// already be in that transaction or committed as immutable private candidates.
 /// D must publish every related index, location and commit record atomically.
 pub(crate) fn publish(
-    tx: &Tx<'_>,
+    tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     expected: u64,
@@ -303,8 +272,7 @@ pub(crate) fn publish(
     schema.validate()?;
     let key = head_key(tenant, table);
     let bytes = tx
-        .get_for_update(&key, true)
-        .map_err(io::Error::other)?
+        .column_lock(&key)?
         .ok_or_else(|| invalid("missing column catalog; explicit migration required"))?;
     let head: Head = decode(&bytes)?;
     if head.generation != expected {
@@ -331,8 +299,7 @@ pub(crate) fn publish(
             }
         }
         if tx
-            .get(schema_key(tenant, table, schema.version))
-            .map_err(io::Error::other)?
+            .column_get(schema_key(tenant, table, schema.version))?
             .is_some()
         {
             return Err(invalid("schema version already exists"));
@@ -361,29 +328,25 @@ pub(crate) fn publish(
         };
         validate_block(block, &block_schema)?;
         for reference in &block.columns {
-            let payload = tx
-                .get(column_key(
-                    tenant,
-                    table,
-                    block.block_id,
-                    reference.column_id,
-                ))
-                .map_err(io::Error::other)?;
+            let payload = tx.column_get(column_key(
+                tenant,
+                table,
+                block.block_id,
+                reference.column_id,
+            ))?;
             check_payload(payload, reference)?;
         }
     }
     if schema.version != previous.version {
-        tx.put(schema_key(tenant, table, schema.version), encode(schema)?)
-            .map_err(io::Error::other)?;
+        tx.column_put(schema_key(tenant, table, schema.version), encode(schema)?)?;
     }
     for block in blocks {
-        tx.put(
+        tx.column_put(
             block_key(tenant, table, generation, block.block_id),
             encode(block)?,
-        )
-        .map_err(io::Error::other)?;
+        )?;
     }
-    tx.put(
+    tx.column_put(
         key,
         encode(&Head {
             schema_version: schema.version,
@@ -391,12 +354,11 @@ pub(crate) fn publish(
             blocks: blocks.iter().map(|block| block.block_id).collect(),
         })?,
     )
-    .map_err(io::Error::other)
 }
 
-/// Resolve the catalog and layout from exactly the same RocksDB snapshot.
+/// Resolve directory metadata from the supplied snapshot without fetching column values.
 pub(crate) fn catalog_snapshot(
-    view: &Snapshot<'_>,
+    view: &ReadTransaction,
     tenant: u64,
     table: u64,
 ) -> Result<CatalogSnapshot> {
@@ -428,18 +390,6 @@ pub(crate) fn catalog_snapshot(
             return Err(invalid("schema reference mismatch"));
         }
         validate_block(&block, &old_schema)?;
-        for reference in &block.columns {
-            check_payload(
-                view.get(column_key(
-                    tenant,
-                    table,
-                    block.block_id,
-                    reference.column_id,
-                ))
-                .map_err(io::Error::other)?,
-                reference,
-            )?;
-        }
         blocks.push(block);
     }
     Ok(CatalogSnapshot {
@@ -449,15 +399,33 @@ pub(crate) fn catalog_snapshot(
     })
 }
 
+/// Fetch and validate a projected column when it is actually needed.
+pub(crate) fn read_column(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<Vec<u8>> {
+    let size = usize::try_from(reference.bytes)
+        .map_err(|_| invalid("column payload length exceeds address space"))?;
+    if size > budget {
+        return Err(io::Error::other("column payload exceeds read budget"));
+    }
+    let key = column_key(tenant, table, block, reference.column_id);
+    check_payload(view.column_get_bounded(key, size)?, reference)
+}
+
 // Root mutations acquire this same key. D must also synchronize active view
 // registration and any GC watermark advance with this lock before deletion.
 fn retention_key(tenant: u64, table: u64) -> Vec<u8> {
-    let mut key = table_prefix(tenant, table);
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(2);
     key
 }
 fn retirement_key(tenant: u64, table: u64, task: u64) -> Vec<u8> {
-    let mut key = table_prefix(tenant, table);
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(3);
     key.extend_from_slice(&task.to_be_bytes());
     key
@@ -491,11 +459,8 @@ pub(crate) struct Retention {
     pub floor: u64,
     pub roots: BTreeMap<String, RetentionRoot>,
 }
-fn lock_retention(tx: &Tx<'_>, tenant: u64, table: u64) -> Result<Retention> {
-    match tx
-        .get_for_update(retention_key(tenant, table), true)
-        .map_err(io::Error::other)?
-    {
+fn lock_retention(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<Retention> {
+    match tx.column_lock(retention_key(tenant, table))? {
         Some(bytes) => decode(&bytes),
         None => Ok(Retention::default()),
     }
@@ -503,7 +468,7 @@ fn lock_retention(tx: &Tx<'_>, tenant: u64, table: u64) -> Result<Retention> {
 /// Atomically bind a durable protection to a logical version. A reused name
 /// is idempotent only when its complete root is identical.
 pub(crate) fn retain(
-    tx: &Tx<'_>,
+    tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     name: &str,
@@ -524,11 +489,10 @@ pub(crate) fn retain(
         return Err(invalid("retention root name already exists"));
     }
     retention.roots.insert(key, root);
-    tx.put(retention_key(tenant, table), encode(&retention)?)
-        .map_err(io::Error::other)
+    tx.column_put(retention_key(tenant, table), encode(&retention)?)
 }
 pub(crate) fn release(
-    tx: &Tx<'_>,
+    tx: &WriteTransaction,
     tenant: u64,
     table: u64,
     kind: RootKind,
@@ -538,18 +502,14 @@ pub(crate) fn release(
     if retention.roots.remove(&root_key(kind, name)).is_none() {
         return Err(invalid("unknown retention root"));
     }
-    tx.put(retention_key(tenant, table), encode(&retention)?)
-        .map_err(io::Error::other)
+    tx.column_put(retention_key(tenant, table), encode(&retention)?)
 }
 pub(crate) fn retention_snapshot(
-    view: &Snapshot<'_>,
+    view: &ReadTransaction,
     tenant: u64,
     table: u64,
 ) -> Result<Retention> {
-    match view
-        .get(retention_key(tenant, table))
-        .map_err(io::Error::other)?
-    {
+    match view.column_get(retention_key(tenant, table))? {
         Some(bytes) => decode(&bytes),
         None => Ok(Retention::default()),
     }
@@ -565,7 +525,12 @@ pub(crate) struct Retirement {
 }
 /// Persist an immutable retirement intent with the same transaction as layout
 /// publication. Its presence alone never authorizes deleting any payload.
-pub(crate) fn retire(tx: &Tx<'_>, tenant: u64, table: u64, entry: &Retirement) -> Result<()> {
+pub(crate) fn retire(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    entry: &Retirement,
+) -> Result<()> {
     if entry.begin_seq >= entry.end_seq
         || entry.blocks.is_empty()
         || entry.blocks.iter().collect::<BTreeSet<_>>().len() != entry.blocks.len()
@@ -573,7 +538,7 @@ pub(crate) fn retire(tx: &Tx<'_>, tenant: u64, table: u64, entry: &Retirement) -
         return Err(invalid("invalid retirement interval or block list"));
     }
     let key = retirement_key(tenant, table, entry.task);
-    if let Some(bytes) = tx.get_for_update(&key, true).map_err(io::Error::other)? {
+    if let Some(bytes) = tx.column_lock(&key)? {
         let old: Retirement = decode(&bytes)?;
         return if old == *entry {
             Ok(())
@@ -581,10 +546,10 @@ pub(crate) fn retire(tx: &Tx<'_>, tenant: u64, table: u64, entry: &Retirement) -
             Err(invalid("retirement task ID reused"))
         };
     }
-    tx.put(key, encode(entry)?).map_err(io::Error::other)
+    tx.column_put(key, encode(entry)?)
 }
 pub(crate) fn retirement(
-    view: &Snapshot<'_>,
+    view: &ReadTransaction,
     tenant: u64,
     table: u64,
     task: u64,
@@ -598,7 +563,7 @@ pub(crate) fn retirement(
 
 /// Read a bounded page of durable retirement intents in task order.
 pub(crate) fn retirements(
-    view: &Snapshot<'_>,
+    view: &ReadTransaction,
     tenant: u64,
     table: u64,
     after: Option<u64>,
@@ -612,15 +577,12 @@ pub(crate) fn retirements(
         Some(task) => task + 1,
         None => 0,
     };
-    let mut prefix = table_prefix(tenant, table);
+    let mut prefix = table_prefix(KeyKind::Table, tenant, table);
     prefix.push(3);
     let start_key = retirement_key(tenant, table, start);
     let mut entries = Vec::new();
-    for item in view.iterator(IteratorMode::From(&start_key, Direction::Forward)) {
-        let (key, value) = item.map_err(io::Error::other)?;
-        if !key.starts_with(&prefix) {
-            break;
-        }
+    for item in view.column_page(&prefix, &start_key, limit)? {
+        let (key, value) = item?;
         if key.len() != prefix.len() + 8 {
             return Err(invalid("invalid retirement key"));
         }
@@ -630,9 +592,6 @@ pub(crate) fn retirements(
             return Err(invalid("retirement task ID mismatch"));
         }
         entries.push(entry);
-        if entries.len() == limit {
-            break;
-        }
     }
     Ok(entries)
 }
@@ -640,7 +599,7 @@ pub(crate) fn retirements(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocksdb::{Options, TransactionDBOptions, WriteOptions};
+    use crate::kv::{Database, ReadableDatabase};
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     struct TestDir(std::path::PathBuf);
@@ -649,13 +608,10 @@ mod tests {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir()
                 .join(format!("mors-column-catalog-{}-{id}", std::process::id()));
-            std::fs::create_dir(&path).unwrap();
             Self(path)
         }
-        fn open(&self) -> TransactionDB {
-            let mut options = Options::default();
-            options.create_if_missing(true);
-            TransactionDB::open(&options, &TransactionDBOptions::default(), &self.0).unwrap()
+        fn open(&self) -> Database {
+            Database::builder().create(&self.0).unwrap()
         }
     }
     impl Drop for TestDir {
@@ -667,17 +623,12 @@ mod tests {
         serde_json::from_value(serde_json::json!({"name": name, "kind": "Int", "nullable": false}))
             .unwrap()
     }
-    fn transaction(db: &TransactionDB) -> Transaction<'_, TransactionDB> {
-        let mut options = WriteOptions::default();
-        options.set_sync(true);
-        db.transaction_opt(&options, &Default::default())
-    }
-    fn stage(tx: &Tx<'_>, block: u64, ids: &[u32]) -> BlockMeta {
+    fn stage(tx: &WriteTransaction, block: u64, ids: &[u32]) -> BlockMeta {
         let columns: Vec<_> = ids
             .iter()
             .map(|&id| {
                 let data = vec![id as u8, 42];
-                tx.put(column_key(1, 2, block, id), &data).unwrap();
+                tx.column_put(column_key(1, 2, block, id), &data).unwrap();
                 ColumnRef {
                     column_id: id,
                     bytes: data.len() as u64,
@@ -713,30 +664,35 @@ mod tests {
         {
             let db = root.open();
             let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             create(&tx, 1, 2, &schema).unwrap();
             tx.commit().unwrap();
-            let view = db.snapshot();
-            let tx = transaction(&db);
+            let view = db.begin_read().unwrap();
+            let tx = db.begin_write().unwrap();
             let block = stage(&tx, 9, &[0, 1, 2]);
             publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
             tx.commit().unwrap();
             assert_eq!(catalog_snapshot(&view, 1, 2).unwrap().generation, 0);
             assert_eq!(
-                catalog_snapshot(&db.snapshot(), 1, 2).unwrap().blocks.len(),
+                catalog_snapshot(&db.begin_read().unwrap(), 1, 2)
+                    .unwrap()
+                    .blocks
+                    .len(),
                 1
             );
         }
         {
             let db = root.open();
             assert_eq!(
-                catalog_snapshot(&db.snapshot(), 1, 2).unwrap().generation,
+                catalog_snapshot(&db.begin_read().unwrap(), 1, 2)
+                    .unwrap()
+                    .generation,
                 1
             );
-            let tx = transaction(&db);
-            tx.delete(block_key(1, 2, 1, 9)).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(block_key(1, 2, 1, 9)).unwrap();
             tx.commit().unwrap();
-            assert!(catalog_snapshot(&db.snapshot(), 1, 2).is_err());
+            assert!(catalog_snapshot(&db.begin_read().unwrap(), 1, 2).is_err());
         }
     }
     #[test]
@@ -744,15 +700,15 @@ mod tests {
         let root = TestDir::new();
         let db = root.open();
         let mut schema = SchemaVersion::new(1, vec![field("a"), field("b")], vec![]).unwrap();
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         tx.commit().unwrap();
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         let block = stage(&tx, 9, &[0, 1, 2, 3]);
         publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
         drop(tx);
         assert!(
-            catalog_snapshot(&db.snapshot(), 1, 2)
+            catalog_snapshot(&db.begin_read().unwrap(), 1, 2)
                 .unwrap()
                 .blocks
                 .is_empty()
@@ -760,16 +716,16 @@ mod tests {
         schema.drop_column(2).unwrap();
         assert_eq!(schema.add(field("a")).unwrap(), 4);
         schema.version = 2;
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         publish(&tx, 1, 2, 0, &schema, &[]).unwrap();
         tx.commit().unwrap();
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         assert!(publish(&tx, 1, 2, 0, &schema, &[]).is_err());
         drop(tx);
         let mut illegal = schema.clone();
         illegal.version = 3;
         illegal.columns[1].id = 2;
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         assert!(publish(&tx, 1, 2, 1, &illegal, &[]).is_err());
     }
     #[test]
@@ -778,16 +734,21 @@ mod tests {
         {
             let db = root.open();
             let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             create(&tx, 1, 2, &schema).unwrap();
             tx.commit().unwrap();
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             stage(&tx, 77, &[0, 1, 2]);
             tx.commit().unwrap();
         }
         let db = root.open();
-        let snapshot = db.snapshot();
-        assert!(snapshot.get(column_key(1, 2, 77, 2)).unwrap().is_some());
+        let snapshot = db.begin_read().unwrap();
+        assert!(
+            snapshot
+                .column_get(column_key(1, 2, 77, 2))
+                .unwrap()
+                .is_some()
+        );
         assert!(catalog_snapshot(&snapshot, 1, 2).unwrap().blocks.is_empty());
     }
     #[test]
@@ -795,44 +756,52 @@ mod tests {
         let root = TestDir::new();
         let db = root.open();
         let mut schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         create(&tx, 1, 2, &schema).unwrap();
         let block = stage(&tx, 9, &[0, 1, 2]);
         publish(&tx, 1, 2, 0, &schema, &[block.clone()]).unwrap();
         tx.commit().unwrap();
         schema.version = 2;
         schema.add(field("b")).unwrap();
-        let tx = transaction(&db);
+        let tx = db.begin_write().unwrap();
         publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
         tx.commit().unwrap();
-        let current = catalog_snapshot(&db.snapshot(), 1, 2).unwrap();
+        let current = catalog_snapshot(&db.begin_read().unwrap(), 1, 2).unwrap();
         assert_eq!(current.schema.version, 2);
         assert_eq!(current.blocks[0].schema_version, 1);
     }
     #[test]
-    fn corrupt_payload_is_rejected_after_reopen() {
+    fn catalog_does_not_read_corrupt_unprojected_payload_after_reopen() {
         let root = TestDir::new();
         {
             let db = root.open();
             let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             create(&tx, 1, 2, &schema).unwrap();
             let block = stage(&tx, 9, &[0, 1, 2]);
             publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
             tx.commit().unwrap();
-            let tx = transaction(&db);
-            tx.put(column_key(1, 2, 9, 2), b"damaged").unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.column_put(column_key(1, 2, 9, 2), b"damaged").unwrap();
             tx.commit().unwrap();
         }
         let db = root.open();
-        assert!(catalog_snapshot(&db.snapshot(), 1, 2).is_err());
+        let snapshot = db.begin_read().unwrap();
+        let catalog = catalog_snapshot(&snapshot, 1, 2).unwrap();
+        let block = &catalog.blocks[0];
+        assert_eq!(
+            read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 2).unwrap(),
+            [0, 42]
+        );
+        assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[2], 2).is_err());
+        assert!(read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 1).is_err());
     }
     #[test]
     fn durable_roots_and_retirement_are_atomic_and_idempotent() {
         let root = TestDir::new();
         {
             let db = root.open();
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             let protected = RetentionRoot {
                 kind: RootKind::NamedSnapshot,
                 read_seq: 8,
@@ -875,7 +844,7 @@ mod tests {
         }
         {
             let db = root.open();
-            let snapshot = db.snapshot();
+            let snapshot = db.begin_read().unwrap();
             assert_eq!(
                 retention_snapshot(&snapshot, 1, 2).unwrap().roots["snapshot:snapshot"].read_seq,
                 8
@@ -883,10 +852,10 @@ mod tests {
             assert_eq!(retirement(&snapshot, 1, 2, 4).unwrap().blocks, vec![9]);
             assert_eq!(retirements(&snapshot, 1, 2, None, 1).unwrap()[0].task, 4);
             assert!(retirements(&snapshot, 1, 2, Some(4), 1).unwrap().is_empty());
-            let tx = transaction(&db);
+            let tx = db.begin_write().unwrap();
             release(&tx, 1, 2, RootKind::NamedSnapshot, "snapshot").unwrap();
             tx.commit().unwrap();
-            let current = retention_snapshot(&db.snapshot(), 1, 2).unwrap();
+            let current = retention_snapshot(&db.begin_read().unwrap(), 1, 2).unwrap();
             assert_eq!(current.roots.len(), 1);
             assert!(current.roots.contains_key("pitr:snapshot"));
             assert_eq!(retention_snapshot(&snapshot, 1, 2).unwrap().roots.len(), 2);

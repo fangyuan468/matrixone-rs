@@ -1,29 +1,38 @@
 //! Transaction publication primitives for the column engine.
 //!
-//! All column-engine publications must use the exclusive RocksDB writer lease.
-//! Callers must retain the SQL lock owner's conflict locks through publication;
-//! this module does not acquire or replace those locks.
+//! Publication consumes the transaction that owns the staged changes. The SQL
+//! session retains its conflict locks until publication returns.
 
 // Integration owns the first production callers and removes this allowance.
 #![allow(dead_code)]
-use crate::kv::{
-    Database, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
-};
+use crate::kv::{Database, ReadTransaction, ReadableDatabase, WriteTransaction};
 use std::io;
 
-const META: TableDefinition<&str, u64> = TableDefinition::new("column_mvcc_v1");
-const WATERMARK: &str = "watermark";
-const ROOT: &str = "catalog_root";
+const INITIALIZED: &[u8] = &[1, 9, 0];
+const WATERMARK: &[u8] = &[1, 9, 1];
+const ROOT: &[u8] = &[1, 9, 2];
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn txn_key(id: u64) -> String {
-    format!("txn/{id:016x}")
+fn read_u64(bytes: Option<Vec<u8>>) -> io::Result<Option<u64>> {
+    bytes
+        .map(|bytes| {
+            let bytes = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("invalid column commit metadata length"))?;
+            Ok(u64::from_be_bytes(bytes))
+        })
+        .transpose()
 }
-fn generation_key(scope: u64) -> String {
-    format!("generation/{scope:016x}")
+
+fn txn_key(id: u64) -> Vec<u8> {
+    [b"\x01\x09\x03".as_slice(), &id.to_be_bytes()].concat()
+}
+fn generation_key(scope: u64) -> Vec<u8> {
+    [b"\x01\x09\x04".as_slice(), &scope.to_be_bytes()].concat()
 }
 
 /// A snapshot and its logical watermark are acquired from the same physical view.
@@ -98,20 +107,20 @@ pub(crate) struct Publisher<'a> {
 }
 
 impl<'a> Publisher<'a> {
-    /// Initialize the metadata table before any column-engine reader is opened.
+    /// Initialize the metadata before any column-engine reader is opened.
     pub(crate) fn open(db: &'a Database) -> io::Result<Self> {
         let tx = db.begin_write()?;
-        let existed = tx.list_tables()?.any(|name| name.name() == META.name());
-        {
-            let mut meta = tx.open_table(META)?;
-            match (meta.get(WATERMARK)?.is_some(), meta.get(ROOT)?.is_some()) {
-                (false, false) if !existed => {
-                    meta.insert(WATERMARK, 0)?;
-                    meta.insert(ROOT, 0)?;
-                }
-                (true, true) => {}
-                _ => return Err(invalid("incomplete column MVCC metadata")),
+        let marker = tx.column_lock(INITIALIZED)?;
+        let watermark = read_u64(tx.column_get(WATERMARK)?)?;
+        let root = read_u64(tx.column_get(ROOT)?)?;
+        match (marker.as_deref(), watermark, root) {
+            (None, None, None) => {
+                tx.column_put(INITIALIZED, [1])?;
+                tx.column_put(WATERMARK, 0u64.to_be_bytes())?;
+                tx.column_put(ROOT, 0u64.to_be_bytes())?;
             }
+            (Some([1]), Some(_), Some(_)) => {}
+            _ => return Err(invalid("incomplete column MVCC metadata")),
         }
         tx.commit()?;
         Ok(Self { db })
@@ -119,18 +128,10 @@ impl<'a> Publisher<'a> {
 
     pub(crate) fn read_view(&self) -> io::Result<ReadView> {
         let snapshot = self.db.begin_read()?;
-        let (read_seq, catalog_root) = {
-            let meta = snapshot.open_table(META)?;
-            let seq = meta
-                .get(WATERMARK)?
-                .ok_or_else(|| invalid("missing column commit watermark"))?
-                .value();
-            let root = meta
-                .get(ROOT)?
-                .ok_or_else(|| invalid("missing column catalog root"))?
-                .value();
-            (seq, root)
-        };
+        let read_seq = read_u64(snapshot.column_get(WATERMARK)?)?
+            .ok_or_else(|| invalid("missing column commit watermark"))?;
+        let catalog_root = read_u64(snapshot.column_get(ROOT)?)?
+            .ok_or_else(|| invalid("missing column catalog root"))?;
         Ok(ReadView {
             snapshot,
             read_seq,
@@ -138,31 +139,18 @@ impl<'a> Publisher<'a> {
         })
     }
 
-    /// Query a transaction record in the current physical snapshot. After an
-    /// unknown commit result, stop the original attempt and reopen/recover the
-    /// database before using this result to decide whether to retry: an I/O
-    /// failure can leave a visible in-memory write without a confirmed WAL sync.
+    /// After an unknown commit result, reopen the database before resolving
+    /// the original transaction ID. An I/O failure can leave a visible
+    /// in-memory write without a confirmed WAL sync.
     pub(crate) fn resolve(&self, id: u64) -> io::Result<Option<u64>> {
-        let snapshot = self.db.begin_read()?;
-        let meta = snapshot.open_table(META)?;
-        let watermark = meta
-            .get(WATERMARK)?
-            .ok_or_else(|| invalid("missing column commit watermark"))?
-            .value();
-        let result = meta.get(txn_key(id).as_str())?.map(|value| value.value());
-        if result.is_some_and(|seq| seq == 0 || seq > watermark) {
+        let view = self.read_view()?;
+        let result = read_u64(view.snapshot.column_get(txn_key(id))?)?;
+        if result.is_some_and(|seq| seq == 0 || seq > view.read_seq) {
             return Err(invalid("column transaction result exceeds watermark"));
         }
         Ok(result)
     }
 
-    /// Run final validation and publication under the existing exclusive writer
-    /// lease. `apply` must write only bounded, prevalidated changes and keep all
-    /// SQL conflict locks alive until this method returns. It must not commit,
-    /// acquire another writer lease, or access a different RocksDB database.
-    /// Transaction IDs must never be reused for a different transaction. On
-    /// retry, an existing record wins without running `apply`. After an unknown
-    /// outcome the caller must reopen and resolve before retrying.
     pub(crate) fn publish(
         &self,
         id: u64,
@@ -170,26 +158,37 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
-        let tx = match self.db.begin_write() {
-            Ok(tx) => tx,
-            Err(e) => return CommitOutcome::Rejected(e),
-        };
-        let prepare = || -> io::Result<u64> {
-            let mut meta = tx.open_table(META)?;
-            let current = meta
-                .get(WATERMARK)?
-                .ok_or_else(|| invalid("missing column commit watermark"))?
-                .value();
-            if let Some(existing) = meta.get(txn_key(id).as_str())? {
-                let seq = existing.value();
-                if seq == 0 || seq > current {
+        match self.db.begin_write() {
+            Ok(tx) => Self::publish_in(tx, id, generation, root, apply),
+            Err(error) => CommitOutcome::Rejected(error),
+        }
+    }
+
+    /// Commit through the SQL owner's existing RocksDB transaction. The
+    /// watermark lock serializes version assignment through WAL commit.
+    /// The callback may use this transaction only, with bounded changes and
+    /// all necessary SQL conflict locks held by the caller. Retry uses
+    /// the original ID. If it already committed, discard this attempt.
+    pub(crate) fn publish_in(
+        tx: WriteTransaction,
+        id: u64,
+        generation: Option<Generation>,
+        root: Option<u64>,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+    ) -> CommitOutcome {
+        let prepare = || -> io::Result<(u64, bool)> {
+            let current = read_u64(tx.column_lock(WATERMARK)?)?
+                .ok_or_else(|| invalid("missing column commit watermark"))?;
+            let result_key = txn_key(id);
+            if let Some(existing) = read_u64(tx.column_get(&result_key)?)? {
+                if existing == 0 || existing > current {
                     return Err(invalid("column transaction result exceeds watermark"));
                 }
-                return Ok(seq);
+                return Ok((existing, false));
             }
             if let Some(ref generation) = generation {
                 let key = generation_key(generation.scope);
-                let actual = meta.get(key.as_str())?.map_or(0, |v| v.value());
+                let actual = read_u64(tx.column_get(key)?)?.unwrap_or(0);
                 if actual != generation.expected || generation.next <= actual {
                     return Err(io::Error::other("column layout generation conflict"));
                 }
@@ -199,22 +198,26 @@ impl<'a> Publisher<'a> {
                 .ok_or_else(|| invalid("column commit sequence exhausted"))?;
             apply(&tx, seq)?;
             if let Some(generation) = generation {
-                meta.insert(generation_key(generation.scope).as_str(), generation.next)?;
+                tx.column_put(
+                    generation_key(generation.scope),
+                    generation.next.to_be_bytes(),
+                )?;
             }
             if let Some(root) = root {
-                meta.insert(ROOT, root)?;
+                tx.column_put(ROOT, root.to_be_bytes())?;
             }
-            meta.insert(WATERMARK, seq)?;
-            meta.insert(txn_key(id).as_str(), seq)?;
-            Ok(seq)
+            tx.column_put(WATERMARK, seq.to_be_bytes())?;
+            tx.column_put(result_key, seq.to_be_bytes())?;
+            Ok((seq, true))
         };
         let seq = match prepare() {
-            Ok(seq) => seq,
-            Err(e) => return CommitOutcome::Rejected(e),
+            Ok((seq, false)) => return CommitOutcome::Committed(seq),
+            Ok((seq, true)) => seq,
+            Err(error) => return CommitOutcome::Rejected(error),
         };
         match tx.commit() {
             Ok(()) => CommitOutcome::Committed(seq),
-            Err(e) => CommitOutcome::Unknown(e),
+            Err(error) => CommitOutcome::Unknown(error),
         }
     }
 }
@@ -222,7 +225,7 @@ impl<'a> Publisher<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kv::backends::InMemoryBackend;
+    use crate::kv::{ReadableTable, TableDefinition, backends::InMemoryBackend};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const DATA: TableDefinition<&str, u64> = TableDefinition::new("column_mvcc_test_data");
@@ -387,9 +390,8 @@ mod tests {
         Publisher::open(&db).unwrap();
         let tx = db.begin_write().unwrap();
         {
-            let mut meta = tx.open_table(META).unwrap();
-            meta.remove(WATERMARK).unwrap();
-            meta.remove(ROOT).unwrap();
+            tx.column_delete(WATERMARK).unwrap();
+            tx.column_delete(ROOT).unwrap();
         }
         tx.commit().unwrap();
         assert_eq!(
@@ -403,10 +405,7 @@ mod tests {
         let db = memory_db();
         let publisher = Publisher::open(&db).unwrap();
         let tx = db.begin_write().unwrap();
-        tx.open_table(META)
-            .unwrap()
-            .insert(txn_key(5).as_str(), 9)
-            .unwrap();
+        tx.column_put(txn_key(5), 9u64.to_be_bytes()).unwrap();
         tx.commit().unwrap();
         assert_eq!(
             publisher.resolve(5).unwrap_err().kind(),
@@ -530,6 +529,140 @@ mod tests {
                     .value(),
                 1
             );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn catalog_column_and_index_share_existing_transaction() {
+        use super::super::{column_catalog as catalog, column_format as format};
+        use crate::types::{Cell, Field, Kind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mors-column-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let schema = catalog::SchemaVersion::new(
+            7,
+            vec![
+                serde_json::from_value::<Field>(serde_json::json!({
+                    "name": "value", "kind": "Uint64", "nullable": true
+                }))
+                .unwrap(),
+            ],
+            vec![],
+        )
+        .unwrap();
+        let column_key = format::column_key(1, 2, 3, 2);
+        let sorted = format::sort_key(&[Kind::Uint64], &[Cell::UInt(42)]).unwrap();
+        let index_key = format::index_key(1, 2, 4, &sorted, 5, 1);
+        let stage = |tx: &WriteTransaction, seq| -> io::Result<()> {
+            catalog::create(tx, 1, 2, &schema)?;
+            let column_values = [
+                vec![Cell::UInt(5), Cell::UInt(6)],
+                vec![Cell::UInt(seq), Cell::UInt(seq)],
+                vec![Cell::UInt(42), Cell::Null],
+            ];
+            let mut columns = Vec::new();
+            for (id, values) in column_values.iter().enumerate() {
+                let encoded = format::encode_column(&Kind::Uint64, 7, values)
+                    .map_err(|error| io::Error::other(error.message))?;
+                let column_id = id as u32;
+                tx.column_put(format::column_key(1, 2, 3, column_id), &encoded.bytes)?;
+                columns.push(catalog::ColumnRef {
+                    column_id,
+                    bytes: encoded.bytes.len() as u64,
+                    checksum: crc32fast::hash(&encoded.bytes),
+                });
+            }
+            let block = catalog::BlockMeta {
+                block_id: 3,
+                schema_version: 7,
+                rows: 2,
+                encoded_bytes: columns.iter().map(|column| column.bytes).sum(),
+                min_sort_key: None,
+                max_sort_key: None,
+                coverage_token: None,
+                statistics: None,
+                filter: None,
+                columns,
+            };
+            catalog::publish(tx, 1, 2, 0, &schema, &[block])?;
+            tx.column_put(&index_key, 3u64.to_be_bytes())?;
+            Ok(())
+        };
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            let before = publisher.read_view().unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(DATA).unwrap().insert("row", 5).unwrap();
+            assert!(matches!(
+                Publisher::publish_in(tx, 40, None, None, |tx, seq| {
+                    stage(tx, seq)?;
+                    Err(io::Error::other("reject staged column publication"))
+                }),
+                CommitOutcome::Rejected(_)
+            ));
+            let rejected = publisher.read_view().unwrap();
+            assert_eq!(rejected.read_seq, 0);
+            assert!(rejected.snapshot().open_table(DATA).is_err());
+            assert!(
+                rejected
+                    .snapshot()
+                    .column_get(&column_key)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                rejected
+                    .snapshot()
+                    .column_get(&index_key)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(catalog::catalog_snapshot(rejected.snapshot(), 1, 2).is_err());
+            assert_eq!(publisher.resolve(40).unwrap(), None);
+            let tx = db.begin_write().unwrap();
+            tx.open_table(DATA).unwrap().insert("row", 5).unwrap();
+            assert_eq!(
+                committed(Publisher::publish_in(tx, 41, None, Some(1), stage)),
+                1
+            );
+            assert!(catalog::catalog_snapshot(before.snapshot(), 1, 2).is_err());
+            assert!(before.snapshot().column_get(&index_key).unwrap().is_none());
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            assert_eq!(publisher.resolve(41).unwrap(), Some(1));
+            let duplicate = db.begin_write().unwrap();
+            duplicate
+                .column_put(&index_key, b"should be discarded")
+                .unwrap();
+            assert_eq!(
+                committed(Publisher::publish_in(duplicate, 41, None, None, |_, _| {
+                    panic!("retry reapplied catalog")
+                })),
+                1,
+            );
+            let after = publisher.read_view().unwrap();
+            assert_eq!((after.read_seq, after.catalog_root), (1, 1));
+            let snapshot = after.snapshot();
+            let catalog = catalog::catalog_snapshot(snapshot, 1, 2).unwrap();
+            assert_eq!(catalog.generation, 1);
+            assert_eq!(
+                snapshot.column_get(&index_key).unwrap().unwrap(),
+                3u64.to_be_bytes()
+            );
+            let payload =
+                catalog::read_column(snapshot, 1, 2, 3, &catalog.blocks[0].columns[2], 1024)
+                    .unwrap();
+            assert_eq!(payload, format::FIXTURE_U64_COLUMN);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

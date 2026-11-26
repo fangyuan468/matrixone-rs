@@ -12,6 +12,7 @@ use std::{
 };
 
 mod codec;
+mod column_space;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
