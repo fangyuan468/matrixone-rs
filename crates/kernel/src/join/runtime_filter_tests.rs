@@ -66,6 +66,27 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, sql).rows.len(), 21);
     assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
+    // Twenty-one build rows share one non-NULL hash key. The planning
+    // estimate remains a pass, but execution knows the actual hash NDV.
+    run(&mut session, "CREATE TABLE rf_cost_duplicates(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_cost_duplicates SELECT 7 FROM generate_series(1,21) g",
+    );
+    run(&mut session, "INSERT INTO rf_cost_duplicates VALUES(NULL)");
+    let duplicates = "SELECT p.k FROM rf_cost_probe p JOIN rf_cost_duplicates b ON p.k=b.k";
+    let plan = run(&mut session, &format!("EXPLAIN {duplicates}"));
+    assert!(
+        format!("{:?}", plan.rows).contains("build-right: pass (build=22.00, probe=100.00"),
+        "{:?}",
+        plan.rows
+    );
+    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(
+        run(&mut session, duplicates).rows,
+        vec![vec![Cell::Int(7)]; 21]
+    );
+    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
     println!("non-primary integer plan: 1/100 IN; 21/100 PASS; actual rows 1 and 21");
     drop(session);
     drop(engine);
@@ -383,6 +404,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     let baseline = run(&mut session, sql).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
     let actual = run(&mut session, sql).rows;
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
@@ -394,6 +416,69 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     assert!(trace.0 >= 3);
     assert_eq!(trace.1, 2501);
     assert_eq!(trace.2, 2);
+
+    // A pushed filter on the scanned side must not force the row join path.
+    // The predicate column is projected independently of the join key, and
+    // NULL and duplicate build keys retain the ordinary SQL semantics.
+    let filtered = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload>1 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, filtered).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, filtered).rows, expected);
+    assert_eq!(expected, vec![vec![Cell::Int(2)]]);
+    let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(
+        trace.0 >= 3,
+        "filtered probe did not use batches: {trace:?}"
+    );
+    assert_eq!((trace.1, trace.2), (2501, 1));
+    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 2);
+    println!(
+        "filtered batch: scanned={}, typed_filter_rows=2, materialized={}",
+        trace.1, trace.2
+    );
+
+    let duplicates = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload<2 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(
+        run(&mut session, duplicates).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+
+    // Projection compaction changes the position of k and amount relative to
+    // the storage batch; DECIMAL filtering must still use the right column.
+    for sql in [
+        "CREATE TABLE bp_projected(unused INT, k INT, amount DECIMAL(12,2))",
+        "INSERT INTO bp_projected SELECT 42,result,CAST(result AS DECIMAL(12,2)) FROM generate_series(0,2499,1) g",
+    ] {
+        run(&mut session, sql);
+    }
+    let decimal = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1.50 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, decimal).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, decimal).rows, expected);
+    assert_eq!(expected, vec![vec![Cell::Int(2)]]);
+    // Decimal literal comparison is not admitted by the typed evaluator.
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 0);
+    let decimal_integer = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1 AND b.flag=1 ORDER BY p.k";
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, decimal_integer).rows, expected);
+    assert!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()) > 0);
+
+    run(&mut session, "INSERT INTO bp_probe VALUES(2,NULL)");
+    let null_filter = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload IS NULL AND b.flag=1";
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(
+        run(&mut session, null_filter).rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
 
     // Composite keys keep NULLs out of the hash table, preserve duplicate
     // build rows, and still evaluate the complete residual predicate.
@@ -561,7 +646,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             "SELECT COUNT(*) FROM bp_probe p LEFT JOIN bp_build b ON p.k=b.k"
         )
         .rows,
-        vec![vec![Cell::Int(2502)]]
+        vec![vec![Cell::Int(2503)]]
     );
     assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
     drop(session);

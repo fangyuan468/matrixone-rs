@@ -31,6 +31,7 @@ thread_local! {
     static RUNTIME_FILTER_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0, 0)) };
     // Input batches, input rows, rows materialized after the hash lookup.
     static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
+    static BATCH_LEAF_FILTER_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BATCH_INTERMEDIATE_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_BUILD_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_JOIN_GROUP_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2515,6 +2516,43 @@ fn simple_batch_predicate(expr: &Expr) -> bool {
     expr.visit(&mut Simple).is_continue()
 }
 
+// Leaf predicates address compacted join columns, whereas a storage batch
+// keeps original column positions. Rebind only those positions and reuse the
+// existing typed filter; unsupported expressions retain the row evaluator.
+fn batch_leaf_filter(
+    predicate: &Expr,
+    columns: Option<&[usize]>,
+    stored: &Schema,
+    context: EvalContext<'_>,
+) -> Option<(crate::expr::CompiledFilter, Schema)> {
+    struct StorageColumns<'a>(Option<&'a [usize]>);
+    impl VisitorMut for StorageColumns<'_> {
+        type Break = ();
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Some(column) = joined_column(expr) {
+                let Some(column) = self
+                    .0
+                    .map_or(Some(column), |columns| columns.get(column).copied())
+                else {
+                    return ControlFlow::Break(());
+                };
+                *expr = Expr::Identifier(Ident::new(format!("__mors_join_{column}")));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut predicate = predicate.clone();
+    if VisitMut::visit(&mut predicate, &mut StorageColumns(columns)).is_break() {
+        return None;
+    }
+    let mut storage_schema = stored.clone();
+    for (index, field) in storage_schema.fields.iter_mut().enumerate() {
+        field.name = format!("__mors_join_{index}");
+    }
+    let filter = crate::expr::CompiledFilter::compile(&predicate, Some(&storage_schema), context);
+    filter.batch_support().then_some((filter, storage_schema))
+}
+
 // Buffering a child join must not reorder volatile expressions, correlated
 // inputs, or derived-source evaluation relative to its consumer. Admit only
 // stored INNER subtrees with simple deterministic predicates.
@@ -3975,11 +4013,15 @@ fn execute_node(
             RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
             return Ok(true);
         }
+        // Once built, the hash table gives the exact number of distinct,
+        // non-NULL build keys. Probe NDV is unavailable: its estimated row
+        // count is only a heuristic, and missing estimates keep the existing
+        // fallback. EXPLAIN still reports estimates.
+        let estimate = runtime_filter_estimate(build_node, probe_node, inputs, scan_stats)
+            .map(|(_, probe, reduced)| (table.len() as f64, probe, reduced));
         let probe_prefilter = (matches!(mode, Mode::Inner)
             && table.len() <= RUNTIME_FILTER_MAX_KEYS
-            && runtime_filter_worthwhile(runtime_filter_estimate(
-                build_node, probe_node, inputs, scan_stats,
-            )))
+            && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
         #[cfg(test)]
@@ -3999,18 +4041,21 @@ fn execute_node(
             .flatten();
         let batch_keys = probe_prefilter.as_ref().or(outer_batch_keys.as_ref());
         // Batch lookup returns build buckets before materializing probe rows.
-        // Keep primary lookups, cached scans, predicates and row identities on
-        // their existing paths. Hash keys use the same encoding as row probes.
+        // Keep cached scans and row identities on their existing paths. Hash
+        // keys use the same encoding as row probes; a deterministic leaf filter
+        // is evaluated on the compact source row before emitting any match.
         if batch_probe_enabled()
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
             && let Some(prefilter) = batch_keys
             && let NodeKind::Leaf {
                 index,
-                predicate: None,
+                predicate,
                 columns,
                 storage_projection,
             } = &probe_node.kind
+            && (matches!(mode, Mode::Inner) || predicate.is_none())
+            && predicate.as_deref().is_none_or(simple_batch_predicate)
             && !sources[*index].row_key
             && sources[*index].fulltext_candidates.is_none()
             && let Input::Stored(name, false) = &inputs[*index]
@@ -4083,6 +4128,13 @@ fn execute_node(
                 && scan_allowance <= MAX_RESULT.saturating_sub(build_bytes)
                 && crate::batch::DataBatch::supports(&stored, projection)
             {
+                let source_schema = schema(&sources[*index..*index + 1]);
+                let compiled_predicate = predicate.as_ref().map(|predicate| {
+                    crate::expr::CompiledFilter::compile(predicate, Some(&source_schema), context)
+                });
+                let batch_predicate = predicate.as_deref().and_then(|predicate| {
+                    batch_leaf_filter(predicate, columns.as_deref(), &stored, context)
+                });
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4092,6 +4144,7 @@ fn execute_node(
                 let mut batch_count = 0usize;
                 let mut input_rows = 0usize;
                 let mut materialized = 0usize;
+                let mut typed_filter_rows = 0usize;
                 let output_allowance = MAX_RESULT
                     .saturating_sub(build_bytes)
                     .saturating_sub(scan_allowance)
@@ -4151,6 +4204,14 @@ fn execute_node(
                             }
                             check_cancel(cancel)?;
                             let batch_row = batch.row(offset);
+                            if let Some((filter, filter_schema)) = &batch_predicate {
+                                typed_filter_rows += 1;
+                                if filter.eval_batch(Some(filter_schema), batch_row, context)?
+                                    != Some(true)
+                                {
+                                    continue;
+                                }
+                            }
                             let probe = if let Some(columns) = columns {
                                 columns
                                     .iter()
@@ -4170,6 +4231,16 @@ fn execute_node(
                                     .collect::<Result<Row>>()?
                             };
                             materialized += 1;
+                            if batch_predicate.is_none()
+                                && let Some(predicate) = &compiled_predicate
+                                && truth(predicate.eval_with_prefilter(
+                                    Some(&source_schema),
+                                    &probe,
+                                    context,
+                                )?)? != Some(true)
+                            {
+                                continue;
+                            }
                             #[cfg(test)]
                             RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
                             let mut any = false;
@@ -4245,9 +4316,11 @@ fn execute_node(
                 }
                 if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                     eprintln!(
-                        "batch_join_scan table={name:?} batches={batch_count} rows={input_rows} matched_rows={materialized}"
+                        "batch_join_scan table={name:?} batches={batch_count} rows={input_rows} matched_rows={materialized} typed_filter_rows={typed_filter_rows}"
                     );
                 }
+                #[cfg(test)]
+                BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(trace.get() + typed_filter_rows));
                 #[cfg(test)]
                 BATCH_PROBE_TRACE.with(|trace| {
                     let mut trace = trace.borrow_mut();
