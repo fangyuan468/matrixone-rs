@@ -380,13 +380,26 @@ fn any_value_keeps_types_nulls_and_nested_string_projections() {
         error.message,
         "SQL syntax error: column \"a.id\" must appear in the GROUP BY clause or be used in an aggregate function"
     );
-    for query in [
+    sql(
+        &mut s,
         "CREATE VIEW choices_v AS SELECT ANY_VALUE(c) FROM choices",
-        "CREATE VIEW choices_v AS SELECT d+0.25 AS v FROM choices",
-        "SELECT ANY_VALUE(SUM(d)) FROM choices",
-    ] {
-        assert!(s.execute(query, &[], false).is_err(), "{query}");
-    }
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT * FROM choices_v").rows,
+        vec![vec![Cell::Text("你好".into())]]
+    );
+    sql(
+        &mut s,
+        "CREATE VIEW choices_decimal AS SELECT d+0.25 AS v FROM choices",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM choices_decimal WHERE v>3").rows,
+        vec![vec![Cell::Decimal("9007199254740993.50".into())]]
+    );
+    assert!(
+        s.execute("SELECT ANY_VALUE(SUM(d)) FROM choices", &[], false)
+            .is_err()
+    );
     assert_eq!(
         sql(
             &mut s,

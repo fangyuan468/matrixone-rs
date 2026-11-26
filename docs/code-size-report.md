@@ -262,7 +262,7 @@
 | [crates/kernel/tests/string_assignments.rs](../crates/kernel/tests/string_assignments.rs) | 461 |
 | [crates/kernel/tests/string_byte_codecs.rs](../crates/kernel/tests/string_byte_codecs.rs) | 166 |
 | [crates/kernel/tests/string_codecs.rs](../crates/kernel/tests/string_codecs.rs) | 239 |
-| [crates/kernel/tests/string_composition.rs](../crates/kernel/tests/string_composition.rs) | 558 |
+| [crates/kernel/tests/string_composition.rs](../crates/kernel/tests/string_composition.rs) | 571 |
 | [crates/kernel/tests/string_conv.rs](../crates/kernel/tests/string_conv.rs) | 148 |
 | [crates/kernel/tests/string_crc32.rs](../crates/kernel/tests/string_crc32.rs) | 219 |
 | [crates/kernel/tests/string_digests.rs](../crates/kernel/tests/string_digests.rs) | 182 |
@@ -521,6 +521,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 514 个代码文件，201130 行。
+合计 514 个代码文件，201143 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
