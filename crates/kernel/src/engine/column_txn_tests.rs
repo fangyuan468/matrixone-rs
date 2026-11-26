@@ -406,6 +406,64 @@ fn column_sql_committed_rows_survive_process_kill() {
 }
 
 #[test]
+fn column_sql_keeps_existing_row_tables_working() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "mixed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE old_t(id INT PRIMARY KEY, v INT)",
+    );
+    sql(&mut session, "INSERT INTO old_t VALUES(1,10)");
+    sql(
+        &mut session,
+        "CREATE TABLE child_t(id INT PRIMARY KEY, pid INT, CONSTRAINT fk FOREIGN KEY(pid) REFERENCES old_t(id) ON DELETE CASCADE)",
+    );
+    sql(&mut session, "INSERT INTO child_t VALUES(1,1)");
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE new_t(id INT PRIMARY KEY, v INT)",
+    );
+    sql(&mut session, "INSERT INTO new_t VALUES(2,20)");
+    sql(&mut session, "UPDATE old_t SET v=11 WHERE id=1");
+    sql(&mut session, "INSERT INTO old_t VALUES(3,30)");
+    assert!(
+        session
+            .execute("INSERT INTO child_t VALUES(2,99)", &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM old_t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(3), Cell::Int(30)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM new_t").rows,
+        vec![vec![Cell::Int(2), Cell::Int(20)]]
+    );
+    sql(&mut session, "DELETE FROM old_t WHERE id=1");
+    assert!(sql(&mut session, "SELECT id FROM child_t").rows.is_empty());
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_marker_rejects_sql_legacy_fallback() {
     let path = std::env::temp_dir().join(format!(
         "mors-column-sql-marker-{}-{}",

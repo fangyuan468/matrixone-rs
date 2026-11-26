@@ -974,6 +974,25 @@ impl View<'_> {
         Ok(schema)
     }
 
+    // Foreign-key dependency discovery only inspects metadata. It must be
+    // able to inspect column tables while operating on an unrelated row table;
+    // any subsequent row access still goes through the regular layout guard.
+    pub(crate) fn constraint_schema(&self, name: &str) -> Result<Schema> {
+        let (schema, tenant) = self.schema_metadata(name)?;
+        if let (Some(tenant), Some(id)) = (tenant, schema.id) {
+            let marker_key = column_catalog::layout_key(tenant, id);
+            let (marker, candidate) = match self {
+                Self::Read(tx, _, _) => (tx.column_get(marker_key), tx.column_candidate()),
+                Self::Write(tx, _, _) => (tx.column_get(marker_key), tx.column_candidate()),
+            };
+            let marker = marker.map_err(storage)?;
+            if !(candidate && marker.as_deref() == Some(&[1])) {
+                column_catalog::require_legacy_layout(marker.as_deref())?;
+            }
+        }
+        Ok(schema)
+    }
+
     // The source tenant is returned with persisted metadata so a caller that
     // implements a column-aware access path can resolve the matching layout.
     // Temporary and virtual relations have no persistent layout marker.

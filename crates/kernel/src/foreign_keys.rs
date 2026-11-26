@@ -171,7 +171,7 @@ pub(crate) fn dependents(view: &View<'_>, table: &str) -> Result<Vec<(String, Sc
     let mut result = Vec::new();
     for relation in view.tables(database)? {
         let name = format!("{database}.{relation}");
-        let schema = view.schema(&name)?;
+        let schema = view.constraint_schema(&name)?;
         if !schema.view
             && schema
                 .foreign_keys
