@@ -129,6 +129,9 @@ PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和�
 
 目标设计见 [ADR 0178](adr/0178-rocksdb-column-engine.md)。同一个 RocksDB 主数据库内保存 MVCC 行增量、封存后的权威列块、目录和索引。RocksDB 负责同步 WAL、原子提交、原生快照和底层 SST 合并。Rust 负责列块编码、ZoneMap/Bloom、SQL 可见性、列裁剪与向量批，以及列块合并和历史回收。点查与扫描使用同一个读视图。
 当前使用 RocksDB 原生事务，Schema、行和索引同事务提交。自增序号使用独立的 RocksDB 自治提交，业务回滚可留下空号。批量写入可生成派生列块，分析扫描可按列投影，权威数据仍在行表。见 [ADR 0173](adr/0173-rocksdb-sql.md) 和 [ADR 0004](adr/0004-local-auto-increment.md)。
+
+列式引擎集成分支已验证同一 RocksDB 快照下的目录读取、热行与封存列块扫描，以及候选格式的重开保护。启用权威布局还需接通 SQL 读写、冲突校验和事务内读己之写，并验收迁移和恢复。详见 [ADR 0178 的实现与验证状态](adr/0178-rocksdb-column-engine.md#实现与验证状态)。
+
 VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不降；无自增 v4 不需要序号文件，已有自增身份仍必须匹配，见 [ADR 0005](adr/0005-varchar-and-reader-gates.md)。
 写入长度与声明不同的类型化向量时，同一事务提升最低读取版本至 v5；回滚不升级，旧读取器拒绝，见 [ADR 0011](adr/0011-vector-slice.md)。
 创建 FLOAT 列时，同一事务提升最低读取版本至 v6；旧读取器拒绝该目录，新读取器保留 v1–v5 支持，见 [ADR 0013](adr/0013-scalar-float.md)。

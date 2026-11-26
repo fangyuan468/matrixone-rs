@@ -180,9 +180,17 @@ experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实�
 主模块 Go 检查覆盖 `cmd/...` 与 `internal/...`，不遍历 `target/` 中的临时探针；如主模块新增其他 Go 源码目录，须同步扩展 Makefile 中的检查范围。独立实验模块由 `make experiments` 检查。
 构建把 Rust archive/头文件摘要加入 cgo flags，使 Go 缓存失效；避免仅修改 Rust 后仍链接或测试旧内核，不清空用户全局缓存。
 
-## 列式存储的规划边界
+## 列式存储代码与 SQL 接线
 
-[ADR 0178](adr/0178-rocksdb-column-engine.md#并行开发契约与责任) 定义五个模块的工作树、接口和 MO 源码参考。格式与块统计由写入、读取、目录共同消费。事务层接收目录和布局变更数据并提供统一读视图及原子发布，目录、读取和后台工作使用该边界。写入负责封存和逻辑合并，目录负责布局代次、恢复和历史回收。共享格式、类型和 SQL 接线由总负责人维护，实际路径随实现登记。
+当前 SQL 通过 [engine.rs](../crates/kernel/src/engine.rs) 和 [storage.rs](../crates/kernel/src/storage.rs) 访问权威行数据和[派生列块](../crates/kernel/src/storage/column_blocks.rs)。下表对应 [ADR 0178](adr/0178-rocksdb-column-engine.md) 在集成分支上的权威列布局候选。
+
+| 职责 | 代码与覆盖范围 |
+|---|---|
+| 格式和键空间 | [format.rs](../crates/kernel/src/storage/column_engine/format.rs) 定义有序键、MCOL 列值、ZoneMap 与 Bloom 编码。[column_space.rs](../crates/kernel/src/rocks/column_space.rs) 在 RocksDB 默认 CF 中隔离该键空间。 |
+| 写入和封存 | [write.rs](../crates/kernel/src/storage/column_engine/write.rs) 管理有界私有片段并借用现有事务写租约。[layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) 管理热行、点查定位、排序封存和候选发布。 |
+| 投影和扫描 | [read.rs](../crates/kernel/src/storage/column_engine/read.rs) 在同一快照下读取投影列，合并可见热行和删除版本。逐列持久统计与 SQL 谓词绑定待接线。 |
+| 提交和快照 | [mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) 管理提交水位、目录根和原子发布。候选读视图可借用 SQL 已选定的 RocksDB 快照。 |
+| 目录和门禁 | [catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) 管理稳定列 ID、布局代次、块目录和候选启用标记。[object_ids.rs](../crates/kernel/src/object_ids.rs) 在现有事务内预留持久 ID。普通 SQL Engine 最高读取格式 83。 |
 
 ## 高内聚、低耦合的组合
 

@@ -6,6 +6,8 @@
 **当前已实现可连接的本地 alpha：MySQL 协议 → Go 会话 → Rust SQL、事务、存储和查询执行。RocksDB 是唯一内置存储后端。**
 已有精确向量、事务性 IVFFlat、有限的持久全文倒排、命名快照和本地发布订阅。RocksDB 候选还接入了空表分段文本导入、表级时间点恢复和同库直接父子分支合并。能力范围、验证证据和替换门禁见[兼容矩阵](docs/compatibility.md)。完整功能、性能和迁移验收仍待完成。
 
+当前 SQL 以 RocksDB 行记录为权威数据，部分分析扫描使用派生列块。目标布局在同一 RocksDB 库中保存热行、权威列块、目录和索引，借鉴 MO TAE 的排序封存、列裁剪、统计跳过和版本可见性。真实 SQL 切换尚待验收，进展见 [ADR 0178](docs/adr/0178-rocksdb-column-engine.md#实现与验证状态)。
+
 ## 设计入口
 
 | 文档 | 内容 |
@@ -15,6 +17,7 @@
 | [目录及代码文件组织](docs/code-layout.md) | 实际文件、职责、组合与禁止依赖 |
 | [每个代码文件行数](docs/code-size-report.md) | `make inventory` 自动生成 |
 | [本地实现决策](docs/adr/0003-local-sql-vertical-slice.md) | 早期存储决策、SQL 子集、事务、向量与 ABI |
+| [RocksDB 列式存储引擎](docs/adr/0178-rocksdb-column-engine.md) | MO TAE 设计映射、物理格式、MVCC、集成状态和验收 |
 | [自增存储决策](docs/adr/0004-local-auto-increment.md) | 独立序号提交、读取版本与会话生成键 |
 | [VARCHAR 决策](docs/adr/0005-varchar-and-reader-gates.md) | Unicode 长度、类型元数据及单调读取门禁 |
 | [目录元数据与主键错误](docs/adr/0006-catalog-metadata-and-duplicate-keys.md) | 隔离 MO 4.2.8 差分及协议行为 |

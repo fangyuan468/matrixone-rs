@@ -1,12 +1,25 @@
 # ADR 0178 · RocksDB 列式存储引擎
 
-状态：目标设计，待实现及验收。基线为 MORS `e6f8f10`，参考 MatrixOne `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`。
+设计已确定，内核候选正在集成。设计基线为 MORS `e6f8f10`，参考 MatrixOne `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`。
 
 ## 目标与边界
 
 单节点以同一个 RocksDB 主数据库承载事务私有写集、已提交行增量、权威列块、目录和 SQL 索引。沿用现有 `rocksdb` crate、`TransactionDB`、同步 WAL 和原子写入。Rust 实现表的数据组织、SQL MVCC、锁和约束、扫描及后台维护。自增序号继续遵循独立自治提交及允许空号的现有契约。运行中的布局及旧库打开规则见 [ADR 0173](0173-rocksdb-sql.md)。
 
 参考 MO TAE 的批追加、排序封存、投影读取、统计裁剪、版本可见性与合并回收。代码用于核对行为和边界，Rust 按现有类型、错误、取消、资源计费及并发模型实现。RocksDB 管理 memtable、SST、底层压缩合并及 WAL 恢复。列块的组织和重新合并归 Rust。分布式提交、LogTail 和对象存储拓扑属于部署层的后续决策。外部 SST ingest 可单独评估，必须满足本文的发布、快照和恢复契约才允许启用。
+
+## 实现与验证状态
+
+截至 2026-11-26，以下结果来自本地集成分支。
+
+| 范围 | 当前证据 |
+|---|---|
+| 物理布局与原子发布 | `24cd512` 的列引擎定向 66 项、现有 RocksDB 回归 39 项通过。临时 RocksDB 夹具覆盖内部表级启用、点查、写入、排序封存、投影扫描、更新删除及重开。 |
+| SQL 快照桥接 | `37a2015` 的列引擎定向 67 项通过。内核 SQL 会话在 RC 下逐语句刷新快照、在 RR 下复用快照。列读视图从该快照读取提交水位和目录根。 |
+| 持久化门禁 | 普通 SQL Engine 最高读取格式 83。格式 84 仅供内部候选验证，普通 SQL 尚未启用权威列布局。旧表迁移、混合布局的约束维护及完整恢复待验收。 |
+| 产品门禁 | `make check` 的代码清单、Python 检查和格式检查已过，严格 Clippy 阻塞后续 workspace、Go 和 MySQL 检查。 |
+
+复现列引擎定向测试使用 `cargo test -p mors-kernel --lib --locked column_ -- --test-threads=1`。逐列统计持久化、正常 SQL 读写和门禁修复的当前分工见[实施路线图](../roadmap.md#rocksdb-列式引擎并行开发)。同配置容器性能尚无新布局的有效结果。
 
 ## 物理布局与类型契约
 
@@ -28,7 +41,7 @@
 
 专用物理前缀后的逻辑键首字节为格式 `0x01`，第二字节为键种类。表级键随后编码 `TenantId || TableId`，再接本类后缀。表目录、块目录、列数据、热行、主/辅助索引、行版本位置、块覆盖、私有片段的种类依次为 `0x01–0x08`。块目录后缀为 `GenerationId || BlockId`，列数据为 `BlockId || ColumnId`，行版本位置为 `RowId || !begin_seq`，块覆盖为 `BlockId || RowOffset || !begin_seq`。私有片段按 `TxnId/任务 ID || GenerationId || 片序号(u32)` 编址，事务和后台任务分配不同命名空间。全局提交记录为类型 `0x09`，子类型 `0x00–0x04` 分别是初始化标记、提交水位、目录根、事务结果和发布代次守卫。事务结果及代次守卫分别后接大端事务 ID 和范围 ID。初始化标记为单字节 0x01，其余值为大端 u64。迁移时由目录格式版本和专用物理前缀识别新布局。
 
-表目录子键 `0x05` 的单字节 `0x01` 为列引擎权威布局候选标记，未知值明确拒绝；启用时同一事务将 SQL 主库格式提升到 84，与目录及载荷一同发布。基线 reader 最高支持 83，拒绝该库。生产 SQL 路由尚未完成，当前 Engine 同样拒绝 84；只允许尚未出现在 SQL 目录中的新身份使用内部候选入口，旧表迁移仍须数据和索引证明。目录头在未启用时也可能存在，因此仅凭头不能判定启用，标记缺失的完整性保护待合流。 同一键域的子键 `0x06 || RowId` 保存带校验和的行头，`0x07` 保存大端 u64 表变更令牌，供封存时校验候选所基于的表状态。
+表目录子键 `0x05` 的单字节 `0x01` 为列引擎权威布局候选标记，未知值明确拒绝；启用时同一事务将 SQL 主库格式提升到 84，与目录及载荷一同发布。基线 reader 最高支持 83，拒绝该库。生产 SQL 路由尚未完成，当前 Engine 同样拒绝 84；只允许尚未出现在 SQL 目录中的新身份使用内部候选入口，旧表迁移仍须数据和索引证明。目录头在未启用时也可能存在，因此仅凭头不能判定启用，标记缺失的完整性保护待合流。同一键域的子键 `0x06 || RowId` 保存带校验和的行头，`0x07` 保存大端 u64 表变更令牌，供封存时校验候选所基于的表状态。
 
 列值采用 32 字节头。依次为 `MCOL(4)`、格式 `u16`、类型码 `u16`、编码 `u8`、压缩 `u8`、保留零位 `u16`、Schema 版本 `u64`、行数 `u32`、解压后长度 `u32`、CRC32 `u32`，数值头字段小端。CRC32 覆盖头的前 28 字节及持久载荷。解压后先读有效性位图，再读定宽值或 `row_count+1` 个小端 `u32` 偏移及连续变长值。DECIMAL 精度和比例由该 Schema 固定，行 ID 和开始版本用保留列 ID 编码。A 维护类型码、子编码及压缩枚举的唯一注册点和固定字节样本，B/C/E 共同读取该样本，未知编码明确拒绝。
 
@@ -87,7 +100,7 @@
 
 共享契约先经五模块确认并落入共同基线。基线由总负责人维护，包含持久编码字节样本、类型/API、错误语义、并发提交历史和崩溃时点 fixtures。接口是内部 Rust 边界，名称在共同基线中一次定稿；共同代码与生产接线由总负责人合流。各工作树可同时制作同一契约下的实现和测试，不能在单一道路的局部测试通过时声明引擎完成。
 
-| 共用接口 | 调用契约 |
+| 目标接口 | 调用契约 |
 |---|---|
 | `encode_block(schema, sorted_batch, budget) → EncodedBlock` | A 接收已排序且对齐的列批，返回不可变块描述、统计、过滤器和列载荷。B/E 写入候选，C 使用同一编解码器读取。 |
 | `open_read_view(txn, isolation) → ReadView` | D 根据 RC/SI 和事务状态取得逻辑版本及物理快照，读视图绑定目录版本。点查、扫描与索引访问都借用它。 |
@@ -104,7 +117,7 @@
 | D · 事务 | 提交序、读视图、行/范围锁、约束冲突、保存点、原子发布及未知提交处理 | `TxnId`、写集和目录/布局变更 → 提交版本或明确状态。`ReadView` 唯一出自此模块；接收 E 的目录变更数据，持久化层无反向依赖 | [可见性和冲突](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/txn/txnbase/mvccnode.go) · [客户端事务与隔离](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/txn/client/operator.go) |
 | E · 目录与恢复 | Catalog、Schema/块目录、统计、布局切换、启动恢复、历史保留、GC | `CatalogSnapshot`、`BlockMeta`、发布前置校验和保留根；目录事务通过 D 提交，向 B 提供布局、向 C 提供快照目录 | [TAE Catalog](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/catalog) · [Checkpoint](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/db/checkpoint) · [GC](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/vm/engine/tae/db/gc/v3) |
 
-五棵 CJ 工作树从同一个已审核的契约提交显式分出，建议使用 `codex/column-format`、`codex/column-write`、`codex/column-read`、`codex/column-mvcc`、`codex/column-catalog`。共享变更由总负责人统一裁决并更新各树的契约基线。每棵树只派一个写入者。
+各轮按模块依赖和可独立交付的边界创建 CJ 工作树。工作树从同一个已审核的契约提交分出，每棵树只有一个写入者并使用独立构建目录。共享变更由总负责人统一裁决并更新各树的契约基线。
 
 GG 维护一份协调记录，在交付、门禁失败或接口冲突时汇报契约版本、各 CJ 的真实提交和测试证据；遇到跨模块阻塞，记录受影响 owner 和需裁决的问题，通知总负责人。CJ 只在各自工作树提交，交付候选 SHA、已通过和未完成的验证以及对应 MO 源码。总负责人认领共享入口、组织合流和复核，基于实际代码重新对照固定 MO 的实现和语义，验收后把候选合入 `main`，清理确认合入且可安全移除的工作树。代码、兼容口径、设计差异与关键保留取舍由总负责人同步到仓库文档。
 
