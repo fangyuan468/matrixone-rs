@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — 客户端文本 LOAD（待验收）
+
+- Added：MySQL LOCAL 能力协商与客户端分包接收，使用有界流和已有文本解析、写事务及 generation 暂存；空包完成，断连和取消作为错误。可通过 `--disable-local-infile` 禁用。ABI 增至 14.1。
+- Changed：官方回放器增加显式 `--allow-local-infile`，供隔离测试器向其自行启动的临时服务上传夹具，并将开关写入回放清单。
+- Validation：redb 临时服务上真实 mysql CLI 流、能力关闭、事务回滚、输入断开和 6 MiB 多记录通过；双后端、官方回放和完整门禁仍待验收，详见本轮 local-load RESULT。
+- Limitations：LOCAL 仅支持既有文本选项，Parquet 及变量列拒绝；输入总 wire 预算 256 MiB，字符串转换有既有 4 MiB 限额，单条记录及非流式目标仍有既有 16 MiB 预算；尚不声明完整 MO 兼容或取消原子性验收。
+
 ### 2026-11-26 — 合流验证候选
 
 - Changed：合并 SQL 装载、事务、优化器、列批和溢写、检索、数据分支与 PITR。JOIN 的 DATE 运行时范围裁剪覆盖列批探测，并保留外连接的探测输入；全文 JOIN 保留原始来源绑定。

@@ -191,12 +191,15 @@ def external_endpoint(value):
 
 def run(args):
     source, tester = args.mo_source.resolve(), args.tester_source.resolve()
+    allow_local_infile = getattr(args, "allow_local_infile", False)
     binary = getattr(args, "binary", ROOT / "bin/mors").resolve()
     external_address = getattr(args, "external_address", None)
     external_password_env = getattr(args, "external_password_env", None)
     external_binary_sha256 = getattr(args, "external_binary_sha256", None)
     external_image_id = getattr(args, "external_image_id", None)
     external = bool(external_address)
+    if external and allow_local_infile:
+        raise ValueError("LOCAL fixture uploads require a disposable server started by this runner")
     if external and (not external_password_env or not external_binary_sha256):
         raise ValueError("external target requires password env and frozen binary SHA256")
     if not external and (external_password_env or external_binary_sha256 or external_image_id):
@@ -253,7 +256,8 @@ def run(args):
                 "java": "see java-version.txt", "fixture_user": args.fixture_user,
                 "fixture_password_source": "external-env" if external else ("case-session" if password_from_session else "synthetic"),
                 "transaction_isolation": args.transaction_isolation,
-                "driver_timezone": "UTC", "socket_timeout_ms": 6000}
+                "driver_timezone": "UTC", "socket_timeout_ms": 6000,
+                "allow_local_infile": allow_local_infile}
     compiled = hashlib.sha256()
     for artifact in sorted((tester / "target/classes").rglob("*.class")) + sorted((tester / "lib").glob("*.jar")):
         compiled.update(str(artifact.relative_to(tester)).encode() + b"\0")
@@ -291,6 +295,7 @@ def run(args):
             # must not deadlock a large malformed-protocol regression.
             if server is not None:
                 port = wait_for_server(server, output / "server.log")
+            local_infile_parameter = '    allowLoadLocalInfile: "true"\n' if allow_local_infile else ""
             (workspace / "mo.yml").write_text(f'''jdbc:
   driver: "com.mysql.cj.jdbc.Driver"
   server:
@@ -303,7 +308,7 @@ def run(args):
     alwaysSendSetIsolation: "false"
     useLocalSessionState: "true"
     autoReconnect: "false"
-    serverTimezone: "UTC"
+{local_infile_parameter}    serverTimezone: "UTC"
     connectTimeout: 2000
     socketTimeout: 6000
 user:
@@ -395,6 +400,8 @@ if __name__ == "__main__":
                         help="for one case file, use its explicit root/dump session fixture password")
     parser.add_argument("--transaction-isolation", choices=["REPEATABLE-READ", "READ-COMMITTED"],
                         default="REPEATABLE-READ")
+    parser.add_argument("--allow-local-infile", action="store_true",
+                        help="allow the isolated tester to upload its local fixture files")
     parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))
     parser.add_argument("--timeout", type=int, default=180)
     raise SystemExit(run(parser.parse_args()))

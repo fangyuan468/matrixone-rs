@@ -20,7 +20,7 @@ use sqlparser::{
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read},
-    sync::atomic::AtomicBool,
+    sync::{Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -42,7 +42,9 @@ pub(crate) enum LoadSource {
 }
 
 pub(crate) struct TextSource {
-    path: String,
+    pub(crate) path: String,
+    pub(crate) local: bool,
+    pub(crate) input: Option<Mutex<Box<dyn Read + Send>>>,
     field_terminator: u8,
     line_terminator: u8,
     ignore_lines: usize,
@@ -285,6 +287,20 @@ impl LoadParser {
                     unreachable!()
                 };
                 source.field_terminator = text_terminator(&self.string()?)?;
+                if self.consume_word("ENCLOSED") {
+                    self.expect_word("BY")?;
+                    if self.string()? != "\"" {
+                        return Err(unsupported(
+                            "LOAD DATA only supports double-quote enclosure",
+                        ));
+                    }
+                }
+                if self.consume_word("ESCAPED") {
+                    self.expect_word("BY")?;
+                    if self.string()? != "\\" {
+                        return Err(unsupported("LOAD DATA only supports backslash escaping"));
+                    }
+                }
             } else if matches!(source, LoadSource::Text(_)) && self.consume_word("LINES") {
                 if lines || tail_columns {
                     return Err(unsupported("duplicate LOAD DATA LINES clause"));
@@ -494,19 +510,50 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
     let mut parser = LoadParser { tokens, offset: 0 };
     parser.expect_word("LOAD")?;
     parser.expect_word("DATA")?;
-    if parser.consume_word("LOCAL") {
-        return Err(unsupported(
-            "LOAD DATA LOCAL is not implemented for Parquet",
-        ));
-    }
+    let local = parser.consume_word("LOCAL");
     let mut source = if parser.consume_word("INFILE") {
         if matches!(parser.peek(), Token::LBrace) {
-            local_source(parser.options()?)?
+            let mut options = parser.options()?;
+            if local {
+                reject_unknown(&options, &["filepath", "format", "compression"])?;
+                if options
+                    .get("format")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("parquet"))
+                {
+                    return Err(unsupported(
+                        "LOAD DATA LOCAL is not implemented for Parquet",
+                    ));
+                }
+                if options
+                    .get("format")
+                    .is_some_and(|v| !v.eq_ignore_ascii_case("csv"))
+                    || options
+                        .get("compression")
+                        .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("none"))
+                {
+                    return Err(unsupported("LOAD DATA LOCAL format is not implemented"));
+                }
+                let path = options.remove("filepath").ok_or_else(invalid_statement)?;
+                validate_path(&path)?;
+                LoadSource::Text(TextSource {
+                    path,
+                    local: true,
+                    input: None,
+                    field_terminator: b'\t',
+                    line_terminator: b'\n',
+                    ignore_lines: 0,
+                    parallel: false,
+                })
+            } else {
+                local_source(options)?
+            }
         } else {
             let path = parser.string()?;
             validate_path(&path)?;
             LoadSource::Text(TextSource {
                 path,
+                local,
+                input: None,
                 field_terminator: b'\t',
                 line_terminator: b'\n',
                 ignore_lines: 0,
@@ -514,6 +561,9 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
             })
         }
     } else if parser.consume_word("URL") {
+        if local {
+            return Err(unsupported("LOAD DATA LOCAL URL is not implemented"));
+        }
         parser.expect_word("S3OPTION")?;
         s3_source(parser.options()?)?
     } else {
@@ -1220,7 +1270,17 @@ pub(crate) fn stream_text(
     sink: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<()> {
     check_cancel(cancel)?;
-    let file = std::fs::File::open(&input.source.path).map_err(|_| object_failure())?;
+    let file: Box<dyn Read + '_> = if input.source.local {
+        let stream = input
+            .source
+            .input
+            .as_ref()
+            .ok_or_else(|| unsupported("LOAD DATA LOCAL requires a client stream"))?;
+        // The stream is held by this statement only and its reader is consumed here.
+        Box::new(SharedInput(stream))
+    } else {
+        Box::new(std::fs::File::open(&input.source.path).map_err(|_| object_failure())?)
+    };
     read_text(
         BufReader::new(file),
         &input.source,
@@ -1232,6 +1292,16 @@ pub(crate) fn stream_text(
     )
 }
 
+struct SharedInput<'a>(&'a Mutex<Box<dyn Read + Send>>);
+impl Read for SharedInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("LOAD DATA stream poisoned"))?
+            .read(buf)
+    }
+}
+
 pub(crate) fn rows(
     source: &LoadSource,
     schema: &Schema,
@@ -1241,7 +1311,23 @@ pub(crate) fn rows(
 ) -> Result<Vec<Row>> {
     match source {
         LoadSource::Text(source) => {
-            let bytes = bounded_local_read(&source.path, cancel)?;
+            let bytes = if source.local {
+                let stream = source
+                    .input
+                    .as_ref()
+                    .ok_or_else(|| unsupported("LOAD DATA LOCAL requires a client stream"))?;
+                let mut bytes = Vec::new();
+                SharedInput(stream)
+                    .take(MAX_SCAN as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| object_failure())?;
+                if bytes.len() > MAX_SCAN {
+                    return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+                }
+                Bytes::from(bytes)
+            } else {
+                bounded_local_read(&source.path, cancel)?
+            };
             let mut rows = Vec::new();
             let columns = text_columns(schema, columns);
             read_text(

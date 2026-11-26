@@ -133,3 +133,29 @@ func TestPacketBudgetFragmentedAndPipelinedFrames(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalPacketBudgetIsIndependentOfCommandBudget(t *testing.T) {
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	// A LOCAL packet can exceed the normal command budget. Only the header is
+	// needed to prove the budget check does not reject it prematurely.
+	go func() { _, _ = peer.Write([]byte{0, 0, 80, 2}) }() // 5 MiB
+	bounded := &boundedConn{Conn: server}
+	bounded.beginLocal()
+	var header [4]byte
+	if _, err := io.ReadFull(bounded, header[:]); err != nil {
+		t.Fatalf("LOCAL packet rejected by command budget: %v", err)
+	}
+
+	other, sender := net.Pipe()
+	defer other.Close()
+	defer sender.Close()
+	go func() { _, _ = sender.Write([]byte{10, 0, 0, 2}) }()
+	limited := &boundedConn{Conn: other}
+	limited.beginLocal()
+	limited.remaining = 13 // packet plus header requires 14 bytes
+	if _, err := io.ReadFull(limited, header[:]); err == nil {
+		t.Fatal("packet exceeding LOCAL budget accepted")
+	}
+}

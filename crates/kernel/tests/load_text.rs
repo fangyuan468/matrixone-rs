@@ -3,6 +3,59 @@ mod common;
 use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
+#[test]
+fn local_stream_uses_client_bytes_and_rejects_interruption() {
+    use std::io::{self, Read};
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 {
+                return Err(io::Error::other("disconnected"));
+            }
+            self.0 = true;
+            let bytes = b"3,partial\n";
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE local_t(id INT PRIMARY KEY, value TEXT)",
+    );
+    let statement = "LOAD DATA LOCAL INFILE '/does-not-exist/client.csv' INTO TABLE local_t FIELDS TERMINATED BY ',' ENCLOSED BY '\"' ESCAPED BY '\\\\'";
+    assert_eq!(
+        session.local_infile(statement).unwrap().as_deref(),
+        Some("/does-not-exist/client.csv")
+    );
+    assert!(session.execute(statement, &[], false).is_err());
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        session
+            .execute_local(statement, Box::new(io::Cursor::new(b"1,one\n2,two\n")))
+            .unwrap()
+            .affected,
+        2
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        session
+            .execute_local(statement, Box::new(Interrupted(false)))
+            .is_err()
+    );
+    assert!(
+        session
+            .execute_local(statement, Box::new(io::Cursor::new(b"4,\"unfinished")))
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM local_t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(session.local_infile("LOAD DATA LOCAL INFILE {'filepath'='client.parq','format'='parquet'} INTO TABLE local_t").is_err());
+}
+
 fn load(path: &std::path::Path, table: &str) -> String {
     format!(
         "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY '|' LINES TERMINATED BY '\\n' PARALLEL 'true';",

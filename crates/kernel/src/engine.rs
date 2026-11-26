@@ -273,6 +273,7 @@ pub struct Session {
     last_insert_id: u64,
     sql_prepared: BTreeMap<String, (String, usize, String)>,
     user_variables: crate::user_variable::UserVariables,
+    local_input: RefCell<Option<Box<dyn std::io::Read + Send>>>,
 }
 
 impl Engine {
@@ -437,6 +438,7 @@ impl Engine {
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
             user_variables: BTreeMap::new(),
+            local_input: RefCell::new(None),
         }
     }
     /// Creates only an internal storage namespace. Authentication and account
@@ -1002,6 +1004,36 @@ fn execute_persistent_write(
 }
 
 impl Session {
+    /// Inspect and validate a LOCAL statement before requesting client data.
+    pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
+        if !crate::load::has_statement_prefix(sql) {
+            return Ok(None);
+        }
+        let command = crate::sql::compile(sql, &[], false)?;
+        let crate::sql::Command::Load(load) = command else {
+            return Ok(None);
+        };
+        let crate::load::LoadSource::Text(source) = load.source else {
+            return Ok(None);
+        };
+        if !source.local {
+            return Ok(None);
+        }
+        self.execute(sql, &[], true)?;
+        Ok(Some(source.path))
+    }
+
+    /// Execute with a statement-owned stream; EOF must mean successful client completion.
+    pub fn execute_local(
+        &mut self,
+        sql: &str,
+        input: Box<dyn std::io::Read + Send>,
+    ) -> Result<Reply> {
+        *self.local_input.borrow_mut() = Some(input);
+        let result = self.execute(sql, &[], false);
+        self.local_input.borrow_mut().take();
+        result
+    }
     /// Start an authenticated client without an implicitly selected database.
     pub fn clear_current_database(&mut self) {
         self.database.clear();
@@ -1117,7 +1149,7 @@ impl Session {
                 ..reply
             });
         }
-        let command = if self.remap_hint && self.principal.is_some() {
+        let mut command = if self.remap_hint && self.principal.is_some() {
             self.with_view(|view| {
                 let rules = role_rules::active(
                     &view,
@@ -1130,6 +1162,17 @@ impl Session {
         } else {
             crate::sql::compile(sql, params, prepare)?
         };
+        if let crate::sql::Command::Load(load) = &mut command
+            && let crate::load::LoadSource::Text(source) = &mut load.source
+            && source.local
+            && !prepare
+        {
+            let reader =
+                self.local_input.borrow_mut().take().ok_or_else(|| {
+                    Error::unsupported("LOAD DATA LOCAL requires a client stream")
+                })?;
+            source.input = Some(Mutex::new(reader));
+        }
         let cte_checks = if matches!(
             &command,
             crate::sql::Command::Select(..)

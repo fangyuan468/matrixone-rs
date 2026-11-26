@@ -11,7 +11,10 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 14.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 14.1: adds trusted in-process LOCAL stream requests. A bounded queue
+ * transfers chunks while execute runs on another thread; finish is the only
+ * successful end-of-stream and abort/connection failure is an error.
+ * ABI 14.0: bounded JSON request and owned batch reply, not an Arrow stream.
  * Binary scalar projections use binary column/cell kinds; cell values are JSON
  * arrays of byte integers, including zero and non-UTF-8 bytes. NULL is distinct.
  * ABI 13 gateways do not know binary kinds and must not be mixed.
@@ -41,8 +44,8 @@ const char *mors_kernel_version(void);
  * varchar remains advertised by feature bit 4 for bounded Unicode strings.
  * reply.insert_id and signed AUTO_INCREMENT remain advertised by bit 3.
  * vector64 JSON cells remain advertised by feature bit 2.
- * Input is borrowed only until mors_call returns. Maximum input: 64 KiB.
- * status=0: copy data before releasing token exactly once. Maximum reply: 4 MiB.
+ * Input is borrowed only until mors_call returns. Maximum input: 8 MiB.
+ * status=0: copy data before releasing token exactly once. Maximum reply: 8 MiB.
  * status!=0: no buffer was allocated. Freeing a missing token returns -1.
  */
 typedef struct {
