@@ -5,6 +5,8 @@ pub(crate) mod column_catalog;
 pub(crate) mod column_engine_read;
 #[path = "storage/column_engine/format.rs"]
 pub(crate) mod column_format;
+#[path = "storage/column_engine/layout.rs"]
+pub(crate) mod column_layout;
 #[path = "storage/column_engine/mvcc.rs"]
 pub(crate) mod column_mvcc;
 #[allow(dead_code)]
