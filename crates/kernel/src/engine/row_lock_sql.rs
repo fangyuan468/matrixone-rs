@@ -278,10 +278,7 @@ pub(super) fn candidate(
                         crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
                     )
             })
-            && !match &view {
-                View::Read(tx, _, _) => tx.has_column_layout().map_err(storage)?,
-                View::Write(tx, _, _) => tx.has_column_layout().map_err(storage)?,
-            };
+            && !view.table_has_column_blocks(&name)?;
         if write && !schema.indexes.is_empty() && !shared_write {
             return Ok(None);
         }
@@ -313,10 +310,9 @@ fn index_locks(
             !index.is_regular()
                 || index.columns.len() != 1
                 || index.prefix_lengths.iter().any(Option::is_some)
-                || !schema
-                    .fields
-                    .get(index.columns[0])
-                    .is_some_and(|field| field.kind.is_integer())
+                || !schema.fields.get(index.columns[0]).is_some_and(|field| {
+                    field.kind.is_integer() || matches!(field.kind, Kind::Varchar(_))
+                })
         })
     {
         return Ok(None);
@@ -363,12 +359,6 @@ fn index_locks(
         }
         new = Some(row);
     } else if let Some(assignments) = assignments {
-        if !assignments
-            .iter()
-            .all(|assignment| simple_literal(&assignment.value))
-        {
-            return Ok(None);
-        }
         for assignment in assignments {
             let AssignmentTarget::ColumnName(target) = &assignment.target else {
                 return Ok(None);
@@ -439,9 +429,16 @@ fn bounds(
         return None;
     };
     if *op == BinaryOperator::And {
-        let (a, b) = bounds(left, schema, context, false)?;
-        let (c, d) = bounds(right, schema, context, false)?;
-        return (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d)));
+        // Every matching row must satisfy each conjunct. An unrecognized
+        // conjunct can narrow this range, but cannot add rows outside it.
+        return match (
+            bounds(left, schema, context, false),
+            bounds(right, schema, context, false),
+        ) {
+            (Some((a, b)), Some((c, d))) => (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d))),
+            (Some(range), None) | (None, Some(range)) => Some(range),
+            (None, None) => None,
+        };
     }
     let (column, value, reversed) = match (
         crate::bind::unparenthesized(left),

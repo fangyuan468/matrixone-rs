@@ -1,5 +1,33 @@
 # ADR 0175 · Rocks 文本 LOAD 写工作区（第一阶段）
 
+## 2026-11-26：Rocks 显式写事务语句检查点候选
+
+本节更新下列历史段落中“不能成功弹出保存点”和“未提供语句检查点”的描述。
+普通显式写事务从现有写事务 owner 建立语句检查点；成功释放原生保存点，
+错误按嵌套深度撤回写批，再恢复列块失效提示和历史 Pending。首次前像
+只在写入 Pending 时登记该语句新增的键，失败删除新增键并恢复注册、策略
+和删除目录的原有长度及布局提示；前序语句的前像不变。列块累计字节、
+generation 已封存字节和代号继续累计，避免失败重试绕过资源预算；未
+引用的 generation 仍由启动时孤儿回收。逻辑锁保留至事务结束，原生锁
+由 Rocks 保存点回退处理；独立提交的 sequence 沿用不回退行为。自动提交
+失败仍丢弃整个写事务。文本 LOAD 和 generation 的嵌套 stage 使用同一个
+保存点 owner；成功的嵌套保存点也弹出，不再在事务内无限增长。
+
+固定依赖 rocksdb 0.25.0 对应 RocksDB 11.8.1 的 C++ Transaction 支持
+`PopSavePoint`，其 C 和 Rust 接口未提供调用。仓库保留该 Rust 包的
+Apache-2.0 许可源码并增补安全 Rust 包装及隐藏符号 C++ 适配层，适配层与
+该版本 `db/c.cc` 的 `rocksdb_transaction_t` 布局一致；构建使用同一
+`librocksdb-sys` 来源的头文件。构建静态检查固定版本，并拒绝自带
+`ROCKSDB_LIB_DIR` 或 `ROCKSDB_INCLUDE_DIR`，避免将此私有布局用于未经
+验证的外部库；升级时必须重新核对布局。回退或释放失败使事务中毒并
+沿用致命存储错误处理。
+
+该候选不提供普通 DML 分段溢写、事务总内存上限或 redb 多语句检查点；
+语句内新增前像键日志与变更量成正比，已有历史 Pending 的内存仍不受总量
+预算约束。固定 MO `disttae/types.go::IncrStatementID` 和
+`RollbackLastStatement` 管理语句边界；两种存储机制不同。测试与剩余缺口
+以本轮 transactions RESULT 为准，不能仅据此声明完整 MO 事务兼容。
+
 ## 2026-11-26：普通文本 LOAD 的 DOUBLE
 
 无精度声明的 DOUBLE 文本字段在 LOAD 解析阶段严格转换有限十进制数，
