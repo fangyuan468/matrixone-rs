@@ -353,6 +353,8 @@ impl Engine {
             .insert("default", 1)
             .map_err(storage)?;
         crate::object_ids::migrate(&tx)?;
+        #[cfg(feature = "rocks-sql")]
+        tx.upgrade_no_primary_history().map_err(storage)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
         #[cfg(not(feature = "rocks-sql"))]
         let redb_page_bytes = tx.stats().map_err(storage)?.page_size();

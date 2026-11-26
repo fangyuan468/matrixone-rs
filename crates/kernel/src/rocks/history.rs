@@ -21,10 +21,12 @@ const LAYOUT_SUFFIX_V2: &[u8] = b"+pitr-v2";
 const LAYOUT_SUFFIX_V3: &[u8] = b"+pitr-v3";
 const LAYOUT_SUFFIX_V4: &[u8] = b"+pitr-v4";
 const LAYOUT_SUFFIX_V5: &[u8] = b"+pitr-v5";
+const LAYOUT_SUFFIX_V6: &[u8] = b"+pitr-v6";
 
 pub(super) fn base_layout(marker: &[u8]) -> &[u8] {
     marker
-        .strip_suffix(LAYOUT_SUFFIX_V5)
+        .strip_suffix(LAYOUT_SUFFIX_V6)
+        .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V5))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V4))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V3))
         .or_else(|| marker.strip_suffix(LAYOUT_SUFFIX_V2))
@@ -37,13 +39,16 @@ pub(super) fn protected_layout(marker: &[u8]) -> bool {
         || marker.ends_with(LAYOUT_SUFFIX_V3)
         || marker.ends_with(LAYOUT_SUFFIX_V4)
         || marker.ends_with(LAYOUT_SUFFIX_V5)
+        || marker.ends_with(LAYOUT_SUFFIX_V6)
 }
 pub(super) fn plain_row_layout(marker: &[u8]) -> bool {
     protected_layout(marker) && base_layout(marker) == b"&str:&[u8]"
 }
 
 pub(super) fn preserve_layout(marker: Option<&[u8]>, layout: &[u8]) -> Vec<u8> {
-    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V5)) {
+    if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V6)) {
+        [layout, LAYOUT_SUFFIX_V6].concat()
+    } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V5)) {
         [layout, LAYOUT_SUFFIX_V5].concat()
     } else if marker.is_some_and(|m| m.ends_with(LAYOUT_SUFFIX_V4)) {
         [layout, LAYOUT_SUFFIX_V4].concat()
@@ -104,6 +109,23 @@ pub(crate) struct NewHistoryPolicy<'a> {
     pub(crate) account_name: &'a str,
     pub(crate) level: &'a str,
 }
+
+#[derive(Debug)]
+pub(crate) enum PolicyConflict {
+    Name,
+    Target,
+}
+
+impl std::fmt::Display for PolicyConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Name => "PITR policy already exists",
+            Self::Target => "PITR policy already exists for target",
+        })
+    }
+}
+
+impl std::error::Error for PolicyConflict {}
 
 #[derive(Serialize, Deserialize)]
 struct Policy {
@@ -567,9 +589,7 @@ impl WriteTransaction {
                 let decoded: crate::types::Row =
                     serde_json::from_slice(&bytes).map_err(io::Error::other)?;
                 if decoded.len() != schema.fields.len()
-                    || crate::storage::primary_row_key(table, &schema, &decoded)
-                        .map_err(|e| io::Error::other(e.message))?
-                        != row
+                    || !valid_historical_identity(table, &schema, &decoded, &row)?
                 {
                     return Err(io::Error::other("invalid historical row identity"));
                 }
@@ -583,15 +603,42 @@ impl WriteTransaction {
     }
 }
 
+fn valid_historical_identity(
+    table: &str,
+    schema: &Schema,
+    row: &crate::types::Row,
+    key: &str,
+) -> Result<bool> {
+    if schema.primary.is_empty() {
+        let Some(encoded) = key.strip_prefix(&format!("{table}/")) else {
+            return Ok(false);
+        };
+        if encoded.len() != 16
+            || !encoded
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Ok(false);
+        }
+        let id = (u64::from_str_radix(encoded, 16).map_err(io::Error::other)? ^ (1 << 63)) as i64;
+        Ok(id > 0)
+    } else {
+        Ok(crate::storage::primary_row_key(table, schema, row)
+            .map_err(|e| io::Error::other(e.message))?
+            == key)
+    }
+}
+
 fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result<()> {
     if schema.view
         || !schema.indexes.is_empty()
         || !schema.foreign_keys.is_empty()
         || schema.fields.iter().any(|field| field.auto_increment)
-        || !schema
-            .single_primary()
-            .and_then(|i| schema.fields.get(i))
-            .is_some_and(|field| field.kind.is_integer())
+        || (!schema.primary.is_empty()
+            && !schema
+                .single_primary()
+                .and_then(|i| schema.fields.get(i))
+                .is_some_and(|field| field.kind.is_integer()))
     {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -640,6 +687,86 @@ fn validate_shape(tx: &WriteTransaction, table: &str, schema: &Schema) -> Result
 }
 
 impl WriteTransaction {
+    /// Upgrade previously skipped no-primary tables before sessions can write.
+    /// The newly registered tables start at this transaction's commit, not at
+    /// the older policy time, because their earlier mutations were not recorded.
+    pub(crate) fn upgrade_no_primary_history(&self) -> Result<()> {
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        if marker.ends_with(LAYOUT_SUFFIX_V6) {
+            return Ok(());
+        }
+        let policies = policy_entries(table::Source::Write(self))?;
+        if policies.is_empty() {
+            return Ok(());
+        }
+        let tables = self.catalog_tables()?;
+        let catalog_bytes = tables.iter().try_fold(0usize, |total, (name, schema)| {
+            let bytes = serde_json::to_vec(schema).map_err(io::Error::other)?;
+            Ok::<_, io::Error>(total.saturating_add(name.len()).saturating_add(bytes.len()))
+        })?;
+        let mut checks = 0usize;
+        let mut scan_bytes = 0usize;
+        for (physical, schema) in &tables {
+            if !schema.primary.is_empty() || schema.view || self.history_registered(physical)? {
+                continue;
+            }
+            let mut covered = false;
+            for (_, policy) in &policies {
+                checks = checks.saturating_add(1);
+                if checks > crate::types::MAX_SCAN / 64 {
+                    return Err(io::Error::other("PITR upgrade exceeds matching budget"));
+                }
+                covered |= covers(policy, physical, schema)?;
+            }
+            if !covered {
+                continue;
+            }
+            // validate_shape scans the catalog for inbound references. Bound
+            // the aggregate work instead of applying only a per-table limit.
+            scan_bytes = scan_bytes.saturating_add(catalog_bytes);
+            if scan_bytes > crate::types::MAX_SCAN {
+                return Err(io::Error::other("PITR upgrade exceeds catalog scan budget"));
+            }
+            if let Err(error) = validate_shape(self, physical, schema) {
+                if error.kind() == io::ErrorKind::Unsupported {
+                    continue;
+                }
+                return Err(error);
+            }
+            if generation::published(self, physical)? {
+                continue;
+            }
+            self.ensure_table_history(
+                physical,
+                schema
+                    .id
+                    .ok_or_else(|| io::Error::other("missing history table identity"))?,
+            )?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("pitr_upgrade_rule")
+                .map_err(|error| io::Error::other(error.message))?;
+        }
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        self.tx
+            .put(
+                b"\0rows_v1",
+                [base_layout(&marker), LAYOUT_SUFFIX_V6].concat(),
+            )
+            .map_err(io::Error::other)?;
+        #[cfg(test)]
+        crate::ownership::checkpoint("pitr_upgrade_marker")
+            .map_err(|error| io::Error::other(error.message))?;
+        Ok(())
+    }
+
     fn enable_hierarchy(&self) -> Result<()> {
         self.enable_policy_directory()?;
         let marker = self
@@ -652,7 +779,9 @@ impl WriteTransaction {
                 b"\0rows_v1",
                 [
                     base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                    if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                        LAYOUT_SUFFIX_V6
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
                         LAYOUT_SUFFIX_V5
                     } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
                         LAYOUT_SUFFIX_V4
@@ -804,7 +933,9 @@ impl WriteTransaction {
                 b"\0rows_v1",
                 [
                     base_layout(&marker),
-                    if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                    if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                        LAYOUT_SUFFIX_V6
+                    } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
                         LAYOUT_SUFFIX_V5
                     } else if marker.ends_with(LAYOUT_SUFFIX_V4) {
                         LAYOUT_SUFFIX_V4
@@ -936,7 +1067,15 @@ impl WriteTransaction {
         self.tx
             .put(
                 b"\0rows_v1",
-                [base_layout(&marker), LAYOUT_SUFFIX_V5].concat(),
+                [
+                    base_layout(&marker),
+                    if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                        LAYOUT_SUFFIX_V6
+                    } else {
+                        LAYOUT_SUFFIX_V5
+                    },
+                ]
+                .concat(),
             )
             .map_err(io::Error::other)?;
         self.history.dropped.borrow_mut().push(lifecycle_key);
@@ -1024,7 +1163,7 @@ impl WriteTransaction {
             return if if_not_exists {
                 Ok(())
             } else {
-                Err(io::Error::other("PITR policy already exists"))
+                Err(io::Error::other(PolicyConflict::Name))
             };
         }
         if !(1..=100).contains(&hours) || !["h", "d", "mo", "y"].contains(&unit) {
@@ -1039,10 +1178,21 @@ impl WriteTransaction {
             let (creator, _) =
                 namespace(std::str::from_utf8(&key[POLICY.len()..]).map_err(io::Error::other)?)?;
             if creator == owner && existing.level == level && existing.table == table {
-                return Err(io::Error::other("PITR policy already exists for target"));
+                return Err(io::Error::other(PolicyConflict::Target));
             }
         }
         self.enable_hierarchy()?;
+        let marker = self
+            .tx
+            .get(b"\0rows_v1")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing row layout"))?;
+        self.tx
+            .put(
+                b"\0rows_v1",
+                [base_layout(&marker), LAYOUT_SUFFIX_V6].concat(),
+            )
+            .map_err(io::Error::other)?;
         let mut policy = Policy {
             table: table.to_owned(),
             id,
@@ -1308,9 +1458,7 @@ impl WriteTransaction {
                 let decoded: crate::types::Row =
                     serde_json::from_slice(bytes).map_err(io::Error::other)?;
                 if decoded.len() != schema.fields.len()
-                    || crate::storage::primary_row_key(table, &schema, &decoded)
-                        .map_err(|e| io::Error::other(e.message))?
-                        != row
+                    || !valid_historical_identity(table, &schema, &decoded, &row)?
                 {
                     return Err(io::Error::other("invalid historical row identity"));
                 }
@@ -1476,7 +1624,9 @@ impl WriteTransaction {
                     b"\0rows_v1",
                     [
                         base_layout(&marker),
-                        if marker.ends_with(LAYOUT_SUFFIX_V5) {
+                        if marker.ends_with(LAYOUT_SUFFIX_V6) {
+                            LAYOUT_SUFFIX_V6
+                        } else if marker.ends_with(LAYOUT_SUFFIX_V5) {
                             LAYOUT_SUFFIX_V5
                         } else {
                             LAYOUT_SUFFIX_V4
@@ -1693,6 +1843,232 @@ mod tests {
         storage::{CATALOG, ROWS, row_key},
         types::Cell,
     };
+
+    #[test]
+    fn legacy_hierarchy_registers_no_primary_only_from_upgrade_commit() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-upgrade-{}-{}",
+            std::process::id(),
+            now()?
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("CREATE TABLE t(v INT)", &[], false)
+                .unwrap();
+            session
+                .execute("INSERT INTO t VALUES(7),(7)", &[], false)
+                .unwrap();
+            session
+                .execute("CREATE PITR p FOR DATABASE default RANGE 1 'h'", &[], false)
+                .unwrap();
+        }
+        // Construct the old on-disk state: the older hierarchy policy skipped
+        // this table entirely. This is a fixture, not an old-binary test.
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let tx = db.begin_write()?;
+            tx.tx
+                .delete(key(RULE, b"default.t"))
+                .map_err(io::Error::other)?;
+            tx.tx
+                .put(b"\0rows_v1", b"&str:&[u8]+pitr-v5")
+                .map_err(io::Error::other)?;
+            tx.commit()?;
+        }
+        let before = now()?;
+        let id;
+        let baseline;
+        {
+            let engine = Engine::open(&root).unwrap();
+            drop(engine);
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let read = db.begin_read()?;
+            let rule = decode_rule(
+                &read
+                    .snapshot
+                    .get(key(RULE, b"default.t"))
+                    .map_err(io::Error::other)?
+                    .unwrap(),
+            )?;
+            id = rule.id;
+            baseline = rule.baseline;
+            assert!(baseline >= before);
+            assert!(
+                read.history_row("default.t", id, &row_key("default.t", 1), before)
+                    .is_err()
+            );
+            assert!(
+                read.snapshot
+                    .get(b"\0rows_v1")
+                    .map_err(io::Error::other)?
+                    .unwrap()
+                    .ends_with(LAYOUT_SUFFIX_V6)
+            );
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut session = engine.session();
+            session.execute("DELETE FROM t", &[], false).unwrap();
+        }
+        {
+            let db = Database::builder().open(root.join("mors.rocks"))?;
+            let read = db.begin_read()?;
+            let value = read
+                .history_row("default.t", id, &row_key("default.t", 1), baseline + 1)?
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<crate::types::Row>(&value).map_err(io::Error::other)?,
+                vec![Cell::Int(7)]
+            );
+            let value = read
+                .history_row("default.t", id, &row_key("default.t", 2), baseline + 1)?
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<crate::types::Row>(&value).map_err(io::Error::other)?,
+                vec![Cell::Int(7)]
+            );
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_fault_child() {
+        let Ok(path) = std::env::var("MORS_TEST_PITR_UPGRADE_PATH") else {
+            return;
+        };
+        let error = Engine::open(std::path::Path::new(&path))
+            .err()
+            .expect("upgrade must fail");
+        assert!(error.message.contains("injected ownership failure"));
+    }
+
+    #[test]
+    fn legacy_no_primary_upgrade_failure_and_kill_are_atomic() -> Result<()> {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        for stage in ["pitr_upgrade_rule", "pitr_upgrade_marker"] {
+            for mode in ["fail", "crash"] {
+                let root = std::env::temp_dir().join(format!(
+                    "mors-pitr-upgrade-fault-{}-{stage}-{mode}-{}",
+                    std::process::id(),
+                    now()?
+                ));
+                {
+                    let engine = Engine::open(&root).unwrap();
+                    let mut s = engine.session();
+                    s.execute("CREATE TABLE a(v INT)", &[], false).unwrap();
+                    s.execute("CREATE TABLE b(v INT)", &[], false).unwrap();
+                    s.execute("INSERT INTO a VALUES(7),(7)", &[], false)
+                        .unwrap();
+                    s.execute("INSERT INTO b VALUES(8)", &[], false).unwrap();
+                    s.execute("CREATE PITR p FOR DATABASE default RANGE 1 'h'", &[], false)
+                        .unwrap();
+                }
+                let data = root.join("mors.rocks");
+                {
+                    let db = Database::builder().open(&data)?;
+                    let tx = db.begin_write()?;
+                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
+                        tx.tx.delete(key(RULE, table)).map_err(io::Error::other)?;
+                    }
+                    tx.tx
+                        .put(b"\0rows_v1", b"&str:&[u8]+pitr-v5")
+                        .map_err(io::Error::other)?;
+                    tx.commit()?;
+                }
+                let log = root.join("child.log");
+                let mut child = Command::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        "rocks::history::tests::upgrade_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_PITR_UPGRADE_PATH", &root)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(std::fs::File::create(&log)?))
+                    .spawn()?;
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if mode == "crash"
+                        && std::fs::read_to_string(&log)?
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        child.kill()?;
+                        child.wait()?;
+                        break;
+                    }
+                    if let Some(status) = child.try_wait()? {
+                        assert!(
+                            mode == "fail" && status.success(),
+                            "{}",
+                            std::fs::read_to_string(&log)?
+                        );
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("PITR upgrade child timed out");
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                {
+                    let db = Database::builder().open(&data)?;
+                    let read = db.begin_read()?;
+                    assert_eq!(
+                        read.snapshot
+                            .get(b"\0rows_v1")
+                            .map_err(io::Error::other)?
+                            .unwrap()
+                            .as_slice(),
+                        b"&str:&[u8]+pitr-v5"
+                    );
+                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
+                        assert!(
+                            read.snapshot
+                                .get(key(RULE, table))
+                                .map_err(io::Error::other)?
+                                .is_none()
+                        );
+                    }
+                }
+                drop(Engine::open(&root).unwrap());
+                {
+                    let db = Database::builder().open(&data)?;
+                    let read = db.begin_read()?;
+                    assert!(
+                        read.snapshot
+                            .get(b"\0rows_v1")
+                            .map_err(io::Error::other)?
+                            .unwrap()
+                            .ends_with(LAYOUT_SUFFIX_V6)
+                    );
+                    for table in [b"default.a".as_slice(), b"default.b".as_slice()] {
+                        assert!(
+                            read.snapshot
+                                .get(key(RULE, table))
+                                .map_err(io::Error::other)?
+                                .is_some()
+                        );
+                    }
+                }
+                std::fs::remove_dir_all(root)?;
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn injected_equal_wall_clock_preserves_committed_order_and_sql_target() -> Result<()> {
@@ -2006,7 +2382,7 @@ mod tests {
             let tx = db.begin_read()?;
             assert_eq!(
                 tx.snapshot.get(b"\0rows_v1").unwrap().unwrap().as_slice(),
-                b"&str:&[u8]+pitr-v4"
+                b"&str:&[u8]+pitr-v6"
             );
         }
         std::fs::remove_dir_all(root)?;

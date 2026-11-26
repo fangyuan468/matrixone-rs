@@ -450,13 +450,19 @@ pub(super) fn execute(
             if name == "sys_mo_catalog_pitr" {
                 return Err(crate::types::bad("PITR name is reserved"));
             }
-            if *if_not_exists
-                && tx
-                    .history_policy_exists(&crate::storage::tenant_key(session.tenant, name))
-                    .map_err(invalid)?
+            if tx
+                .history_policy_exists(&crate::storage::tenant_key(session.tenant, name))
+                .map_err(invalid)?
             {
-                check_cancel(&session.cancel)?;
-                return Ok(Some(Reply::default()));
+                if *if_not_exists {
+                    check_cancel(&session.cancel)?;
+                    return Ok(Some(Reply::default()));
+                }
+                return Err(Error::new(
+                    1105,
+                    "HY000",
+                    format!("internal error: pitr {name} already exists"),
+                ));
             }
             let (level, physical, id, target_tenant) = match target {
                 Target::Account(account) => {
@@ -514,6 +520,7 @@ pub(super) fn execute(
                     )
                 }
             };
+            let account_name = publication::account_name(&view, target_tenant)?;
             tx.create_history_policy(crate::rocks::history::NewHistoryPolicy {
                 policy_key: &crate::storage::tenant_key(session.tenant, name),
                 table: &physical,
@@ -521,10 +528,31 @@ pub(super) fn execute(
                 hours: *hours,
                 unit,
                 if_not_exists: *if_not_exists,
-                account_name: &publication::account_name(&view, target_tenant)?,
+                account_name: &account_name,
                 level,
             })
-            .map_err(invalid)?;
+            .map_err(|error| {
+                use crate::rocks::history::PolicyConflict;
+                let conflict = error
+                    .get_ref()
+                    .and_then(|source| source.downcast_ref::<PolicyConflict>());
+                let message = match conflict {
+                    Some(PolicyConflict::Name) => format!("pitr {name} already exists"),
+                    Some(PolicyConflict::Target) => match target {
+                        Target::Account(_) => {
+                            format!("account `{account_name}` already has a pitr")
+                        }
+                        Target::Database(database) => {
+                            format!("database `{database}` already has a pitr")
+                        }
+                        Target::Table(database, table) => {
+                            format!("database `{database}` table `{table}` already has a pitr")
+                        }
+                    },
+                    None => return invalid(error),
+                };
+                Error::new(1105, "HY000", format!("internal error: {message}"))
+            })?;
             check_cancel(&session.cancel)?;
             tx.commit()
                 .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
@@ -677,6 +705,106 @@ mod tests {
             .to_string()
     }
     #[test]
+    fn no_primary_history_restores_duplicate_rows_and_reused_keys_after_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-no-primary-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first;
+        let second;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE TABLE t(v INT)");
+            sql(&mut s, "INSERT INTO t VALUES(7),(7),(2)");
+            sql(&mut s, "CREATE PITR p FOR TABLE default t RANGE 1 'h'");
+            sql(&mut s, "CREATE SNAPSHOT saved FOR TABLE default t");
+            first = stamp();
+            sql(&mut s, "DELETE FROM t WHERE v=2");
+            sql(&mut s, "INSERT INTO t VALUES(3)");
+            second = stamp();
+            sql(&mut s, "DELETE FROM t");
+            sql(&mut s, "INSERT INTO t VALUES(9),(9)");
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{second}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t ORDER BY v").rows,
+                vec![vec![Cell::Int(3)], vec![Cell::Int(7)], vec![Cell::Int(7)]]
+            );
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{first}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t ORDER BY v").rows,
+                vec![vec![Cell::Int(2)], vec![Cell::Int(7)], vec![Cell::Int(7)]]
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t{snapshot=saved} ORDER BY v").rows,
+                vec![vec![Cell::Int(2)], vec![Cell::Int(7)], vec![Cell::Int(7)]]
+            );
+            sql(&mut s, "DROP PITR p");
+            assert!(
+                s.execute(
+                    &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{first}'"),
+                    &[],
+                    false
+                )
+                .is_err()
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn database_policy_restores_dropped_no_primary_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-no-primary-drop-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cut;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE PITR p FOR DATABASE default RANGE 1 'h'");
+            sql(&mut s, "CREATE TABLE t(v INT)");
+            sql(&mut s, "INSERT INTO t VALUES(4),(4),(5)");
+            cut = stamp();
+            sql(&mut s, "UPDATE t SET v=8 WHERE v=5");
+            sql(&mut s, "DROP TABLE t");
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(
+                &mut s,
+                &format!("RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"),
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM t ORDER BY v").rows,
+                vec![vec![Cell::Int(4)], vec![Cell::Int(4)], vec![Cell::Int(5)]]
+            );
+            sql(&mut s, "INSERT INTO t VALUES(6)");
+            assert_eq!(sql(&mut s, "SELECT v FROM t ORDER BY v").rows.len(), 4);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn database_policy_restores_dropped_identity_after_restart() {
         let root = std::env::temp_dir().join(format!(
             "mors-pitr-dropped-{}-{}",
@@ -692,8 +820,8 @@ mod tests {
             let mut s = engine.session();
             sql(&mut s, "CREATE PITR a RANGE 1 'h'");
             sql(&mut s, "CREATE PITR p FOR DATABASE default RANGE 1 'h'");
-            sql(&mut s, "CREATE TABLE complex(v INT)");
-            sql(&mut s, "INSERT INTO complex VALUES(7)");
+            sql(&mut s, "CREATE TABLE complex(v INT, w INT, INDEX idx(w))");
+            sql(&mut s, "INSERT INTO complex(v) VALUES(7)");
             sql(
                 &mut s,
                 "CREATE VIEW protected_view AS SELECT v FROM complex",
@@ -1165,7 +1293,10 @@ mod tests {
                 sql(&mut sys, "SELECT v FROM d.existing").rows,
                 vec![vec![Cell::Int(10)]]
             );
-            sql(&mut sys, "CREATE TABLE d.unsupported(id INT, v INT)");
+            sql(
+                &mut sys,
+                "CREATE TABLE d.unsupported(id INT, v INT, INDEX idx(v))",
+            );
             let unsupported_cut = stamp();
             let error = sys.execute(&format!("RESTORE ACCOUNT sys DATABASE d TABLE unsupported FROM PITR dbp '{unsupported_cut}'"), &[], false).unwrap_err();
             assert!(
@@ -1234,6 +1365,54 @@ mod tests {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn duplicate_policy_errors_match_mo_target_and_name() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-duplicates-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE DATABASE d");
+            sql(&mut s, "CREATE TABLE d.t(id INT PRIMARY KEY)");
+            sql(&mut s, "CREATE PITR a FOR ACCOUNT RANGE 1 'h'");
+            sql(&mut s, "CREATE PITR b FOR DATABASE d RANGE 1 'h'");
+            sql(&mut s, "CREATE PITR c FOR TABLE d t RANGE 1 'h'");
+            for (statement, expected) in [
+                (
+                    "CREATE PITR other FOR ACCOUNT RANGE 1 'd'",
+                    "internal error: account `sys` already has a pitr",
+                ),
+                (
+                    "CREATE PITR other FOR DATABASE d RANGE 1 'd'",
+                    "internal error: database `d` already has a pitr",
+                ),
+                (
+                    "CREATE PITR other FOR TABLE d t RANGE 1 'd'",
+                    "internal error: database `d` table `t` already has a pitr",
+                ),
+                (
+                    "CREATE PITR a FOR DATABASE missing RANGE 1 'h'",
+                    "internal error: pitr a already exists",
+                ),
+            ] {
+                let error = s.execute(statement, &[], false).unwrap_err();
+                assert_eq!((error.code, error.message.as_str()), (1105, expected));
+            }
+            sql(
+                &mut s,
+                "CREATE PITR IF NOT EXISTS a FOR DATABASE missing RANGE 1 'h'",
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn directory_and_show_follow_durable_policy_lifecycle_and_tenant() {
         let root = std::env::temp_dir().join(format!(
