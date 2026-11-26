@@ -655,13 +655,13 @@ mod tests {
             let snapshot = after.snapshot();
             let catalog = catalog::catalog_snapshot(snapshot, 1, 2).unwrap();
             assert_eq!(catalog.generation, 1);
+            let page = catalog.block_pages().next_page(1).unwrap();
             assert_eq!(
                 snapshot.column_get(&index_key).unwrap().unwrap(),
                 3u64.to_be_bytes()
             );
             let payload =
-                catalog::read_column(snapshot, 1, 2, 3, &catalog.blocks[0].columns[2], 1024)
-                    .unwrap();
+                catalog::read_column(snapshot, 1, 2, 3, &page[0].columns[2], 1024).unwrap();
             assert_eq!(payload, format::FIXTURE_U64_COLUMN);
         }
         std::fs::remove_dir_all(dir).unwrap();

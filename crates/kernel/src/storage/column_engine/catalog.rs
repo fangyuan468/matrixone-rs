@@ -171,13 +171,104 @@ pub(crate) struct BlockMeta {
 struct Head {
     schema_version: u64,
     generation: u64,
-    blocks: Vec<u64>,
+    block_count: u64,
 }
-#[derive(Debug)]
-pub(crate) struct CatalogSnapshot {
+pub(crate) struct CatalogSnapshot<'a> {
+    view: &'a ReadTransaction,
+    tenant: u64,
+    table: u64,
     pub schema: SchemaVersion,
     pub generation: u64,
-    pub blocks: Vec<BlockMeta>,
+    pub block_count: u64,
+}
+
+pub(crate) struct BlockPages<'a> {
+    catalog: &'a CatalogSnapshot<'a>,
+    after: Option<u64>,
+    remaining: u64,
+    done: bool,
+}
+
+impl CatalogSnapshot<'_> {
+    pub(crate) fn block_pages(&self) -> BlockPages<'_> {
+        BlockPages {
+            catalog: self,
+            after: None,
+            remaining: self.block_count,
+            done: false,
+        }
+    }
+}
+
+impl BlockPages<'_> {
+    /// Read at most one page of block metadata from the original snapshot.
+    pub(crate) fn next_page(&mut self, limit: usize) -> Result<Vec<BlockMeta>> {
+        if limit == 0 {
+            return Err(invalid("block page limit must be positive"));
+        }
+        if self.done {
+            return Ok(Vec::new());
+        }
+        let catalog = self.catalog;
+        let mut prefix = table_prefix(KeyKind::Block, catalog.tenant, catalog.table);
+        prefix.extend_from_slice(&catalog.generation.to_be_bytes());
+        let mut start = prefix.clone();
+        if let Some(id) = self.after {
+            start.extend_from_slice(&id.to_be_bytes());
+            start.push(0);
+        }
+        let count = limit.min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let last_page = count as u64 == self.remaining;
+        let scan = if last_page {
+            count
+                .checked_add(1)
+                .ok_or_else(|| invalid("block page limit overflow"))?
+        } else {
+            count
+        };
+        let mut items = catalog.view.column_page(&prefix, &start, scan)?;
+        let mut blocks = Vec::new();
+        let mut schemas = BTreeMap::new();
+        for _ in 0..count {
+            let (key, value) = items
+                .next()
+                .transpose()?
+                .ok_or_else(|| invalid("missing published block directory entry"))?;
+            let id = key
+                .strip_prefix(prefix.as_slice())
+                .and_then(|suffix| suffix.try_into().ok())
+                .map(u64::from_be_bytes)
+                .ok_or_else(|| invalid("invalid block directory key"))?;
+            let block: BlockMeta = decode(&value)?;
+            if block.block_id != id || block.schema_version > catalog.schema.version {
+                return Err(invalid("block ID or schema version mismatch"));
+            }
+            let schema = if block.schema_version == catalog.schema.version {
+                &catalog.schema
+            } else {
+                match schemas.entry(block.schema_version) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let old: SchemaVersion = load_snapshot(
+                            catalog.view,
+                            &schema_key(catalog.tenant, catalog.table, block.schema_version),
+                        )?;
+                        old.validate()?;
+                        entry.insert(old)
+                    }
+                }
+            };
+            validate_block(&block, schema)?;
+            blocks.push(block);
+        }
+        if last_page && items.next().transpose()?.is_some() {
+            return Err(invalid("unexpected extra block directory entry"));
+        }
+        self.remaining -= count as u64;
+        self.after = blocks.last().map(|block| block.block_id).or(self.after);
+        self.done = last_page;
+        Ok(blocks)
+    }
 }
 
 fn load_tx<T: DeserializeOwned>(tx: &WriteTransaction, key: &[u8]) -> Result<T> {
@@ -253,7 +344,7 @@ pub(crate) fn create(
         encode(&Head {
             schema_version: schema.version,
             generation: 0,
-            blocks: Vec::new(),
+            block_count: 0,
         })?,
     )
 }
@@ -351,17 +442,17 @@ pub(crate) fn publish(
         encode(&Head {
             schema_version: schema.version,
             generation,
-            blocks: blocks.iter().map(|block| block.block_id).collect(),
+            block_count: blocks.len() as u64,
         })?,
     )
 }
 
-/// Resolve directory metadata from the supplied snapshot without fetching column values.
+/// Resolve the table root and schema. Block metadata and column data are read on demand.
 pub(crate) fn catalog_snapshot(
     view: &ReadTransaction,
     tenant: u64,
     table: u64,
-) -> Result<CatalogSnapshot> {
+) -> Result<CatalogSnapshot<'_>> {
     let head: Head = load_snapshot(view, &head_key(tenant, table))?;
     let schema: SchemaVersion =
         load_snapshot(view, &schema_key(tenant, table, head.schema_version))?;
@@ -369,33 +460,13 @@ pub(crate) fn catalog_snapshot(
     if schema.version != head.schema_version {
         return Err(invalid("schema reference mismatch"));
     }
-    let mut blocks = Vec::with_capacity(head.blocks.len());
-    let mut ids = BTreeSet::new();
-    for id in &head.blocks {
-        if !ids.insert(*id) {
-            return Err(invalid("duplicate block reference"));
-        }
-        let block: BlockMeta =
-            load_snapshot(view, &block_key(tenant, table, head.generation, *id))?;
-        if block.block_id != *id {
-            return Err(invalid("block ID mismatch"));
-        }
-        let old_schema: SchemaVersion = if block.schema_version == schema.version {
-            schema.clone()
-        } else {
-            load_snapshot(view, &schema_key(tenant, table, block.schema_version))?
-        };
-        old_schema.validate()?;
-        if old_schema.version != block.schema_version {
-            return Err(invalid("schema reference mismatch"));
-        }
-        validate_block(&block, &old_schema)?;
-        blocks.push(block);
-    }
     Ok(CatalogSnapshot {
+        view,
+        tenant,
+        table,
         schema,
         generation: head.generation,
-        blocks,
+        block_count: head.block_count,
     })
 }
 
@@ -676,7 +747,9 @@ mod tests {
             assert_eq!(
                 catalog_snapshot(&db.begin_read().unwrap(), 1, 2)
                     .unwrap()
-                    .blocks
+                    .block_pages()
+                    .next_page(2)
+                    .unwrap()
                     .len(),
                 1
             );
@@ -692,7 +765,9 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.column_delete(block_key(1, 2, 1, 9)).unwrap();
             tx.commit().unwrap();
-            assert!(catalog_snapshot(&db.begin_read().unwrap(), 1, 2).is_err());
+            let view = db.begin_read().unwrap();
+            let catalog = catalog_snapshot(&view, 1, 2).unwrap();
+            assert!(catalog.block_pages().next_page(2).is_err());
         }
     }
     #[test]
@@ -710,7 +785,9 @@ mod tests {
         assert!(
             catalog_snapshot(&db.begin_read().unwrap(), 1, 2)
                 .unwrap()
-                .blocks
+                .block_pages()
+                .next_page(2)
+                .unwrap()
                 .is_empty()
         );
         schema.drop_column(2).unwrap();
@@ -728,6 +805,45 @@ mod tests {
         let tx = db.begin_write().unwrap();
         assert!(publish(&tx, 1, 2, 1, &illegal, &[]).is_err());
     }
+
+    #[test]
+    fn block_pages_keep_order_and_snapshot_across_layout_publication() {
+        let root = TestDir::new();
+        let db = root.open();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let blocks = [u64::MAX, 3, 7].map(|id| stage(&tx, id, &[0, 1, 2]));
+        publish(&tx, 1, 2, 0, &schema, &blocks).unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        let catalog = catalog_snapshot(&view, 1, 2).unwrap();
+        assert_eq!((catalog.generation, catalog.block_count), (1, 3));
+        let mut pages = catalog.block_pages();
+        assert!(pages.next_page(0).is_err());
+        assert_eq!(pages.next_page(1).unwrap()[0].block_id, 3);
+
+        let tx = db.begin_write().unwrap();
+        publish(&tx, 1, 2, 1, &schema, &blocks[..1]).unwrap();
+        tx.column_delete(block_key(1, 2, 1, 7)).unwrap();
+        tx.commit().unwrap();
+        let ids: Vec<_> = pages
+            .next_page(2)
+            .unwrap()
+            .into_iter()
+            .map(|block| block.block_id)
+            .collect();
+        assert_eq!(ids, [7, u64::MAX]);
+        assert!(pages.next_page(2).unwrap().is_empty());
+
+        let view = db.begin_read().unwrap();
+        let catalog = catalog_snapshot(&view, 1, 2).unwrap();
+        assert_eq!((catalog.generation, catalog.block_count), (2, 1));
+        let mut pages = catalog.block_pages();
+        assert_eq!(pages.next_page(1).unwrap()[0].block_id, u64::MAX);
+        assert!(pages.next_page(1).unwrap().is_empty());
+    }
+
     #[test]
     fn persisted_unpublished_payload_is_not_visible_after_reopen() {
         let root = TestDir::new();
@@ -749,7 +865,14 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(catalog_snapshot(&snapshot, 1, 2).unwrap().blocks.is_empty());
+        assert!(
+            catalog_snapshot(&snapshot, 1, 2)
+                .unwrap()
+                .block_pages()
+                .next_page(2)
+                .unwrap()
+                .is_empty()
+        );
     }
     #[test]
     fn old_schema_block_survives_layout_change() {
@@ -766,9 +889,13 @@ mod tests {
         let tx = db.begin_write().unwrap();
         publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
         tx.commit().unwrap();
-        let current = catalog_snapshot(&db.begin_read().unwrap(), 1, 2).unwrap();
+        let snapshot = db.begin_read().unwrap();
+        let current = catalog_snapshot(&snapshot, 1, 2).unwrap();
         assert_eq!(current.schema.version, 2);
-        assert_eq!(current.blocks[0].schema_version, 1);
+        assert_eq!(
+            current.block_pages().next_page(1).unwrap()[0].schema_version,
+            1
+        );
     }
     #[test]
     fn catalog_does_not_read_corrupt_unprojected_payload_after_reopen() {
@@ -788,7 +915,8 @@ mod tests {
         let db = root.open();
         let snapshot = db.begin_read().unwrap();
         let catalog = catalog_snapshot(&snapshot, 1, 2).unwrap();
-        let block = &catalog.blocks[0];
+        let page = catalog.block_pages().next_page(1).unwrap();
+        let block = &page[0];
         assert_eq!(
             read_column(&snapshot, 1, 2, block.block_id, &block.columns[0], 2).unwrap(),
             [0, 42]
