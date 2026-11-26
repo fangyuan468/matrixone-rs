@@ -1151,7 +1151,7 @@ mod tests {
             let format = tx.open_table(crate::storage::FORMAT).unwrap();
             assert_eq!(
                 format.get("version").unwrap().unwrap().value(),
-                crate::views::BOUND_FORMAT_VERSION
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
             );
             drop(format);
             tx.abort().unwrap();

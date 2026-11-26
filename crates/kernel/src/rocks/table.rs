@@ -688,10 +688,10 @@ mod tests {
         Ok(())
     }
 
-    // A wall-clock cut cannot distinguish two commits at the same physical
-    // time. The v1 sequence number is not an HLC logical timestamp.
+    // Shared transactions publish their HLC in commit order, including when
+    // the physical clock repeats or moves backwards.
     #[test]
-    fn shared_history_equal_and_backward_physical_time_are_explicit() -> Result<()> {
+    fn shared_history_uses_logical_time_on_repeated_and_backward_wall_clock() -> Result<()> {
         use crate::{
             engine::Engine,
             storage::{CATALOG, ROWS, row_key},
@@ -752,39 +752,56 @@ mod tests {
             let between = db.begin_read()?;
             first.commit()?;
             let after = db.begin_read()?;
+            let point =
+                |physical, logical| crate::rocks::history::HistoryTime { physical, logical };
+            let first_commit = point(stamp, 0);
+            let second_commit = point(stamp, 1);
+            assert_eq!(between.history_time()?, Some(first_commit));
+            assert_eq!(after.history_time()?, Some(second_commit));
             let hist = |read: &ReadTransaction, key: &str, at| -> Vec<Cell> {
-                serde_json::from_slice(
-                    &read.history_row("default.t", id, key, at).unwrap().unwrap(),
-                )
-                .unwrap()
+                let bytes = read
+                    .history_row_at("default.t", id, key, at)
+                    .unwrap()
+                    .unwrap();
+                serde_json::from_slice(&bytes).unwrap()
             };
             assert_eq!(
-                hist(&before, &one, stamp),
+                hist(&before, &one, first_commit),
                 vec![Cell::Int(1), Cell::Int(10)]
             );
             assert_eq!(
-                hist(&before, &two, stamp),
+                hist(&before, &two, first_commit),
                 vec![Cell::Int(2), Cell::Int(20)]
             );
             assert_eq!(
-                hist(&between, &one, stamp),
+                hist(&between, &one, first_commit),
                 vec![Cell::Int(1), Cell::Int(10)]
             );
             assert_eq!(
-                hist(&between, &two, stamp),
+                hist(&between, &two, first_commit),
                 vec![Cell::Int(2), Cell::Int(21)]
             );
             assert_eq!(
-                hist(&after, &one, stamp - 1),
+                hist(&after, &one, point(stamp - 1, 0)),
                 vec![Cell::Int(1), Cell::Int(10)]
             );
             assert_eq!(
-                hist(&after, &two, stamp - 1),
+                hist(&after, &two, point(stamp - 1, 0)),
                 vec![Cell::Int(2), Cell::Int(20)]
             );
-            assert_eq!(hist(&after, &one, stamp), vec![Cell::Int(1), Cell::Int(11)]);
-            assert_eq!(hist(&after, &two, stamp), vec![Cell::Int(2), Cell::Int(21)]);
+            assert_eq!(
+                hist(&after, &one, second_commit),
+                vec![Cell::Int(1), Cell::Int(11)]
+            );
+            assert_eq!(
+                hist(&after, &two, second_commit),
+                vec![Cell::Int(2), Cell::Int(21)]
+            );
 
+            assert_eq!(
+                hist(&after, &one, first_commit),
+                vec![Cell::Int(1), Cell::Int(10)]
+            );
             let prefix = [b"\x02pitr-version/".as_slice(), &id.to_be_bytes()].concat();
             let versions = after
                 .snapshot
@@ -796,7 +813,10 @@ mod tests {
                 })
                 .collect::<Result<Vec<_>>>()?;
             assert_eq!(versions.len(), 2);
-            for (key, expected, seq) in [(&one, value(1, 10), 3u64), (&two, value(2, 20), 2u64)] {
+            for (key, expected, seq, logical) in [
+                (&one, value(1, 10), 3u64, 1u32),
+                (&two, value(2, 20), 2u64, 0u32),
+            ] {
                 let (version, preimage) = versions
                     .iter()
                     .find(|(v, _)| v[prefix.len()..].starts_with(key.as_bytes()))
@@ -815,52 +835,35 @@ mod tests {
                 );
                 assert_eq!(
                     preimage.as_ref(),
-                    [b"\x01".as_slice(), expected.as_slice()].concat()
+                    [b"\x03".as_slice(), &logical.to_be_bytes(), &expected].concat()
                 );
             }
-            let clock = after
-                .snapshot
-                .get(b"\x02pitr-clock")
-                .map_err(io::Error::other)?;
             let mut rolled_back = db.begin_shared_write()?;
             rolled_back.history_test_clock = Some(stamp + 1);
             rolled_back
                 .open_table(ROWS)?
                 .insert(two.as_str(), value(2, 98).as_slice())?;
             rolled_back.abort()?;
+            assert_eq!(db.begin_read()?.history_time()?, Some(second_commit));
             let mut backward = db.begin_shared_write()?;
             backward.history_test_clock = Some(stamp - 1);
             backward
                 .open_table(ROWS)?
                 .insert(one.as_str(), value(1, 99).as_slice())?;
-            assert_eq!(
-                backward.commit().unwrap_err().to_string(),
-                "history clock moved backwards"
-            );
+            backward.commit()?;
             let latest = db.begin_read()?;
+            let third_commit = point(stamp, 2);
+            assert_eq!(latest.history_time()?, Some(third_commit));
             assert_eq!(
-                latest
-                    .snapshot
-                    .get(b"\x02pitr-clock")
-                    .map_err(io::Error::other)?,
-                clock
-            );
-            let remaining = latest
-                .snapshot
-                .iterator(IteratorMode::From(&prefix, rocksdb::Direction::Forward))
-                .map(|item| item.map_err(io::Error::other))
-                .take_while(|item| match item {
-                    Ok((key, _)) => key.starts_with(&prefix),
-                    Err(_) => true,
-                })
-                .collect::<Result<Vec<_>>>()?;
-            assert_eq!(remaining, versions);
-            assert_eq!(
-                hist(&latest, &one, stamp),
+                hist(&latest, &one, second_commit),
                 vec![Cell::Int(1), Cell::Int(11)]
             );
             assert_eq!(
-                hist(&latest, &two, stamp),
+                hist(&latest, &one, third_commit),
+                vec![Cell::Int(1), Cell::Int(99)]
+            );
+            assert_eq!(
+                hist(&latest, &two, third_commit),
                 vec![Cell::Int(2), Cell::Int(21)]
             );
         }
