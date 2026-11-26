@@ -629,6 +629,7 @@ mod tests {
                 coverage_token: None,
                 statistics: None,
                 filter: None,
+                column_statistics: Vec::new(),
                 columns,
             };
             catalog::publish(tx, 1, 2, 0, &schema, &[block])?;
