@@ -2993,6 +2993,23 @@ struct ProbePrefilter<'a> {
     date_range: Option<(usize, &'a str, &'a str)>,
 }
 
+#[cfg(feature = "rocks-sql")]
+impl ProbePrefilter<'_> {
+    fn date_may_match(&self, zones: &[Option<(String, String)>]) -> bool {
+        let may_match = self.date_range.is_none_or(|(column, low, high)| {
+            zones
+                .get(column)
+                .and_then(Option::as_ref)
+                .is_none_or(|(min, max)| low <= max.as_str() && min.as_str() <= high)
+        });
+        #[cfg(test)]
+        if !may_match {
+            RUNTIME_BLOCK_TRACE.with(|count| count.set(count.get() + 1));
+        }
+        may_match
+    }
+}
+
 fn join_probe_prefilter<'a>(
     node: &Node,
     inputs: &[Input<'_>],
@@ -3214,19 +3231,7 @@ fn execute_node(
                         &stored,
                         cancel,
                         projection,
-                        &|zones, _| {
-                            let may_match =
-                                prefilter.date_range.is_none_or(|(column, low, high)| {
-                                    zones.get(column).and_then(Option::as_ref).is_none_or(
-                                        |(min, max)| low <= max.as_str() && min.as_str() <= high,
-                                    )
-                                });
-                            #[cfg(test)]
-                            if !may_match {
-                                RUNTIME_BLOCK_TRACE.with(|count| count.set(count.get() + 1));
-                            }
-                            may_match
-                        },
+                        &|zones, _| prefilter.date_may_match(zones),
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -4107,7 +4112,7 @@ fn execute_node(
                     cancel,
                     projection,
                     #[cfg(feature = "rocks-sql")]
-                    &|_, _| true,
+                    &|zones, _| !matches!(mode, Mode::Inner) || prefilter.date_may_match(zones),
                     &mut |batch| {
                         check_cancel(cancel)?;
                         // The scanner bounds batches to BATCH_ROWS. Keeping the

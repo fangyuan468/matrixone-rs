@@ -82,7 +82,7 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 553 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 790 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1980 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 5751 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 5756 |
 | [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 500 |
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 272 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 252 |
@@ -521,6 +521,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 514 个代码文件，201113 行。
+合计 514 个代码文件，201118 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
