@@ -1,7 +1,11 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::TableDefinition;
 
 #[test]
 fn varchar_unicode_parameters_atomic_writes_and_restart() {
@@ -120,17 +124,7 @@ fn varchar_unicode_parameters_atomic_writes_and_restart() {
 
 fn version(f: &mut Fixture) -> u64 {
     f.engine.take();
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let value = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value();
-    drop(tx);
-    drop(db);
+    let value = physical::format_version(&f.path);
     f.engine = Some(Engine::open(&f.path).unwrap());
     value
 }
@@ -197,24 +191,38 @@ fn varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional() {
     f.engine.take();
     // Corrupt the format metadata as a fault fixture. Existing auto schemas may
     // not become unbound merely because v4 also supports non-sequence stores.
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let mut format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&f.path)
+        .delete(physical::key("format", b"sequence_id_hi"))
         .unwrap();
-    format.remove("sequence_id_hi").unwrap();
-    drop(format);
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut format = tx
+            .open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap();
+        format.remove("sequence_id_hi").unwrap();
+        drop(format);
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&f.path).is_err(), "partial identity accepted");
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .remove("sequence_id_lo")
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&f.path)
+        .delete(physical::key("format", b"sequence_id_lo"))
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .remove("sequence_id_lo")
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(
         Engine::open(&f.path).is_err(),
         "auto schema with both identities missing accepted"

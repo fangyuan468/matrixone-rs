@@ -1,8 +1,14 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
+#[cfg(not(feature = "rocks-sql"))]
+use redb::ReadableTable;
 
 #[test]
 fn projections_follow_objects_tenants_and_transaction_snapshots() {
@@ -790,31 +796,54 @@ fn statistics_is_public_but_catalog_joins_keep_source_grants() {
 
     drop((sys, user));
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
-    let schema = {
-        let catalog = tx.open_table(catalog_definition).unwrap();
-        let value = catalog.get("d.t").unwrap().unwrap();
-        let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let key = physical::key("catalog_v1", b"d.t");
+        let mut schema: serde_json::Value =
+            serde_json::from_slice(&db.get(key).unwrap().unwrap()).unwrap();
         let object = schema.as_object_mut().unwrap();
         for key in ["id", "database_id", "primary_id"] {
             object.remove(key);
         }
         object.insert("primary".into(), serde_json::Value::Null);
         object.insert("indexes".into(), serde_json::json!([]));
-        serde_json::to_vec(&schema).unwrap()
-    };
-    tx.open_table(redb::TableDefinition::<&str, u8>::new("databases_v1"))
-        .unwrap()
-        .insert("information_schema", 1)
+        db.put(physical::key("databases_v1", b"information_schema"), [1u8])
+            .unwrap();
+        db.put(
+            physical::key("catalog_v1", b"information_schema.statistics"),
+            serde_json::to_vec(&schema).unwrap(),
+        )
         .unwrap();
-    tx.open_table(catalog_definition)
-        .unwrap()
-        .insert("information_schema.statistics", schema.as_slice())
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+        let schema = {
+            let catalog = tx.open_table(catalog_definition).unwrap();
+            let value = catalog.get("d.t").unwrap().unwrap();
+            let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+            let object = schema.as_object_mut().unwrap();
+            for key in ["id", "database_id", "primary_id"] {
+                object.remove(key);
+            }
+            object.insert("primary".into(), serde_json::Value::Null);
+            object.insert("indexes".into(), serde_json::json!([]));
+            serde_json::to_vec(&schema).unwrap()
+        };
+        tx.open_table(redb::TableDefinition::<&str, u8>::new("databases_v1"))
+            .unwrap()
+            .insert("information_schema", 1)
+            .unwrap();
+        tx.open_table(catalog_definition)
+            .unwrap()
+            .insert("information_schema.statistics", schema.as_slice())
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
 
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
@@ -842,60 +871,96 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
     drop(session);
     fixture.engine.take();
 
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
-    let mut schemas = Vec::new();
-    for entry in tx.open_table(catalog_definition).unwrap().iter().unwrap() {
-        let (key, value) = entry.unwrap();
-        let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
-        let object = schema.as_object_mut().unwrap();
-        object.remove("id");
-        object.remove("database_id");
-        object.remove("primary_id");
-        for index in object["indexes"].as_array_mut().unwrap() {
-            index.as_object_mut().unwrap().remove("id");
+    #[cfg(feature = "rocks-sql")]
+    let version = {
+        let db = physical::open(&fixture.path);
+        for name in physical::keys_in(&db, "catalog_v1") {
+            let key = physical::key("catalog_v1", name.as_bytes());
+            let mut schema: serde_json::Value =
+                serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
+            let object = schema.as_object_mut().unwrap();
+            for key in ["id", "database_id", "primary_id"] {
+                object.remove(key);
+            }
+            for index in object["indexes"].as_array_mut().unwrap() {
+                index.as_object_mut().unwrap().remove("id");
+            }
+            db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
         }
-        schemas.push((key.value().to_owned(), serde_json::to_vec(&schema).unwrap()));
-    }
-    for (key, schema) in schemas {
-        tx.open_table(catalog_definition)
+        for name in physical::keys_in(&db, "database_ids_v1") {
+            db.delete(physical::key("database_ids_v1", name.as_bytes()))
+                .unwrap();
+        }
+        let version = u64::from_le_bytes(
+            db.get(physical::key("format", b"version"))
+                .unwrap()
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        for name in [b"last_relation_id".as_slice(), b"last_index_id"] {
+            db.delete(physical::key("format", name)).unwrap();
+        }
+        version
+    };
+    #[cfg(not(feature = "rocks-sql"))]
+    let version = {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+        let mut schemas = Vec::new();
+        for entry in tx.open_table(catalog_definition).unwrap().iter().unwrap() {
+            let (key, value) = entry.unwrap();
+            let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+            let object = schema.as_object_mut().unwrap();
+            object.remove("id");
+            object.remove("database_id");
+            object.remove("primary_id");
+            for index in object["indexes"].as_array_mut().unwrap() {
+                index.as_object_mut().unwrap().remove("id");
+            }
+            schemas.push((key.value().to_owned(), serde_json::to_vec(&schema).unwrap()));
+        }
+        for (key, schema) in schemas {
+            tx.open_table(catalog_definition)
+                .unwrap()
+                .insert(key.as_str(), schema.as_slice())
+                .unwrap();
+        }
+        let ids_definition = redb::TableDefinition::<&str, u64>::new("database_ids_v1");
+        let database_keys = tx
+            .open_table(ids_definition)
             .unwrap()
-            .insert(key.as_str(), schema.as_slice())
-            .unwrap();
-    }
-    let ids_definition = redb::TableDefinition::<&str, u64>::new("database_ids_v1");
-    let database_keys = tx
-        .open_table(ids_definition)
-        .unwrap()
-        .iter()
-        .unwrap()
-        .map(|entry| entry.unwrap().0.value().to_owned())
-        .collect::<Vec<_>>();
-    for key in database_keys {
-        tx.open_table(ids_definition)
+            .iter()
             .unwrap()
-            .remove(key.as_str())
+            .map(|entry| entry.unwrap().0.value().to_owned())
+            .collect::<Vec<_>>();
+        for key in database_keys {
+            tx.open_table(ids_definition)
+                .unwrap()
+                .remove(key.as_str())
+                .unwrap();
+        }
+        let format_definition = redb::TableDefinition::<&str, u64>::new("format");
+        let version = tx
+            .open_table(format_definition)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        tx.open_table(format_definition)
+            .unwrap()
+            .remove("last_relation_id")
             .unwrap();
-    }
-    let format_definition = redb::TableDefinition::<&str, u64>::new("format");
-    let version = tx
-        .open_table(format_definition)
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value();
-    tx.open_table(format_definition)
-        .unwrap()
-        .remove("last_relation_id")
-        .unwrap();
-    tx.open_table(format_definition)
-        .unwrap()
-        .remove("last_index_id")
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+        tx.open_table(format_definition)
+            .unwrap()
+            .remove("last_index_id")
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        version
+    };
     assert_eq!(version, 67);
 
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
@@ -907,19 +972,24 @@ fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
     assert_eq!(restored[0][2], restored[0][3]);
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    assert_eq!(
-        tx.open_table(format_definition)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        version
-    );
-    drop(tx);
-    drop(db);
+    #[cfg(feature = "rocks-sql")]
+    assert_eq!(physical::format_version(&fixture.path), version);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_read().unwrap();
+        assert_eq!(
+            tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value(),
+            version
+        );
+        drop(tx);
+        drop(db);
+    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(sql(&mut session, query).rows, restored);
@@ -1282,25 +1352,39 @@ fn relation_creation_metadata_requires_v67_and_a_valid_timestamp() {
     drop(session);
     fixture.engine.take();
 
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let format = redb::TableDefinition::<&str, u64>::new("format");
-    tx.open_table(format)
-        .unwrap()
-        .insert("version", 66)
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(physical::key("format", b"version"), 66u64.to_le_bytes())
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let format = redb::TableDefinition::<&str, u64>::new("format");
+        tx.open_table(format)
+            .unwrap()
+            .insert("version", 66)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(format)
-        .unwrap()
-        .insert("version", 67)
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(physical::key("format", b"version"), 67u64.to_le_bytes())
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .insert("version", 67)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -1315,19 +1399,31 @@ fn relation_creation_metadata_requires_v67_and_a_valid_timestamp() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    let catalog = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
-    let mut table = tx.open_table(catalog).unwrap();
-    let mut schema: serde_json::Value =
-        serde_json::from_slice(table.get("default.t").unwrap().unwrap().value()).unwrap();
-    schema["created_time"] = "invalid".into();
-    table
-        .insert("default.t", serde_json::to_vec(&schema).unwrap().as_slice())
-        .unwrap();
-    drop(table);
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let key = physical::key("catalog_v1", b"default.t");
+        let mut schema: serde_json::Value =
+            serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
+        schema["created_time"] = "invalid".into();
+        db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let catalog = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+        let mut table = tx.open_table(catalog).unwrap();
+        let mut schema: serde_json::Value =
+            serde_json::from_slice(table.get("default.t").unwrap().unwrap().value()).unwrap();
+        schema["created_time"] = "invalid".into();
+        table
+            .insert("default.t", serde_json::to_vec(&schema).unwrap().as_slice())
+            .unwrap();
+        drop(table);
+        tx.commit().unwrap();
+        drop(db);
+    }
     let error = match Engine::open(&fixture.path) {
         Ok(_) => panic!("accepted invalid relation creation time"),
         Err(error) => error,

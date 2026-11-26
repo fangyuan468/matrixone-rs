@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn time_columns_keys_comparisons_and_rollback() {
@@ -114,12 +116,7 @@ fn time_bounds_and_failed_or_noop_ddl() {
     drop(session);
     fixture.engine.take();
     {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let format = tx
-            .open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
+        assert_eq!(physical::format_version(&fixture.path), 67);
     }
     let engine = Engine::open(&fixture.path).unwrap();
     let mut session = engine.session();
@@ -165,16 +162,7 @@ fn time_column_format_gate() {
         drop(session);
         fixture.engine.take();
         {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_read().unwrap();
-            let format = tx
-                .open_table(TableDefinition::<&str, u64>::new("format"))
-                .unwrap();
-            assert_eq!(
-                format.get("version").unwrap().unwrap().value(),
-                67,
-                "{statement}"
-            );
+            assert_eq!(physical::format_version(&fixture.path), 67, "{statement}");
         }
         let engine = Engine::open(&fixture.path).unwrap();
         let mut session = engine.session();

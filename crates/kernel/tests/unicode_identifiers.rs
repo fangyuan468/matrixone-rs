@@ -1,19 +1,16 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::{ReadableTable, TableDefinition};
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]
@@ -354,6 +351,9 @@ fn persisted_unicode_metadata_cannot_be_opened_under_a_forged_older_version() {
         let mut f = Fixture::new();
         sql(&mut f.session(), statement);
         f.engine.take();
+        #[cfg(feature = "rocks-sql")]
+        physical::downgrade_v67_metadata(&f.path, 62);
+        #[cfg(not(feature = "rocks-sql"))]
         {
             let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
             let tx = db.begin_write().unwrap();

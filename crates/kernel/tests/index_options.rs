@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.into())
@@ -10,14 +12,7 @@ fn text(value: &str) -> Cell {
 
 fn format_version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]

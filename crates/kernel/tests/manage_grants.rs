@@ -1,10 +1,17 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 
+#[cfg(not(feature = "rocks-sql"))]
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
@@ -168,23 +175,39 @@ fn new_privilege_bits_fail_closed_for_old_or_corrupt_formats() {
         sql(&mut admin, "GRANT MANAGE GRANTS ON ACCOUNT * TO r");
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        let key = {
-            let grants = tx.open_table(GRANTS).unwrap();
-            let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
-            key.value().to_owned()
-        };
-        tx.open_table(GRANTS)
-            .unwrap()
-            .insert(key.as_str(), bits)
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            let keys = physical::keys_in(&db, "account_management_grants_v1");
+            let key = keys.first().unwrap();
+            db.put(
+                physical::key("account_management_grants_v1", key.as_bytes()),
+                [bits],
+            )
             .unwrap();
-        tx.open_table(FORMAT)
-            .unwrap()
-            .insert("version", version)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
+            db.put(physical::key("format", b"version"), version.to_le_bytes())
+                .unwrap();
+        }
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            let key = {
+                let grants = tx.open_table(GRANTS).unwrap();
+                let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
+                key.value().to_owned()
+            };
+            tx.open_table(GRANTS)
+                .unwrap()
+                .insert(key.as_str(), bits)
+                .unwrap();
+            tx.open_table(FORMAT)
+                .unwrap()
+                .insert("version", version)
+                .unwrap();
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{version} {bits}");
     }
 }

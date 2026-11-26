@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn integer_32_bounds_widths_and_catalog_survive_restart() {
@@ -99,15 +101,7 @@ fn integer_32_bounds_widths_and_catalog_survive_restart() {
     sql(&mut session, "UPDATE old SET v=4294967295");
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
-    drop(format);
-    drop(tx);
-    drop(db);
+    assert_eq!(physical::format_version(&fixture.path), 67);
     fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(

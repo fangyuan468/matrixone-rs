@@ -1,8 +1,12 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{Database, ReadableDatabase, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::{Database, TableDefinition};
 
 #[test]
 fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
@@ -186,7 +190,9 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
 
 #[test]
 fn corrupt_namespace_metadata_is_rejected_without_repairing_it() {
+    #[cfg(not(feature = "rocks-sql"))]
     const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
+    #[cfg(not(feature = "rocks-sql"))]
     const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
     for fault in [
         "missing_table",
@@ -202,6 +208,27 @@ fn corrupt_namespace_metadata_is_rejected_without_repairing_it() {
             .create_tenant_namespace(42)
             .unwrap();
         fixture.engine.take();
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            match fault {
+                "missing_table" => physical::delete_table(&db, "tenants_v1"),
+                "missing_marker" => db
+                    .delete(physical::key("tenants_v1", &42u64.to_be_bytes()))
+                    .unwrap(),
+                "bad_marker" => db
+                    .put(physical::key("tenants_v1", &42u64.to_be_bytes()), [2u8])
+                    .unwrap(),
+                "missing_default" => db
+                    .delete(physical::key(
+                        "databases_v1",
+                        b"\x01000000000000002a/default",
+                    ))
+                    .unwrap(),
+                _ => unreachable!(),
+            }
+        }
+        #[cfg(not(feature = "rocks-sql"))]
         {
             let db = Database::open(fixture.path.join("mors.redb")).unwrap();
             let tx = db.begin_write().unwrap();
@@ -276,26 +303,14 @@ fn previous_reader_refuses_a_v7_namespace() {
 
 #[test]
 fn namespace_creation_upgrades_only_when_needed() {
-    const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
     let mut fixture = Fixture::new();
     sql(
         &mut fixture.session(),
         "CREATE TABLE existing(id INT PRIMARY KEY)",
     );
     fixture.engine.take();
-    let initial_version;
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        initial_version = tx
-            .open_table(FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value();
-        assert!(initial_version >= 7);
-    }
+    let initial_version = physical::format_version(&fixture.path);
+    assert!(initial_version >= 7);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     fixture
         .engine
@@ -304,19 +319,7 @@ fn namespace_creation_upgrades_only_when_needed() {
         .create_tenant_namespace(42)
         .unwrap();
     fixture.engine.take();
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            initial_version
-        );
-    }
+    assert_eq!(physical::format_version(&fixture.path), initial_version);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut system = fixture.session();
     assert!(

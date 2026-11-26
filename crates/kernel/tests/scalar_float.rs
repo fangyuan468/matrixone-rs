@@ -1,7 +1,11 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::TableDefinition;
 
 #[test]
 fn float32_rounding_comparison_arithmetic_and_transactions() {
@@ -217,19 +221,9 @@ fn real_columns_share_double_assignment_and_membership() {
 
 fn version(f: &mut Fixture) -> u64 {
     f.engine.take();
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let v = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value();
-    drop(tx);
-    drop(db);
+    let value = physical::format_version(&f.path);
     f.engine = Some(Engine::open(&f.path).unwrap());
-    v
+    value
 }
 
 #[test]
@@ -262,14 +256,21 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     drop(s);
     assert_eq!(version(&mut f), 67);
     f.engine.take();
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .insert("version", 78)
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .insert("version", 78)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&f.path)
+        .put(physical::key("format", b"version"), 78u64.to_le_bytes())
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
     assert!(
         Engine::open(&f.path).is_err(),
         "future format must be rejected"

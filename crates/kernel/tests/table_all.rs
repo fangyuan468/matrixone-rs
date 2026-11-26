@@ -1,9 +1,15 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 
+#[cfg(not(feature = "rocks-sql"))]
 const ALL: TableDefinition<&str, u8> = TableDefinition::new("table_all_grants_v1");
 
 #[test]
@@ -214,24 +220,44 @@ fn corrupt_or_misversioned_table_all_metadata_fails_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        if remove_table {
-            tx.delete_table(ALL).unwrap();
-        } else {
-            let key = {
-                let grants = tx.open_table(ALL).unwrap();
-                let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
-                key.value().to_owned()
-            };
-            tx.open_table(ALL)
-                .unwrap()
-                .insert(key.as_str(), marker)
-                .unwrap();
+        #[cfg(feature = "rocks-sql")]
+        {
+            {
+                let db = physical::open(&fixture.path);
+                if remove_table {
+                    physical::delete_table(&db, "table_all_grants_v1");
+                } else {
+                    let keys = physical::keys_in(&db, "table_all_grants_v1");
+                    db.put(
+                        physical::key("table_all_grants_v1", keys.first().unwrap().as_bytes()),
+                        [marker],
+                    )
+                    .unwrap();
+                }
+            }
+            physical::downgrade_v67_metadata(&fixture.path, version);
         }
-        common::downgrade_v67_metadata(&tx, version);
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            if remove_table {
+                tx.delete_table(ALL).unwrap();
+            } else {
+                let key = {
+                    let grants = tx.open_table(ALL).unwrap();
+                    let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
+                    key.value().to_owned()
+                };
+                tx.open_table(ALL)
+                    .unwrap()
+                    .insert(key.as_str(), marker)
+                    .unwrap();
+            }
+            common::downgrade_v67_metadata(&tx, version);
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(
             Engine::open(&fixture.path).is_err(),
             "{version} {marker} {remove_table}"

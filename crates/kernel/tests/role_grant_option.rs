@@ -1,8 +1,16 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-use redb::{Database, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::Database;
+use redb::TableDefinition;
+#[cfg(feature = "rocks-sql")]
+use redb::TableHandle;
 
 const USER_OPTIONS: TableDefinition<&str, bool> =
     TableDefinition::new("role_membership_grant_options_v1");
@@ -125,11 +133,21 @@ fn orphan_or_false_grant_option_fails_closed_on_restart() {
         }
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(table).unwrap().insert(key, value).unwrap();
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(feature = "rocks-sql")]
+        physical::open(&fixture.path)
+            .put(
+                physical::key(table.name(), key.as_bytes()),
+                [u8::from(value)],
+            )
+            .unwrap();
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(table).unwrap().insert(key, value).unwrap();
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err());
     }
 }
@@ -142,14 +160,30 @@ fn option_table_in_an_older_format_is_rejected() {
     sql(&mut admin, "GRANT r TO s");
     drop(admin);
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(ROLE_OPTIONS)
-        .unwrap()
-        .insert("0000000000000002/0000000000000001", true)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let marker = [b"\0".as_slice(), ROLE_OPTIONS.name().as_bytes()].concat();
+        assert!(db.get(&marker).unwrap().is_none());
+        let mut batch = rocksdb::WriteBatch::default();
+        batch.put(marker, b"&str:bool");
+        batch.put(
+            physical::key(ROLE_OPTIONS.name(), b"0000000000000002/0000000000000001"),
+            [1u8],
+        );
+        db.write(batch).unwrap();
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(ROLE_OPTIONS)
+            .unwrap()
+            .insert("0000000000000002/0000000000000001", true)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

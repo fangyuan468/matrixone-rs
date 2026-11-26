@@ -1,10 +1,17 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{ReadableTable, TableDefinition};
 
+#[cfg(not(feature = "rocks-sql"))]
 const LOCKS: TableDefinition<&str, u8> = TableDefinition::new("user_locks_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
@@ -94,48 +101,73 @@ fn invalid_lock_metadata_is_rejected_on_open() {
         sql(&mut sys, "ALTER USER u LOCK");
         drop(sys);
         fixture.engine.take();
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        match corruption {
-            "version" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 30)
-                    .unwrap();
-            }
-            "missing-table" => {
-                tx.delete_table(LOCKS).unwrap();
-            }
-            _ => {
-                let mut table = tx.open_table(LOCKS).unwrap();
-                let old = table
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                match corruption {
-                    "bad-marker" => {
-                        table.insert(old.as_str(), 2).unwrap();
-                    }
-                    "orphan" => {
-                        table.insert("u0000000000000000/missing", 1).unwrap();
-                    }
-                    "bad-key" => {
-                        table.insert("u0/nope", 1).unwrap();
-                    }
-                    "orphan-bootstrap" => {
-                        table.insert("b", 1).unwrap();
-                    }
-                    _ => unreachable!(),
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            match corruption {
+                "version" => db
+                    .put(physical::key("format", b"version"), 30u64.to_le_bytes())
+                    .unwrap(),
+                "missing-table" => physical::delete_table(&db, "user_locks_v1"),
+                _ => {
+                    let keys = physical::keys_in(&db, "user_locks_v1");
+                    let (key, value) = match corruption {
+                        "bad-marker" => (keys.first().unwrap().as_str(), 2u8),
+                        "orphan" => ("u0000000000000000/missing", 1),
+                        "bad-key" => ("u0/nope", 1),
+                        "orphan-bootstrap" => ("b", 1),
+                        _ => unreachable!(),
+                    };
+                    db.put(physical::key("user_locks_v1", key.as_bytes()), [value])
+                        .unwrap();
                 }
             }
         }
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            match corruption {
+                "version" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .insert("version", 30)
+                        .unwrap();
+                }
+                "missing-table" => {
+                    tx.delete_table(LOCKS).unwrap();
+                }
+                _ => {
+                    let mut table = tx.open_table(LOCKS).unwrap();
+                    let old = table
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .value()
+                        .to_owned();
+                    match corruption {
+                        "bad-marker" => {
+                            table.insert(old.as_str(), 2).unwrap();
+                        }
+                        "orphan" => {
+                            table.insert("u0000000000000000/missing", 1).unwrap();
+                        }
+                        "bad-key" => {
+                            table.insert("u0/nope", 1).unwrap();
+                        }
+                        "orphan-bootstrap" => {
+                            table.insert("b", 1).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }

@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 fn timestamp(value: &str) -> Cell {
     Cell::Timestamp(value.into())
@@ -145,12 +147,7 @@ fn session_time_zone_boundaries_and_dst_rejection_are_atomic() {
 
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    format.get("version").unwrap().unwrap().value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]

@@ -1,10 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::ReadableDatabase;
 use std::sync::atomic::Ordering;
 
@@ -345,6 +345,11 @@ fn unknown_format_and_contradictory_defaults_are_rejected() {
     );
     drop(s);
     f.engine.take();
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&f.path)
+        .put(physical::key("format", b"version"), 99u64.to_le_bytes())
+        .unwrap();
+    #[cfg(not(feature = "rocks-sql"))]
     {
         let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
         let tx = db.begin_write().unwrap();
@@ -728,14 +733,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     assert_eq!(dims.columns[0].kind, "int");
     drop(s);
     f.engine.take();
-    let version = || {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let table = tx
-            .open_table(redb::TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        table.get("version").unwrap().unwrap().value()
-    };
+    let version = || physical::format_version(&f.path);
     assert_eq!(version(), 67, "failed DDL upgraded storage");
     f.engine = Some(Engine::open(&f.path).unwrap());
     let mut s = f.session();

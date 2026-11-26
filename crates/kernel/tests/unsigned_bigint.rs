@@ -1,7 +1,9 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn unsigned_bigint_values_keys_groups_and_restart() {
@@ -83,13 +85,7 @@ fn unsigned_bigint_values_keys_groups_and_restart() {
     sql(&mut session, "CREATE VIEW v AS SELECT n FROM old");
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
-    drop((format, tx, db));
+    assert_eq!(physical::format_version(&fixture.path), 67);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();
     assert_eq!(
@@ -174,12 +170,7 @@ fn failed_unsigned_ddl_does_not_upgrade() {
     );
     drop(session);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let format = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap();
-    assert_eq!(format.get("version").unwrap().unwrap().value(), 67);
+    assert_eq!(physical::format_version(&fixture.path), 67);
 }
 
 #[test]

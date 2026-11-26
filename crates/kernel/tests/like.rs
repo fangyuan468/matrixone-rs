@@ -1,7 +1,12 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 
 #[test]
@@ -480,24 +485,40 @@ fn legacy_view_with_backslashes_remains_readable() {
 
     // Old releases could persist this SQL after displaying a four-backslash
     // literal. Its legacy reader resolves the two stored backslashes to one.
-    const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
+    #[cfg(feature = "rocks-sql")]
     {
-        let mut definitions = tx.open_table(DEFINITIONS).unwrap();
-        let (key, mut definition): (String, serde_json::Value) = {
-            let (key, value) = definitions.iter().unwrap().next().unwrap().unwrap();
-            (
-                key.value().into(),
-                serde_json::from_slice(value.value()).unwrap(),
-            )
-        };
+        let db = physical::open(&fixture.path);
+        let keys = physical::keys_in(&db, "view_definitions_v1");
+        assert_eq!(keys.len(), 1);
+        let key = physical::key("view_definitions_v1", keys[0].as_bytes());
+        let mut definition: serde_json::Value =
+            serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
         definition["sql"] = serde_json::Value::String(r"SELECT 'a\\_b' AS s".into());
-        let data = serde_json::to_vec(&definition).unwrap();
-        definitions.insert(key.as_str(), data.as_slice()).unwrap();
+        db.put(key, serde_json::to_vec(&definition).unwrap())
+            .unwrap();
     }
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        const DEFINITIONS: TableDefinition<&str, &[u8]> =
+            TableDefinition::new("view_definitions_v1");
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut definitions = tx.open_table(DEFINITIONS).unwrap();
+            let (key, mut definition): (String, serde_json::Value) = {
+                let (key, value) = definitions.iter().unwrap().next().unwrap().unwrap();
+                (
+                    key.value().into(),
+                    serde_json::from_slice(value.value()).unwrap(),
+                )
+            };
+            definition["sql"] = serde_json::Value::String(r"SELECT 'a\\_b' AS s".into());
+            let data = serde_json::to_vec(&definition).unwrap();
+            definitions.insert(key.as_str(), data.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+    }
 
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut session = fixture.session();

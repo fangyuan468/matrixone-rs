@@ -1,4 +1,7 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
 
@@ -595,7 +598,6 @@ fn temporary_table_and_page_limits_abort_the_rejected_statement() {
 
 #[test]
 fn temporary_types_leave_the_durable_reader_version_and_catalog_unchanged() {
-    use redb::{Database, ReadableDatabase, ReadableTableMetadata, TableDefinition};
     let mut f = Fixture::new();
     let mut s = f.session();
     sql(
@@ -619,23 +621,6 @@ fn temporary_types_leave_the_durable_reader_version_and_catalog_unchanged() {
     drop(s);
     f.engine.take();
     assert!(!f.path.join("sequences.redb").exists());
-    let db = Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        1
-    );
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
-            .unwrap()
-            .len()
-            .unwrap(),
-        0
-    );
-    drop((tx, db));
+    assert_eq!(physical::format_version(&f.path), 1);
+    assert!(physical::catalog_schemas(&f.path).is_empty());
 }

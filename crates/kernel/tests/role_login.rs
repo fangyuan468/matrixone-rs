@@ -1,8 +1,12 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::{ReadableTable, TableDefinition};
 
 #[test]
 fn default_role_login_and_revocation_preserve_tenant_boundaries() {
@@ -152,27 +156,12 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
     );
     drop((member, system));
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
     for table in ["roles_v1", "users_v1"] {
-        let table = tx
-            .open_table(TableDefinition::<&str, &[u8]>::new(table))
-            .unwrap();
-        for entry in table.iter().unwrap() {
-            let (key, _) = entry.unwrap();
-            assert!(!key.value().starts_with(&format!("\u{1}{a:016x}/")));
+        for key in physical::table_keys::<&[u8]>(&fixture.path, table) {
+            assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
         }
     }
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        76
-    );
-    drop((tx, db));
+    assert_eq!(physical::format_version(&fixture.path), 76);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
@@ -206,21 +195,33 @@ fn corrupted_role_reference_is_rejected_on_reopen() {
         );
     }
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
+    #[cfg(feature = "rocks-sql")]
     {
-        let mut users = tx
-            .open_table(TableDefinition::<&str, &[u8]>::new("users_v1"))
-            .unwrap();
-        let key = format!("\u{1}{:016x}/u", 1);
+        let db = physical::open(&fixture.path);
+        let key = physical::key("users_v1", format!("\u{1}{:016x}/u", 1).as_bytes());
         let mut record: serde_json::Value =
-            serde_json::from_slice(users.get(key.as_str()).unwrap().unwrap().value()).unwrap();
+            serde_json::from_slice(&db.get(&key).unwrap().unwrap()).unwrap();
         record["role_id"] = serde_json::json!(999);
-        let bytes = serde_json::to_vec(&record).unwrap();
-        users.insert(key.as_str(), bytes.as_slice()).unwrap();
+        db.put(key, serde_json::to_vec(&record).unwrap()).unwrap();
     }
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut users = tx
+                .open_table(TableDefinition::<&str, &[u8]>::new("users_v1"))
+                .unwrap();
+            let key = format!("\u{1}{:016x}/u", 1);
+            let mut record: serde_json::Value =
+                serde_json::from_slice(users.get(key.as_str()).unwrap().unwrap().value()).unwrap();
+            record["role_id"] = serde_json::json!(999);
+            let bytes = serde_json::to_vec(&record).unwrap();
+            users.insert(key.as_str(), bytes.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

@@ -1,8 +1,12 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::TableDefinition;
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
@@ -210,16 +214,9 @@ fn public_and_membership_are_scoped_revocable_and_durable() {
     sql(&mut system, "DROP ACCOUNT a");
     drop((admin, system));
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let table = tx
-        .open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-        .unwrap();
-    for entry in table.iter().unwrap() {
-        let (key, _) = entry.unwrap();
-        assert!(!key.value().starts_with(&format!("\u{1}{a:016x}/")));
+    for key in physical::table_keys::<bool>(&fixture.path, "role_memberships_v1") {
+        assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
     }
-    drop((table, tx, db));
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
@@ -304,25 +301,10 @@ fn account_admin_role_grants_are_atomic_durable_and_scoped() {
     sql(&mut system, "DROP ACCOUNT a");
     drop(system);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let memberships = tx
-        .open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-        .unwrap();
-    for entry in memberships.iter().unwrap() {
-        let (key, _) = entry.unwrap();
-        assert!(!key.value().starts_with(&format!("\u{1}{a:016x}/")));
+    for key in physical::table_keys::<bool>(&fixture.path, "role_memberships_v1") {
+        assert!(!key.starts_with(&format!("\u{1}{a:016x}/")));
     }
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        77
-    );
-    drop((memberships, tx, db));
+    assert_eq!(physical::format_version(&fixture.path), 77);
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
@@ -345,17 +327,30 @@ fn account_admin_membership_is_rejected_before_v77() {
     sql(&mut system, "CREATE ROLE r");
     drop(system);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-        .unwrap()
-        .insert(
-            format!("\u{1}{tenant:016x}/0000000000000000/0000000000000001").as_str(),
-            false,
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(
+            physical::key(
+                "role_memberships_v1",
+                format!("\u{1}{tenant:016x}/0000000000000000/0000000000000001").as_bytes(),
+            ),
+            [0u8],
         )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+            .unwrap()
+            .insert(
+                format!("\u{1}{tenant:016x}/0000000000000000/0000000000000001").as_str(),
+                false,
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 
@@ -368,14 +363,24 @@ fn orphan_membership_is_rejected_on_open() {
     sql(&mut sys, "GRANT r TO u");
     drop(sys);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-        .unwrap()
-        .insert("0000000000009999/0000000000000001", true)
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(
+            physical::key("role_memberships_v1", b"0000000000009999/0000000000000001"),
+            [1u8],
+        )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+            .unwrap()
+            .insert("0000000000009999/0000000000000001", true)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 
@@ -390,14 +395,24 @@ fn legacy_exhausted_ids_cannot_collide_with_public() {
     );
     drop(sys);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .insert("last_principal_id", u64::MAX)
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(
+            physical::key("format", b"last_principal_id"),
+            u64::MAX.to_le_bytes(),
+        )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u64>::new("format"))
+            .unwrap()
+            .insert("last_principal_id", u64::MAX)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     assert!(

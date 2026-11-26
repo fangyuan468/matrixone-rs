@@ -1,8 +1,10 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{ReadableDatabase, TableDefinition};
 
 #[test]
 fn slices_keep_precision_support_empty_values_and_compose() {
@@ -113,17 +115,7 @@ fn slices_keep_precision_support_empty_values_and_compose() {
 
 fn version(f: &mut Fixture) -> u64 {
     f.engine.take();
-    let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let value = tx
-        .open_table(TableDefinition::<&str, u64>::new("format"))
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value();
-    drop(tx);
-    drop(db);
+    let value = physical::format_version(&f.path);
     f.engine = Some(Engine::open(&f.path).unwrap());
     value
 }

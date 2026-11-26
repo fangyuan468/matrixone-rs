@@ -68,6 +68,27 @@ pub fn keys_in(db: &rocksdb::DB, table: &str) -> Vec<String> {
     .collect()
 }
 
+#[cfg(feature = "rocks-sql")]
+#[allow(dead_code)]
+pub fn delete_table(db: &rocksdb::DB, table: &str) {
+    let marker = [b"\0".as_slice(), table.as_bytes()].concat();
+    assert!(db.get(&marker).unwrap().is_some());
+    let prefix = key(table, &[]);
+    let mut batch = rocksdb::WriteBatch::default();
+    batch.delete(marker);
+    for item in db.iterator(rocksdb::IteratorMode::From(
+        &prefix,
+        rocksdb::Direction::Forward,
+    )) {
+        let (key, _) = item.unwrap();
+        if !key.starts_with(&prefix) {
+            break;
+        }
+        batch.delete(key);
+    }
+    db.write(batch).unwrap();
+}
+
 pub fn table_keys<V: redb::Value + 'static>(path: &Path, table: &str) -> Vec<String> {
     #[cfg(feature = "rocks-sql")]
     {

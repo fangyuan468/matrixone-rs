@@ -1,8 +1,12 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, UserSessionIdentity};
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+#[cfg(not(feature = "rocks-sql"))]
+use redb::TableDefinition;
 
 fn identity(engine: &Engine, user: &str) -> UserSessionIdentity {
     engine
@@ -133,17 +137,7 @@ fn ownership_is_role_scoped_transactional_and_removed_with_objects() {
     sql(&mut sys, "DROP ACCOUNT a");
     drop((user, admin, sys));
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, u8>::new("object_owners_v1"))
-            .unwrap()
-            .iter()
-            .unwrap()
-            .count(),
-        0
-    );
-    drop((tx, db));
+    assert!(physical::table_keys::<u8>(&fixture.path, "object_owners_v1").is_empty());
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
 }
 
@@ -160,14 +154,27 @@ fn invalid_owner_role_is_rejected_on_reopen() {
     sql(&mut user, "CREATE DATABASE mine");
     drop(user);
     fixture.engine.take();
-    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u8>::new("object_owners_v1"))
-        .unwrap()
-        .insert("\u{1}0000000000000001/mine/000000000000ffff", 1)
+    #[cfg(feature = "rocks-sql")]
+    physical::open(&fixture.path)
+        .put(
+            physical::key(
+                "object_owners_v1",
+                "\u{1}0000000000000001/mine/000000000000ffff".as_bytes(),
+            ),
+            [1u8],
+        )
         .unwrap();
-    tx.commit().unwrap();
-    drop(db);
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(TableDefinition::<&str, u8>::new("object_owners_v1"))
+            .unwrap()
+            .insert("\u{1}0000000000000001/mine/000000000000ffff", 1)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

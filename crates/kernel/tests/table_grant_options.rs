@@ -1,11 +1,18 @@
 mod common;
+#[cfg(feature = "rocks-sql")]
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Engine, Session};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
 
+#[cfg(not(feature = "rocks-sql"))]
 const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grant_options_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
 
 fn user(engine: &Arc<Engine>, name: &str) -> Session {
@@ -225,39 +232,71 @@ fn corrupt_or_dangling_option_metadata_fails_closed() {
         }
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        let key = {
-            let options = tx.open_table(OPTIONS).unwrap();
-            let (key, _) = options.iter().unwrap().next().unwrap().unwrap();
-            key.value().to_owned()
-        };
-        match corruption {
-            "missing" => {
-                tx.delete_table(OPTIONS).unwrap();
+        #[cfg(feature = "rocks-sql")]
+        {
+            if corruption == "old-version" {
+                physical::downgrade_v67_metadata(&fixture.path, 42);
+            } else {
+                let db = physical::open(&fixture.path);
+                let keys = physical::keys_in(&db, "table_data_grant_options_v1");
+                let key = keys.first().unwrap();
+                match corruption {
+                    "missing" => physical::delete_table(&db, "table_data_grant_options_v1"),
+                    "invalid" => db
+                        .put(
+                            physical::key("table_data_grant_options_v1", key.as_bytes()),
+                            [64u8],
+                        )
+                        .unwrap(),
+                    "dangling" => db
+                        .delete(physical::key("table_data_grants_v1", key.as_bytes()))
+                        .unwrap(),
+                    "orphan" => db
+                        .put(
+                            physical::key("table_data_grant_options_v1", b"d.t/000000000000fabc"),
+                            [1u8],
+                        )
+                        .unwrap(),
+                    _ => unreachable!(),
+                }
             }
-            "old-version" => {
-                common::downgrade_v67_metadata(&tx, 42);
-            }
-            "invalid" => {
-                tx.open_table(OPTIONS)
-                    .unwrap()
-                    .insert(key.as_str(), 64)
-                    .unwrap();
-            }
-            "dangling" => {
-                tx.open_table(GRANTS).unwrap().remove(key.as_str()).unwrap();
-            }
-            "orphan" => {
-                tx.open_table(OPTIONS)
-                    .unwrap()
-                    .insert("d.t/000000000000fabc", 1)
-                    .unwrap();
-            }
-            _ => unreachable!(),
         }
-        tx.commit().unwrap();
-        drop(db);
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            let key = {
+                let options = tx.open_table(OPTIONS).unwrap();
+                let (key, _) = options.iter().unwrap().next().unwrap().unwrap();
+                key.value().to_owned()
+            };
+            match corruption {
+                "missing" => {
+                    tx.delete_table(OPTIONS).unwrap();
+                }
+                "old-version" => {
+                    common::downgrade_v67_metadata(&tx, 42);
+                }
+                "invalid" => {
+                    tx.open_table(OPTIONS)
+                        .unwrap()
+                        .insert(key.as_str(), 64)
+                        .unwrap();
+                }
+                "dangling" => {
+                    tx.open_table(GRANTS).unwrap().remove(key.as_str()).unwrap();
+                }
+                "orphan" => {
+                    tx.open_table(OPTIONS)
+                        .unwrap()
+                        .insert("d.t/000000000000fabc", 1)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }

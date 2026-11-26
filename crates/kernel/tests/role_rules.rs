@@ -1,12 +1,19 @@
 mod common;
+#[path = "common/physical.rs"]
+#[allow(dead_code)]
+mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
+#[cfg(not(feature = "rocks-sql"))]
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::sync::Arc;
 
+#[cfg(not(feature = "rocks-sql"))]
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+#[cfg(not(feature = "rocks-sql"))]
 const RULES: TableDefinition<&str, &str> = TableDefinition::new("role_rewrite_rules_v1");
+#[cfg(not(feature = "rocks-sql"))]
 const GRANT_TIMES: TableDefinition<&str, u64> = TableDefinition::new("role_rewrite_grant_times_v1");
 
 fn text(value: &str) -> Cell {
@@ -32,14 +39,7 @@ fn reopen(fixture: &mut Fixture) {
 
 fn format_version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    tx.open_table(FORMAT)
-        .unwrap()
-        .get("version")
-        .unwrap()
-        .unwrap()
-        .value()
+    physical::format_version(&fixture.path)
 }
 
 #[test]
@@ -444,21 +444,37 @@ fn tenant_rules_are_isolated_and_removed_with_the_account() {
     drop((admin, sys));
     sql(&mut engine.session(), "DROP ACCOUNT rule_tenant");
     fixture.engine.take();
-    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-    let tx = db.begin_read().unwrap();
-    let rows = tx
-        .open_table(RULES)
-        .unwrap()
-        .iter()
-        .unwrap()
-        .map(|entry| {
-            let (key, value) = entry.unwrap();
-            (key.value().to_owned(), value.value().to_owned())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 1);
-    assert!(!rows[0].0.starts_with('\x01'));
-    assert_eq!(rows[0].1, "SELECT 1");
+    #[cfg(feature = "rocks-sql")]
+    {
+        let db = physical::open(&fixture.path);
+        let keys = physical::keys_in(&db, "role_rewrite_rules_v1");
+        assert_eq!(keys.len(), 1);
+        assert!(!keys[0].starts_with('\x01'));
+        assert_eq!(
+            db.get(physical::key("role_rewrite_rules_v1", keys[0].as_bytes()))
+                .unwrap()
+                .unwrap(),
+            b"SELECT 1"
+        );
+    }
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_read().unwrap();
+        let rows = tx
+            .open_table(RULES)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_owned(), value.value().to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].0.starts_with('\x01'));
+        assert_eq!(rows[0].1, "SELECT 1");
+    }
 }
 
 #[test]
@@ -486,64 +502,106 @@ fn v74_rejects_missing_legacy_and_corrupt_rule_metadata() {
         }
         drop(admin);
         fixture.engine.take();
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        match corruption {
-            "missing-table" => tx.delete_table(RULES).unwrap(),
-            "missing-grant-times" => tx.delete_table(GRANT_TIMES).unwrap(),
-            "missing-grant-time" => {
-                let mut times = tx.open_table(GRANT_TIMES).unwrap();
-                let key = times
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                times.remove(key.as_str()).unwrap();
-                false
-            }
-            "table-in-v73" => {
-                tx.open_table(FORMAT)
-                    .unwrap()
-                    .insert("version", 73)
+        #[cfg(feature = "rocks-sql")]
+        {
+            let db = physical::open(&fixture.path);
+            let rules = "role_rewrite_rules_v1";
+            let times = "role_rewrite_grant_times_v1";
+            match corruption {
+                "missing-table" => physical::delete_table(&db, rules),
+                "missing-grant-times" => physical::delete_table(&db, times),
+                "missing-grant-time" => {
+                    let keys = physical::keys_in(&db, times);
+                    db.delete(physical::key(times, keys.first().unwrap().as_bytes()))
+                        .unwrap();
+                }
+                "table-in-v73" => db
+                    .put(physical::key("format", b"version"), 73u64.to_le_bytes())
+                    .unwrap(),
+                "bad-sql" => {
+                    let keys = physical::keys_in(&db, rules);
+                    db.put(
+                        physical::key(rules, keys.first().unwrap().as_bytes()),
+                        b"DELETE FROM d.t",
+                    )
                     .unwrap();
-                false
+                }
+                "orphan-role" => db
+                    .put(
+                        physical::key(rules, b"ffffffffffffffff/d.t"),
+                        b"SELECT a FROM d.t",
+                    )
+                    .unwrap(),
+                "orphan-grant-time" => db
+                    .put(
+                        physical::key(times, b"ffffffffffffffff/ffffffffffffffff"),
+                        1u64.to_le_bytes(),
+                    )
+                    .unwrap(),
+                _ => unreachable!(),
             }
-            "bad-sql" => {
-                let mut rules = tx.open_table(RULES).unwrap();
-                let key = rules
-                    .iter()
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .0
-                    .value()
-                    .to_owned();
-                rules.insert(key.as_str(), "DELETE FROM d.t").unwrap();
-                false
-            }
-            "orphan-role" => {
-                tx.open_table(RULES)
-                    .unwrap()
-                    .insert("ffffffffffffffff/d.t", "SELECT a FROM d.t")
-                    .unwrap();
-                false
-            }
-            "orphan-grant-time" => {
-                tx.open_table(GRANT_TIMES)
-                    .unwrap()
-                    .insert("ffffffffffffffff/ffffffffffffffff", 1)
-                    .unwrap();
-                false
-            }
-            _ => unreachable!(),
-        };
-        tx.commit().unwrap();
-        drop(db);
+        }
+        #[cfg(not(feature = "rocks-sql"))]
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            match corruption {
+                "missing-table" => tx.delete_table(RULES).unwrap(),
+                "missing-grant-times" => tx.delete_table(GRANT_TIMES).unwrap(),
+                "missing-grant-time" => {
+                    let mut times = tx.open_table(GRANT_TIMES).unwrap();
+                    let key = times
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .value()
+                        .to_owned();
+                    times.remove(key.as_str()).unwrap();
+                    false
+                }
+                "table-in-v73" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .insert("version", 73)
+                        .unwrap();
+                    false
+                }
+                "bad-sql" => {
+                    let mut rules = tx.open_table(RULES).unwrap();
+                    let key = rules
+                        .iter()
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .value()
+                        .to_owned();
+                    rules.insert(key.as_str(), "DELETE FROM d.t").unwrap();
+                    false
+                }
+                "orphan-role" => {
+                    tx.open_table(RULES)
+                        .unwrap()
+                        .insert("ffffffffffffffff/d.t", "SELECT a FROM d.t")
+                        .unwrap();
+                    false
+                }
+                "orphan-grant-time" => {
+                    tx.open_table(GRANT_TIMES)
+                        .unwrap()
+                        .insert("ffffffffffffffff/ffffffffffffffff", 1)
+                        .unwrap();
+                    false
+                }
+                _ => unreachable!(),
+            };
+            tx.commit().unwrap();
+            drop(db);
+        }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }
 }
