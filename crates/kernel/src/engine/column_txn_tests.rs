@@ -11,6 +11,66 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_metadata_initialization_follows_sql_writer_commit_and_rollback() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-sql-init-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES(1,10)");
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("SQL did not retain its writer");
+    };
+    Publisher::initialize_in(tx).unwrap();
+    Publisher::initialize_in(tx).unwrap();
+    let before = engine.db.begin_read().unwrap();
+    assert!(ReadView::borrow_snapshot(&before).is_err());
+    sql(&mut session, "ROLLBACK");
+    let after = engine.db.begin_read().unwrap();
+    assert!(ReadView::borrow_snapshot(&after).is_err());
+    assert!(sql(&mut session, "SELECT * FROM t").rows.is_empty());
+
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES(2,20)");
+    let Some(Transaction::Write(tx)) = &session.transaction else {
+        panic!("SQL did not retain its writer");
+    };
+    Publisher::initialize_in(tx).unwrap();
+    sql(&mut session, "COMMIT");
+    let committed = engine.db.begin_read().unwrap();
+    assert_eq!(ReadView::borrow_snapshot(&committed).unwrap().read_seq, 0);
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM t").rows,
+        vec![vec![Cell::Int(2), Cell::Int(20)]]
+    );
+    drop(committed);
+    drop(after);
+    drop(before);
+    drop(session);
+    drop(engine);
+
+    let engine = Engine::open(&path).unwrap();
+    let snapshot = engine.db.begin_read().unwrap();
+    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 0);
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM t").rows,
+        vec![vec![Cell::Int(2), Cell::Int(20)]]
+    );
+    drop(session);
+    drop(snapshot);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_view_borrows_the_snapshot_selected_by_sql_isolation() {
     let path = std::env::temp_dir().join(format!(
         "mors-column-sql-read-view-{}-{}",
