@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use super::column_format::{KeyKind, block_key, column_key, table_prefix};
-use crate::kv::{ReadTransaction, WriteTransaction};
+use crate::kv::{ReadTransaction, ReadableTable, WriteTransaction};
 use crate::types::{Field, Index};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -15,6 +15,9 @@ type Result<T> = io::Result<T>;
 const MAGIC: &[u8; 4] = b"MCAT";
 const VERSION: u16 = 1;
 const HEADER: usize = 10;
+/// Version 83 is the highest version understood by the baseline SQL reader.
+/// SQL startup must stay closed to 84 until every route understands this layout.
+pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -44,6 +47,79 @@ fn head_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(0);
     key
+}
+fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
+    key.push(5);
+    key
+}
+
+pub(crate) enum TableLayout<'a> {
+    Rocks,
+    Column(CatalogSnapshot<'a>),
+}
+
+/// Resolve the authoritative layout and its catalog using exactly this view.
+pub(crate) fn table_layout(
+    view: &super::column_mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+) -> Result<TableLayout<'_>> {
+    let snapshot = view.snapshot();
+    match snapshot.column_get(layout_key(tenant, table))?.as_deref() {
+        None => Ok(TableLayout::Rocks),
+        Some([1]) => {
+            let format = snapshot.open_table(crate::storage::FORMAT)?;
+            let version = format.get("version")?.map(|v| v.value());
+            if version != Some(AUTHORITATIVE_FORMAT_VERSION) {
+                return Err(invalid("column layout requires supported database format"));
+            }
+            Ok(TableLayout::Column(catalog_snapshot(
+                snapshot, tenant, table,
+            )?))
+        }
+        Some(_) => Err(invalid("unknown or damaged table layout marker")),
+    }
+}
+
+/// Stage the first layout of a new identity in the caller's publication.
+/// Existing SQL relations are deliberately refused: their data and indexes
+/// need a migration validator, which does not yet exist. The caller must hold
+/// exclusive SQL write admission and abort the transaction on any error.
+/// Do not expose this to SQL before all read and write routes are integrated.
+pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64) -> Result<()> {
+    if table == 0 {
+        return Err(invalid("invalid table identity"));
+    }
+    let sql_catalog = tx.open_table(crate::storage::CATALOG)?;
+    for entry in sql_catalog.iter()? {
+        let (_, value) = entry?;
+        let schema: crate::types::Schema = serde_json::from_slice(value.value())
+            .map_err(|error| invalid(format!("invalid SQL catalog: {error}")))?;
+        if schema.id.is_none() {
+            return Err(invalid("SQL catalog identity migration required"));
+        }
+        if schema.id == Some(table) {
+            return Err(invalid("existing SQL table requires validated migration"));
+        }
+    }
+    let marker = layout_key(tenant, table);
+    if tx.column_lock(&marker)?.is_some() {
+        return Err(invalid("table layout already enabled or damaged"));
+    }
+    let head: Head = load_tx(tx, &head_key(tenant, table))?;
+    let schema: SchemaVersion = load_tx(tx, &schema_key(tenant, table, head.schema_version))?;
+    schema.validate()?;
+    if schema.version != head.schema_version || head.generation != 0 || head.block_count != 0 {
+        return Err(invalid("new table must start with an empty column catalog"));
+    }
+    let mut format = tx.open_table(crate::storage::FORMAT)?;
+    let version = format.get("version")?.map_or(1, |v| v.value());
+    if !(1..=AUTHORITATIVE_FORMAT_VERSION).contains(&version) {
+        return Err(invalid("unsupported database format"));
+    }
+    format.insert("version", AUTHORITATIVE_FORMAT_VERSION)?;
+    tx.column_put(marker, [1])
 }
 fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
@@ -522,6 +598,9 @@ pub(crate) fn catalog_snapshot(
     table: u64,
 ) -> Result<CatalogSnapshot<'_>> {
     let head: Head = load_snapshot(view, &head_key(tenant, table))?;
+    if head.generation == 0 && head.block_count != 0 {
+        return Err(invalid("invalid initial catalog generation"));
+    }
     let schema: SchemaVersion =
         load_snapshot(view, &schema_key(tenant, table, head.schema_version))?;
     schema.validate()?;
@@ -794,6 +873,295 @@ mod tests {
     fn field(name: &str) -> Field {
         serde_json::from_value(serde_json::json!({"name": name, "kind": "Int", "nullable": false}))
             .unwrap()
+    }
+    #[test]
+    fn table_gate_atomic_snapshots_rollback_and_reopen() {
+        use super::super::column_mvcc::{CommitOutcome, Publisher};
+        let root = TestDir::new();
+        {
+            let db = root.open();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION)
+                .unwrap();
+            tx.commit().unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            let old = publisher.read_view().unwrap();
+            assert!(matches!(
+                table_layout(&old, 1, 2).unwrap(),
+                TableLayout::Rocks
+            ));
+            let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+            let index_key = [1, 5, 42];
+            let rejected = publisher.publish(1, None, None, |tx, _| {
+                create(tx, 1, 2, &schema)?;
+                activate_new_table(tx, 1, 2)?;
+                let block = stage(tx, 9, &[0, 1, 2]);
+                publish(tx, 1, 2, 0, &schema, &[block])?;
+                tx.column_put(index_key, b"index")?;
+                Err(invalid("injected rejection"))
+            });
+            assert!(matches!(rejected, CommitOutcome::Rejected(_)));
+            assert!(matches!(
+                table_layout(&publisher.read_view().unwrap(), 1, 2).unwrap(),
+                TableLayout::Rocks
+            ));
+            let after_abort = publisher.read_view().unwrap();
+            assert_eq!(
+                after_abort
+                    .snapshot()
+                    .open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .get("version")
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            );
+            for key in [
+                layout_key(1, 2),
+                head_key(1, 2),
+                column_key(1, 2, 9, 2),
+                index_key.to_vec(),
+            ] {
+                assert!(after_abort.snapshot().column_get(key).unwrap().is_none());
+            }
+            let outcome = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        publisher.publish(2, None, None, |tx, _| {
+                            create(tx, 1, 2, &schema)?;
+                            activate_new_table(tx, 1, 2)?;
+                            let block = stage(tx, 9, &[0, 1, 2]);
+                            publish(tx, 1, 2, 0, &schema, &[block])?;
+                            tx.column_put(index_key, b"index")
+                        })
+                    })
+                    .join()
+                    .unwrap()
+            });
+            assert!(matches!(outcome, CommitOutcome::Committed(_)));
+            assert!(matches!(
+                table_layout(&old, 1, 2).unwrap(),
+                TableLayout::Rocks
+            ));
+            let current = publisher.read_view().unwrap();
+            let TableLayout::Column(catalog) = table_layout(&current, 1, 2).unwrap() else {
+                panic!("missing column layout")
+            };
+            assert_eq!(catalog.generation, 1);
+            assert_eq!(catalog.block_count, 1);
+            inspect_table(current.snapshot(), 1, 2, 1, 100).unwrap();
+            assert_eq!(
+                current.snapshot().column_get(index_key).unwrap().unwrap(),
+                b"index"
+            );
+            assert!(old.snapshot().column_get(index_key).unwrap().is_none());
+            let version = current
+                .snapshot()
+                .open_table(crate::storage::FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value();
+            assert_eq!(version, AUTHORITATIVE_FORMAT_VERSION);
+            assert!(version > crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION);
+        }
+        {
+            let db = root.open();
+            let publisher = Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert!(matches!(
+                table_layout(&view, 1, 2).unwrap(),
+                TableLayout::Column(_)
+            ));
+            inspect_table(view.snapshot(), 1, 2, 1, 100).unwrap();
+        }
+    }
+
+    #[test]
+    fn table_gate_refuses_corruption_and_unvalidated_existing_tables() {
+        use super::super::column_mvcc::Publisher;
+        let root = TestDir::new();
+        let db = root.open();
+        let publisher = Publisher::open(&db).unwrap();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let legacy = serde_json::json!({"fields": [], "id": 2, "primary": [], "sequence": null});
+        tx.open_table(crate::storage::CATALOG)
+            .unwrap()
+            .insert("default.t", serde_json::to_vec(&legacy).unwrap().as_slice())
+            .unwrap();
+        assert!(
+            activate_new_table(&tx, 1, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("validated migration")
+        );
+        drop(tx);
+        let tx = db.begin_write().unwrap();
+        tx.column_put(layout_key(1, 2), [2]).unwrap();
+        tx.commit().unwrap();
+        assert!(table_layout(&publisher.read_view().unwrap(), 1, 2).is_err());
+        let tx = db.begin_write().unwrap();
+        tx.column_put(layout_key(1, 2), [1]).unwrap();
+        tx.commit().unwrap();
+        assert!(table_layout(&publisher.read_view().unwrap(), 1, 2).is_err());
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", AUTHORITATIVE_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+        assert!(table_layout(&publisher.read_view().unwrap(), 1, 2).is_err());
+    }
+
+    #[test]
+    fn table_gate_legacy_sql_reopen_and_engine_rejects_new_format() {
+        let root = TestDir::new();
+        {
+            let engine = crate::engine::Engine::open(&root.0).unwrap();
+            let mut session = engine.session();
+            session
+                .execute("create table t (id int primary key)", &[], false)
+                .unwrap();
+            session
+                .execute("insert into t values (1)", &[], false)
+                .unwrap();
+        }
+        {
+            let engine = crate::engine::Engine::open(&root.0).unwrap();
+            let mut session = engine.session();
+            let result = session.execute("select * from t", &[], false).unwrap();
+            assert_eq!(result.rows.len(), 1);
+            assert!(matches!(
+                result.rows[0].as_slice(),
+                [crate::types::Cell::Int(1)]
+            ));
+        }
+        {
+            let db = Database::builder()
+                .create(root.0.join(crate::storage::DATABASE_FILE))
+                .unwrap();
+            let tx = db.begin_write().unwrap();
+            let sql = tx.open_table(crate::storage::CATALOG).unwrap();
+            let entry = sql.get("default.t").unwrap().unwrap();
+            let legacy: crate::types::Schema = serde_json::from_slice(entry.value()).unwrap();
+            drop(sql);
+            let id = legacy.id.unwrap();
+            let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+            create(&tx, 0, id, &schema).unwrap();
+            assert!(
+                activate_new_table(&tx, 0, id)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("validated migration")
+            );
+            drop(tx);
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", AUTHORITATIVE_FORMAT_VERSION)
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let error = match crate::engine::Engine::open(&root.0) {
+            Ok(_) => panic!("SQL engine accepted an unsupported layout"),
+            Err(error) => error,
+        };
+        assert!(error.message.contains("unsupported storage format"));
+    }
+
+    #[test]
+    fn table_gate_process_restart_before_and_after_commit() {
+        use super::super::column_mvcc::{CommitOutcome, Publisher};
+        const CHILD: &str = "MORS_COLUMN_GATE_CHILD";
+        const ROOT: &str = "MORS_COLUMN_GATE_ROOT";
+        if let Ok(mode) = std::env::var(CHILD) {
+            let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let db = Database::builder().create(root.join("db")).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", 83)
+                .unwrap();
+            tx.commit().unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+            let hold = || -> ! {
+                std::fs::write(root.join("ready"), b"ready").unwrap();
+                loop {
+                    std::thread::park();
+                }
+            };
+            let result = publisher.publish(91, None, None, |tx, _| {
+                create(tx, 1, 2, &schema)?;
+                activate_new_table(tx, 1, 2)?;
+                let block = stage(tx, 9, &[0, 1, 2]);
+                publish(tx, 1, 2, 0, &schema, &[block])?;
+                tx.column_put([1, 5, 42], b"index")?;
+                if mode == "before" {
+                    hold();
+                }
+                Ok(())
+            });
+            assert!(matches!(result, CommitOutcome::Committed(_)));
+            hold();
+        }
+        for mode in ["before", "after"] {
+            let root = TestDir::new();
+            std::fs::create_dir(&root.0).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("storage::column_catalog::tests::table_gate_process_restart_before_and_after_commit")
+                .env(CHILD, mode).env(ROOT, &root.0).spawn().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !root.0.join("ready").exists() && std::time::Instant::now() < deadline {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("child exited before fault point: {status}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let reached = root.0.join("ready").exists();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(reached, "child did not reach fault point");
+            let db = Database::builder().open(root.0.join("db")).unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            let version = view
+                .snapshot()
+                .open_table(crate::storage::FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value();
+            if mode == "before" {
+                assert_eq!(version, 83);
+                assert!(matches!(
+                    table_layout(&view, 1, 2).unwrap(),
+                    TableLayout::Rocks
+                ));
+                assert!(view.snapshot().column_get([1, 5, 42]).unwrap().is_none());
+                assert_eq!(publisher.resolve(91).unwrap(), None);
+            } else {
+                assert_eq!(version, AUTHORITATIVE_FORMAT_VERSION);
+                assert!(matches!(
+                    table_layout(&view, 1, 2).unwrap(),
+                    TableLayout::Column(_)
+                ));
+                inspect_table(view.snapshot(), 1, 2, 1, 100).unwrap();
+                assert_eq!(
+                    view.snapshot().column_get([1, 5, 42]).unwrap().unwrap(),
+                    b"index"
+                );
+                assert_eq!(publisher.resolve(91).unwrap(), Some(1));
+            }
+        }
     }
     #[test]
     fn inspect_and_versioned_statistics_survive_reopen_and_detect_damage() {
