@@ -1061,7 +1061,18 @@ pub(crate) fn validate_prepare(
                 )?;
             }
         }
-        Command::Delete(..) => (),
+        Command::Delete(delete, _) => {
+            if let Some(limit) = &delete.limit {
+                crate::bind::validate_expr_in(
+                    limit,
+                    None,
+                    EvalContext {
+                        subqueries: None,
+                        ..context
+                    },
+                )?;
+            }
+        }
         _ => unreachable!(),
     }
     Ok(())
@@ -3929,19 +3940,34 @@ fn execute_with_columns(
                     changes.extend(replacements);
                     matched_update = Some(matched);
                 }
-                Command::Delete(_, _) => {
-                    for (key, row) in view.rows(
-                        &name,
-                        cancel,
-                        crate::expr::primary_key(selection, &schema, context),
-                    )? {
-                        check_cancel(cancel)?;
-                        if let Some(e) = selection
-                            && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
-                        {
-                            continue;
+                Command::Delete(delete, _) => {
+                    let limit_context = EvalContext {
+                        subqueries: None,
+                        ..context
+                    };
+                    let limit = if let Some(limit) = &delete.limit {
+                        crate::bind::validate_expr_in(limit, None, limit_context)?;
+                        crate::expr::row_count(limit, limit_context, "LIMIT")?
+                    } else {
+                        u64::MAX
+                    };
+                    if limit != 0 {
+                        for (key, row) in view.rows(
+                            &name,
+                            cancel,
+                            crate::expr::primary_key(selection, &schema, context),
+                        )? {
+                            check_cancel(cancel)?;
+                            if let Some(e) = selection
+                                && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
+                            {
+                                continue;
+                            }
+                            changes.push((key, None));
+                            if changes.len() as u64 == limit {
+                                break;
+                            }
                         }
-                        changes.push((key, None));
                     }
                 }
                 _ => unreachable!(),

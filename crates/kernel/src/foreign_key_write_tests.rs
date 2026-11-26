@@ -24,6 +24,7 @@ fn foreign_key_fault_child() {
     {
         "update" => "UPDATE p SET id=10 WHERE id=1",
         "delete" => "DELETE FROM p WHERE id=1",
+        "delete_limit" => "DELETE FROM p WHERE id=1 LIMIT 1",
         _ => panic!("unknown foreign-key operation"),
     };
     let error = session.execute(statement, &[], false).unwrap_err();
@@ -36,7 +37,7 @@ fn foreign_key_fault_child() {
 #[test]
 fn foreign_key_cascades_recover_atomically_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for operation in ["update", "delete"] {
+    for operation in ["update", "delete", "delete_limit"] {
         for transaction in ["auto", "explicit"] {
             for stage in ["index_rows_written", "index_entries_written"] {
                 for mode in ["fail", "crash"] {
@@ -156,10 +157,10 @@ fn foreign_key_cascades_recover_atomically_after_fault_or_kill() {
                     // stale unique-index entries and that the cascade is usable.
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
-                    let statement = if operation == "update" {
-                        "UPDATE p SET id=10 WHERE id=1"
-                    } else {
-                        "DELETE FROM p WHERE id=1"
+                    let statement = match operation {
+                        "update" => "UPDATE p SET id=10 WHERE id=1",
+                        "delete_limit" => "DELETE FROM p WHERE id=1 LIMIT 1",
+                        _ => "DELETE FROM p WHERE id=1",
                     };
                     session.execute(statement, &[], false).unwrap();
                     let (parents, children, grandchildren) = if operation == "update" {

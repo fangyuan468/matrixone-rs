@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 单表 DELETE LIMIT 候选（待验收）
+
+- Changed：单表 DELETE 候选在现有谓词筛选后限制目标行数，再交给已有事务、外键及索引写入 owner；行数表达式沿用既有求值和绑定。ORDER BY、多目标和其他未支持子句仍拒绝。
+- Validation：本阶段候选的实际构建、测试及官方原文件结果见历史模块 RESULT；未通过验收前不宣称兼容。
+- Limitations：扫描仍受既有物化预算限制，无主键 DATA BRANCH CREATE/MERGE、同源逐侧事件和 tombstone 仍未实现。
+
 ### 2026-11-26 — 无主键分支身份取证（未实现）
 
 - Changed：将分支边格式类型和表定义集中到共享 `branch_metadata` owner，保留 v81/v83 严格解码与原有升级校验，为并行 PITR 合流提供一致类型。

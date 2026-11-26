@@ -5317,9 +5317,13 @@ fn classify_with_index_options(
             supported(
                 &statement,
                 format!(
-                    "DELETE FROM {}{}",
+                    "DELETE FROM {}{}{}",
                     tables[0],
-                    where_clause(&delete.selection)
+                    where_clause(&delete.selection),
+                    delete
+                        .limit
+                        .as_ref()
+                        .map_or_else(String::new, |limit| format!(" LIMIT {limit}"))
                 ),
             )?;
             Ok(Command::Delete(delete.clone(), count))

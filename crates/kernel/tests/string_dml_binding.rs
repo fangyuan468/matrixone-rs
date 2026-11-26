@@ -254,3 +254,68 @@ fn prepared_string_writes_recheck_privileges_before_schema_diagnostics() {
         vec![vec![Cell::Text("aa".into())]]
     );
 }
+
+#[test]
+fn delete_limit_rechecks_privileges_and_cancellation() {
+    use std::sync::atomic::Ordering;
+
+    let f = Fixture::new();
+    let engine = f.engine.as_ref().unwrap();
+    let mut root = f.session();
+    sql(
+        &mut root,
+        "CREATE ACCOUNT app ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+    );
+    let tenant = engine
+        .internal_account_admin("app", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = engine.session_for_tenant(tenant).unwrap();
+    sql(&mut admin, "CREATE ROLE r");
+    sql(
+        &mut admin,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    sql(&mut admin, "CREATE TABLE items(id INT PRIMARY KEY)");
+    sql(&mut admin, "INSERT INTO items VALUES(1),(2)");
+    let identity = engine
+        .internal_account_user("app", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    for prepare in [false, true] {
+        assert_eq!(
+            user.execute("DELETE FROM items LIMIT 0", &[], prepare)
+                .unwrap_err()
+                .code,
+            20101
+        );
+    }
+    sql(&mut admin, "GRANT DELETE ON TABLE default.items TO r");
+    sql(
+        &mut user,
+        "PREPARE remove_item FROM 'DELETE FROM items LIMIT ?'",
+    );
+    sql(&mut user, "SET @limit=1");
+    user.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        user.execute("DELETE FROM items LIMIT 1", &[], false)
+            .unwrap_err()
+            .code,
+        1317
+    );
+    user.cancel.store(false, Ordering::Relaxed);
+    sql(&mut admin, "REVOKE DELETE ON TABLE default.items FROM r");
+    assert_eq!(
+        user.execute("EXECUTE remove_item USING @limit", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert_eq!(
+        sql(&mut admin, "SELECT count(*) FROM items").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
