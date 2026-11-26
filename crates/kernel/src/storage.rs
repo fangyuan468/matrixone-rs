@@ -1,15 +1,15 @@
 pub(crate) mod column_blocks;
+#[path = "storage/column_engine/catalog.rs"]
+pub(crate) mod column_catalog;
+#[path = "storage/column_engine/read.rs"]
+pub(crate) mod column_engine_read;
 #[path = "storage/column_engine/format.rs"]
 pub(crate) mod column_format;
+#[path = "storage/column_engine/mvcc.rs"]
+pub(crate) mod column_mvcc;
 #[allow(dead_code)]
 #[path = "storage/column_engine/write.rs"]
 pub(crate) mod column_write;
-#[path = "storage/column_engine/read.rs"]
-pub(crate) mod column_engine_read;
-#[path = "storage/column_engine/mvcc.rs"]
-pub(crate) mod column_mvcc;
-#[path = "storage/column_engine/catalog.rs"]
-pub(crate) mod column_catalog;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
