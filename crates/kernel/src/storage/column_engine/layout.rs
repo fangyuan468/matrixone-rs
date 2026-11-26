@@ -1,0 +1,1099 @@
+//! Committed column-engine rows and bounded, guarded relocation into MCOL blocks.
+//! SQL owns key locks, uniqueness, constraints, and allocation of durable IDs.
+#![allow(dead_code)]
+
+use super::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
+use crate::kv::WriteTransaction;
+use crate::types::{Cell, Kind, Row};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{collections::BTreeMap, io};
+
+type Result<T> = io::Result<T>;
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let payload = serde_json::to_vec(value).map_err(|e| invalid(e.to_string()))?;
+    let mut out = b"MLAY\x01\x00".to_vec();
+    out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    if bytes.len() < 10
+        || &bytes[..6] != b"MLAY\x01\x00"
+        || crc32fast::hash(&bytes[10..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap())
+    {
+        return Err(invalid("invalid layout record version or checksum"));
+    }
+    serde_json::from_slice(&bytes[10..]).map_err(|e| invalid(e.to_string()))
+}
+fn meta_key(tenant: u64, table: u64, kind: u8, suffix: &[u8]) -> Vec<u8> {
+    let mut key = format::table_prefix(format::KeyKind::Table, tenant, table);
+    key.push(kind);
+    key.extend_from_slice(suffix);
+    key
+}
+fn token_key(tenant: u64, table: u64) -> Vec<u8> {
+    meta_key(tenant, table, 5, &[])
+}
+fn head_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
+    meta_key(tenant, table, 6, &row.to_be_bytes())
+}
+fn token(bytes: Option<Vec<u8>>) -> Result<u64> {
+    bytes
+        .map(|v| {
+            v.as_slice()
+                .try_into()
+                .map(u64::from_be_bytes)
+                .map_err(|_| invalid("invalid layout token"))
+        })
+        .transpose()
+        .map(|v| v.unwrap_or(0))
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(crate) struct HotRow {
+    pub row_id: u64,
+    pub begin_seq: u64,
+    pub sort_key: Vec<u8>,
+    pub row: Option<Row>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum Position {
+    Hot { key: Vec<u8> },
+    Block { block: u64, offset: u32 },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BlockPosition {
+    block: u64,
+    offset: u32,
+    begin_seq: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Head {
+    begin_seq: u64,
+    sort_key: Vec<u8>,
+    deleted: bool,
+    blocks: Vec<BlockPosition>,
+}
+
+/// Call only inside `Publisher::publish_in` while holding the SQL row/key and
+/// constraint locks. expected=None means a never-used RowId, not a deleted row.
+/// `sort_key` is the canonical, self-delimiting primary key (empty without PK).
+/// The caller must validate schema, primary-key uniqueness and all constraints.
+pub(crate) fn commit_row(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    index: Option<u64>,
+    seq: u64,
+    row_id: u64,
+    expected: Option<u64>,
+    sort_key: Vec<u8>,
+    row: Option<Row>,
+) -> Result<()> {
+    if seq == 0
+        || index == Some(0)
+        || (index.is_some() && sort_key.is_empty())
+        || (index.is_none() && !sort_key.is_empty())
+    {
+        return Err(invalid("invalid row identity, sequence or primary key"));
+    }
+    let tk = token_key(tenant, table);
+    let old_token = token(tx.column_lock(&tk)?)?;
+    let hk = head_key(tenant, table, row_id);
+    let old: Option<Head> = tx.column_lock(&hk)?.map(|v| decode(&v)).transpose()?;
+    if old.as_ref().map(|h| h.begin_seq) != expected
+        || old.as_ref().is_some_and(|h| h.begin_seq >= seq)
+    {
+        return Err(invalid("row version conflict"));
+    }
+    if old.as_ref().is_some_and(|h| h.deleted) {
+        return Err(invalid("deleted RowId cannot be reused"));
+    }
+    if row.is_none() && old.is_none() {
+        return Err(invalid("cannot delete absent row"));
+    }
+    let sort_key = if row.is_none() {
+        old.as_ref().unwrap().sort_key.clone()
+    } else {
+        sort_key
+    };
+    let hot = HotRow {
+        row_id,
+        begin_seq: seq,
+        sort_key: sort_key.clone(),
+        row,
+    };
+    let rk = format::row_key(tenant, table, &sort_key, row_id, seq);
+    let pk = format::row_position_key(tenant, table, row_id, seq);
+    if tx.column_get(&rk)?.is_some() || tx.column_get(&pk)?.is_some() {
+        return Err(invalid("row version already exists"));
+    }
+    if let Some(id) = index {
+        if let Some(ref previous) = old {
+            if previous.sort_key != sort_key || hot.row.is_none() {
+                tx.column_put(
+                    format::index_key(tenant, table, id, &previous.sort_key, row_id, seq),
+                    [0],
+                )?;
+            }
+        }
+        if hot.row.is_some() {
+            tx.column_put(
+                format::index_key(tenant, table, id, &sort_key, row_id, seq),
+                [1],
+            )?;
+        }
+    }
+    let blocks = old.map_or_else(Vec::new, |h| h.blocks);
+    for block in &blocks {
+        if block.begin_seq >= seq {
+            return Err(invalid("invalid block version"));
+        }
+        tx.column_put(
+            format::overlay_key(tenant, table, block.block, block.offset, seq),
+            row_id.to_be_bytes(),
+        )?;
+    }
+    tx.column_put(&rk, encode(&hot)?)?;
+    tx.column_put(pk, encode(&Position::Hot { key: rk })?)?;
+    tx.column_put(
+        hk,
+        encode(&Head {
+            begin_seq: seq,
+            sort_key,
+            deleted: hot.row.is_none(),
+            blocks,
+        })?,
+    )?;
+    tx.column_put(
+        tk,
+        old_token
+            .checked_add(1)
+            .ok_or_else(|| invalid("layout token exhausted"))?
+            .to_be_bytes(),
+    )
+}
+
+fn page_all(
+    view: &mvcc::ReadView,
+    prefix: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    if max_items == 0 || max_bytes == 0 {
+        return Err(invalid("invalid layout read budget"));
+    }
+    let mut start = prefix.to_vec();
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    loop {
+        let count = max_items
+            .saturating_sub(out.len())
+            .saturating_add(1)
+            .min(256);
+        let items = view.snapshot().column_page(prefix, &start, count)?;
+        let mut n = 0;
+        for item in items {
+            let (k, v) = item?;
+            n += 1;
+            bytes = bytes
+                .checked_add(k.len())
+                .and_then(|b| b.checked_add(v.len()))
+                .ok_or_else(|| invalid("layout read budget overflow"))?;
+            if out.len() == max_items || bytes > max_bytes {
+                return Err(invalid("layout read budget exceeded"));
+            }
+            start = k.to_vec();
+            start.push(0);
+            out.push((k.to_vec(), v.to_vec()));
+        }
+        if n < count {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Visible index entries for an exact, complete canonical key. SQL uniqueness
+/// must be enforced by the caller under the key lock before committing.
+pub(crate) fn lookup(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, u64)>> {
+    let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
+    prefix.extend_from_slice(&index.to_be_bytes());
+    prefix.extend_from_slice(key);
+    let mut latest = BTreeMap::<u64, (u64, bool)>::new();
+    for (k, v) in page_all(view, &prefix, max_items, max_bytes)? {
+        let suffix = &k[prefix.len()..];
+        if suffix.len() != 16 || !matches!(v.as_slice(), [0] | [1]) {
+            return Err(invalid("invalid primary index record"));
+        }
+        let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
+        if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
+            latest.insert(id, (seq, v[0] == 1));
+        }
+    }
+    let mut found = latest
+        .into_iter()
+        .filter_map(|(id, (seq, live))| live.then_some((id, seq)));
+    let one = found.next();
+    if found.next().is_some() {
+        return Err(invalid("multiple visible primary key owners"));
+    }
+    Ok(one)
+}
+
+pub(crate) fn position(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+) -> Result<Position> {
+    let bytes = view
+        .snapshot()
+        .column_get(format::row_position_key(tenant, table, row, seq))?
+        .ok_or_else(|| invalid("missing row position"))?;
+    decode(&bytes)
+}
+pub(crate) fn hot_row(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+) -> Result<HotRow> {
+    let Position::Hot { key } = position(view, tenant, table, row, seq)? else {
+        return Err(invalid("row version is not hot"));
+    };
+    read_hot_key(view, tenant, table, row, seq, key, usize::MAX).map(|(row, _)| row)
+}
+
+fn read_hot_key(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    row: u64,
+    seq: u64,
+    key: Vec<u8>,
+    budget: usize,
+) -> Result<(HotRow, usize)> {
+    let bytes = view
+        .snapshot()
+        .column_get_bounded(&key, budget)?
+        .ok_or_else(|| invalid("missing hot row"))?;
+    let hot: HotRow = decode(&bytes)?;
+    if hot.row_id != row
+        || hot.begin_seq != seq
+        || key != format::row_key(tenant, table, &hot.sort_key, row, seq)
+    {
+        return Err(invalid("hot row identity mismatch"));
+    }
+    Ok((hot, bytes.len()))
+}
+
+/// Complete, bounded inputs for `column_engine_read::scan`. Physical relocation
+/// is resolved by the position index from this same snapshot, so a block version
+/// is never also emitted as a hot delta. The limits include metadata records.
+pub(crate) fn scan_inputs(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<super::column_engine_read::ScanInputs> {
+    use super::column_engine_read::{Coverage, DeltaRow, ScanInputs};
+    let prefix = format::table_prefix(format::KeyKind::RowPosition, tenant, table);
+    let positions = page_all(view, &prefix, max_items, max_bytes)?;
+    let mut latest = BTreeMap::<u64, (u64, Position)>::new();
+    for (key, bytes) in positions {
+        let suffix = &key[prefix.len()..];
+        if suffix.len() != 16 {
+            return Err(invalid("invalid row position key"));
+        }
+        let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
+        if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
+            latest.insert(id, (seq, decode(&bytes)?));
+        }
+    }
+    let mut inputs = ScanInputs::default();
+    let mut hot_bytes = 0usize;
+    for (id, (seq, pos)) in latest {
+        if let Position::Hot { key } = pos {
+            let remaining = max_bytes
+                .checked_sub(hot_bytes)
+                .ok_or_else(|| invalid("hot row budget exceeded"))?;
+            let (row, size) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
+            hot_bytes = hot_bytes
+                .checked_add(size)
+                .ok_or_else(|| invalid("hot row budget overflow"))?;
+            inputs.deltas.push(DeltaRow {
+                row_id: id,
+                begin_seq: seq,
+                row: row.row,
+            });
+        }
+    }
+    let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
+    for (key, bytes) in page_all(view, &prefix, max_items, max_bytes)? {
+        let suffix = &key[prefix.len()..];
+        if suffix.len() != 20 || bytes.len() != 8 {
+            return Err(invalid("invalid coverage record"));
+        }
+        let block = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+        let offset = u32::from_be_bytes(suffix[8..12].try_into().unwrap());
+        let seq = !u64::from_be_bytes(suffix[12..].try_into().unwrap());
+        let row_id = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
+        if seq <= view.read_seq {
+            inputs.coverage.entry(block).or_default().push(Coverage {
+                offset,
+                row_id,
+                begin_seq: seq,
+            });
+        }
+    }
+    Ok(inputs)
+}
+
+pub(crate) struct SealCandidate {
+    tenant: u64,
+    table: u64,
+    generation: u64,
+    token: u64,
+    schema: catalog::SchemaVersion,
+    blocks: Vec<catalog::BlockMeta>,
+    rows: Vec<HotRow>,
+    meta: catalog::BlockMeta,
+    columns: Vec<(u32, Vec<u8>)>,
+}
+
+/// Capture current live hot versions from one view and sort by canonical key,
+/// then RowId. Limits bound rows, persisted output bytes and directory entries;
+/// callers additionally account for decoded input and encoder scratch memory.
+/// `primary` indexes schema columns and must match the table's bound SQL key.
+pub(crate) fn prepare_seal(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    primary: &[usize],
+    ids: &[(u64, u64)],
+    max_rows: usize,
+    max_bytes: usize,
+    max_blocks: usize,
+) -> Result<SealCandidate> {
+    if block == 0
+        || ids.is_empty()
+        || ids.len() > max_rows
+        || max_rows > u32::MAX as usize
+        || max_bytes == 0
+        || max_blocks == 0
+    {
+        return Err(invalid("invalid seal budget or identity"));
+    }
+    let catalog = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+    let mut pages = catalog.block_pages();
+    let mut blocks = Vec::new();
+    loop {
+        let p = pages.next_page(1)?;
+        if p.is_empty() {
+            break;
+        }
+        if blocks.len() == max_blocks {
+            return Err(invalid("seal directory budget exceeded"));
+        }
+        blocks.extend(p);
+    }
+    if blocks.iter().any(|b| b.block_id == block) {
+        return Err(invalid("block ID reused"));
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    let mut input_bytes = 0usize;
+    let mut unique = std::collections::BTreeSet::new();
+    for &(id, seq) in ids {
+        if seq > view.read_seq || !unique.insert(id) {
+            return Err(invalid("duplicate or invisible seal row"));
+        }
+        let head: Head = decode(
+            &view
+                .snapshot()
+                .column_get_bounded(head_key(tenant, table, id), max_bytes)?
+                .ok_or_else(|| invalid("missing row head"))?,
+        )?;
+        if head.begin_seq != seq || head.deleted {
+            return Err(invalid("seal row is not current and live"));
+        }
+        let position_bytes = view
+            .snapshot()
+            .column_get_bounded(format::row_position_key(tenant, table, id, seq), max_bytes)?
+            .ok_or_else(|| invalid("missing row position"))?;
+        let Position::Hot { key } = decode(&position_bytes)? else {
+            return Err(invalid("row version is not hot"));
+        };
+        let remaining = max_bytes
+            .checked_sub(input_bytes)
+            .ok_or_else(|| invalid("seal input byte budget exceeded"))?;
+        let (row, row_bytes) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
+        let values = row
+            .row
+            .as_ref()
+            .ok_or_else(|| invalid("cannot seal tombstone"))?;
+        if values.len() != catalog.schema.columns.len() {
+            return Err(invalid("seal row schema mismatch"));
+        }
+        let mut kinds = Vec::new();
+        let mut keys = Vec::new();
+        for &i in primary {
+            let col = catalog
+                .schema
+                .columns
+                .get(i)
+                .ok_or_else(|| invalid("invalid primary column"))?;
+            let value = values
+                .get(i)
+                .ok_or_else(|| invalid("missing primary value"))?;
+            if matches!(value, Cell::Null) {
+                return Err(invalid("NULL primary key"));
+            }
+            kinds.push(col.field.kind.clone());
+            keys.push(value.clone());
+        }
+        let expected = format::sort_key(&kinds, &keys).map_err(|e| invalid(e.message))?;
+        if row.sort_key != expected {
+            return Err(invalid("row sort key mismatch"));
+        }
+        input_bytes = input_bytes
+            .checked_add(row_bytes)
+            .ok_or_else(|| invalid("seal input size overflow"))?;
+        if input_bytes > max_bytes {
+            return Err(invalid("seal input byte budget exceeded"));
+        }
+        rows.push(row);
+    }
+    rows.sort_unstable_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.row_id.cmp(&b.row_id)));
+    let mut columns = Vec::new();
+    let mut references = Vec::new();
+    let mut total = 0usize;
+    for (id, kind, values) in std::iter::once((
+        format::ROW_ID_COLUMN,
+        Kind::Uint64,
+        rows.iter()
+            .map(|r| Cell::UInt(r.row_id))
+            .collect::<Vec<_>>(),
+    ))
+    .chain(std::iter::once((
+        format::BEGIN_SEQ_COLUMN,
+        Kind::Uint64,
+        rows.iter()
+            .map(|r| Cell::UInt(r.begin_seq))
+            .collect::<Vec<_>>(),
+    )))
+    .chain(catalog.schema.columns.iter().enumerate().map(|(i, c)| {
+        (
+            c.id,
+            c.field.kind.clone(),
+            rows.iter()
+                .map(|r| r.row.as_ref().unwrap()[i].clone())
+                .collect::<Vec<_>>(),
+        )
+    })) {
+        if id >= format::FIRST_USER_COLUMN {
+            let field = &catalog
+                .schema
+                .columns
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .field;
+            if !field.nullable && values.iter().any(|v| matches!(v, Cell::Null)) {
+                return Err(invalid("NULL in non-nullable column"));
+            }
+        }
+        let bytes = format::encode_column(&kind, catalog.schema.version, &values)
+            .map_err(|e| invalid(e.message))?
+            .bytes;
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| invalid("seal output size overflow"))?;
+        if total > max_bytes {
+            return Err(invalid("seal output byte budget exceeded"));
+        }
+        references.push(catalog::ColumnRef {
+            column_id: id,
+            bytes: bytes.len() as u64,
+            checksum: crc32fast::hash(&bytes),
+        });
+        columns.push((id, bytes));
+    }
+    let meta = catalog::BlockMeta {
+        block_id: block,
+        schema_version: catalog.schema.version,
+        rows: rows.len() as u32,
+        encoded_bytes: total as u64,
+        min_sort_key: Some(rows.first().unwrap().sort_key.clone()),
+        max_sort_key: Some(rows.last().unwrap().sort_key.clone()),
+        coverage_token: None,
+        statistics: None,
+        filter: None,
+        columns: references,
+    };
+    Ok(SealCandidate {
+        tenant,
+        table,
+        generation: catalog.generation,
+        token: token(view.snapshot().column_get(token_key(tenant, table))?)?,
+        schema: catalog.schema,
+        blocks,
+        rows,
+        meta,
+        columns,
+    })
+}
+
+impl SealCandidate {
+    /// Apply inside publish_in with a matching `Generation` guard. Revalidate
+    /// every selected version and the table token in the final transaction.
+    fn apply(self, tx: &WriteTransaction) -> Result<()> {
+        let tk = token_key(self.tenant, self.table);
+        if token(tx.column_lock(&tk)?)? != self.token {
+            return Err(invalid("seal input changed"));
+        }
+        for row in &self.rows {
+            let head: Head = decode(
+                &tx.column_lock(head_key(self.tenant, self.table, row.row_id))?
+                    .ok_or_else(|| invalid("missing row head"))?,
+            )?;
+            let pos: Position = decode(
+                &tx.column_get(format::row_position_key(
+                    self.tenant,
+                    self.table,
+                    row.row_id,
+                    row.begin_seq,
+                ))?
+                .ok_or_else(|| invalid("missing row position"))?,
+            )?;
+            let expected_key = format::row_key(
+                self.tenant,
+                self.table,
+                &row.sort_key,
+                row.row_id,
+                row.begin_seq,
+            );
+            if head.begin_seq != row.begin_seq
+                || head.deleted
+                || pos != (Position::Hot { key: expected_key })
+            {
+                return Err(invalid("seal row changed"));
+            }
+        }
+        for (id, bytes) in &self.columns {
+            let key = format::column_key(self.tenant, self.table, self.meta.block_id, *id);
+            if tx.column_lock(&key)?.is_some() {
+                return Err(invalid("block payload ID reused"));
+            }
+            tx.column_put(key, bytes)?;
+        }
+        for (offset, row) in self.rows.iter().enumerate() {
+            let hk = head_key(self.tenant, self.table, row.row_id);
+            let mut head: Head = decode(
+                &tx.column_get(&hk)?
+                    .ok_or_else(|| invalid("missing row head"))?,
+            )?;
+            let offset = u32::try_from(offset).map_err(|e| invalid(e.to_string()))?;
+            head.blocks.push(BlockPosition {
+                block: self.meta.block_id,
+                offset,
+                begin_seq: row.begin_seq,
+            });
+            tx.column_put(hk, encode(&head)?)?;
+            tx.column_put(
+                format::row_position_key(self.tenant, self.table, row.row_id, row.begin_seq),
+                encode(&Position::Block {
+                    block: self.meta.block_id,
+                    offset,
+                })?,
+            )?;
+        }
+        let mut blocks = self.blocks;
+        blocks.push(self.meta);
+        catalog::publish(
+            tx,
+            self.tenant,
+            self.table,
+            self.generation,
+            &self.schema,
+            &blocks,
+        )?;
+        tx.column_put(
+            tk,
+            self.token
+                .checked_add(1)
+                .ok_or_else(|| invalid("layout token exhausted"))?
+                .to_be_bytes(),
+        )
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+/// Publish a prepared candidate through the shared commit and layout guard.
+/// `scope` must be a globally unique, durable generation-guard scope for this table.
+pub(crate) fn publish_seal(
+    tx: WriteTransaction,
+    txn_id: u64,
+    scope: u64,
+    candidate: SealCandidate,
+) -> mvcc::CommitOutcome {
+    let expected = candidate.generation();
+    let Some(next) = expected.checked_add(1) else {
+        return mvcc::CommitOutcome::Rejected(invalid("layout generation exhausted"));
+    };
+    mvcc::Publisher::publish_in(
+        tx,
+        txn_id,
+        Some(mvcc::Generation {
+            scope,
+            expected,
+            next,
+        }),
+        None,
+        |tx, _| candidate.apply(tx),
+    )
+}
+
+/// Fetch a specific logical row version through its snapshot-local location.
+pub(crate) fn read_version(
+    view: &mvcc::ReadView,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+) -> Result<Option<Row>> {
+    if seq > view.read_seq {
+        return Err(invalid("row version not visible to view"));
+    }
+    match position(view, tenant, table, row_id, seq)? {
+        Position::Hot { key } => Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
+            .0
+            .row),
+        Position::Block { block, offset } => {
+            let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+            let mut pages = cat.block_pages();
+            let meta = loop {
+                let p = pages.next_page(1)?;
+                let Some(b) = p.into_iter().next() else {
+                    return Err(invalid("missing block for row position"));
+                };
+                if b.block_id == block {
+                    break b;
+                }
+            };
+            if offset >= meta.rows || meta.schema_version != cat.schema.version {
+                return Err(invalid("invalid row block offset or schema"));
+            }
+            let mut consumed = 0usize;
+            let mut load = |id, kind: &Kind| -> Result<Cell> {
+                let r = meta
+                    .columns
+                    .iter()
+                    .find(|r| r.column_id == id)
+                    .ok_or_else(|| invalid("missing row column"))?;
+                let remaining = budget
+                    .checked_sub(consumed)
+                    .ok_or_else(|| invalid("row read budget exceeded"))?;
+                let bytes =
+                    catalog::read_column(view.snapshot(), tenant, table, block, r, remaining)?;
+                consumed = consumed
+                    .checked_add(bytes.len())
+                    .ok_or_else(|| invalid("row read budget overflow"))?;
+                let values = format::decode_column_bounded(
+                    kind,
+                    meta.schema_version,
+                    &bytes,
+                    budget.saturating_sub(consumed),
+                )
+                .map_err(|e| invalid(e.message))?;
+                if values.len() != meta.rows as usize {
+                    return Err(invalid("row block length mismatch"));
+                }
+                Ok(values[offset as usize].clone())
+            };
+            if load(format::ROW_ID_COLUMN, &Kind::Uint64)? != Cell::UInt(row_id)
+                || load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)? != Cell::UInt(seq)
+            {
+                return Err(invalid("row block identity mismatch"));
+            }
+            let mut result = Vec::new();
+            for col in &cat.schema.columns {
+                result.push(load(col.id, &col.field.kind)?);
+            }
+            Ok(Some(result))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kv::Database;
+    use crate::types::{Field, Schema};
+    use std::sync::atomic::AtomicBool;
+
+    fn key(n: i64) -> Vec<u8> {
+        format::sort_key(&[Kind::Int], &[Cell::Int(n)]).unwrap()
+    }
+    fn schema() -> (Schema, catalog::SchemaVersion) {
+        let fields: Vec<Field> = ["id", "v"]
+            .into_iter()
+            .map(|name| {
+                serde_json::from_value(
+                    serde_json::json!({"name":name,"kind":"Int","nullable":false}),
+                )
+                .unwrap()
+            })
+            .collect();
+        let schema: Schema =
+            serde_json::from_value(serde_json::json!({"fields":fields,"primary":[0]})).unwrap();
+        let cat = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+        (schema, cat)
+    }
+    fn committed(outcome: mvcc::CommitOutcome) -> u64 {
+        match outcome {
+            mvcc::CommitOutcome::Committed(seq) => seq,
+            mvcc::CommitOutcome::Rejected(e) | mvcc::CommitOutcome::Unknown(e) => panic!("{e}"),
+        }
+    }
+    fn path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "mors-layout-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+    fn put(
+        db: &Database,
+        txn_id: u64,
+        row_id: u64,
+        expected: Option<u64>,
+        k: i64,
+        value: Option<i64>,
+    ) -> u64 {
+        let tx = db.begin_write().unwrap();
+        committed(mvcc::Publisher::publish_in(
+            tx,
+            txn_id,
+            None,
+            None,
+            |tx, seq| {
+                commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    row_id,
+                    expected,
+                    key(k),
+                    value.map(|v| vec![Cell::Int(k), Cell::Int(v)]),
+                )
+            },
+        ))
+    }
+    fn rows(view: &mvcc::ReadView, schema: &Schema) -> Vec<Row> {
+        let inputs = scan_inputs(view, 1, 2, 100, 1024 * 1024).unwrap();
+        let mut result: Vec<Row> = Vec::new();
+        super::super::column_engine_read::scan(
+            view,
+            1,
+            2,
+            schema,
+            &[true, true],
+            &[false, false],
+            &inputs,
+            1024 * 1024,
+            &AtomicBool::new(false),
+            |_| Ok(true),
+            |_| Ok(true),
+            |batch| {
+                for i in 0..batch.rows() {
+                    result.push(
+                        (0..2)
+                            .map(|col| batch.row(i).value(col).unwrap().into_cell())
+                            .collect(),
+                    );
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        result.sort_by_key(|r| match r[0] {
+            Cell::Int(v) => v,
+            _ => panic!(),
+        });
+        result
+    }
+    #[test]
+    fn rocks_committed_rows_sort_seal_scan_update_delete_reopen() {
+        let dir = path("history");
+        let (schema, cat) = schema();
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let tx = db.begin_write().unwrap();
+            committed(mvcc::Publisher::publish_in(tx, 1, None, None, |tx, _| {
+                catalog::create(tx, 1, 2, &cat)
+            }));
+            let a = put(&db, 2, 11, None, 9, Some(90));
+            let b = put(&db, 3, 12, None, 2, Some(20));
+            let old = publisher.read_view().unwrap();
+            assert_eq!(
+                lookup(&old, 1, 2, 7, &key(9), 100, 10000).unwrap(),
+                Some((11, a))
+            );
+            assert_eq!(
+                read_version(&old, 1, 2, 11, a, 1024 * 1024).unwrap(),
+                Some(vec![Cell::Int(9), Cell::Int(90)])
+            );
+            let candidate =
+                prepare_seal(&old, 1, 2, 31, &[0], &[(11, a), (12, b)], 10, 65536, 10).unwrap();
+            committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
+            let sealed = publisher.read_view().unwrap();
+            assert!(matches!(
+                position(&sealed, 1, 2, 12, b).unwrap(),
+                Position::Block {
+                    block: 31,
+                    offset: 0
+                }
+            ));
+            assert!(matches!(
+                position(&sealed, 1, 2, 11, a).unwrap(),
+                Position::Block {
+                    block: 31,
+                    offset: 1
+                }
+            ));
+            assert!(matches!(
+                position(&old, 1, 2, 11, a).unwrap(),
+                Position::Hot { .. }
+            ));
+            assert_eq!(
+                rows(&sealed, &schema),
+                vec![
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(9), Cell::Int(90)]
+                ]
+            );
+            let c = put(&db, 5, 11, Some(a), 4, Some(40));
+            let updated = publisher.read_view().unwrap();
+            assert_eq!(
+                lookup(&updated, 1, 2, 7, &key(9), 100, 10000).unwrap(),
+                None
+            );
+            assert_eq!(
+                lookup(&updated, 1, 2, 7, &key(4), 100, 10000).unwrap(),
+                Some((11, c))
+            );
+            assert_eq!(
+                rows(&updated, &schema),
+                vec![
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(4), Cell::Int(40)]
+                ]
+            );
+            assert_eq!(
+                read_version(&updated, 1, 2, 11, a, 1024 * 1024).unwrap(),
+                Some(vec![Cell::Int(9), Cell::Int(90)])
+            );
+            assert_eq!(
+                rows(&sealed, &schema),
+                vec![
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(9), Cell::Int(90)]
+                ]
+            );
+            let candidate =
+                prepare_seal(&updated, 1, 2, 32, &[0], &[(11, c)], 10, 65536, 10).unwrap();
+            committed(publish_seal(db.begin_write().unwrap(), 6, 99, candidate));
+            let d = put(&db, 7, 11, Some(c), 4, None);
+            let deleted = publisher.read_view().unwrap();
+            assert_eq!(
+                lookup(&deleted, 1, 2, 7, &key(4), 100, 10000).unwrap(),
+                None
+            );
+            assert_eq!(
+                read_version(&deleted, 1, 2, 11, d, 1024 * 1024).unwrap(),
+                None
+            );
+            assert_eq!(
+                rows(&deleted, &schema),
+                vec![vec![Cell::Int(2), Cell::Int(20)]]
+            );
+            assert_eq!(
+                rows(&updated, &schema),
+                vec![
+                    vec![Cell::Int(2), Cell::Int(20)],
+                    vec![Cell::Int(4), Cell::Int(40)]
+                ]
+            );
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert_eq!(
+                rows(&view, &schema),
+                vec![vec![Cell::Int(2), Cell::Int(20)]]
+            );
+            assert_eq!(publisher.resolve(6).unwrap(), Some(6));
+            assert!(matches!(
+                position(&view, 1, 2, 11, 5).unwrap(),
+                Position::Block {
+                    block: 32,
+                    offset: 0
+                }
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn rocks_stale_candidate_conflicts_budgets_and_atomic_failure() {
+        let dir = path("conflicts");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let first = put(&db, 2, 1, None, 1, Some(10));
+            let view = publisher.read_view().unwrap();
+            assert!(prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 0, 65536, 10).is_err());
+            assert!(prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 5, 1, 10).is_err());
+            let stale = prepare_seal(&view, 1, 2, 10, &[0], &[(1, first)], 5, 65536, 10).unwrap();
+            let second = put(&db, 3, 1, Some(first), 1, Some(11));
+            assert!(matches!(
+                publish_seal(db.begin_write().unwrap(), 4, 99, stale),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            assert!(publisher.resolve(4).unwrap().is_none());
+            assert!(matches!(
+                publisher.publish(5, None, None, |tx, seq| commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    1,
+                    Some(first),
+                    key(1),
+                    Some(vec![Cell::Int(1), Cell::Int(12)])
+                )),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            assert!(matches!(
+                publisher.publish(6, None, None, |tx, seq| {
+                    commit_row(
+                        tx,
+                        1,
+                        2,
+                        Some(7),
+                        seq,
+                        2,
+                        None,
+                        key(2),
+                        Some(vec![Cell::Int(2), Cell::Int(20)]),
+                    )?;
+                    Err(invalid("injected failure"))
+                }),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            let current = publisher.read_view().unwrap();
+            assert_eq!(
+                lookup(&current, 1, 2, 7, &key(1), 100, 10000).unwrap(),
+                Some((1, second))
+            );
+            assert_eq!(
+                lookup(&current, 1, 2, 7, &key(2), 100, 10000).unwrap(),
+                None
+            );
+            assert!(publisher.resolve(6).unwrap().is_none());
+            assert!(scan_inputs(&current, 1, 2, 1, 10000).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_no_primary_key_sorts_by_row_id_and_retains_duplicates() {
+        let dir = path("no-primary");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (schema, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let write = |txn_id, row_id| {
+                committed(publisher.publish(txn_id, None, None, |tx, seq| {
+                    commit_row(
+                        tx,
+                        1,
+                        2,
+                        None,
+                        seq,
+                        row_id,
+                        None,
+                        vec![],
+                        Some(vec![Cell::Int(7), Cell::Int(7)]),
+                    )
+                }))
+            };
+            let first = write(2, 15);
+            let second = write(3, 3);
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_seal(
+                &view,
+                1,
+                2,
+                9,
+                &[],
+                &[(15, first), (3, second)],
+                4,
+                65536,
+                4,
+            )
+            .unwrap();
+            committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
+            let view = publisher.read_view().unwrap();
+            assert!(matches!(
+                position(&view, 1, 2, 3, second).unwrap(),
+                Position::Block {
+                    block: 9,
+                    offset: 0
+                }
+            ));
+            assert!(matches!(
+                position(&view, 1, 2, 15, first).unwrap(),
+                Position::Block {
+                    block: 9,
+                    offset: 1
+                }
+            ));
+            assert_eq!(
+                rows(&view, &schema),
+                vec![vec![Cell::Int(7), Cell::Int(7)]; 2]
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
