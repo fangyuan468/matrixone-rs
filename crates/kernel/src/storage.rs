@@ -1,4 +1,6 @@
 pub(crate) mod column_blocks;
+#[path = "storage/column_engine/format.rs"]
+pub(crate) mod column_format;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
