@@ -418,13 +418,22 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             let valid_options = if index.is_fulltext() {
                 !index.unique
                     && !schema.primary.is_empty()
-                    && matches!(index.parser.as_str(), "" | "default" | "ngram")
-                    && index.columns.iter().all(|&column| {
-                        schema
-                            .fields
-                            .get(column)
-                            .is_some_and(|field| field.kind.is_text())
-                    })
+                    && match index.parser.as_str() {
+                        "json" => {
+                            index.columns.len() == 1
+                                && schema
+                                    .fields
+                                    .get(index.columns[0])
+                                    .is_some_and(|field| field.kind == Kind::Json)
+                        }
+                        "" | "default" | "ngram" => index.columns.iter().all(|&column| {
+                            schema
+                                .fields
+                                .get(column)
+                                .is_some_and(|field| field.kind.is_text())
+                        }),
+                        _ => false,
+                    }
                     && index.lists == 0
                     && index.op_type.is_empty()
                     && index.ivfflat_catalog_ids.is_none()

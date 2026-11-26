@@ -690,6 +690,87 @@ fn scalar_match_where_uses_scores_and_boolean_positions_use_membership() {
 }
 
 #[test]
+fn json_fulltext_indexes_search_values_in_the_transaction_view() {
+    let mut fixture = Fixture::new();
+    #[cfg(feature = "rocks-sql")]
+    assert!(fixture.path.join("mors.rocks").is_dir());
+    #[cfg(not(feature = "rocks-sql"))]
+    assert!(fixture.path.join("mors.redb").is_file());
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE products(id INT PRIMARY KEY, details JSON)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO products VALUES
+        (1,'{"brand":"Apple","nested":["red apple",1200,true]}'),
+        (2,'{"brand":"Dell","nested":{"note":"green apple"}}'),
+        (3,'{"Apple":"pear"}'),(4,NULL),(5,'[false,null]')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON products(details) WITH PARSER json",
+    );
+    let search = |s: &mut mors_kernel::engine::Session, pattern: &str| {
+        ids(sql(
+            s,
+            &format!(
+                "SELECT id FROM products WHERE MATCH(details) AGAINST('{pattern}' IN BOOLEAN MODE) ORDER BY id"
+            ),
+        ))
+    };
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+    assert_eq!(search(&mut s, "1200"), vec![1]);
+    assert_eq!(search(&mut s, "pear"), vec![3]);
+    assert_eq!(search(&mut s, "nonexistent"), Vec::<i64>::new());
+    sql(&mut s, "BEGIN");
+    sql(
+        &mut s,
+        r#"UPDATE products SET details='{"brand":"red apple"}' WHERE id=2"#,
+    );
+    sql(&mut s, "DELETE FROM products WHERE id=1");
+    sql(
+        &mut s,
+        r#"INSERT INTO products VALUES (6,'{"brand":"red apple"}')"#,
+    );
+    assert_eq!(search(&mut s, "+apple -green"), vec![2, 6]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+    let create = sql(&mut s, "SHOW CREATE TABLE products");
+    assert!(format!("{:?}", create.rows).contains("PARSER json"));
+    assert!(
+        s.execute(
+            "CREATE FULLTEXT INDEX bad ON products(details,id) WITH PARSER json",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(&mut s, "DROP INDEX ft ON products");
+    assert!(
+        s.execute(
+            "SELECT id FROM products WHERE MATCH(details) AGAINST('apple')",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(
+        &mut s,
+        "ALTER TABLE products ADD FULLTEXT INDEX ft(details) WITH PARSER json",
+    );
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(search(&mut s, "apple"), vec![1, 2]);
+    assert_eq!(search(&mut s, "+apple -green"), vec![1]);
+}
+
+#[test]
 fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

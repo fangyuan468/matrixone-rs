@@ -301,7 +301,7 @@ pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOpt
     let mut options = extracted.clone();
     options.algorithm = "fulltext".into();
     options.parser = options.parser.to_ascii_lowercase();
-    if !matches!(options.parser.as_str(), "" | "default" | "ngram") {
+    if !matches!(options.parser.as_str(), "" | "default" | "ngram" | "json") {
         return Err(Error::unsupported(format!(
             "Fulltext parser {} not supported",
             options.parser
@@ -856,6 +856,11 @@ pub(crate) fn index_definitions(
         }
         let fulltext = options.algorithm == "fulltext";
         let ivfflat = options.algorithm == "ivfflat";
+        if fulltext && options.parser == "json" && columns.len() != 1 {
+            return Err(Error::unsupported(
+                "FULLTEXT json parser currently requires one JSON column",
+            ));
+        }
         if ivfflat && !options.prefix_lengths.is_empty() {
             return Err(Error::unsupported(
                 "IVFFLAT index prefixes are not implemented",
@@ -903,9 +908,14 @@ pub(crate) fn index_definitions(
                 ));
             }
             if fulltext {
-                if !fields[index].kind.is_text() {
+                let supported = if options.parser == "json" {
+                    fields[index].kind == Kind::Json
+                } else {
+                    fields[index].kind.is_text()
+                };
+                if !supported {
                     return Err(Error::unsupported(
-                        "fulltext index currently supports char, varchar and text with default/ngram parser",
+                        "fulltext index supports text with default/ngram or one JSON column with json parser",
                     ));
                 }
             } else if ivfflat {

@@ -1,4 +1,5 @@
 //! MO-compatible default/ngram tokenization and statement-scoped MATCH evaluation.
+mod json;
 pub(crate) mod postings;
 use crate::context::EvalContext;
 use crate::storage::View;
@@ -106,6 +107,7 @@ enum Query {
 
 struct Prepared {
     columns: Vec<usize>,
+    json_parser: bool,
     query: Query,
     nrow: u64,
     average_doc_len: f64,
@@ -229,6 +231,7 @@ impl crate::context::Fulltext for Statement<'_> {
                 self.view,
                 table,
                 index.columns.clone(),
+                index.parser == "json",
                 search_string(value)?,
                 mode(modifier)?,
                 context.fulltext_relevancy_algorithm,
@@ -239,9 +242,8 @@ impl crate::context::Fulltext for Statement<'_> {
         let cache = self.cache.borrow();
         let prepared = cache.get(&key).expect("prepared FULLTEXT expression");
         let score = prepared
-            .tokens(row)
-            .map(|tokens| prepared.score(&tokenize(&tokens)))
-            .unwrap_or(None);
+            .tokens(row, context.cancel)?
+            .and_then(|tokens| prepared.score(&tokens));
         if context.fulltext_filter {
             Ok(Cell::Int(i64::from(score.is_some())))
         } else {
@@ -256,6 +258,7 @@ impl Prepared {
         view: &View<'_>,
         table: &str,
         columns: Vec<usize>,
+        json_parser: bool,
         search: &str,
         mode: Mode,
         algorithm: &str,
@@ -280,6 +283,7 @@ impl Prepared {
         };
         let mut prepared = Self {
             columns,
+            json_parser,
             query,
             nrow: 0,
             average_doc_len: 0.0,
@@ -289,10 +293,9 @@ impl Prepared {
         let mut total_doc_len = 0u64;
         view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
             check_cancel(cancel)?;
-            let Some(tokens) = prepared.tokens(&row) else {
+            let Some(tokens) = prepared.tokens(&row, cancel)? else {
                 return Ok(true);
             };
-            let tokens = tokenize(&tokens);
             if tokens.is_empty() {
                 return Ok(true);
             }
@@ -312,7 +315,20 @@ impl Prepared {
         Ok(prepared)
     }
 
-    fn tokens(&self, row: &[Cell]) -> Option<String> {
+    fn tokens(
+        &self,
+        row: &[Cell],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<Vec<Token>>> {
+        if self.json_parser {
+            return match row.get(self.columns[0]) {
+                Some(Cell::Json(value)) => json::tokens(value, cancel).map(Some),
+                Some(Cell::Null) | None => Ok(None),
+                _ => Err(Error::unsupported(
+                    "FULLTEXT json parser requires a JSON column",
+                )),
+            };
+        }
         let mut content = String::new();
         for (position, &column) in self.columns.iter().enumerate() {
             if position > 0 {
@@ -320,11 +336,11 @@ impl Prepared {
             }
             match row.get(column) {
                 Some(Cell::Text(value)) => content.push_str(value),
-                Some(Cell::Null) | None => return None,
-                _ => return None,
+                Some(Cell::Null) | None => return Ok(None),
+                _ => return Ok(None),
             }
         }
-        Some(content)
+        Ok(Some(tokenize(&content)))
     }
 
     fn document_vector(&self, tokens: &[Token]) -> Vec<u8> {

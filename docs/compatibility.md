@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON、多列、`json_value` 尚不支持。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
+
 **Partially confirmed（2026-11-26，单表全文标量评分）：** 单表 WHERE 中作为标量操作数的 MATCH 使用实际语料分数，裸 MATCH、AND/OR/NOT 维持命中语义，零分命中仍可通过布尔过滤；不安全 posting 裁剪仍回退。JOIN WHERE/ON 的标量 MATCH 保持明确拒绝。固定 MO 源码绑定分数类型，隔离 4.2.8 参考镜像对部分标量比较等形状返回不支持，该镜像与固定源码构件等价尚未验证；完整边界和验收证据见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，IVFFLAT post/force）：** 根单表 `mode=post` 按 probe 和过滤扩量生成有限 ANN 候选，再复验关系条件；`mode=force` 禁用 IVF 计划。对无法证明排除 NULL 向量的 nullable 列回退 SQL 扫描；固定 MO 中 `fudge_factor` 不参与扩量，本树接受该选项但不赋予额外行为。近似候选不保证召回；复杂查询、auto 和其他选项未支持，GLOBAL ScopeBoth 持久配置仍欠缺。官方文件和真实客户端结果见检索模块 RESULT。

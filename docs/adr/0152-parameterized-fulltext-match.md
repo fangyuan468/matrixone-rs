@@ -11,6 +11,10 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
+2026-11-26 JSON 分词候选（Unverified）：依据固定 MO `pkg/container/bytejson/fttokenizer.go::TokenizeValue`、`pkg/sql/colexec/table_function/fulltext_tokenize.go`，只接受一个 JSON 类型列的 `WITH PARSER json`，递归取值而不取对象键，跳过 JSON boolean/null，按有限字节位置送入既有全文分词与评分。沿当前事务视图扫描并复验，不标记持久 posting；SQL NULL 不产生词项。文本型 JSON、多列、`json_value`、截断恰逢 UTF-8 字符边界内部等形状明确不支持。输入与结果受预算限制并检查取消；固定版本源为 Matrix Origin Apache-2.0，未复制 Go 实现。双后端及真实客户端验证完成前不得宣称兼容或持久性已验。
+
+该候选允许目录中出现 `json` parser，重启校验须同步识别单 JSON 列；不改变行数据及 posting 布局。旧 reader 的原校验不接受该 parser，按源码会拒绝打开含该索引的库；新旧 reader 实际重启、回滚及故障行为尚未验证。此目录契约与 storage owner 合流时须一并核对，不能仅合并 DDL 入口。
+
 2026-11-26 单表评分作用域：单表 WHERE 将裸 MATCH 及 AND/OR/NOT 的布尔位置按是否命中求值，标量操作数按同事务语料的实际分数求值，未命中为 NULL；完整谓词仍在原执行位置复验，posting 只提取可证明必要的裸 MATCH。固定源码的 `bindFullTextMatchExpr` 绑定 `fulltext_match`，内建签名为 float32；隔离 MO 4.2.8 镜像对部分嵌套标量形状报不支持，不能认定镜像等价于固定源码。本树修正已接受形状的内部一致性，不将它声明为上游运行时兼容。JOIN WHERE/ON 标量 guard 仍保留，未改事务、存储格式和权限 owner。验收证据及未测边界见检索模块 RESULT。
 
 2026-11-26 JOIN 来源增量：对照固定 MO `pkg/sql/plan/base_binder.go::bindFullTextMatchExpr`、`pkg/sql/plan/apply_indices_fulltext.go::applyJoinFullTextIndices/findMatchFullTextIndex` 及 `pkg/sql/colexec/table_function/fulltext.go::evaluate`，逐来源绑定 MATCH，使用同事务视图在 JOIN 扫描之前为原表建立语料统计，避免 JOIN 重复行改变分数。必要 MATCH 的 posting 在有界条件下筛选对应存储叶；OR 须每支均对同一来源提供必要条件，完整谓词仍在原作用域复验。根 ON 的外连接只允许筛非保留侧；嵌套 ON MATCH、聚合及 UPDATE JOIN 明确拒绝；WHERE/ON 中数值比较等需要标量分数的 MATCH 也明确拒绝，避免布尔命中被当作分数。权限沿每来源既有 owner，未改存储格式或事务契约。sqlparser MATCH 列仅支持 Ident，限定列经内部标记跨形状往返，公开标记被拒绝；单表限定 MATCH 尚未支持。参考 Matrix Origin Apache-2.0，未复制源码。实际验收与限制见检索模块 RESULT。

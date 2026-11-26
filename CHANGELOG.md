@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 单列 JSON 全文检索
+
+- Added：单个 JSON 类型列可使用 FULLTEXT `WITH PARSER json`，按 JSON 值生成词项并复用同事务全文评分；目前扫描原表，不建立持久 posting。
+- Validation：redb 与 Rocks 内核 SQL 定向通过，覆盖事务回滚、索引重建和重开。真实 MySQL、旧 reader 和官方原例待验。
+- Limitations：文本型 JSON、多列 JSON、`json_value` 及截断跨越 UTF-8 字符时暂不支持；验证和最终范围见检索模块 RESULT。
+
 ### 2026-11-26 — 单表全文标量评分
 
 - Fixed：WHERE 中 MATCH 作为标量比较、算术或 NULL 检查的操作数时使用同事务语料的实际分数；裸 MATCH 和布尔连接继续按命中判断，零分命中不会被排除。posting 仍只作为必要候选，完整条件复验。
