@@ -359,12 +359,6 @@ fn index_locks(
         }
         new = Some(row);
     } else if let Some(assignments) = assignments {
-        if !assignments
-            .iter()
-            .all(|assignment| simple_literal(&assignment.value))
-        {
-            return Ok(None);
-        }
         for assignment in assignments {
             let AssignmentTarget::ColumnName(target) = &assignment.target else {
                 return Ok(None);
@@ -435,9 +429,16 @@ fn bounds(
         return None;
     };
     if *op == BinaryOperator::And {
-        let (a, b) = bounds(left, schema, context, false)?;
-        let (c, d) = bounds(right, schema, context, false)?;
-        return (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d)));
+        // Every matching row must satisfy each conjunct. An unrecognized
+        // conjunct can narrow this range, but cannot add rows outside it.
+        return match (
+            bounds(left, schema, context, false),
+            bounds(right, schema, context, false),
+        ) {
+            (Some((a, b)), Some((c, d))) => (a.max(c) <= b.min(d)).then_some((a.max(c), b.min(d))),
+            (Some(range), None) | (None, Some(range)) => Some(range),
+            (None, None) => None,
+        };
     }
     let (column, value, reversed) = match (
         crate::bind::unparenthesized(left),

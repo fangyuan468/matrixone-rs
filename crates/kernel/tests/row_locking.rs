@@ -230,6 +230,101 @@ fn varchar_unique_point_writers_keep_row_and_unique_conflicts() {
 }
 
 #[test]
+fn expression_updates_on_nonunique_columns_keep_point_and_unique_locks() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut a,
+        "CREATE TABLE t(id INT PRIMARY KEY, u VARCHAR(25) UNIQUE, v INT)",
+    );
+    sql(&mut a, "INSERT INTO t VALUES(1,'one',20),(2,'two',50)");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT * FROM t WHERE id=7 FOR UPDATE");
+    sql(&mut b, "UPDATE t SET v=v*10 WHERE id=1");
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(200)]]
+    );
+    // A computed unique key is not known before the write; keep it exclusive.
+    assert_eq!(
+        b.execute("UPDATE t SET u=concat(u,'x') WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut a, "ROLLBACK");
+
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE t SET v=v+1 WHERE id=1");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    assert_eq!(
+        b.execute("UPDATE t SET v=v+1 WHERE id=1", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut b, "UPDATE t SET v=v+1 WHERE id=2");
+    assert_eq!(
+        b.execute("UPDATE t SET u='one' WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut a, "ROLLBACK");
+    assert_eq!(
+        b.execute("UPDATE t SET u='one' WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn conjunctive_nonprimary_filter_keeps_necessary_primary_range() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(
+        &mut a,
+        "INSERT INTO t VALUES(0,10),(1,20),(2,50),(3,60),(4,70)",
+    );
+    sql(&mut b, "SET lock_wait_timeout=1");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT * FROM t WHERE id>1 AND v<70 FOR UPDATE");
+    sql(&mut b, "UPDATE t SET v=v+1 WHERE id=0");
+    sql(&mut b, "SET lock_wait_timeout=1");
+    assert_eq!(
+        b.execute("UPDATE t SET v=v+1 WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    // The primary range is a safe superset: id=4 remains conservatively locked.
+    assert_eq!(
+        b.execute("UPDATE t SET v=v+1 WHERE id=4", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut a, "ROLLBACK");
+    sql(&mut b, "UPDATE t SET v=v+1 WHERE id=4");
+
+    // An OR is not a necessary bound on either side and stays exclusive.
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT * FROM t WHERE id=0 OR id=2 FOR UPDATE");
+    assert_eq!(
+        b.execute("UPDATE t SET v=v+1 WHERE id=4", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut a, "ROLLBACK");
+}
+
+#[test]
 fn indexed_points_keep_unique_keys_and_private_writes_across_transactions() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
