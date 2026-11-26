@@ -28,6 +28,8 @@ pub(crate) struct Mutation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedRow {
     pub(crate) sequence: u64,
+    /// Committed version observed before the first mutation; None denotes a new row.
+    pub(crate) expected: Option<u64>,
     pub(crate) mutation: Mutation,
 }
 
@@ -89,6 +91,17 @@ impl WriteBuffer {
     }
 
     pub(crate) fn push(&mut self, mutation: Mutation) -> Result<u64, (BufferError, Mutation)> {
+        self.push_with_expected(mutation, None)
+    }
+
+    fn push_with_expected(
+        &mut self,
+        mutation: Mutation,
+        expected: Option<u64>,
+    ) -> Result<u64, (BufferError, Mutation)> {
+        if expected == Some(0) {
+            return Err((BufferError::InvalidKey, mutation));
+        }
         if !self.has_primary_key && !mutation.sort_key.is_empty() {
             return Err((BufferError::InvalidKey, mutation));
         }
@@ -109,7 +122,11 @@ impl WriteBuffer {
         let sequence = self.next_sequence;
         self.next_sequence = next;
         self.bytes = bytes;
-        self.rows.push(StagedRow { sequence, mutation });
+        self.rows.push(StagedRow {
+            sequence,
+            expected,
+            mutation,
+        });
         Ok(sequence)
     }
 
@@ -193,7 +210,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 const FRAGMENT_HEADER: usize = 14;
-const FRAGMENT_ROW: usize = 24;
+const FRAGMENT_ROW: usize = 32;
 
 fn encode_fragment(rows: &[StagedRow], max_bytes: usize) -> io::Result<Vec<u8>> {
     let count = u32::try_from(rows.len()).map_err(|_| invalid("too many fragment rows"))?;
@@ -218,12 +235,13 @@ fn encode_fragment(rows: &[StagedRow], max_bytes: usize) -> io::Result<Vec<u8>> 
     out.try_reserve_exact(len)
         .map_err(|_| io::Error::other("fragment allocation failed"))?;
     out.extend_from_slice(b"MWRT");
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&[0; 4]);
     for row in rows {
         out.extend_from_slice(&row.sequence.to_le_bytes());
         out.extend_from_slice(&row.mutation.row_id.to_le_bytes());
+        out.extend_from_slice(&row.expected.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&(row.mutation.sort_key.len() as u32).to_le_bytes());
         let value_len = row
             .mutation
@@ -250,7 +268,7 @@ fn visit_fragment(
         || crc32fast::hash(bytes) != reference.checksum
         || bytes.len() < FRAGMENT_HEADER
         || &bytes[..4] != b"MWRT"
-        || u16::from_le_bytes(bytes[4..6].try_into().unwrap()) != 1
+        || u16::from_le_bytes(bytes[4..6].try_into().unwrap()) != 2
         || crc32fast::hash(&bytes[FRAGMENT_HEADER..])
             != u32::from_le_bytes(bytes[10..14].try_into().unwrap())
     {
@@ -271,8 +289,10 @@ fn visit_fragment(
         let row = &bytes[offset..end];
         let sequence = u64::from_le_bytes(row[..8].try_into().unwrap());
         let row_id = u64::from_le_bytes(row[8..16].try_into().unwrap());
-        let key_len = u32::from_le_bytes(row[16..20].try_into().unwrap()) as usize;
-        let value_len = u32::from_le_bytes(row[20..24].try_into().unwrap());
+        let expected = u64::from_le_bytes(row[16..24].try_into().unwrap());
+        let expected = (expected != 0).then_some(expected);
+        let key_len = u32::from_le_bytes(row[24..28].try_into().unwrap()) as usize;
+        let value_len = u32::from_le_bytes(row[28..32].try_into().unwrap());
         let key_end = end
             .checked_add(key_len)
             .filter(|&end| end <= bytes.len())
@@ -291,6 +311,7 @@ fn visit_fragment(
         if sequence < reference.end_sequence {
             visit(StagedRow {
                 sequence,
+                expected,
                 mutation: Mutation {
                     row_id,
                     sort_key: bytes[end..key_end].into(),
@@ -383,6 +404,17 @@ impl PrivateWrites {
             return Err((BufferError::StagePending, mutation));
         }
         self.buffer.push(mutation)
+    }
+    /// expected must identify the original committed row, never an intermediate private write.
+    pub(crate) fn push_with_expected(
+        &mut self,
+        mutation: Mutation,
+        expected: Option<u64>,
+    ) -> Result<u64, (BufferError, Mutation)> {
+        if self.pending {
+            return Err((BufferError::StagePending, mutation));
+        }
+        self.buffer.push_with_expected(mutation, expected)
     }
     pub(crate) fn savepoint(&self) -> u64 {
         self.buffer.savepoint()
@@ -479,10 +511,68 @@ impl PrivateWrites {
         self.pending = false;
         Ok(())
     }
-    /// Replay effective mutations in sequence order inside the caller's publish
-    /// transaction. The SQL owner must validate conflicts and atomically write
-    /// rows, indexes and catalog in `apply`. The snapshot must be opened after
-    /// all fragments were staged. A callback error must abort the transaction.
+    /// Collect one final mutation per row. max_rows and max_bytes bound all input
+    /// mutations, before deduplication. The caller also budgets Vec spare capacity,
+    /// one encoded fragment and its decoded scratch, and allocator overhead.
+    /// The snapshot must be acquired after staging all referenced fragments.
+    pub(crate) fn final_rows(
+        &self,
+        view: &ReadTransaction,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> io::Result<Vec<StagedRow>> {
+        if self.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before publish",
+            ));
+        }
+        let mut all = Vec::new();
+        let mut used = 0usize;
+        let mut add = |row: StagedRow| -> io::Result<()> {
+            let size = size_of::<StagedRow>()
+                .checked_add(row.mutation.sort_key.len())
+                .and_then(|n| n.checked_add(row.mutation.value.as_ref().map_or(0, |v| v.len())))
+                .ok_or_else(|| invalid("write set budget overflow"))?;
+            used = used
+                .checked_add(size)
+                .ok_or_else(|| invalid("write set budget overflow"))?;
+            if all.len() == max_rows || used > max_bytes {
+                return Err(io::Error::other("write set merge budget exceeded"));
+            }
+            all.try_reserve(1)
+                .map_err(|_| io::Error::other("write set allocation failed"))?;
+            all.push(row);
+            Ok(())
+        };
+        for reference in &self.fragments {
+            for row in read_fragment(view, reference, self.fragment_bytes)? {
+                add(row)?;
+            }
+        }
+        for row in &self.buffer.rows {
+            add(row.clone())?;
+        }
+        all.sort_unstable_by_key(|row| (row.mutation.row_id, row.sequence));
+        for pair in all.windows(2) {
+            if pair[0].mutation.row_id == pair[1].mutation.row_id
+                && pair[0].expected != pair[1].expected
+            {
+                return Err(invalid("inconsistent original row version"));
+            }
+        }
+        all.dedup_by(|later, first| {
+            if later.mutation.row_id == first.mutation.row_id {
+                std::mem::swap(later, first);
+                true
+            } else {
+                false
+            }
+        });
+        Ok(all)
+    }
+
+    /// Publish the effective write set in the caller's existing transaction.
+    /// SQL must hold its row/key/constraint locks and abort on any callback error.
     pub(crate) fn apply(
         &self,
         tx: &WriteTransaction,
@@ -490,33 +580,64 @@ impl PrivateWrites {
         commit_seq: u64,
         mut apply: impl FnMut(&WriteTransaction, u64, &StagedRow) -> io::Result<()>,
     ) -> io::Result<()> {
-        if self.pending {
-            return Err(io::Error::other(
-                "fragment commit outcome must be resolved before publish",
-            ));
-        }
-        for reference in &self.fragments {
-            let mut rows = read_fragment(view, reference, self.fragment_bytes)?;
-            rows.sort_unstable_by_key(|row| row.sequence);
-            for row in &rows {
-                apply(tx, commit_seq, row)?;
+        let max_rows = self
+            .buffer
+            .row_limit
+            .checked_mul(self.fragment_limit.saturating_add(1))
+            .ok_or_else(|| invalid("write set budget overflow"))?;
+        let max_bytes = self
+            .buffer
+            .byte_limit
+            .checked_add(
+                self.fragment_limit
+                    .checked_mul(
+                        self.fragment_bytes
+                            .checked_mul(size_of::<StagedRow>())
+                            .ok_or_else(|| invalid("write set budget overflow"))?,
+                    )
+                    .ok_or_else(|| invalid("write set budget overflow"))?,
+            )
+            .ok_or_else(|| invalid("write set budget overflow"))?;
+        for row in self.final_rows(view, max_rows, max_bytes)? {
+            if row.expected.is_none() && row.mutation.value.is_none() {
+                continue;
             }
-        }
-        let mut rows: Vec<_> = self.buffer.rows.iter().collect();
-        rows.sort_unstable_by_key(|row| row.sequence);
-        for row in rows {
-            apply(tx, commit_seq, row)?;
+            apply(tx, commit_seq, &row)?;
         }
         Ok(())
     }
     pub(crate) fn get(&self, db: &Database, row_id: u64) -> io::Result<Option<StagedRow>> {
+        if self.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before read",
+            ));
+        }
         let mut latest = self.buffer.get(row_id).cloned();
+        let mut expected = latest.as_ref().map(|row| row.expected);
+        let mut mismatch = false;
+        for row in self
+            .buffer
+            .rows
+            .iter()
+            .filter(|row| row.mutation.row_id == row_id)
+        {
+            if expected.is_some_and(|value| value != row.expected) {
+                mismatch = true;
+            }
+            expected = Some(row.expected);
+        }
         let view = db.begin_read()?;
         for reference in &self.fragments {
             let bytes = view
                 .column_get_bounded(reference.key(), self.fragment_bytes)?
                 .ok_or_else(|| invalid("missing private fragment"))?;
             visit_fragment(&bytes, reference, |row| {
+                if row.mutation.row_id == row_id {
+                    if expected.is_some_and(|value| value != row.expected) {
+                        mismatch = true;
+                    }
+                    expected = Some(row.expected);
+                }
                 if row.mutation.row_id == row_id
                     && latest
                         .as_ref()
@@ -525,6 +646,9 @@ impl PrivateWrites {
                     latest = Some(row);
                 }
             })?;
+        }
+        if mismatch {
+            return Err(invalid("inconsistent original row version"));
         }
         Ok(latest)
     }
@@ -539,6 +663,236 @@ mod tests {
             sort_key: key.into(),
             value: value.map(Into::into),
         }
+    }
+
+    #[test]
+    fn rocks_final_rows_publish_rollback_conflict_and_reopen() {
+        use crate::storage::{
+            column_layout as layout,
+            column_mvcc::{CommitOutcome, Publisher},
+        };
+        use crate::types::{Cell, Row};
+        let path = std::env::temp_dir().join(format!(
+            "mors-r5-merge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let db = Database::builder().create(&path).unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            assert!(matches!(
+                publisher.publish(1, None, None, |tx, seq| layout::commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    layout::RowMutation {
+                        row_id: 10,
+                        expected: None,
+                        sort_key: b"a".to_vec(),
+                        row: Some(vec![Cell::Int(1)])
+                    }
+                )),
+                CommitOutcome::Committed(1)
+            ));
+            let before = publisher.read_view().unwrap();
+            let mut writes = PrivateWrites::new(
+                1,
+                2,
+                33,
+                4,
+                true,
+                4,
+                4 * size_of::<StagedRow>() + 512,
+                4,
+                1024,
+            )
+            .unwrap();
+            let payload = |n| serde_json::to_vec(&vec![Cell::Int(n)]).unwrap();
+            let put = |id, key: &[u8], n| Mutation {
+                row_id: id,
+                sort_key: key.into(),
+                value: Some(payload(n).into()),
+            };
+            writes
+                .push_with_expected(put(10, b"b", 2), Some(1))
+                .unwrap();
+            writes.push(put(20, b"z", 9)).unwrap();
+            writes.stage(&db).unwrap();
+            let point = writes.savepoint();
+            writes
+                .push_with_expected(mutation(10, b"b", None), Some(1))
+                .unwrap();
+            writes.stage(&db).unwrap();
+            writes.rollback(point).unwrap();
+            writes
+                .push_with_expected(mutation(10, b"b", None), Some(1))
+                .unwrap();
+            writes
+                .push_with_expected(put(10, b"c", 3), Some(1))
+                .unwrap();
+            writes.push(mutation(20, b"z", None)).unwrap();
+            writes.stage(&db).unwrap();
+            let snapshot = db.begin_read().unwrap();
+            let final_rows = writes.final_rows(&snapshot, 10, 8192).unwrap();
+            assert_eq!(final_rows.len(), 2);
+            assert_eq!(final_rows[0].expected, Some(1));
+            assert_eq!(final_rows[0].mutation.sort_key.as_ref(), b"c");
+            assert!(final_rows[1].mutation.value.is_none());
+            assert!(writes.final_rows(&snapshot, 1, 8192).is_err());
+            assert!(writes.final_rows(&snapshot, 10, 1).is_err());
+            assert_eq!(writes.get(&db, 10).unwrap().unwrap(), final_rows[0]);
+            let publish = |tx: &WriteTransaction, seq, row: &StagedRow| {
+                let value: Option<Row> = row
+                    .mutation
+                    .value
+                    .as_ref()
+                    .map(|v| serde_json::from_slice(v).unwrap());
+                layout::commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    layout::RowMutation {
+                        row_id: row.mutation.row_id,
+                        expected: row.expected,
+                        sort_key: row.mutation.sort_key.to_vec(),
+                        row: value,
+                    },
+                )
+            };
+            assert!(matches!(
+                publisher.publish(2, None, None, |tx, seq| {
+                    writes.apply(tx, &snapshot, seq, |tx, seq, row| {
+                        publish(tx, seq, row)?;
+                        Err(io::Error::other("injected failure"))
+                    })
+                }),
+                CommitOutcome::Rejected(_)
+            ));
+            assert!(publisher.resolve(2).unwrap().is_none());
+            assert!(matches!(
+                publisher.publish(2, None, None, |tx, seq| writes
+                    .apply(tx, &snapshot, seq, publish)),
+                CommitOutcome::Committed(2)
+            ));
+            let after = publisher.read_view().unwrap();
+            assert_eq!(
+                layout::visible_version(&before, 1, 2, 10, 1000).unwrap(),
+                Some(1)
+            );
+            assert_eq!(
+                layout::visible_version(&after, 1, 2, 10, 1000).unwrap(),
+                Some(2)
+            );
+            assert_eq!(
+                layout::visible_version(&after, 1, 2, 20, 1000).unwrap(),
+                None
+            );
+            assert!(layout::visible_version(&after, 1, 2, 10, 1).is_err());
+            assert_eq!(
+                layout::lookup(&before, 1, 2, 7, b"a", 100, 10000).unwrap(),
+                Some((10, 1))
+            );
+            assert_eq!(
+                layout::lookup(&after, 1, 2, 7, b"a", 100, 10000).unwrap(),
+                None
+            );
+            assert_eq!(
+                layout::lookup(&after, 1, 2, 7, b"c", 100, 10000).unwrap(),
+                Some((10, 2))
+            );
+            assert_eq!(
+                layout::lookup(&after, 1, 2, 7, b"z", 100, 10000).unwrap(),
+                None
+            );
+            assert!(matches!(
+                publisher.publish(3, None, None, |tx, seq| writes
+                    .apply(tx, &snapshot, seq, publish)),
+                CommitOutcome::Rejected(_)
+            ));
+            assert!(publisher.resolve(3).unwrap().is_none());
+        }
+        {
+            let db = Database::builder().open(&path).unwrap();
+            let publisher = Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert_eq!(
+                layout::lookup(&view, 1, 2, 7, b"c", 100, 10000).unwrap(),
+                Some((10, 2))
+            );
+            assert_eq!(
+                layout::hot_row(&view, 1, 2, 10, 2).unwrap().row,
+                Some(vec![Cell::Int(3)])
+            );
+            assert_eq!(publisher.resolve(2).unwrap(), Some(2));
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn version_one_private_fragment_is_rejected_without_an_original_version() {
+        let row = StagedRow {
+            sequence: 4,
+            expected: None,
+            mutation: mutation(9, b"k", Some(b"v")),
+        };
+        let mut bytes = encode_fragment(std::slice::from_ref(&row), 256).unwrap();
+        bytes.drain(FRAGMENT_HEADER + 16..FRAGMENT_HEADER + 24);
+        bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        let checksum = crc32fast::hash(&bytes[FRAGMENT_HEADER..]);
+        bytes[10..14].copy_from_slice(&checksum.to_le_bytes());
+        let reference = FragmentRef {
+            tenant: 1,
+            table: 2,
+            owner: 3,
+            generation: 4,
+            piece: 0,
+            bytes: bytes.len(),
+            checksum: crc32fast::hash(&bytes),
+            first_sequence: 4,
+            end_sequence: 5,
+        };
+        let mut decoded = Vec::new();
+        assert!(visit_fragment(&bytes, &reference, |row| decoded.push(row)).is_err());
+        assert!(decoded.is_empty());
+    }
+
+    #[test]
+    fn inconsistent_original_version_is_rejected_for_get_and_merge() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let mut writes = PrivateWrites::new(
+            1,
+            2,
+            3,
+            4,
+            false,
+            2,
+            2 * size_of::<StagedRow>() + 16,
+            2,
+            256,
+        )
+        .unwrap();
+        writes
+            .push_with_expected(mutation(1, b"", Some(b"a")), Some(1))
+            .unwrap();
+        writes.stage(&db).unwrap();
+        writes
+            .push_with_expected(mutation(1, b"", Some(b"b")), Some(2))
+            .unwrap();
+        assert!(writes.get(&db, 1).is_err());
+        assert!(
+            writes
+                .final_rows(&db.begin_read().unwrap(), 10, 4096)
+                .is_err()
+        );
     }
 
     #[test]
@@ -659,10 +1013,16 @@ mod tests {
         let mut writes =
             PrivateWrites::new(1, 2, 3, 4, true, 3, 3 * size_of::<StagedRow>() + 30, 2, 256)
                 .unwrap();
-        writes.push(mutation(8, b"z", Some(b"old"))).unwrap();
-        writes.push(mutation(8, b"a", Some(b"new"))).unwrap();
+        writes
+            .push_with_expected(mutation(8, b"z", Some(b"old")), Some(1))
+            .unwrap();
+        writes
+            .push_with_expected(mutation(8, b"a", Some(b"new")), Some(1))
+            .unwrap();
         writes.stage(&db).unwrap();
-        writes.push(mutation(8, b"a", None)).unwrap();
+        writes
+            .push_with_expected(mutation(8, b"a", None), Some(1))
+            .unwrap();
         let staged_view = db.begin_read().unwrap();
         let prior = publisher.read_view().unwrap();
         let row_key = [1, 4, 9];
@@ -671,7 +1031,7 @@ mod tests {
             writes.apply(tx, &staged_view, seq, |tx, seq, row| {
                 tx.column_put(row_key, row.sequence.to_be_bytes())?;
                 tx.column_put(index_key, seq.to_be_bytes())?;
-                if row.sequence == 1 {
+                if row.sequence == 2 {
                     return Err(io::Error::other("injected failure"));
                 }
                 Ok(())

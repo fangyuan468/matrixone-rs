@@ -11,6 +11,95 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_marker_rejects_sql_legacy_fallback() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-sql-marker-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE DATABASE column_guard");
+    sql(
+        &mut session,
+        "CREATE TABLE column_guard.t(id INT PRIMARY KEY, v INT)",
+    );
+    sql(&mut session, "CREATE TABLE other(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO column_guard.t VALUES(1,10)");
+    sql(&mut session, "INSERT INTO other VALUES(2)");
+    let snapshot = engine.db.begin_read().unwrap();
+    let id = View::Read(&snapshot, 0, None)
+        .schema("column_guard.t")
+        .unwrap()
+        .id
+        .unwrap();
+    drop(snapshot);
+
+    // Synthetic marker only: all user rows above were created through SQL.
+    // This exercises the interlock before format 84 may be opened by Engine.
+    let key = crate::storage::column_catalog::layout_key(0, id);
+    let tx = engine.db.begin_write().unwrap();
+    tx.column_put(&key, [1]).unwrap();
+    tx.commit().unwrap();
+    for statement in [
+        "SELECT * FROM column_guard.t",
+        "SELECT v FROM column_guard.t WHERE id=1",
+        "INSERT INTO column_guard.t VALUES(3,30)",
+        "UPDATE column_guard.t SET v=11 WHERE id=1",
+        "DELETE FROM column_guard.t WHERE id=1",
+        "TRUNCATE TABLE column_guard.t",
+        "DROP DATABASE column_guard",
+    ] {
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1235, "{statement}: {error:?}");
+        assert!(error.message.contains("authoritative column"));
+    }
+    let error = session
+        .execute_local(
+            "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE column_guard.t FIELDS TERMINATED BY ','",
+            Box::new(std::io::Cursor::new(b"3,30\n")),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1235, "LOAD: {error:?}");
+    sql(&mut session, "BEGIN");
+    let error = session
+        .execute("INSERT INTO column_guard.t VALUES(3,30)", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1235, "explicit transaction: {error:?}");
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, "SELECT * FROM other").rows.len(), 1);
+
+    let tx = engine.db.begin_write().unwrap();
+    tx.column_put(&key, [2]).unwrap();
+    tx.commit().unwrap();
+    let error = session
+        .execute("SELECT * FROM column_guard.t", &[], false)
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("unknown or damaged table layout marker")
+    );
+    let tx = engine.db.begin_write().unwrap();
+    tx.column_delete(&key).unwrap();
+    tx.commit().unwrap();
+    drop(session);
+    drop(engine);
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM column_guard.t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_metadata_initialization_follows_sql_writer_commit_and_rollback() {
     let path = std::env::temp_dir().join(format!(
         "mors-column-sql-init-{}-{}",
