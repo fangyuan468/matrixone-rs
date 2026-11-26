@@ -949,21 +949,6 @@ fn inline_json_value_index_follows_writes_and_reopen() {
     assert_eq!(ids(sql(&mut s, query)), vec![1]);
     drop(s);
     drop(fixture.engine.take());
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        use redb::{ReadableDatabase, ReadableTable, TableDefinition};
-        const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let postings = tx.open_table(POSTINGS).unwrap();
-        let keys = postings
-            .iter()
-            .unwrap()
-            .map(|item| item.unwrap().0.value().to_owned())
-            .collect::<Vec<_>>();
-        assert!(keys.iter().any(|key| key.ends_with('!')));
-        assert!(keys.iter().any(|key| key.contains("/w/726564/")));
-    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(ids(sql(&mut s, query)), vec![1]);
@@ -1022,86 +1007,6 @@ fn indexed_corpus_statistics_equal_scan_for_scores_and_rollback() {
     compare(&mut s);
 }
 
-#[cfg(not(feature = "rocks-sql"))]
-#[test]
-fn indexed_scoring_does_not_decode_unmatched_base_rows() {
-    use redb::{ReadableTable, TableDefinition};
-    const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
-    for parser in ["", " WITH PARSER json_value"] {
-        let mut fixture = Fixture::new();
-        let mut s = fixture.session();
-        sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
-        sql(
-            &mut s,
-            r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["blue"]')"#,
-        );
-        sql(
-            &mut s,
-            &format!("CREATE FULLTEXT INDEX ft ON docs(body){parser}"),
-        );
-        drop(s);
-        drop(fixture.engine.take());
-        // Deliberately corrupt the unselected base value while leaving its index
-        // intact. A corpus scan would try to decode it; the posting path needn't.
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        let mut rows = tx.open_table(ROWS).unwrap();
-        let key = rows
-            .iter()
-            .unwrap()
-            .find_map(|item| {
-                let (key, value) = item.unwrap();
-                let row: Vec<Cell> = serde_json::from_slice(value.value()).ok()?;
-                (row.first() == Some(&Cell::Int(2))).then(|| key.value().to_owned())
-            })
-            .unwrap();
-        rows.insert(key.as_str(), b"invalid row".as_slice())
-            .unwrap();
-        drop(rows);
-        tx.commit().unwrap();
-        drop(db);
-        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-        let mut s = fixture.session();
-        assert_eq!(
-            ids(sql(
-                &mut s,
-                "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)"
-            )),
-            vec![1]
-        );
-        // Removing the marker forces the old scan and exposes the invalid row.
-        drop(s);
-        drop(fixture.engine.take());
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
-        let mut postings = tx.open_table(POSTINGS).unwrap();
-        let marker = postings
-            .iter()
-            .unwrap()
-            .find_map(|entry| {
-                let (key, _) = entry.unwrap();
-                key.value().ends_with('!').then(|| key.value().to_owned())
-            })
-            .unwrap();
-        postings.remove(marker.as_str()).unwrap();
-        drop(postings);
-        tx.commit().unwrap();
-        drop(db);
-        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
-        let mut s = fixture.session();
-        assert!(
-            s.execute(
-                "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)",
-                &[],
-                false
-            )
-            .is_err()
-        );
-    }
-}
-
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_indexed_scoring_does_not_decode_unmatched_base_rows() {
     use rocksdb::{IteratorMode, Options, TransactionDB, TransactionDBOptions};
