@@ -147,6 +147,14 @@ impl<'a> Publisher<'a> {
     /// Initialize the metadata before any column-engine reader is opened.
     pub(crate) fn open(db: &'a Database) -> io::Result<Self> {
         let tx = db.begin_write()?;
+        Self::initialize_in(&tx)?;
+        tx.commit()?;
+        Ok(Self { db })
+    }
+
+    /// Stage initialization in the existing SQL writer, so initialization can
+    /// share the DDL commit boundary without acquiring another writer lease.
+    pub(crate) fn initialize_in(tx: &WriteTransaction) -> io::Result<()> {
         let marker = tx.column_lock(INITIALIZED)?;
         let watermark = read_u64(tx.column_get(WATERMARK)?)?;
         let root = read_u64(tx.column_get(ROOT)?)?;
@@ -159,8 +167,7 @@ impl<'a> Publisher<'a> {
             (Some([1]), Some(_), Some(_)) => {}
             _ => return Err(invalid("incomplete column MVCC metadata")),
         }
-        tx.commit()?;
-        Ok(Self { db })
+        Ok(())
     }
 
     pub(crate) fn read_view(&self) -> io::Result<ReadView<'static>> {
