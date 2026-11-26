@@ -4,6 +4,8 @@ pub(crate) mod column_format;
 #[allow(dead_code)]
 #[path = "storage/column_engine/write.rs"]
 pub(crate) mod column_write;
+#[path = "storage/column_engine/read.rs"]
+pub(crate) mod column_engine_read;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
