@@ -1349,8 +1349,6 @@ impl CompiledExpr {
             {
                 let left_expr = left.as_ref();
                 let right_expr = right.as_ref();
-                let left = Box::new(Self::compile(left_expr, schema, context)?);
-                let right = Box::new(Self::compile(right_expr, schema, context)?);
                 let left_kind = crate::string_functions::numeric_kind(
                     left_expr,
                     &crate::bind::validate_expr_in(left_expr, schema, context).ok()?,
@@ -1380,6 +1378,18 @@ impl CompiledExpr {
                     &right_kind,
                 )
                 .ok()??;
+                // Match the scalar arithmetic path: direct decimal literals must
+                // not be rounded through the general DOUBLE literal evaluator.
+                let operand =
+                    |expr: &Expr| match crate::decimal::arithmetic_literal_value(expr).ok()? {
+                        Some(value) => {
+                            let fixed = crate::decimal::FixedDecimal::from_cell(&value);
+                            Some(Self::Constant { value, fixed })
+                        }
+                        None => Self::compile(expr, schema, context),
+                    };
+                let left = Box::new(operand(left_expr)?);
+                let right = Box::new(operand(right_expr)?);
                 Some(Self::Decimal {
                     left,
                     right,
