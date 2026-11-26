@@ -15,6 +15,10 @@ fn decimal_views_bind_exact_types_and_reopen() {
         &mut s,
         "CREATE VIEW v AS SELECT id,d+0.25 AS a,d*2.00 AS b,d/2 AS c FROM t",
     );
+    sql(
+        &mut s,
+        "CREATE VIEW differences AS SELECT id,d-0.25 AS a,0.25-d AS b FROM t",
+    );
     sql(&mut s, "CREATE VIEW nested AS SELECT id,a+0.50 AS a FROM v");
     sql(
         &mut s,
@@ -72,6 +76,13 @@ fn decimal_views_bind_exact_types_and_reopen() {
         assert_eq!(
             sql(s, "SELECT a FROM nested WHERE id=1").rows,
             vec![vec![Cell::Decimal("9007199254740994.00".into())]]
+        );
+        assert_eq!(
+            sql(s, "SELECT a,b FROM differences WHERE id=1").rows,
+            vec![vec![
+                Cell::Decimal("9007199254740993.00".into()),
+                Cell::Decimal("-9007199254740993.00".into())
+            ]]
         );
         assert_eq!(
             sql(s, "SELECT a FROM v WHERE id=3").rows,

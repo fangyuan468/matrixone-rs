@@ -186,7 +186,7 @@
 | [crates/kernel/tests/date_columns.rs](../crates/kernel/tests/date_columns.rs) | 136 |
 | [crates/kernel/tests/datetime_columns.rs](../crates/kernel/tests/datetime_columns.rs) | 68 |
 | [crates/kernel/tests/decimal_columns.rs](../crates/kernel/tests/decimal_columns.rs) | 161 |
-| [crates/kernel/tests/decimal_views.rs](../crates/kernel/tests/decimal_views.rs) | 100 |
+| [crates/kernel/tests/decimal_views.rs](../crates/kernel/tests/decimal_views.rs) | 111 |
 | [crates/kernel/tests/derived_tables.rs](../crates/kernel/tests/derived_tables.rs) | 496 |
 | [crates/kernel/tests/display_grants.rs](../crates/kernel/tests/display_grants.rs) | 236 |
 | [crates/kernel/tests/drop_index.rs](../crates/kernel/tests/drop_index.rs) | 346 |
@@ -523,6 +523,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 516 个代码文件，201403 行。
+合计 516 个代码文件，201414 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
