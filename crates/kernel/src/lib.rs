@@ -7,6 +7,7 @@ mod arithmetic;
 mod batch;
 mod bind;
 mod boolean;
+mod branch_metadata;
 mod catalog_query;
 mod conditional;
 mod context;

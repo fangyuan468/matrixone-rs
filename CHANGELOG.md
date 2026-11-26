@@ -292,6 +292,61 @@
 - Validation：redb 全文测试 10/10、RocksDB 全文测试 8/8、格式检查和 `make inventory` 通过；临时 RocksDB 服务的真实 MySQL 事务、回滚、重启和授权探针通过。同一冻结程序回放 25 份官方文件，2 份严格通过、23 份失败，逐文件结果见本轮 RESULT。
 - Limitations：不含通用过滤 ANN、全文 JOIN、布尔倒排计划、ngram 持久 posting 或内联索引回填；候选预算超限回退尚无独立压力测试，语料统计仍扫描原表，不声明性能收益或完整 MO 兼容。完整 `make check` 由协调者统一执行。
 
+### 2026-11-26 — 单表 DELETE LIMIT 候选（待验收）
+
+- Changed：单表 DELETE 候选在现有谓词筛选后限制目标行数，再交给已有事务、外键及索引写入 owner；行数表达式沿用既有求值和绑定。ORDER BY、多目标和其他未支持子句仍拒绝。
+- Validation：本阶段候选的实际构建、测试及官方原文件结果见历史模块 RESULT；未通过验收前不宣称兼容。
+- Limitations：扫描仍受既有物化预算限制，无主键 DATA BRANCH CREATE/MERGE、同源逐侧事件和 tombstone 仍未实现。
+
+### 2026-11-26 — 无主键分支身份取证（未实现）
+
+- Changed：将分支边格式类型和表定义集中到共享 `branch_metadata` owner，保留 v81/v83 严格解码与原有升级校验，为并行 PITR 合流提供一致类型。
+- Changed：记录跨分支持久行身份、按侧事件、格式升级和保留引用的设计约束；无主键分支仍拒绝。
+- Validation：新增普通克隆、独立插入及尾部键复用的反例，双后端结果见任务 RESULT。
+- Limitations：尚未实现无主键 CREATE/MERGE、共同祖先 DIFF 或事件流；v84 仅为隔离树候选编号，尚未分配。
+
+### 2026-11-26 — 无共同祖先无主键 DIFF 候选
+
+- Added：无共同祖先、等价整数与 VARCHAR 表可按可见行多重集执行无主键 DATA BRANCH DIFF，逐个保留重复和 NULL。
+- Validation：双后端聚焦测试、原版 SQL 与构件证据见本任务 RESULT。
+- Limitations：无主键 CREATE、MERGE、有共同祖先 DIFF 和其他字段类型继续拒绝；不推断行身份或逐侧历史事件。
+
+### 2026-11-26 — 命名快照分支候选
+
+- Added：DATA BRANCH CREATE 和 DIFF 接受命名快照输入，复用已授权的物化副本；新快照和分支边在 v83 中保存真实源表身份及事务内顺序，旧快照不能推断来源。
+- Validation：Rocks 快照、分支、旧格式及故障测试和官方原文件的实际结果、构件摘要见本任务 RESULT。
+- Limitations：仅同租户、管理员和既有主键表子集；最终状态比较不能重放不同 fork 的逐侧历史事件，保护副本回收及完整 MO 权限仍未完成。v83 须与并行 PITR 格式合流协调。
+
+### 2026-11-26 — 分支各克隆点的有界状态比较
+
+- Changed：沿两侧分支身份读取并校验保护副本，以各自 LCA 第一子边定位克隆点，支持多层分支及不同克隆状态的最终行比较与合并。
+- Validation：Rocks 聚焦 15/15、分支 delta 历史捕获与重启测试通过；官方 merge_1/2/3/7、diff_2 整份通过，diff_13 136/137、merge_8 141/172；具体失败和构件见本任务 RESULT。
+- Limitations：最终状态共享基点不等同按侧历史事件及 tombstone 探针；命名快照分支、完整权限及其他分支能力仍未对齐。
+
+### 2026-11-26 — 分支冲突与差异输出候选
+
+- Added：在已有事务和最终状态差分路径接入冲突 FAIL/SKIP/ACCEPT 及 DIFF 的 COLUMNS、COUNT、SUMMARY、LIMIT；冲突诊断使用主键值。
+- Validation：Rocks 提交前后故障注入及进程强杀重启测试通过；官方原文件和构件摘要见本任务 RESULT。
+- Limitations：不同克隆点、历史事件、逐表权限、文件输出和完整类型仍未对齐；LIMIT 先排序再截断，与 MO 流式截断顺序及零值行为不同。此候选不代表通用 MO 分支兼容。
+
+### 2026-11-26 — 无共同祖先合并候选
+
+- Added：同结构无共同祖先表按空基点合并；源独有行插入、目标独有行保留，同键异值按默认冲突整笔拒绝。
+- Validation：固定 MO 原始 `merge_1.sql` 81/81，`merge_7.sql` 17/17，`diff_2.sql` 67/67；其他 18 份 merge/diff 原文件未通过。Rocks 和 redb 聚焦测试各 12/12，完整证据见本任务 RESULT。
+- Limitations：仅限现有普通表与类型子集，最终状态比较不能代替 MO 历史事件；其他冲突选项仍不支持。
+
+### 2026-11-26 — 复合主键分支比较候选
+
+- Added：分支合并和默认 `DATA BRANCH DIFF` 共用表身份、主键编码和受保护基点比较；支持复合主键以及现有普通字段子集，无共同祖先的 DIFF 比较两侧当前行。
+- Validation：固定 MO 原始 `merge_7.sql` 17/17、`diff_2.sql` 67/67；`merge_1.sql` 75/81，其他 DIFF 文件未全部通过。Rocks 定向测试 11/11；产物及限制见本任务 RESULT。
+- Limitations：按最终状态比较，不能代替 MO 历史事件；不同克隆点的保护副本不一致、无祖先合并、快照限定符和 DIFF 输出选项仍不支持。管理员、同库和普通表等边界见 ADR。
+
+### 2026-11-26 — 分支图保守合并候选
+
+- Added：按持久表 ID 查找最近共同祖先，在两条路径保护副本均一致时允许多层和兄弟表沿用现有三方合并。
+- Validation：Rocks 和 redb 聚焦测试各 9/9；官方 `merge_1.sql` 为 63/81（固定基线 61/81），全部 27 份 PITR、merge、diff 原文件均未通过，详见本任务 RESULT。`make inventory` 通过，候选尚未完成验收。
+- Limitations：不同 clone 点副本不一致及无共同祖先时拒绝；基于最终行状态，不等价于 MO 变更流；历史回收、DIFF 和通用 PITR 仍未实现。
+
 ### 2026-11-25 — 持久普通视图绑定增量
 
 - Added：复用 SELECT／JOIN 的 prepare 输出绑定持久视图列，支持现有单来源 DATE、interval、聚合及普通底表 JOIN 的有界形状，读取重新绑定并逐来源沿用原权限 owner；检查创建时的依赖失效和环。

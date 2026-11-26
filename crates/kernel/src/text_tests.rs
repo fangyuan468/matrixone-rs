@@ -177,6 +177,89 @@ fn update_limit_is_bound_and_atomic() {
 }
 
 #[test]
+fn delete_limit_filters_before_counting_and_rejects_unsupported_shapes() {
+    let path = path("delete-limit");
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(a INT,b VARCHAR(20),KEY ib(b))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(0,'other'),(1,NULL),(1,NULL),(1,'keep')",
+    );
+    let statement = "DELETE FROM t WHERE a=? AND b IS NULL LIMIT ?";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 2);
+    assert_eq!(
+        session
+            .execute(statement, &[Cell::Int(1), Cell::Int(1)], false)
+            .unwrap()
+            .affected,
+        1
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT count(*) FROM t WHERE a=1 AND b IS NULL"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "DELETE FROM t WHERE a=1 LIMIT 0").affected,
+        0
+    );
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "DELETE FROM t WHERE a=1 AND b IS NULL LIMIT 1",
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT count(*) FROM t WHERE a=1 AND b IS NULL"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    for statement in [
+        "DELETE FROM t LIMIT NULL",
+        "DELETE FROM t LIMIT -1",
+        "DELETE FROM t LIMIT 'not-a-number'",
+        "DELETE FROM t LIMIT 18446744073709551616",
+        "DELETE FROM t LIMIT (SELECT 1)",
+        "DELETE FROM t LIMIT a",
+        "DELETE FROM t ORDER BY a LIMIT 1",
+        "DELETE t FROM t JOIN t AS u ON t.a=u.a LIMIT 1",
+        "DELETE FROM t WHERE missing=1 LIMIT 0",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM t").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    sql(&mut session, "CREATE TABLE chosen(a INT)");
+    sql(&mut session, "INSERT INTO chosen VALUES(1)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "DELETE FROM t WHERE a IN (SELECT a FROM chosen) LIMIT 1"
+        )
+        .affected,
+        1
+    );
+    drop(session);
+    drop(engine);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn text_group_right_join_and_union_order() {
     let path = path("set-order");
     let engine = Engine::open(&path).unwrap();

@@ -309,7 +309,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !(1..=crate::views::BOUND_FORMAT_VERSION).contains(&version) {
+            if !(1..=crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION).contains(&version) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -901,7 +901,10 @@ fn initialize_format(tx: &WriteTransaction, feature: crate::storage::FormatFeatu
         role_rules::initialize(tx)?;
         publication::initialize(tx)?;
     }
-    if matches!(feature, FormatFeature::BranchMetadata) {
+    if matches!(
+        feature,
+        FormatFeature::SnapshotMetadata | FormatFeature::BranchMetadata
+    ) {
         crate::fulltext::postings::initialize(tx)?;
         crate::snapshots::initialize_branches(tx)?;
     }
@@ -1393,6 +1396,29 @@ impl Session {
             }
             crate::sql::Command::ShowSnapshots => {
                 self.with_view(|view| crate::snapshots::show(&view, context, prepare))
+            }
+            crate::sql::Command::DiffDataBranch {
+                source,
+                target,
+                columns,
+                output,
+            } => {
+                if prepare {
+                    return Err(Error::unsupported(
+                        "prepared DATA BRANCH DIFF is not implemented",
+                    ));
+                }
+                self.with_view(|view| {
+                    crate::snapshots::diff_branch(
+                        &view,
+                        context,
+                        &source,
+                        &target,
+                        columns,
+                        output,
+                        &self.cancel,
+                    )
+                })
             }
             crate::sql::Command::Show(databases, database, filter) => {
                 let target_database = database.as_deref().unwrap_or(&self.database);
@@ -2077,6 +2103,7 @@ impl Session {
                             crate::sql::Command::Insert(..)
                                 | crate::sql::Command::Update(..)
                                 | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::MergeDataBranch { .. }
                         );
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
@@ -2656,6 +2683,58 @@ mod data_branch_tests {
     use super::*;
     use crate::kv::{ReadableTable, TableDefinition};
 
+    // Documents the current physical-key counterexample; replace this test
+    // when an independently verified stable branch identity is introduced.
+    #[test]
+    fn local_hidden_keys_collide_after_clone_and_tail_reuse() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-branch-local-hidden-keys-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE src(a INT, b VARCHAR(10))",
+            "INSERT INTO src VALUES(1,NULL),(1,NULL)",
+            "CREATE TABLE dst CLONE src",
+            "INSERT INTO src VALUES(2,'left')",
+            "INSERT INTO dst VALUES(3,'right')",
+        ] {
+            session.execute(statement, &[], false).unwrap();
+        }
+        let rows = |name: &str| {
+            let tx = engine.db.begin_read().unwrap();
+            View::Read(&tx, 0, None)
+                .rows(name, &AtomicBool::new(false), None)
+                .unwrap()
+        };
+        let src = rows("default.src");
+        let dst = rows("default.dst");
+        let suffix = |key: &str| key.rsplit_once('/').unwrap().1.to_owned();
+        assert_eq!(suffix(&src[0].0), suffix(&dst[0].0));
+        assert_eq!(suffix(&src[1].0), suffix(&dst[1].0));
+        assert_eq!(suffix(&src[2].0), suffix(&dst[2].0));
+        assert_ne!(src[2].1, dst[2].1);
+        session
+            .execute("DELETE FROM dst WHERE a=3", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO dst VALUES(4,'again')", &[], false)
+            .unwrap();
+        let replaced = rows("default.dst");
+        assert_eq!(suffix(&dst[2].0), suffix(&replaced[2].0));
+        assert_ne!(dst[2].1, replaced[2].1);
+        assert!(
+            session
+                .execute("DATA BRANCH CREATE TABLE branch FROM src", &[], false)
+                .is_err()
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn failure_child() {
         let Ok(path) = std::env::var("MORS_BRANCH_TEST_PATH") else {
@@ -2907,8 +2986,11 @@ mod data_branch_tests {
         drop(key);
         drop(branches);
         assert!(
-            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
-                .is_ok()
+            crate::snapshots::validate_branches(
+                &tx,
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            )
+            .is_ok()
         );
         assert!(crate::snapshots::validate_branches(&tx, 80).is_err());
         record["parent"] = child.into();
@@ -2918,9 +3000,136 @@ mod data_branch_tests {
             .insert(child, bytes.as_slice())
             .unwrap();
         assert!(
-            crate::snapshots::validate_branches(&tx, crate::snapshots::BRANCH_FORMAT_VERSION)
+            crate::snapshots::validate_branches(
+                &tx,
+                crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
+            )
+            .is_err()
+        );
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        assert!(Engine::open(&path).is_err());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_select_but_cannot_supply_branch_identity() {
+        const SNAPSHOTS: TableDefinition<&str, &[u8]> = TableDefinition::new("snapshots_v1");
+        let path = std::env::temp_dir().join(format!(
+            "mors-legacy-branch-snapshot-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE src(id INT PRIMARY KEY, val INT)",
+            "INSERT INTO src VALUES(1,10)",
+            "CREATE SNAPSHOT saved FOR TABLE default src",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let tx = engine.db.begin_write().unwrap();
+        let mut table = tx.open_table(SNAPSHOTS).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(table.get("saved").unwrap().unwrap().value()).unwrap();
+        record.as_object_mut().unwrap().remove("snapshot_order");
+        for database in record["databases"].as_array_mut().unwrap() {
+            database.as_object_mut().unwrap().remove("source_ids");
+        }
+        let bytes = serde_json::to_vec(&record).unwrap();
+        table.insert("saved", bytes.as_slice()).unwrap();
+        drop(table);
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 81)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            session
+                .execute("SELECT val FROM src{snapshot='saved'}", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        assert!(
+            session
+                .execute(
+                    "DATA BRANCH CREATE TABLE dst FROM src{snapshot='saved'}",
+                    &[],
+                    false
+                )
                 .is_err()
         );
+        assert!(
+            session
+                .execute(
+                    "DATA BRANCH DIFF src AGAINST src{snapshot='saved'}",
+                    &[],
+                    false
+                )
+                .is_err()
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_branch_order_is_migrated_and_v83_missing_order_is_rejected() {
+        const BRANCHES: TableDefinition<u64, &[u8]> = TableDefinition::new("data_branches_v1");
+        let path =
+            std::env::temp_dir().join(format!("mors-legacy-branch-order-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE src(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session
+            .execute("DATA BRANCH CREATE TABLE dst FROM src", &[], false)
+            .unwrap();
+        let tx = engine.db.begin_write().unwrap();
+        let mut branches = tx.open_table(BRANCHES).unwrap();
+        let (child, mut record) = {
+            let (key, value) = branches.iter().unwrap().next().unwrap().unwrap();
+            (
+                key.value(),
+                serde_json::from_slice::<serde_json::Value>(value.value()).unwrap(),
+            )
+        };
+        record.as_object_mut().unwrap().remove("clone_order");
+        branches
+            .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
+            .unwrap();
+        drop(branches);
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 81)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(session);
+        drop(engine);
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE SNAPSHOT saved FOR TABLE default src", &[], false)
+            .unwrap();
+        let tx = engine.db.begin_write().unwrap();
+        let mut branches = tx.open_table(BRANCHES).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_slice(branches.get(child).unwrap().unwrap().value()).unwrap();
+        assert_eq!(record["clone_order"].as_u64(), Some(child));
+        record.as_object_mut().unwrap().remove("clone_order");
+        branches
+            .insert(child, serde_json::to_vec(&record).unwrap().as_slice())
+            .unwrap();
+        drop(branches);
         tx.commit().unwrap();
         drop(session);
         drop(engine);

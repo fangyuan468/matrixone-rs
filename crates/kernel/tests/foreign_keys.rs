@@ -8,6 +8,52 @@ fn text(value: &str) -> Cell {
 }
 
 #[test]
+fn delete_limit_obeys_referential_actions_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE p(id INT PRIMARY KEY)");
+    sql(
+        &mut s,
+        "CREATE TABLE c(id INT PRIMARY KEY,pid INT,KEY ip(pid),\
+        FOREIGN KEY(pid) REFERENCES p(id) ON DELETE CASCADE)",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE r(id INT PRIMARY KEY,pid INT,\
+        FOREIGN KEY(pid) REFERENCES p(id) ON DELETE RESTRICT)",
+    );
+    sql(&mut s, "INSERT INTO p VALUES(1),(2)");
+    sql(&mut s, "INSERT INTO c VALUES(1,1),(2,2)");
+    sql(&mut s, "INSERT INTO r VALUES(2,2)");
+    assert_eq!(
+        s.execute("DELETE FROM p WHERE id=2 LIMIT 1", &[], false)
+            .unwrap_err()
+            .code,
+        1451
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM p").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "DELETE FROM p WHERE id=1 LIMIT 1");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM c WHERE pid=1").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM c WHERE pid=1").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut s, "DELETE FROM p WHERE id=1 LIMIT 1");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM c WHERE pid=1").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn ddl_binds_type_families_key_subsets_and_dynamic_catalogs() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

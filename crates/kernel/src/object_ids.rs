@@ -21,6 +21,11 @@ fn allocate(tx: &WriteTransaction, counter: &str) -> Result<u64> {
     Ok(next)
 }
 
+/// Reserve an ordering point in the same single-writer transaction as a clone.
+pub(crate) fn reserve_snapshot_order(tx: &WriteTransaction) -> Result<u64> {
+    allocate(tx, RELATION_HIGH_WATER)
+}
+
 pub(crate) fn database_id(tx: &WriteTransaction, key: &str) -> Result<u64> {
     tx.open_table(DATABASE_IDS)
         .map_err(storage)?

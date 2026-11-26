@@ -444,6 +444,7 @@ pub(crate) fn authorize(
         | Command::SetAutocommit(_)
         | Command::CreateDatabase(..)
         | Command::MergeDataBranch { .. }
+        | Command::DiffDataBranch { .. }
         | Command::CreateSnapshot { .. }
         | Command::DropSnapshot { .. }
         | Command::ShowSnapshots
