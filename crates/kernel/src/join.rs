@@ -8,7 +8,7 @@ use sqlparser::ast::*;
 use std::{
     cell::Cell as SharedCell,
     cmp::{Ordering, Reverse},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::ControlFlow,
     rc::Rc,
     sync::atomic::AtomicBool,
@@ -31,6 +31,7 @@ thread_local! {
     static RUNTIME_FILTER_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0, 0)) };
     // Input batches, input rows, rows materialized after the hash lookup.
     static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
+    static BATCH_LEAF_FILTER_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BATCH_INTERMEDIATE_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_BUILD_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_JOIN_GROUP_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -41,6 +42,21 @@ thread_local! {
     static JOIN_ORDER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static RUNTIME_BLOCK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROBE_NDV_TRACE: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    static BATCH_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn join_build_limit() -> usize {
+    #[cfg(test)]
+    {
+        return MAX_RESULT.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get()));
+    }
+    #[cfg(not(test))]
+    {
+        MAX_RESULT
+    }
 }
 
 fn batch_probe_enabled() -> bool {
@@ -2461,7 +2477,10 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
 // Like MO's hashmap.Iterator.Find, look up a batch's key columns before
 // materializing its projected rows. Keep the same equality-key representation
 // as the row path, including its NULL and floating-point rules.
-fn batch_hash_key(row: crate::batch::BatchRow<'_>, columns: &[usize]) -> Result<Option<HashKey>> {
+pub(crate) fn batch_hash_key(
+    row: crate::batch::BatchRow<'_>,
+    columns: &[usize],
+) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let value = row.value(*column)?;
         return if value.is_null() {
@@ -2513,6 +2532,43 @@ fn simple_batch_predicate(expr: &Expr) -> bool {
         }
     }
     expr.visit(&mut Simple).is_continue()
+}
+
+// Leaf predicates address compacted join columns, whereas a storage batch
+// keeps original column positions. Rebind only those positions and reuse the
+// existing typed filter; unsupported expressions retain the row evaluator.
+fn batch_leaf_filter(
+    predicate: &Expr,
+    columns: Option<&[usize]>,
+    stored: &Schema,
+    context: EvalContext<'_>,
+) -> Option<(crate::expr::CompiledFilter, Schema)> {
+    struct StorageColumns<'a>(Option<&'a [usize]>);
+    impl VisitorMut for StorageColumns<'_> {
+        type Break = ();
+        fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Some(column) = joined_column(expr) {
+                let Some(column) = self
+                    .0
+                    .map_or(Some(column), |columns| columns.get(column).copied())
+                else {
+                    return ControlFlow::Break(());
+                };
+                *expr = Expr::Identifier(Ident::new(format!("__mors_join_{column}")));
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut predicate = predicate.clone();
+    if VisitMut::visit(&mut predicate, &mut StorageColumns(columns)).is_break() {
+        return None;
+    }
+    let mut storage_schema = stored.clone();
+    for (index, field) in storage_schema.fields.iter_mut().enumerate() {
+        field.name = format!("__mors_join_{index}");
+    }
+    let filter = crate::expr::CompiledFilter::compile(&predicate, Some(&storage_schema), context);
+    filter.batch_support().then_some((filter, storage_schema))
 }
 
 // Buffering a child join must not reorder volatile expressions, correlated
@@ -3091,6 +3147,85 @@ fn join_probe_prefilter<'a>(
         #[cfg(feature = "rocks-sql")]
         date_range,
     })
+}
+
+// For a complete, unfiltered integer leaf of at most STATS_SCAN_ROWS (1024)
+// rows, count distinct non-NULL probe keys in the same read snapshot. Larger
+// or incomplete scans and other shapes keep the existing estimate; no
+// partial prefix is extrapolated.
+fn complete_probe_ndv(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    stats: &[Option<ScanStats>],
+    prefilter: &ProbePrefilter<'_>,
+    view: &View<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<usize>> {
+    let NodeKind::Leaf {
+        index,
+        predicate: None,
+        ..
+    } = &node.kind
+    else {
+        return Ok(None);
+    };
+    let Some(stats) =
+        stats[*index].filter(|stats| stats.complete && stats.rows <= STATS_SCAN_ROWS as u64)
+    else {
+        return Ok(None);
+    };
+    let [column] = prefilter.columns.as_slice() else {
+        return Ok(None);
+    };
+    let Input::Stored(name, false) = &inputs[*index] else {
+        return Ok(None);
+    };
+    if !matches!(view, View::Read(..))
+        || view.temporary(name)?.is_some()
+        || view.virtual_system_table(name)?.is_some()
+    {
+        return Ok(None);
+    }
+    let schema = view.schema(name)?;
+    if !schema
+        .fields
+        .get(*column)
+        .is_some_and(|field| field.kind.is_integer())
+        || sources[*index].row_key
+    {
+        return Ok(None);
+    }
+    let mut keys = HashSet::new();
+    let mut rows = 0usize;
+    view.scan_rows(
+        name,
+        cancel,
+        crate::storage::RowScan {
+            projection: Some(&prefilter.projection),
+            ..Default::default()
+        },
+        None,
+        &mut |(_, row)| {
+            rows += 1;
+            if let Some(key) = hash_key(&row, &prefilter.columns)? {
+                keys.insert(key);
+            }
+            Ok(rows <= STATS_SCAN_ROWS)
+        },
+    )?;
+    if rows as u64 != stats.rows || rows > STATS_SCAN_ROWS {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    PROBE_NDV_TRACE.with(|trace| trace.set(Some((rows, keys.len()))));
+    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+        eprintln!(
+            "runtime_filter_probe_ndv rows={rows} distinct={}",
+            keys.len()
+        );
+    }
+    Ok(Some(keys.len()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3841,7 +3976,7 @@ fn execute_node(
         None,
         &mut |(_, row)| {
             if (retry_left || hash.is_some())
-                && build_bytes.saturating_add(row_size(&row)) > MAX_RESULT
+                && build_bytes.saturating_add(row_size(&row)) > join_build_limit()
             {
                 build_overflow = true;
                 return Ok(false);
@@ -3875,7 +4010,7 @@ fn execute_node(
             pair_bytes,
             None,
             &mut |(_, row)| {
-                if build_bytes.saturating_add(row_size(&row)) > MAX_RESULT {
+                if build_bytes.saturating_add(row_size(&row)) > join_build_limit() {
                     build_overflow = true;
                     return Ok(false);
                 }
@@ -3915,7 +4050,76 @@ fn execute_node(
         );
     }
     if build_overflow {
-        build_rows.clear();
+        drop(build_rows);
+        // External partitioning remains the existing row owner. When the
+        // enclosing INNER chain can consume batches, gather its output in a
+        // separately capped buffer; an oversized row requests the ordinary
+        // row retry before any grouped result is emitted.
+        const SPILL_BATCH_BYTES: usize = 64 * 1024;
+        #[cfg(test)]
+        let spill_batch_limit =
+            SPILL_BATCH_BYTES.min(TEST_SPILL_BATCH_LIMIT.with(|limit| limit.get()));
+        #[cfg(not(test))]
+        let spill_batch_limit = SPILL_BATCH_BYTES;
+        if matches!(mode, Mode::Inner)
+            && batch_emit.is_some()
+            && crate::batch::DataBatch::supports(&current_schema, None)
+        {
+            let mut output = crate::batch::DataBatch::new_gather(&current_schema)?;
+            let mut bytes = 0usize;
+            let mut send = |(_, row): (String, Row)| {
+                check_cancel(cancel)?;
+                let charge = row_size(&row).saturating_mul(3);
+                if charge > spill_batch_limit {
+                    return Err(Error::resource("external join batch row exceeds budget"));
+                }
+                if output.rows() > 0
+                    && (output.rows() == crate::batch::BATCH_ROWS
+                        || charge > spill_batch_limit.saturating_sub(bytes))
+                {
+                    if !batch_emit.as_deref_mut().unwrap()(&output)? {
+                        return Ok(false);
+                    }
+                    output = crate::batch::DataBatch::new_gather(&current_schema)?;
+                    bytes = 0;
+                }
+                for (column, value) in row.iter().enumerate() {
+                    output.push_projected_value(column, value)?;
+                }
+                output.finish_projected_row();
+                bytes = bytes.saturating_add(charge);
+                Ok(true)
+            };
+            let completed = external::execute(
+                left,
+                right,
+                *mode,
+                hash.as_ref().expect("external join requires hash keys"),
+                view,
+                context,
+                cancel,
+                depth,
+                cache_candidate_scans,
+                execute_derived,
+                execute_system,
+                inputs,
+                scan_stats,
+                sources,
+                pairs,
+                pair_bytes,
+                &pair,
+                &mut send,
+            )?;
+            if completed && output.rows() > 0 {
+                #[cfg(test)]
+                BATCH_SPILL_TRACE.with(|trace| trace.set(trace.get() + 1));
+                if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                    eprintln!("batch_join_spill_output rows={}", output.rows());
+                }
+                return batch_emit.as_deref_mut().unwrap()(&output);
+            }
+            return Ok(completed);
+        }
         return external::execute(
             left,
             right,
@@ -3975,13 +4179,25 @@ fn execute_node(
             RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
             return Ok(true);
         }
-        let probe_prefilter = (matches!(mode, Mode::Inner)
+        // Once built, the hash table gives the exact number of distinct,
+        // non-NULL build keys. Probe row count remains the general heuristic;
+        // a complete small leaf can additionally supply its exact NDV below.
+        // Missing estimates keep the existing fallback; EXPLAIN reports estimates.
+        let estimate = runtime_filter_estimate(build_node, probe_node, inputs, scan_stats)
+            .map(|(_, probe, reduced)| (table.len() as f64, probe, reduced));
+        let mut probe_prefilter = (matches!(mode, Mode::Inner)
             && table.len() <= RUNTIME_FILTER_MAX_KEYS
-            && runtime_filter_worthwhile(runtime_filter_estimate(
-                build_node, probe_node, inputs, scan_stats,
-            )))
+            && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
+        if let Some(prefilter) = &probe_prefilter
+            && let Some(ndv) = complete_probe_ndv(
+                probe_node, inputs, sources, scan_stats, prefilter, view, cancel,
+            )?
+            && (ndv == 0 || table.len() as f64 / ndv as f64 >= 0.1)
+        {
+            probe_prefilter = None;
+        }
         #[cfg(test)]
         RUNTIME_FILTER_TRACE.with(|trace| {
             let mut trace = trace.borrow_mut();
@@ -3999,18 +4215,21 @@ fn execute_node(
             .flatten();
         let batch_keys = probe_prefilter.as_ref().or(outer_batch_keys.as_ref());
         // Batch lookup returns build buckets before materializing probe rows.
-        // Keep primary lookups, cached scans, predicates and row identities on
-        // their existing paths. Hash keys use the same encoding as row probes.
+        // Keep cached scans and row identities on their existing paths. Hash
+        // keys use the same encoding as row probes; a deterministic leaf filter
+        // is evaluated on the compact source row before emitting any match.
         if batch_probe_enabled()
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
             && let Some(prefilter) = batch_keys
             && let NodeKind::Leaf {
                 index,
-                predicate: None,
+                predicate,
                 columns,
                 storage_projection,
             } = &probe_node.kind
+            && (matches!(mode, Mode::Inner) || predicate.is_none())
+            && predicate.as_deref().is_none_or(simple_batch_predicate)
             && !sources[*index].row_key
             && sources[*index].fulltext_candidates.is_none()
             && let Input::Stored(name, false) = &inputs[*index]
@@ -4083,6 +4302,13 @@ fn execute_node(
                 && scan_allowance <= MAX_RESULT.saturating_sub(build_bytes)
                 && crate::batch::DataBatch::supports(&stored, projection)
             {
+                let source_schema = schema(&sources[*index..*index + 1]);
+                let compiled_predicate = predicate.as_ref().map(|predicate| {
+                    crate::expr::CompiledFilter::compile(predicate, Some(&source_schema), context)
+                });
+                let batch_predicate = predicate.as_deref().and_then(|predicate| {
+                    batch_leaf_filter(predicate, columns.as_deref(), &stored, context)
+                });
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4092,6 +4318,7 @@ fn execute_node(
                 let mut batch_count = 0usize;
                 let mut input_rows = 0usize;
                 let mut materialized = 0usize;
+                let mut typed_filter_rows = 0usize;
                 let output_allowance = MAX_RESULT
                     .saturating_sub(build_bytes)
                     .saturating_sub(scan_allowance)
@@ -4151,6 +4378,14 @@ fn execute_node(
                             }
                             check_cancel(cancel)?;
                             let batch_row = batch.row(offset);
+                            if let Some((filter, filter_schema)) = &batch_predicate {
+                                typed_filter_rows += 1;
+                                if filter.eval_batch(Some(filter_schema), batch_row, context)?
+                                    != Some(true)
+                                {
+                                    continue;
+                                }
+                            }
                             let probe = if let Some(columns) = columns {
                                 columns
                                     .iter()
@@ -4170,6 +4405,16 @@ fn execute_node(
                                     .collect::<Result<Row>>()?
                             };
                             materialized += 1;
+                            if batch_predicate.is_none()
+                                && let Some(predicate) = &compiled_predicate
+                                && truth(predicate.eval_with_prefilter(
+                                    Some(&source_schema),
+                                    &probe,
+                                    context,
+                                )?)? != Some(true)
+                            {
+                                continue;
+                            }
                             #[cfg(test)]
                             RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
                             let mut any = false;
@@ -4245,9 +4490,11 @@ fn execute_node(
                 }
                 if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                     eprintln!(
-                        "batch_join_scan table={name:?} batches={batch_count} rows={input_rows} matched_rows={materialized}"
+                        "batch_join_scan table={name:?} batches={batch_count} rows={input_rows} matched_rows={materialized} typed_filter_rows={typed_filter_rows}"
                     );
                 }
+                #[cfg(test)]
+                BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(trace.get() + typed_filter_rows));
                 #[cfg(test)]
                 BATCH_PROBE_TRACE.with(|trace| {
                     let mut trace = trace.borrow_mut();
@@ -5461,6 +5708,7 @@ fn select_impl(
         )?;
         let pairs = SharedCell::new(0usize);
         let pair_bytes = SharedCell::new(0usize);
+        let use_scan_cache = cache_candidate_scans && batch_emit.is_none();
         execute_node(
             tree.as_ref().unwrap(),
             batch_emit,
@@ -5468,7 +5716,7 @@ fn select_impl(
             context,
             cancel,
             depth,
-            cache_candidate_scans,
+            use_scan_cache,
             false,
             execute_derived,
             execute_system,
@@ -5613,11 +5861,14 @@ fn select_impl(
             unreachable!()
         };
         let batch_filter = select.selection.as_ref().map(|selection| {
-            crate::expr::CompiledFilter::compile(selection, Some(&combined), context)
+            crate::expr::CompiledFilter::compile_where(selection, Some(&combined), context)
         });
+        let batch_subquery = batch_filter
+            .as_ref()
+            .is_some_and(|filter| filter.has_batch_subquery() && filter.batch_where_support());
         let batch_group = !apply
             && !update_keys
-            && !cache_candidate_scans
+            && (!cache_candidate_scans || batch_subquery)
             && context.outer.is_none()
             && matches!(view, View::Read(..))
             && tree
@@ -5627,7 +5878,7 @@ fn select_impl(
             && plan.batch_support(&combined)
             && batch_filter
                 .as_ref()
-                .is_none_or(|filter| filter.batch_support());
+                .is_none_or(|filter| filter.batch_where_support());
         return crate::query::json_result_metadata(
             &rewritten,
             Some(&combined),

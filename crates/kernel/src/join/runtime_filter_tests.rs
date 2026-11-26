@@ -45,6 +45,40 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, sql).rows, vec![vec![Cell::Int(7)]]);
     assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
+    run(&mut session, "CREATE TABLE rf_low_ndv(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_low_ndv SELECT 7 FROM generate_series(1,100) g",
+    );
+    let low_ndv = "SELECT p.k FROM rf_low_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(run(&mut session, low_ndv).rows.len(), 100);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
+    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
+    run(&mut session, "CREATE TABLE rf_projected_ndv(v INT,k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_projected_ndv SELECT result,7 FROM generate_series(1,99) g",
+    );
+    run(
+        &mut session,
+        "INSERT INTO rf_projected_ndv VALUES(100,NULL)",
+    );
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    let projected = "SELECT p.k FROM rf_projected_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    assert_eq!(run(&mut session, projected).rows.len(), 99);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
+    // The prefix of a larger relation is not an NDV estimate of its tail.
+    run(&mut session, "CREATE TABLE rf_incomplete_ndv(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_incomplete_ndv SELECT 7 FROM generate_series(1,1025) g",
+    );
+    let incomplete = "SELECT p.k FROM rf_incomplete_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    assert_eq!(run(&mut session, incomplete).rows.len(), 1025);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), None);
     run(
         &mut session,
         "INSERT INTO rf_cost_build SELECT result FROM generate_series(1,20) g",
@@ -66,6 +100,27 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, sql).rows.len(), 21);
     assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
+    // Twenty-one build rows share one non-NULL hash key. The planning
+    // estimate remains a pass, but execution knows the actual hash NDV.
+    run(&mut session, "CREATE TABLE rf_cost_duplicates(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_cost_duplicates SELECT 7 FROM generate_series(1,21) g",
+    );
+    run(&mut session, "INSERT INTO rf_cost_duplicates VALUES(NULL)");
+    let duplicates = "SELECT p.k FROM rf_cost_probe p JOIN rf_cost_duplicates b ON p.k=b.k";
+    let plan = run(&mut session, &format!("EXPLAIN {duplicates}"));
+    assert!(
+        format!("{:?}", plan.rows).contains("build-right: pass (build=22.00, probe=100.00"),
+        "{:?}",
+        plan.rows
+    );
+    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(
+        run(&mut session, duplicates).rows,
+        vec![vec![Cell::Int(7)]; 21]
+    );
+    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
     println!("non-primary integer plan: 1/100 IN; 21/100 PASS; actual rows 1 and 21");
     drop(session);
     drop(engine);
@@ -345,6 +400,88 @@ fn join_group_budget_retries_external_aggregate() {
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
     assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
     assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    // The first batch can prepare and charge a correlated semi filter before
+    // group state exceeds its budget. Retrying must reuse a valid plan and
+    // return the same complete result through the external aggregate.
+    run(&mut session, "CREATE TABLE jgb_semi(k INT, flag INT)");
+    run(&mut session, "INSERT INTO jgb_semi VALUES(1,1),(1,2)");
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE EXISTS(SELECT 1 FROM jgb_semi s WHERE s.k=p.k AND s.flag>b.flag) GROUP BY p.v").rows;
+    assert_eq!(rows.len(), 10000);
+    assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn external_join_feeds_bounded_mark_group_batches() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-batch-spill-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE sb_left(k INT)",
+        "CREATE TABLE sb_right(k INT)",
+        "CREATE TABLE sb_mark(grp INT,k INT)",
+        "INSERT INTO sb_left SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO sb_right SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO sb_mark VALUES(1,1),(1,1),(2,2),(3,NULL)",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE l.k NOT IN (SELECT m.k FROM sb_mark m WHERE m.grp=r.k) GROUP BY l.k";
+    let expected = run(&mut session, sql).rows;
+    assert_eq!(expected.len(), 97);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    BATCH_SPILL_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(rows.len(), expected.len());
+    for row in &expected {
+        assert!(rows.contains(row), "missing {row:?}");
+    }
+    assert!(BATCH_SPILL_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 0);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(4096));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    let multiple = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(multiple.len(), expected.len());
+    for row in &expected {
+        assert!(multiple.contains(row), "missing {row:?}");
+    }
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 1);
+    // Force the bounded gather to reject an oversized row. The aggregate has
+    // emitted nothing, so it can rerun the existing external row path safely.
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(1));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let fallback = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(fallback.len(), expected.len());
+    for row in &expected {
+        assert!(fallback.contains(row), "missing {row:?}");
+    }
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -383,6 +520,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     let baseline = run(&mut session, sql).rows;
     BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
     BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
     let actual = run(&mut session, sql).rows;
     assert_eq!(actual, baseline);
     assert_eq!(actual, vec![vec![Cell::Int(2)]]);
@@ -394,6 +532,69 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     assert!(trace.0 >= 3);
     assert_eq!(trace.1, 2501);
     assert_eq!(trace.2, 2);
+
+    // A pushed filter on the scanned side must not force the row join path.
+    // The predicate column is projected independently of the join key, and
+    // NULL and duplicate build keys retain the ordinary SQL semantics.
+    let filtered = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload>1 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, filtered).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, filtered).rows, expected);
+    assert_eq!(expected, vec![vec![Cell::Int(2)]]);
+    let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(
+        trace.0 >= 3,
+        "filtered probe did not use batches: {trace:?}"
+    );
+    assert_eq!((trace.1, trace.2), (2501, 1));
+    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 2);
+    println!(
+        "filtered batch: scanned={}, typed_filter_rows=2, materialized={}",
+        trace.1, trace.2
+    );
+
+    let duplicates = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload<2 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(
+        run(&mut session, duplicates).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+
+    // Projection compaction changes the position of k and amount relative to
+    // the storage batch; DECIMAL filtering must still use the right column.
+    for sql in [
+        "CREATE TABLE bp_projected(unused INT, k INT, amount DECIMAL(12,2))",
+        "INSERT INTO bp_projected SELECT 42,result,CAST(result AS DECIMAL(12,2)) FROM generate_series(0,2499,1) g",
+    ] {
+        run(&mut session, sql);
+    }
+    let decimal = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1.50 AND b.flag=1 ORDER BY p.k";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let expected = run(&mut session, decimal).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(run(&mut session, decimal).rows, expected);
+    assert_eq!(expected, vec![vec![Cell::Int(2)]]);
+    // Decimal literal comparison is not admitted by the typed evaluator.
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert_eq!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()), 0);
+    let decimal_integer = "SELECT p.k FROM bp_projected p JOIN bp_build b ON p.k=b.k WHERE p.amount>1 AND b.flag=1 ORDER BY p.k";
+    BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, decimal_integer).rows, expected);
+    assert!(BATCH_LEAF_FILTER_TRACE.with(|trace| trace.get()) > 0);
+
+    run(&mut session, "INSERT INTO bp_probe VALUES(2,NULL)");
+    let null_filter = "SELECT p.k FROM bp_probe p JOIN bp_build b ON p.k=b.k WHERE p.payload IS NULL AND b.flag=1";
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    assert_eq!(
+        run(&mut session, null_filter).rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
 
     // Composite keys keep NULLs out of the hash table, preserve duplicate
     // build rows, and still evaluate the complete residual predicate.
@@ -561,7 +762,7 @@ fn signed_batch_probe_materializes_only_hits_and_falls_back() {
             "SELECT COUNT(*) FROM bp_probe p LEFT JOIN bp_build b ON p.k=b.k"
         )
         .rows,
-        vec![vec![Cell::Int(2502)]]
+        vec![vec![Cell::Int(2503)]]
     );
     assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
     drop(session);

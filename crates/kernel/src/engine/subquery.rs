@@ -40,6 +40,24 @@ thread_local! {
     static EXISTS_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
     static EXISTS_FILTER_TEST_BUDGET: Counter<usize> = const { Counter::new(usize::MAX) };
     static IN_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
+    static BATCH_EXISTS_TRACE: Counter<(usize, usize)> = const { Counter::new((0, 0)) };
+    static BATCH_MARK_TRACE: Counter<(usize, usize)> = const { Counter::new((0, 0)) };
+}
+
+fn batch_column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Result<Option<usize>> {
+    Ok(match crate::bind::unparenthesized(expr) {
+        Expr::Identifier(name) => crate::schema::field_index(schema, &name.value).ok(),
+        Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => {
+            crate::context::resolve_scope(
+                Some(schema),
+                context.scope_columns,
+                &parts[parts.len() - 2].value,
+                &parts[parts.len() - 1].value,
+            )?
+            .map(|resolved| resolved.index())
+        }
+        _ => None,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3057,6 +3075,23 @@ impl Subqueries for Execution<'_, '_> {
         Ok((!correlated).then(|| Rc::new(PreparedIn { rows, membership }) as Rc<dyn Any>))
     }
 
+    fn prepare_batch_in_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<dyn Any>>> {
+        let (_, correlated) = self.prepare_shared(query, context, source)?;
+        if correlated {
+            return Ok(self
+                .correlated_in_plan(query, context, source, row)?
+                .map(|plan| plan as Rc<dyn Any>));
+        }
+        let (rows, membership, correlated) = self.membership(query, context, source, row)?;
+        Ok((!correlated).then(|| Rc::new(PreparedIn { rows, membership }) as Rc<dyn Any>))
+    }
+
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
@@ -3073,6 +3108,95 @@ impl Subqueries for Execution<'_, '_> {
             .downcast_ref::<PreparedIn>()
             .ok_or_else(|| bad("invalid prepared IN subquery"))?;
         self.probe_membership(&prepared.rows, &prepared.membership, values, negated)
+    }
+
+    fn probe_in_batch(
+        &self,
+        prepared: &dyn Any,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        batch: &crate::batch::DataBatch,
+        expr: &Expr,
+        negated: bool,
+    ) -> Result<Option<Vec<Option<bool>>>> {
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let Some(column) = batch_column(expr, schema, context)? else {
+            return Ok(None);
+        };
+        if !schema
+            .fields
+            .get(column)
+            .is_some_and(|f| f.kind.is_integer())
+        {
+            return Ok(None);
+        }
+        let mut marks = Vec::with_capacity(batch.rows());
+        if let Some(plan) = prepared.downcast_ref::<PreparedIn>() {
+            // The integer index and null-only/empty sets have exactly the
+            // scalar comparison semantics of the ordinary membership owner.
+            let supported = plan.rows.is_empty()
+                || matches!(&plan.membership, Membership::Indexed(index)
+                    if matches!(index.as_ref(), InIndex::Integer { .. }
+                        | InIndex::Scalar(ScalarInIndex { kind: None, .. })));
+            if !supported {
+                return Ok(None);
+            }
+            for offset in 0..batch.rows() {
+                check_cancel(&self.session.cancel)?;
+                let value = batch.row(offset).value(column)?.into_cell();
+                let result =
+                    self.probe_membership(&plan.rows, &plan.membership, &[value], negated)?;
+                marks.push(crate::expr::truth(result)?);
+            }
+        } else if let Some(plan) = prepared.downcast_ref::<ExistsFilter>() {
+            let ExistsFilterRows::Groups(groups) = &plan.rows else {
+                return Ok(None);
+            };
+            let mut keys = Vec::with_capacity(plan.outer.len());
+            for expr in &plan.outer {
+                let Some(column) = batch_column(expr, schema, context)? else {
+                    return Ok(None);
+                };
+                keys.push(column);
+            }
+            for offset in 0..batch.rows() {
+                check_cancel(&self.session.cancel)?;
+                let batch_row = batch.row(offset);
+                let key = crate::join::batch_hash_key(batch_row, &keys)?;
+                if key
+                    .as_ref()
+                    .is_none_or(|key| !groups.rows.contains_key(key))
+                {
+                    marks.push(Some(negated));
+                    continue;
+                }
+                let value = batch_row.value(column)?.into_cell();
+                let row = (0..schema.fields.len())
+                    .map(|index| batch_row.value(index).map(|value| value.into_cell()))
+                    .collect::<Result<Row>>()?;
+                let result =
+                    self.probe_correlated_in(plan, context, Some(schema), &row, &[value], negated)?;
+                marks.push(crate::expr::truth(result)?);
+            }
+        } else {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        BATCH_MARK_TRACE.with(|trace| {
+            let (batches, rows) = trace.get();
+            trace.set((batches + 1, rows + batch.rows()));
+        });
+        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+            eprintln!(
+                "batch_mark_probe rows={} true={} null={}",
+                batch.rows(),
+                marks.iter().filter(|mark| **mark == Some(true)).count(),
+                marks.iter().filter(|mark| mark.is_none()).count()
+            );
+        }
+        Ok(Some(marks))
     }
 
     fn exists(
@@ -3210,6 +3334,94 @@ impl Subqueries for Execution<'_, '_> {
         }
     }
 
+    fn probe_exists_batch(
+        &self,
+        plan: &dyn Any,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        batch: &crate::batch::DataBatch,
+    ) -> Result<Option<Vec<bool>>> {
+        let plan = plan
+            .downcast_ref::<ExistsFilter>()
+            .ok_or_else(|| bad("invalid semi join plan"))?;
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let mut columns = Vec::with_capacity(plan.outer.len());
+        for expr in &plan.outer {
+            let index = batch_column(expr, schema, context)?;
+            let Some(index) = index else { return Ok(None) };
+            columns.push(index);
+        }
+        // The bounded input batch owns its columns. Hash every key directly
+        // from them before evaluating any correlated residual; only matching
+        // groups need a materialized outer row.
+        let mut matches = vec![false; batch.rows()];
+        match &plan.rows {
+            ExistsFilterRows::Keys(keys) => {
+                for (offset, matched) in matches.iter_mut().enumerate() {
+                    check_cancel(&self.session.cancel)?;
+                    *matched = crate::join::batch_hash_key(batch.row(offset), &columns)?
+                        .is_some_and(|key| keys.contains(&key));
+                }
+            }
+            ExistsFilterRows::Groups(groups) => {
+                let candidates = (0..batch.rows())
+                    .map(|offset| {
+                        check_cancel(&self.session.cancel)?;
+                        Ok(crate::join::batch_hash_key(batch.row(offset), &columns)?
+                            .and_then(|key| groups.rows.get(&key)))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for (offset, rows) in candidates.into_iter().enumerate() {
+                    let Some(rows) = rows else { continue };
+                    let outer_row = (0..schema.fields.len())
+                        .map(|column| batch.row(offset).value(column).map(|v| v.into_cell()))
+                        .collect::<Result<Row>>()?;
+                    let correlated = Counter::new(false);
+                    let outer = OuterScope {
+                        schema: Some(schema),
+                        columns: context.scope_columns.unwrap_or(&[]),
+                        row: Some(&outer_row),
+                        parent: context.outer,
+                        correlated: &correlated,
+                    };
+                    let local = EvalContext {
+                        outer: Some(&outer),
+                        scope_columns: Some(&groups.columns),
+                        ..context
+                    };
+                    for candidate in rows {
+                        check_cancel(&self.session.cancel)?;
+                        if crate::expr::truth(crate::expr::eval(
+                            &groups.predicate,
+                            Some(&groups.schema),
+                            candidate,
+                            local,
+                        )?)? == Some(true)
+                        {
+                            matches[offset] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(test)]
+        BATCH_EXISTS_TRACE.with(|trace| {
+            let (batches, rows) = trace.get();
+            trace.set((batches + 1, rows + batch.rows()));
+        });
+        if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+            eprintln!(
+                "batch_semi_probe rows={} matched={}",
+                batch.rows(),
+                matches.iter().filter(|&&v| v).count()
+            );
+        }
+        Ok(Some(matches))
+    }
+
     fn derived_rows(&self, query: &Query) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
         Ok(self.shared_derived(query))
     }
@@ -3222,6 +3434,178 @@ impl Subqueries for Execution<'_, '_> {
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
+
+    #[test]
+    fn grouped_batch_mark_preserves_nullable_and_correlated_membership() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-batch-mark-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE bm_outer(seq INT, k INT, x INT, a INT, b INT)",
+            "CREATE TABLE bm_inner(k INT, x INT, a INT, b INT)",
+            "INSERT INTO bm_outer VALUES (1,1,10,5,5),(2,1,11,5,5),(3,1,99,5,5),(4,2,NULL,5,5),(5,3,NULL,5,5),(6,NULL,10,5,5),(7,4,10,5,5)",
+            "INSERT INTO bm_inner VALUES (1,10,6,4),(1,10,6,4),(1,NULL,6,4),(1,11,6,6),(1,11,4,4),(2,7,6,4),(4,10,6,4),(NULL,10,6,4)",
+            "CREATE TABLE bm_values(x INT)",
+            "CREATE TABLE bm_join(seq INT)",
+            "INSERT INTO bm_join VALUES(1),(2),(3),(4),(5),(6),(7)",
+            "CREATE TABLE bm_wide(seq INT, k INT, x INT, a INT, b INT)",
+            "INSERT INTO bm_wide SELECT seq,k,x,a,b FROM bm_outer",
+            "INSERT INTO bm_wide SELECT result,100,100,5,5 FROM generate_series(101,200) g",
+        ] {
+            run(&mut session, sql);
+        }
+        let check = |session: &mut Session, sql: &str, expected: &[i64], batch: bool| {
+            BATCH_MARK_TRACE.with(|trace| trace.set((0, 0)));
+            let rows = run(session, sql).rows;
+            assert_eq!(rows.len(), expected.len(), "{sql}: {rows:?}");
+            for value in expected {
+                assert!(
+                    rows.contains(&vec![Cell::Int(*value), Cell::Int(1)]),
+                    "{sql}: {rows:?}"
+                );
+            }
+            let trace = BATCH_MARK_TRACE.with(Counter::get);
+            assert_eq!(trace.0 > 0, batch, "{sql}: {trace:?}");
+            println!("batch mark {trace:?}: {sql}");
+        };
+        let not_in = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x NOT IN (SELECT v.x FROM bm_values v) GROUP BY o.seq";
+        let in_sql = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x IN (SELECT v.x FROM bm_values v) GROUP BY o.seq";
+        check(&mut session, not_in, &[1, 2, 3, 4, 5, 6, 7], true); // NULL NOT IN empty is TRUE
+        check(&mut session, in_sql, &[], true);
+        run(&mut session, "INSERT INTO bm_values VALUES(10),(10),(NULL)");
+        check(&mut session, not_in, &[], true);
+        check(&mut session, in_sql, &[1, 6, 7], true);
+        run(&mut session, "DELETE FROM bm_values WHERE x IS NULL");
+        check(&mut session, not_in, &[2, 3], true);
+        let corr_in = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x IN (SELECT i.x FROM bm_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) GROUP BY o.seq";
+        let corr_not_in = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x NOT IN (SELECT i.x FROM bm_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) GROUP BY o.seq";
+        check(&mut session, corr_in, &[1, 7], true);
+        check(&mut session, corr_not_in, &[5, 6], true);
+        let joined = "SELECT o.seq,COUNT(*) FROM bm_wide o JOIN bm_join j ON o.seq=j.seq WHERE o.x NOT IN (SELECT i.x FROM bm_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) GROUP BY o.seq";
+        check(&mut session, joined, &[5, 6], true);
+        let composite = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x IN (SELECT i.x FROM bm_inner i WHERE i.k=o.k AND i.a=o.a) GROUP BY o.seq";
+        check(&mut session, composite, &[], true);
+        // Expressions and OR remain on the existing row path.
+        let unsupported = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x+0 NOT IN (SELECT v.x FROM bm_values v) GROUP BY o.seq";
+        check(&mut session, unsupported, &[2, 3], false);
+        run(
+            &mut session,
+            "CREATE TABLE bm_unsigned(seq INT, x BIGINT UNSIGNED)",
+        );
+        run(
+            &mut session,
+            "INSERT INTO bm_unsigned VALUES(1,18446744073709551615),(2,10),(3,NULL)",
+        );
+        let unsigned = "SELECT o.seq,COUNT(*) FROM bm_unsigned o WHERE o.x NOT IN (SELECT v.x FROM bm_values v) GROUP BY o.seq";
+        check(&mut session, unsigned, &[1], true);
+        let limit = "SELECT o.seq,COUNT(*) FROM bm_outer o WHERE o.x NOT IN (SELECT i.x FROM bm_inner i WHERE i.k=o.k LIMIT 1) GROUP BY o.seq";
+        check(&mut session, limit, &[2, 3, 5, 6], false);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn grouped_batch_semi_anti_and_row_fallback() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-batch-semi-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE bs_outer(seq INT, k INT, v INT)",
+            "CREATE TABLE bs_inner(k INT, v INT)",
+            "INSERT INTO bs_outer VALUES(1,1,10),(2,1,20),(3,1,NULL),(4,2,10),(5,NULL,10),(6,3,1)",
+            "INSERT INTO bs_inner VALUES(1,10),(1,10),(1,30),(2,NULL),(NULL,10)",
+        ] {
+            run(&mut session, sql);
+        }
+        let cases = [
+            (
+                "SELECT o.k,COUNT(*) FROM bs_outer o WHERE EXISTS(SELECT 1 FROM bs_inner i WHERE i.k=o.k) GROUP BY o.k",
+                vec![
+                    vec![Cell::Int(1), Cell::Int(3)],
+                    vec![Cell::Int(2), Cell::Int(1)],
+                ],
+            ),
+            (
+                "SELECT o.k,COUNT(*) FROM bs_outer o WHERE NOT EXISTS(SELECT 1 FROM bs_inner i WHERE i.k=o.k) GROUP BY o.k",
+                vec![
+                    vec![Cell::Null, Cell::Int(1)],
+                    vec![Cell::Int(3), Cell::Int(1)],
+                ],
+            ),
+            (
+                "SELECT o.k,COUNT(*) FROM bs_outer o WHERE EXISTS(SELECT 1 FROM bs_inner i WHERE i.k=o.k AND i.v<>o.v) GROUP BY o.k",
+                vec![vec![Cell::Int(1), Cell::Int(2)]],
+            ),
+            (
+                "SELECT o.k,COUNT(*) FROM bs_outer o WHERE EXISTS(SELECT 1 FROM bs_inner i WHERE i.k=o.k AND i.v=o.v) GROUP BY o.k",
+                vec![vec![Cell::Int(1), Cell::Int(1)]],
+            ),
+            (
+                "SELECT o.k,COUNT(*) FROM bs_outer o WHERE NOT EXISTS(SELECT 1 FROM bs_inner i WHERE i.k=o.k AND i.v=o.v) GROUP BY o.k",
+                vec![
+                    vec![Cell::Int(1), Cell::Int(2)],
+                    vec![Cell::Int(2), Cell::Int(1)],
+                    vec![Cell::Null, Cell::Int(1)],
+                    vec![Cell::Int(3), Cell::Int(1)],
+                ],
+            ),
+        ];
+        for (sql, expected) in cases {
+            BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+            let actual = run(&mut session, sql).rows;
+            assert_eq!(actual.len(), expected.len(), "{sql}: {actual:?}");
+            for row in &expected {
+                assert!(actual.contains(row), "{sql}: {actual:?}");
+            }
+            let trace = BATCH_EXISTS_TRACE.with(Counter::get);
+            assert!(
+                trace.0 > 0 && trace.1 >= 6,
+                "batch semi probe absent: {sql}: {trace:?}"
+            );
+            println!("batch exists probe {trace:?}: {sql}");
+            EXISTS_FILTER_TEST_BUDGET.with(|budget| budget.set(0));
+            BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+            let fallback = run(&mut session, sql).rows;
+            EXISTS_FILTER_TEST_BUDGET.with(|budget| budget.set(usize::MAX));
+            assert_eq!(fallback.len(), expected.len(), "{sql}: {fallback:?}");
+            for row in &expected {
+                assert!(fallback.contains(row), "{sql}: {fallback:?}");
+            }
+            assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
+        }
+        // NOT IN remains a nullable MARK operation and must not use EXISTS.
+        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+        assert!(run(&mut session, "SELECT o.k,COUNT(*) FROM bs_outer o WHERE o.k NOT IN (SELECT i.k FROM bs_inner i) GROUP BY o.k").rows.is_empty());
+        assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn correlated_in_builds_once_with_nullable_mark_and_same_row_residuals() {
@@ -3346,13 +3730,16 @@ mod semi_anti_tests {
         let (use_database, query) = sql.split_once(';').expect("Q21 starts with USE");
         run(&mut session, use_database);
         EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
         assert_eq!(
             run(&mut session, query).rows,
             vec![vec![Cell::Text("Supplier A".into()), Cell::Int(1)]]
         );
         let builds = EXISTS_FILTER_BUILDS.with(Counter::get);
         assert_eq!(builds, 2);
-        println!("original Q21: rows=1, exists_filter_builds={builds}");
+        let trace = BATCH_EXISTS_TRACE.with(Counter::get);
+        assert_eq!(trace, (2, 2));
+        println!("original Q21: rows=1, exists_filter_builds={builds}, batch_exists={trace:?}");
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
