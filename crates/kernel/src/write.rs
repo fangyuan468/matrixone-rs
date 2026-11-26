@@ -3232,6 +3232,26 @@ fn execute_with_columns(
             {
                 require_unicode_name_format(tx, initialize_format)?;
             }
+            // CLONE copies raw rows below, bypassing ordinary posting writes.
+            // Its indexes remain scan-only until they are explicitly rebuilt.
+            if !create.temporary
+                && clone_input.is_none()
+                && schema
+                    .indexes
+                    .iter()
+                    .any(|index| index.is_fulltext() && index.parser == "json_value")
+            {
+                initialize_format(tx, FormatFeature::TableMetadata)?;
+                crate::fulltext::postings::initialize(tx)?;
+                for index in schema
+                    .indexes
+                    .iter()
+                    .filter(|index| index.is_fulltext() && index.parser == "json_value")
+                {
+                    let postings = crate::fulltext::postings::backfill(&key, index, &[], cancel)?;
+                    crate::fulltext::postings::apply(tx, Some(&postings))?;
+                }
+            }
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
                 .insert(key.as_str(), data.as_slice())

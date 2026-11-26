@@ -13,7 +13,7 @@ Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围�
 
 **待验收候选（2026-11-26，单表 DELETE LIMIT）：** 在已有单表 DELETE 路径对 WHERE 筛选后的目标行数设上限，并复用行数表达式、权限、事务、外键及索引 owner；无 ORDER BY 的受限形状才进入该路径。ORDER BY、多表和 LIMIT 子查询继续拒绝，扫描仍受已有有界物化约束。实际验证和未覆盖项见历史模块 RESULT；此候选不代表 MO 完整 DELETE 或无主键 DATA BRANCH 能力已对齐。
 
-**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON、多列、`json_value` 尚不支持。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
+**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON 和多列仍不支持。`json_value` 后续候选见本文件末尾。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，单表全文标量评分）：** 单表 WHERE 中作为标量操作数的 MATCH 使用实际语料分数，裸 MATCH、AND/OR/NOT 维持命中语义，零分命中仍可通过布尔过滤；不安全 posting 裁剪仍回退。JOIN WHERE/ON 的标量 MATCH 保持明确拒绝。固定 MO 源码绑定分数类型，隔离 4.2.8 参考镜像对部分标量比较等形状返回不支持，该镜像与固定源码构件等价尚未验证；完整边界和验收证据见检索模块 RESULT。
 
@@ -2440,3 +2440,12 @@ Candidate no-primary-key `DATA BRANCH DIFF` accepts unrelated equivalent tables 
 表级策略另支持 MO 的等价语法 `FOR DATABASE db TABLE t`；它复用同一持久规则，并不代表数据库级策略已实现。
 
 现有受限表级 PITR 增加普通 SQL 的 DROP/ALTER（含 IF EXISTS）与 h、d、mo、y 范围；策略按创建租户隔离，DROP 撤销表注册但暂不回收历史。旧小时策略按原格式读取，非小时策略令旧 reader 拒绝而非误解释。日历窗口按 UTC 计算；时间字符串仍按 UTC 解析，与 MO 服务本地时区存在差异。仅限单整数主键且无索引、外键、自增等既有限制；账户、库、集群、继承、SHOW、DDL 历史、已删除对象恢复和 GC 均未对齐。定向验证与官方原文件结果见任务 RESULT，不能将此子集视为完整 PITR 或生产持久性验收。
+
+# 2026-11-26 FULLTEXT json_value 与评分候选（未验收）
+
+JSON 或文本 JSON 列支持 `WITH PARSER json_value` 候选；叶值作为完整词而非 `json` parser 的二次分词，独立 CREATE INDEX 可回填现有事务性 posting，持久表内联索引也初始化完成标记。完成标记存在且归并在 16 MiB 预算内时，评分的文档数、长度与查询项频率从该事务快照的 posting 重建，否则回退扫描。固定 MO 同样在查询期从索引聚合统计，源码入口见 ADR 0152；Rust 查询仍对候选行重新分词复验，并扫描完整 posting，不能宣称执行计划或性能等价。CLONE、临时表、旧索引和部分形状仍无完成标记；多列只接受不依赖位置的布尔查询，多列自然语言和短语明确拒绝，MO 支持多列。截断拆开 UTF-8 字符时明确拒绝，与 MO 的字节截断不同；排名数值与 MO 的完整差异尚未核验。redb 定向测试、索引路径反证及回填/更新的注入失败和进程强杀恢复通过；真实 MySQL CLI 与 MySQL 协议窄探针覆盖 json_value 查询、评分和重开。Rocks、原版官方 SQL、旧 reader、普通写取消原子性、物理断电和完整门禁均未验收。相关格式和共享写入口须与并行模块协调，详见 ADR 0152 与本任务收据。
+
+统计口径源码证据（固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`）：`pkg/sql/colexec/table_function/fulltext_tokenize.go:270-271` 写每个有词文档的 `__DocLen` 索引项；`fulltext.go:42-43,724-731` 查询时对该索引项求文档数及平均长度；`fulltext.go:611-615,690-712` 对匹配流按文档计词频并累计查询项文档频率；`pkg/fulltext/fulltext.go:206-223` 消费这些统计计算 TF-IDF/BM25。Rust 的 `fulltext/postings.rs:256-333` 从持久 posting 聚合文档，`fulltext.rs:308-337` 统计文档数、长度和查询项频率，`:431-443` 求分；与 MO 同为查询期聚合索引，不新增 v85 写时计数。两者索引布局、查询计划和边界行为仍不等价。
+
+
+续接验证：macOS 本树 `rocks-sql` 的 FULLTEXT 集中测试 20/20 通过（包含损坏未命中基础行、移除完成标记后扫描失败的双 parser 路径反证）（部分 redb 专项按 feature 排除）；真实 mysql CLI 经单个临时 loopback 服务验证默认 parser 和 json_value 的 TF-IDF/BM25、事务回滚、提交后进程强杀与重开。固定 MO 的未修改官方文件使用 pristine tester `309a0ca` 和本树 redb debug 构件逐文件回放：`jsonvalue.sql` 37 通过、1 失败（第 78 行多列短语仍拒绝）；`fulltext_membership.sql` 22/22、`fulltext_pushdown.sql` 14/14；`fulltext.sql` 132 通过 / 78 失败 / 1 abnormal，`fulltext_bm25.sql` 132 / 62 / 1 abnormal，`fulltext1.sql` 49 / 16，`fulltext2.sql` 199 / 22 / 3 忽略。主文件及 BM25 大表写入发生 6 秒客户端超时且清理报写事务活跃，之后存在级联错误，不能把这些结果归结为评分通过或完整失败。其余差异包括错误文本、旧 json parser、EXPLAIN 和其他 SQL 能力；未对性能作比较。`json_value` 的多列短语和自然语言仍拒绝：MO `fulltext_tokenize.go:238-263` 跨列位置使用输入的原始二进制 JSON 字节长度，Rust `fulltext/json.rs:26-44` 使用文本长度，不能直接放宽。排名精确一致性、普通写取消后继续提交的全文索引原子性、跨模块合流和完整 `make check` 未验收；详见本轮 fulltext RESULT 与原始回执。

@@ -774,6 +774,401 @@ fn json_fulltext_indexes_search_values_in_the_transaction_view() {
 }
 
 #[test]
+fn json_value_index_uses_whole_values_and_tracks_transactions() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (table, kind) in [("jdocs", "JSON"), ("tdocs", "TEXT")] {
+        sql(
+            &mut s,
+            &format!("CREATE TABLE {table}(id INT PRIMARY KEY, body {kind})"),
+        );
+        sql(
+            &mut s,
+            &format!(
+                r#"INSERT INTO {table} VALUES
+            (1,'{{"key":"red blue","n":12,"other":["",""]}}'),
+            (2,'["red","blue"]'),(3,'{{"red blue":"green"}}'),(4,NULL),(5,'[false,null]')"#
+            ),
+        );
+        sql(
+            &mut s,
+            &format!("CREATE FULLTEXT INDEX ft ON {table}(body) WITH PARSER json_value"),
+        );
+    }
+    let search = |s: &mut mors_kernel::engine::Session, table: &str, value: &str| {
+        ids(sql(
+            s,
+            &format!(
+                "SELECT id FROM {table} WHERE MATCH(body) AGAINST('{value}' IN BOOLEAN MODE) ORDER BY id"
+            ),
+        ))
+    };
+    for table in ["jdocs", "tdocs"] {
+        assert_eq!(search(&mut s, table, "red"), vec![2]);
+        assert_eq!(search(&mut s, table, "+red +blue"), vec![2]);
+        assert_eq!(search(&mut s, table, "12"), vec![1]);
+        assert_eq!(search(&mut s, table, "green"), vec![3]);
+        sql(&mut s, "BEGIN");
+        sql(
+            &mut s,
+            &format!(r#"UPDATE {table} SET body='["red"]' WHERE id=1"#),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=2"));
+        assert_eq!(search(&mut s, table, "red"), vec![1]);
+        sql(&mut s, "ROLLBACK");
+        assert_eq!(search(&mut s, table, "red"), vec![2]);
+    }
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    for table in ["jdocs", "tdocs"] {
+        assert_eq!(search(&mut s, table, "red"), vec![2]);
+    }
+}
+
+#[test]
+fn json_value_boolean_scores_repeated_values_as_occurrences() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body JSON)");
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["red","red"]'),(3,'["blue"]')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON docs(body) WITH PARSER json_value",
+    );
+    sql(&mut s, "SET ft_relevancy_algorithm='TF-IDF'");
+    let scores = sql(&mut s, "SELECT id,MATCH(body) AGAINST('red' IN BOOLEAN MODE) FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE) ORDER BY id").rows;
+    assert_eq!(scores.len(), 2);
+    let (Cell::Float(one), Cell::Float(two)) = (&scores[0][1], &scores[1][1]) else {
+        panic!("expected scores")
+    };
+    assert!(*one > 0.0);
+    assert!((two - 2.0 * one).abs() < 1e-6);
+}
+
+#[test]
+fn multi_column_json_value_boolean_index_and_position_guard() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, a JSON, b TEXT)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES (1,'["red"]','["blue"]'),(2,'["red"]','["green"]'),(3,NULL,'invalid json'),(4,'[]','["blue"]')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON docs(a,b) WITH PARSER json_value",
+    );
+    let query =
+        "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('+red +blue' IN BOOLEAN MODE) ORDER BY id";
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+    assert!(
+        s.execute(
+            "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('red blue')",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('\"red blue\"' IN BOOLEAN MODE)",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, r#"UPDATE docs SET b='["blue"]' WHERE id=2"#);
+    assert_eq!(ids(sql(&mut s, query)), vec![1, 2]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+}
+
+#[test]
+fn json_value_boolean_whole_values_cover_unicode_and_punctuation() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, a TEXT, b TEXT)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES (1,'["中文學習教材"]','["兒童中文"]'),(2,'["red..blue--brown@@yellow::orange"]','["兒童中文"]'),(3,'["red"]','["winter"]')"#,
+    );
+    sql(
+        &mut s,
+        "CREATE FULLTEXT INDEX ft ON docs(a,b) WITH PARSER json_value",
+    );
+    for (pattern, expected) in [
+        ("中文學習教材", vec![1]),
+        ("+red..blue--brown@@yellow::orange +兒童中文", vec![2]),
+        ("+red +winter", vec![3]),
+    ] {
+        assert_eq!(
+            ids(sql(
+                &mut s,
+                &format!(
+                    "SELECT id FROM docs WHERE MATCH(a,b) AGAINST('{pattern}' IN BOOLEAN MODE) ORDER BY id"
+                )
+            )),
+            expected,
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
+fn inline_json_value_index_follows_writes_and_reopen() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE docs(id INT PRIMARY KEY, body JSON, FULLTEXT INDEX ft(body) WITH PARSER json_value)",
+    );
+    sql(
+        &mut s,
+        r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["blue"]')"#,
+    );
+    let query = "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE) ORDER BY id";
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+    sql(&mut s, "BEGIN");
+    sql(&mut s, r#"UPDATE docs SET body='["red"]' WHERE id=2"#);
+    assert_eq!(ids(sql(&mut s, query)), vec![1, 2]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+    drop(s);
+    drop(fixture.engine.take());
+    #[cfg(not(feature = "rocks-sql"))]
+    {
+        use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+        const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_read().unwrap();
+        let postings = tx.open_table(POSTINGS).unwrap();
+        let keys = postings
+            .iter()
+            .unwrap()
+            .map(|item| item.unwrap().0.value().to_owned())
+            .collect::<Vec<_>>();
+        assert!(keys.iter().any(|key| key.ends_with('!')));
+        assert!(keys.iter().any(|key| key.contains("/w/726564/")));
+    }
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(ids(sql(&mut s, query)), vec![1]);
+}
+
+#[test]
+fn indexed_corpus_statistics_equal_scan_for_scores_and_rollback() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for table in ["indexed", "scanned"] {
+        let inline = if table == "scanned" {
+            ", FULLTEXT INDEX ft(body)"
+        } else {
+            ""
+        };
+        sql(
+            &mut s,
+            &format!("CREATE TABLE {table}(id INT PRIMARY KEY, body TEXT{inline})"),
+        );
+        sql(
+            &mut s,
+            &format!(
+                "INSERT INTO {table} VALUES (1,'red blue red'),(2,'red green'),(3,'blue green'),(4,NULL),(5,''),(6,'...')"
+            ),
+        );
+    }
+    sql(&mut s, "CREATE FULLTEXT INDEX ft ON indexed(body)");
+    let compare = |s: &mut mors_kernel::engine::Session| {
+        for algorithm in ["TF-IDF", "BM25"] {
+            sql(s, &format!("SET ft_relevancy_algorithm='{algorithm}'"));
+            for pattern in ["red", "red blue", "+red -blue", "\"red blue\""] {
+                let query = |table| {
+                    format!(
+                        "SELECT id,MATCH(body) AGAINST('{pattern}' IN BOOLEAN MODE) FROM {table} WHERE MATCH(body) AGAINST('{pattern}' IN BOOLEAN MODE) ORDER BY id"
+                    )
+                };
+                assert_eq!(
+                    sql(s, &query("indexed")).rows,
+                    sql(s, &query("scanned")).rows,
+                    "{algorithm} {pattern}"
+                );
+            }
+        }
+    };
+    compare(&mut s);
+    sql(&mut s, "BEGIN");
+    for table in ["indexed", "scanned"] {
+        sql(
+            &mut s,
+            &format!("UPDATE {table} SET body='red red green' WHERE id=3"),
+        );
+        sql(&mut s, &format!("DELETE FROM {table} WHERE id=1"));
+    }
+    compare(&mut s);
+    sql(&mut s, "ROLLBACK");
+    compare(&mut s);
+}
+
+#[cfg(not(feature = "rocks-sql"))]
+#[test]
+fn indexed_scoring_does_not_decode_unmatched_base_rows() {
+    use redb::{ReadableTable, TableDefinition};
+    const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
+    for parser in ["", " WITH PARSER json_value"] {
+        let mut fixture = Fixture::new();
+        let mut s = fixture.session();
+        sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+        sql(
+            &mut s,
+            r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["blue"]')"#,
+        );
+        sql(
+            &mut s,
+            &format!("CREATE FULLTEXT INDEX ft ON docs(body){parser}"),
+        );
+        drop(s);
+        drop(fixture.engine.take());
+        // Deliberately corrupt the unselected base value while leaving its index
+        // intact. A corpus scan would try to decode it; the posting path needn't.
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut rows = tx.open_table(ROWS).unwrap();
+        let key = rows
+            .iter()
+            .unwrap()
+            .find_map(|item| {
+                let (key, value) = item.unwrap();
+                let row: Vec<Cell> = serde_json::from_slice(value.value()).ok()?;
+                (row.first() == Some(&Cell::Int(2))).then(|| key.value().to_owned())
+            })
+            .unwrap();
+        rows.insert(key.as_str(), b"invalid row".as_slice())
+            .unwrap();
+        drop(rows);
+        tx.commit().unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        assert_eq!(
+            ids(sql(
+                &mut s,
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)"
+            )),
+            vec![1]
+        );
+        // Removing the marker forces the old scan and exposes the invalid row.
+        drop(s);
+        drop(fixture.engine.take());
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
+        let mut postings = tx.open_table(POSTINGS).unwrap();
+        let marker = postings
+            .iter()
+            .unwrap()
+            .find_map(|entry| {
+                let (key, _) = entry.unwrap();
+                key.value().ends_with('!').then(|| key.value().to_owned())
+            })
+            .unwrap();
+        postings.remove(marker.as_str()).unwrap();
+        drop(postings);
+        tx.commit().unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        assert!(
+            s.execute(
+                "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)",
+                &[],
+                false
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(feature = "rocks-sql")]
+#[test]
+fn rocks_indexed_scoring_does_not_decode_unmatched_base_rows() {
+    use rocksdb::{IteratorMode, Options, TransactionDB, TransactionDBOptions};
+
+    for parser in ["", " WITH PARSER json_value"] {
+        let mut fixture = Fixture::new();
+        let mut s = fixture.session();
+        sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+        sql(
+            &mut s,
+            r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["blue"]')"#,
+        );
+        sql(
+            &mut s,
+            &format!("CREATE FULLTEXT INDEX ft ON docs(body){parser}"),
+        );
+        drop(s);
+        drop(fixture.engine.take());
+        let open = || -> TransactionDB {
+            TransactionDB::open(
+                &Options::default(),
+                &TransactionDBOptions::default(),
+                fixture.path.join("mors.rocks"),
+            )
+            .unwrap()
+        };
+        let db = open();
+        let key = db
+            .iterator(IteratorMode::Start)
+            .find_map(|entry| {
+                let (key, value) = entry.unwrap();
+                if !key.starts_with(b"\x01rows_v1\0") {
+                    return None;
+                }
+                let row: Vec<Cell> = serde_json::from_slice(&value).ok()?;
+                (row.first() == Some(&Cell::Int(2))).then_some(key)
+            })
+            .unwrap();
+        db.put(key, b"invalid row").unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        let query = "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)";
+        assert_eq!(ids(sql(&mut s, query)), vec![1]);
+        drop(s);
+        drop(fixture.engine.take());
+        let db = open();
+        let marker = db
+            .iterator(IteratorMode::Start)
+            .find_map(|entry| {
+                let (key, _) = entry.unwrap();
+                (key.starts_with(b"\x01fulltext_postings_v1\0") && key.ends_with(b"!"))
+                    .then_some(key)
+            })
+            .unwrap();
+        db.delete(marker).unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        assert!(s.execute(query, &[], false).is_err());
+    }
+}
+
+#[test]
 fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

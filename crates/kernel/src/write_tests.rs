@@ -2118,12 +2118,17 @@ fn fulltext_posting_fault_child() {
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
-    let statement = match std::env::var("MORS_TEST_FULLTEXT_OPERATION")
-        .unwrap()
-        .as_str()
-    {
-        "backfill" => "CREATE FULLTEXT INDEX ft ON t(body)",
-        "update" => "UPDATE t SET body='green' WHERE id=1",
+    let json_value = std::env::var_os("MORS_TEST_FULLTEXT_JSON_VALUE").is_some();
+    let statement = match (
+        std::env::var("MORS_TEST_FULLTEXT_OPERATION")
+            .unwrap()
+            .as_str(),
+        json_value,
+    ) {
+        ("backfill", false) => "CREATE FULLTEXT INDEX ft ON t(body)",
+        ("backfill", true) => "CREATE FULLTEXT INDEX ft ON t(body) WITH PARSER json_value",
+        ("update", false) => "UPDATE t SET body='green' WHERE id=1",
+        ("update", true) => r#"UPDATE t SET body='["green"]' WHERE id=1"#,
         _ => panic!("unknown fulltext operation"),
     };
     let error = session.execute(statement, &[], false).unwrap_err();
@@ -2135,6 +2140,12 @@ fn fulltext_posting_fault_child() {
 
 #[test]
 fn fulltext_postings_recover_atomically_after_faults_and_kills() {
+    for json_value in [false, true] {
+        fulltext_posting_fault_cases(json_value);
+    }
+}
+
+fn fulltext_posting_fault_cases(json_value: bool) {
     use crate::kv::{ReadableDatabase, ReadableTable, TableDefinition};
     const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
     let executable = std::env::current_exe().unwrap();
@@ -2157,8 +2168,8 @@ fn fulltext_postings_recover_atomically_after_faults_and_kills() {
         for &stage in stages {
             for mode in ["fail", "crash"] {
                 let path = std::env::temp_dir().join(format!(
-                    "mors-fulltext-fault-{}-{operation}-{stage}-{mode}",
-                    std::process::id()
+                    "mors-fulltext-fault-{}-{json_value}-{operation}-{stage}-{mode}",
+                    std::process::id(),
                 ));
                 fs::create_dir(&path).unwrap();
                 let engine = Engine::open(&path).unwrap();
@@ -2167,16 +2178,36 @@ fn fulltext_postings_recover_atomically_after_faults_and_kills() {
                     .execute("CREATE TABLE t(id INT PRIMARY KEY,body TEXT)", &[], false)
                     .unwrap();
                 session
-                    .execute("INSERT INTO t VALUES(1,'red'),(2,'blue')", &[], false)
+                    .execute(
+                        if json_value {
+                            r#"INSERT INTO t VALUES(1,'["red"]'),(2,'["blue"]')"#
+                        } else {
+                            "INSERT INTO t VALUES(1,'red'),(2,'blue')"
+                        },
+                        &[],
+                        false,
+                    )
                     .unwrap();
                 if operation == "update" {
                     session
-                        .execute("CREATE FULLTEXT INDEX ft ON t(body)", &[], false)
+                        .execute(
+                            if json_value {
+                                "CREATE FULLTEXT INDEX ft ON t(body) WITH PARSER json_value"
+                            } else {
+                                "CREATE FULLTEXT INDEX ft ON t(body)"
+                            },
+                            &[],
+                            false,
+                        )
                         .unwrap();
                 }
                 drop((session, engine));
                 let log = path.join("child.log");
-                let mut child = Command::new(&executable)
+                let mut command = Command::new(&executable);
+                if json_value {
+                    command.env("MORS_TEST_FULLTEXT_JSON_VALUE", "1");
+                }
+                let mut child = command
                     .args([
                         "--exact",
                         "write::tests::fulltext_posting_fault_child",
@@ -2231,14 +2262,20 @@ fn fulltext_postings_recover_atomically_after_faults_and_kills() {
                 assert_eq!(
                     text,
                     vec![vec![Cell::Text(
-                        if changed { "green" } else { "red" }.into()
+                        match (json_value, changed) {
+                            (true, true) => r#"["green"]"#,
+                            (true, false) => r#"["red"]"#,
+                            (false, true) => "green",
+                            (false, false) => "red",
+                        }
+                        .into()
                     )]]
                 );
                 if operation == "update" || committed {
                     let word = if changed { "green" } else { "red" };
                     let result = session
                         .execute(
-                            &format!("SELECT id FROM t WHERE MATCH(body) AGAINST('{word}')"),
+                            &format!("SELECT id FROM t WHERE MATCH(body) AGAINST('{word}' IN BOOLEAN MODE)"),
                             &[],
                             false,
                         )
