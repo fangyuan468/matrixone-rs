@@ -452,7 +452,15 @@ where
                     && ivfflat.is_none()
                     && fulltext_candidates.is_none()
                     && !materialize_nested_read
-                    && storage_prefilter.is_none()
+                    && (storage_prefilter.is_none()
+                        || select.selection.as_ref().is_some_and(|selection| {
+                            let filter = crate::expr::CompiledFilter::compile_where(
+                                selection,
+                                Some(schema),
+                                context,
+                            );
+                            filter.has_batch_subquery() && filter.batch_where_support()
+                        }))
                     && !schema.view
                     && crate::batch::DataBatch::supports(schema, batch_projection.as_deref())
                     && crate::expr::primary_key(select.selection.as_ref(), schema, context)
@@ -695,7 +703,8 @@ where
             .as_ref()
             .is_some_and(|schema| plan.batch_support(schema));
         let selection_batch_support = batch_selection.as_ref().is_none_or(|selection| {
-            selection.batch_where_support() && (!selection.has_batch_exists() || plan.has_groups())
+            selection.batch_where_support()
+                && (!selection.has_batch_subquery() || plan.has_groups())
         });
         let batch_enabled = batch_storage
             && context.candidate_primary_in.is_none()
@@ -784,7 +793,9 @@ where
                                     crate::aggregate::GROUP_BATCH_FALLBACK_TRACE
                                         .with(|trace| trace.set(trace.get() + 1));
                                     if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
-                                        eprintln!("batch_group_fallback reason=budget");
+                                        eprintln!(
+                                            "batch_group_fallback reason=resource_or_unsupported_batch"
+                                        );
                                     }
                                     // No rows have been emitted. Re-read the same view through
                                     // the existing external aggregate and its spill budget.

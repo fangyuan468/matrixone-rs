@@ -43,6 +43,20 @@ thread_local! {
     static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static RUNTIME_BLOCK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PROBE_NDV_TRACE: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    static BATCH_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+fn join_build_limit() -> usize {
+    #[cfg(test)]
+    {
+        return MAX_RESULT.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get()));
+    }
+    #[cfg(not(test))]
+    {
+        MAX_RESULT
+    }
 }
 
 fn batch_probe_enabled() -> bool {
@@ -3135,9 +3149,10 @@ fn join_probe_prefilter<'a>(
     })
 }
 
-// For a complete, small, unfiltered integer leaf, count distinct non-NULL
-// probe keys in the same read snapshot. Larger/incomplete scans and every
-// other shape keep the existing estimate; no partial prefix is extrapolated.
+// For a complete, unfiltered integer leaf of at most STATS_SCAN_ROWS (1024)
+// rows, count distinct non-NULL probe keys in the same read snapshot. Larger
+// or incomplete scans and other shapes keep the existing estimate; no
+// partial prefix is extrapolated.
 fn complete_probe_ndv(
     node: &Node,
     inputs: &[Input<'_>],
@@ -3961,7 +3976,7 @@ fn execute_node(
         None,
         &mut |(_, row)| {
             if (retry_left || hash.is_some())
-                && build_bytes.saturating_add(row_size(&row)) > MAX_RESULT
+                && build_bytes.saturating_add(row_size(&row)) > join_build_limit()
             {
                 build_overflow = true;
                 return Ok(false);
@@ -3995,7 +4010,7 @@ fn execute_node(
             pair_bytes,
             None,
             &mut |(_, row)| {
-                if build_bytes.saturating_add(row_size(&row)) > MAX_RESULT {
+                if build_bytes.saturating_add(row_size(&row)) > join_build_limit() {
                     build_overflow = true;
                     return Ok(false);
                 }
@@ -4035,7 +4050,76 @@ fn execute_node(
         );
     }
     if build_overflow {
-        build_rows.clear();
+        drop(build_rows);
+        // External partitioning remains the existing row owner. When the
+        // enclosing INNER chain can consume batches, gather its output in a
+        // separately capped buffer; an oversized row requests the ordinary
+        // row retry before any grouped result is emitted.
+        const SPILL_BATCH_BYTES: usize = 64 * 1024;
+        #[cfg(test)]
+        let spill_batch_limit =
+            SPILL_BATCH_BYTES.min(TEST_SPILL_BATCH_LIMIT.with(|limit| limit.get()));
+        #[cfg(not(test))]
+        let spill_batch_limit = SPILL_BATCH_BYTES;
+        if matches!(mode, Mode::Inner)
+            && batch_emit.is_some()
+            && crate::batch::DataBatch::supports(&current_schema, None)
+        {
+            let mut output = crate::batch::DataBatch::new_gather(&current_schema)?;
+            let mut bytes = 0usize;
+            let mut send = |(_, row): (String, Row)| {
+                check_cancel(cancel)?;
+                let charge = row_size(&row).saturating_mul(3);
+                if charge > spill_batch_limit {
+                    return Err(Error::resource("external join batch row exceeds budget"));
+                }
+                if output.rows() > 0
+                    && (output.rows() == crate::batch::BATCH_ROWS
+                        || charge > spill_batch_limit.saturating_sub(bytes))
+                {
+                    if !batch_emit.as_deref_mut().unwrap()(&output)? {
+                        return Ok(false);
+                    }
+                    output = crate::batch::DataBatch::new_gather(&current_schema)?;
+                    bytes = 0;
+                }
+                for (column, value) in row.iter().enumerate() {
+                    output.push_projected_value(column, value)?;
+                }
+                output.finish_projected_row();
+                bytes = bytes.saturating_add(charge);
+                Ok(true)
+            };
+            let completed = external::execute(
+                left,
+                right,
+                *mode,
+                hash.as_ref().expect("external join requires hash keys"),
+                view,
+                context,
+                cancel,
+                depth,
+                cache_candidate_scans,
+                execute_derived,
+                execute_system,
+                inputs,
+                scan_stats,
+                sources,
+                pairs,
+                pair_bytes,
+                &pair,
+                &mut send,
+            )?;
+            if completed && output.rows() > 0 {
+                #[cfg(test)]
+                BATCH_SPILL_TRACE.with(|trace| trace.set(trace.get() + 1));
+                if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                    eprintln!("batch_join_spill_output rows={}", output.rows());
+                }
+                return batch_emit.as_deref_mut().unwrap()(&output);
+            }
+            return Ok(completed);
+        }
         return external::execute(
             left,
             right,
@@ -5779,12 +5863,12 @@ fn select_impl(
         let batch_filter = select.selection.as_ref().map(|selection| {
             crate::expr::CompiledFilter::compile_where(selection, Some(&combined), context)
         });
-        let batch_exists = batch_filter
+        let batch_subquery = batch_filter
             .as_ref()
-            .is_some_and(|filter| filter.has_batch_exists() && filter.batch_where_support());
+            .is_some_and(|filter| filter.has_batch_subquery() && filter.batch_where_support());
         let batch_group = !apply
             && !update_keys
-            && (!cache_candidate_scans || batch_exists)
+            && (!cache_candidate_scans || batch_subquery)
             && context.outer.is_none()
             && matches!(view, View::Read(..))
             && tree

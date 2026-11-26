@@ -418,6 +418,76 @@ fn join_group_budget_retries_external_aggregate() {
 }
 
 #[test]
+fn external_join_feeds_bounded_mark_group_batches() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-batch-spill-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE sb_left(k INT)",
+        "CREATE TABLE sb_right(k INT)",
+        "CREATE TABLE sb_mark(grp INT,k INT)",
+        "INSERT INTO sb_left SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO sb_right SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO sb_mark VALUES(1,1),(1,1),(2,2),(3,NULL)",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT l.k,COUNT(*) FROM sb_left l JOIN sb_right r ON l.k=r.k WHERE l.k NOT IN (SELECT m.k FROM sb_mark m WHERE m.grp=r.k) GROUP BY l.k";
+    let expected = run(&mut session, sql).rows;
+    assert_eq!(expected.len(), 97);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    BATCH_SPILL_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(rows.len(), expected.len());
+    for row in &expected {
+        assert!(rows.contains(row), "missing {row:?}");
+    }
+    assert!(BATCH_SPILL_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 0);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(4096));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    let multiple = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(multiple.len(), expected.len());
+    for row in &expected {
+        assert!(multiple.contains(row), "missing {row:?}");
+    }
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 1);
+    // Force the bounded gather to reject an oversized row. The aggregate has
+    // emitted nothing, so it can rerun the existing external row path safely.
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(1));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let fallback = run(&mut session, sql).rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    TEST_SPILL_BATCH_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(fallback.len(), expected.len());
+    for row in &expected {
+        assert!(fallback.contains(row), "missing {row:?}");
+    }
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn signed_batch_probe_materializes_only_hits_and_falls_back() {
     let path = std::env::temp_dir().join(format!(
         "mors-batch-probe-{}-{}",

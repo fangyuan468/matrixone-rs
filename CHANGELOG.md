@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — 批量 MARK 与外部 JOIN 输出
+
+- Changed：只读分组的顶层 IN / NOT IN 对直接整数列使用批 MARK；支持已有安全整数相关组、复合相关键和残余，保留空集、NULL 和重复语义，其他形态回退行路径。
+- Changed：外部 INNER JOIN 的行式分区输出可经最多 64 KiB 的独立有界缓冲接入批算子链；单行过大时在结果输出前回退既有行式外部路径。
+- Validation：双后端定向及实际算子日志以本轮 RESULT 为准；官方载荷与完整门禁等待排期。
+- Limitations：尚无通用批 MARK、列格式直接 spill、统一请求内存预算或完整 MO 兼容；列 NDV 不持久化。
+
 ### 2026-11-26 — 批量相关存在性与有界探测侧 NDV
 
 - Changed：只读分组的 WHERE 顶层 EXISTS / NOT EXISTS 可从存储或 INNER JOIN 的列批按相关键探测有界哈希表，对命中组复验相关残余；不支持或预算不足时回退原行路径。NOT IN 保持既有三值 MARK 路径。

@@ -418,6 +418,7 @@ enum CompiledFilterKind {
         subquery: Box<Query>,
         negated: bool,
         prepared: RefCell<Option<Option<Rc<dyn Any>>>>,
+        batch_column: bool,
     },
     ExistsFilter {
         subquery: Box<Query>,
@@ -745,6 +746,32 @@ impl CompiledFilter {
                     subquery: subquery.clone(),
                     negated: *negated,
                     prepared: RefCell::new(None),
+                    batch_column: subquery.limit.is_none()
+                        && subquery.offset.is_none()
+                        && subquery.fetch.is_none()
+                        && subquery.limit_by.is_empty()
+                        && schema.is_some_and(|schema| {
+                            let column = match crate::bind::unparenthesized(expr) {
+                                Expr::Identifier(name) => field_index(schema, &name.value).ok(),
+                                Expr::CompoundIdentifier(parts)
+                                    if (2..=3).contains(&parts.len()) =>
+                                {
+                                    crate::context::resolve_scope(
+                                        Some(schema),
+                                        context.scope_columns,
+                                        &parts[parts.len() - 2].value,
+                                        &parts[parts.len() - 1].value,
+                                    )
+                                    .ok()
+                                    .flatten()
+                                    .map(|column| column.index())
+                                }
+                                _ => None,
+                            };
+                            column
+                                .and_then(|index| schema.fields.get(index))
+                                .is_some_and(|field| field.kind.is_integer())
+                        }),
                 },
             };
         }
@@ -888,20 +915,21 @@ impl CompiledFilter {
         }
     }
 
-    // WHERE-only EXISTS conjuncts can be probed as a semi/anti key batch.
-    // OR and IN/NOT IN retain their ordinary three-valued row paths.
+    // WHERE conjuncts can use bounded semi/anti and scalar MARK batches.
+    // OR and unsupported shapes retain their ordinary row paths.
     pub(crate) fn batch_where_support(&self) -> bool {
         match &self.kind {
             CompiledFilterKind::And(parts) => parts.iter().all(Self::batch_where_support),
             CompiledFilterKind::ExistsFilter { .. } => true,
+            CompiledFilterKind::InSubquery { batch_column, .. } => *batch_column,
             _ => self.batch_support(),
         }
     }
 
-    pub(crate) fn has_batch_exists(&self) -> bool {
+    pub(crate) fn has_batch_subquery(&self) -> bool {
         match &self.kind {
-            CompiledFilterKind::And(parts) => parts.iter().any(Self::has_batch_exists),
-            CompiledFilterKind::ExistsFilter { .. } => true,
+            CompiledFilterKind::And(parts) => parts.iter().any(Self::has_batch_subquery),
+            CompiledFilterKind::ExistsFilter { .. } | CompiledFilterKind::InSubquery { .. } => true,
             _ => false,
         }
     }
@@ -968,7 +996,7 @@ impl CompiledFilter {
         schema: Option<&Schema>,
         context: EvalContext<'_>,
     ) -> Result<Vec<u32>> {
-        if self.has_batch_exists() {
+        if self.has_batch_subquery() {
             let values = self.eval_where_batch(batch, schema, context)?;
             return Ok(values
                 .into_iter()
@@ -1046,6 +1074,53 @@ impl CompiledFilter {
                     .into_iter()
                     .map(|matched| Some(matched ^ negated))
                     .collect())
+            }
+            CompiledFilterKind::InSubquery {
+                expr,
+                subquery,
+                negated,
+                prepared,
+                ..
+            } => {
+                if batch.rows() == 0 {
+                    return Ok(Vec::new());
+                }
+                let schema = schema.ok_or_else(|| bad("missing batch schema"))?;
+                let context = EvalContext {
+                    fulltext_filter: false,
+                    ..context
+                };
+                let executor = context
+                    .subqueries
+                    .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+                if prepared.borrow().is_none() {
+                    let row = (0..schema.fields.len())
+                        .map(|column| batch.row(0).value(column).map(|value| value.into_cell()))
+                        .collect::<Result<Row>>()?;
+                    *prepared.borrow_mut() = Some(executor.prepare_batch_in_subquery(
+                        subquery,
+                        context,
+                        Some(schema),
+                        &row,
+                    )?);
+                }
+                let plan = prepared.borrow().as_ref().unwrap().clone();
+                if let Some(plan) = plan
+                    && let Some(marks) = executor.probe_in_batch(
+                        plan.as_ref(),
+                        context,
+                        Some(schema),
+                        batch,
+                        expr,
+                        *negated,
+                    )?
+                {
+                    return Ok(marks);
+                }
+                if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+                    eprintln!("batch_mark_fallback reason=unsupported_plan");
+                }
+                Err(Error::resource("batch mark join requires row fallback"))
             }
             _ => (0..batch.rows())
                 .map(|offset| self.eval_batch(schema, batch.row(offset), context))
@@ -1264,6 +1339,7 @@ impl CompiledFilter {
                 subquery,
                 negated,
                 prepared,
+                ..
             } => {
                 let context = EvalContext {
                     fulltext_filter: false,

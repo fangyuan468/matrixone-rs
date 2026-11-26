@@ -367,6 +367,13 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>>;
+    fn prepare_batch_in_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<dyn Any>>>;
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
@@ -376,6 +383,17 @@ pub(crate) trait Subqueries: RelationStatistics {
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell>;
+    /// Probe a supported scalar IN/MARK plan directly from a column batch.
+    /// None requests the ordinary row path.
+    fn probe_in_batch(
+        &self,
+        prepared: &dyn Any,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        batch: &crate::batch::DataBatch,
+        expr: &Expr,
+        negated: bool,
+    ) -> Result<Option<Vec<Option<bool>>>>;
     fn any_subquery(
         &self,
         query: &Query,
