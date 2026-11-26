@@ -689,14 +689,14 @@ where
                 .as_ref()
                 .is_some_and(|schema| plan.groups_follow_primary(schema));
         let batch_selection = select.selection.as_ref().map(|selection| {
-            crate::expr::CompiledFilter::compile(selection, schema.as_ref(), context)
+            crate::expr::CompiledFilter::compile_where(selection, schema.as_ref(), context)
         });
         let plan_batch_support = schema
             .as_ref()
             .is_some_and(|schema| plan.batch_support(schema));
-        let selection_batch_support = batch_selection
-            .as_ref()
-            .is_none_or(|selection| selection.batch_support());
+        let selection_batch_support = batch_selection.as_ref().is_none_or(|selection| {
+            selection.batch_where_support() && (!selection.has_batch_exists() || plan.has_groups())
+        });
         let batch_enabled = batch_storage
             && context.candidate_primary_in.is_none()
             && !ordered_groups

@@ -45,6 +45,40 @@ fn bounded_statistics_choose_runtime_filter_or_pass() {
     RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
     assert_eq!(run(&mut session, sql).rows, vec![vec![Cell::Int(7)]]);
     assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1), 1);
+    run(&mut session, "CREATE TABLE rf_low_ndv(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_low_ndv SELECT 7 FROM generate_series(1,100) g",
+    );
+    let low_ndv = "SELECT p.k FROM rf_low_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+    assert_eq!(run(&mut session, low_ndv).rows.len(), 100);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
+    assert_eq!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().2), 1);
+    run(&mut session, "CREATE TABLE rf_projected_ndv(v INT,k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_projected_ndv SELECT result,7 FROM generate_series(1,99) g",
+    );
+    run(
+        &mut session,
+        "INSERT INTO rf_projected_ndv VALUES(100,NULL)",
+    );
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    let projected = "SELECT p.k FROM rf_projected_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    assert_eq!(run(&mut session, projected).rows.len(), 99);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), Some((100, 1)));
+    // The prefix of a larger relation is not an NDV estimate of its tail.
+    run(&mut session, "CREATE TABLE rf_incomplete_ndv(k INT)");
+    run(
+        &mut session,
+        "INSERT INTO rf_incomplete_ndv SELECT 7 FROM generate_series(1,1025) g",
+    );
+    let incomplete = "SELECT p.k FROM rf_incomplete_ndv p JOIN rf_cost_build b ON p.k=b.k";
+    PROBE_NDV_TRACE.with(|t| t.set(None));
+    assert_eq!(run(&mut session, incomplete).rows.len(), 1025);
+    assert_eq!(PROBE_NDV_TRACE.with(|t| t.get()), None);
     run(
         &mut session,
         "INSERT INTO rf_cost_build SELECT result FROM generate_series(1,20) g",
@@ -362,6 +396,18 @@ fn join_group_budget_retries_external_aggregate() {
     BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
     BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
     let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE p.v>b.flag GROUP BY p.v").rows;
+    assert_eq!(rows.len(), 10000);
+    assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 1);
+    // The first batch can prepare and charge a correlated semi filter before
+    // group state exceeds its budget. Retrying must reuse a valid plan and
+    // return the same complete result through the external aggregate.
+    run(&mut session, "CREATE TABLE jgb_semi(k INT, flag INT)");
+    run(&mut session, "INSERT INTO jgb_semi VALUES(1,1),(1,2)");
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    let rows = run(&mut session, "SELECT p.v,COUNT(DISTINCT p.v) FROM jgb_probe p JOIN jgb_build b ON p.k=b.k WHERE EXISTS(SELECT 1 FROM jgb_semi s WHERE s.k=p.k AND s.flag>b.flag) GROUP BY p.v").rows;
     assert_eq!(rows.len(), 10000);
     assert!(rows.iter().all(|row| row[1] == Cell::Int(1)));
     assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);

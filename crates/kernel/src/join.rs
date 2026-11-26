@@ -8,7 +8,7 @@ use sqlparser::ast::*;
 use std::{
     cell::Cell as SharedCell,
     cmp::{Ordering, Reverse},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::ControlFlow,
     rc::Rc,
     sync::atomic::AtomicBool,
@@ -42,6 +42,7 @@ thread_local! {
     static JOIN_ORDER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static RUNTIME_BLOCK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROBE_NDV_TRACE: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
 }
 
 fn batch_probe_enabled() -> bool {
@@ -2462,7 +2463,10 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
 // Like MO's hashmap.Iterator.Find, look up a batch's key columns before
 // materializing its projected rows. Keep the same equality-key representation
 // as the row path, including its NULL and floating-point rules.
-fn batch_hash_key(row: crate::batch::BatchRow<'_>, columns: &[usize]) -> Result<Option<HashKey>> {
+pub(crate) fn batch_hash_key(
+    row: crate::batch::BatchRow<'_>,
+    columns: &[usize],
+) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let value = row.value(*column)?;
         return if value.is_null() {
@@ -3129,6 +3133,84 @@ fn join_probe_prefilter<'a>(
         #[cfg(feature = "rocks-sql")]
         date_range,
     })
+}
+
+// For a complete, small, unfiltered integer leaf, count distinct non-NULL
+// probe keys in the same read snapshot. Larger/incomplete scans and every
+// other shape keep the existing estimate; no partial prefix is extrapolated.
+fn complete_probe_ndv(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    stats: &[Option<ScanStats>],
+    prefilter: &ProbePrefilter<'_>,
+    view: &View<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<usize>> {
+    let NodeKind::Leaf {
+        index,
+        predicate: None,
+        ..
+    } = &node.kind
+    else {
+        return Ok(None);
+    };
+    let Some(stats) =
+        stats[*index].filter(|stats| stats.complete && stats.rows <= STATS_SCAN_ROWS as u64)
+    else {
+        return Ok(None);
+    };
+    let [column] = prefilter.columns.as_slice() else {
+        return Ok(None);
+    };
+    let Input::Stored(name, false) = &inputs[*index] else {
+        return Ok(None);
+    };
+    if !matches!(view, View::Read(..))
+        || view.temporary(name)?.is_some()
+        || view.virtual_system_table(name)?.is_some()
+    {
+        return Ok(None);
+    }
+    let schema = view.schema(name)?;
+    if !schema
+        .fields
+        .get(*column)
+        .is_some_and(|field| field.kind.is_integer())
+        || sources[*index].row_key
+    {
+        return Ok(None);
+    }
+    let mut keys = HashSet::new();
+    let mut rows = 0usize;
+    view.scan_rows(
+        name,
+        cancel,
+        crate::storage::RowScan {
+            projection: Some(&prefilter.projection),
+            ..Default::default()
+        },
+        None,
+        &mut |(_, row)| {
+            rows += 1;
+            if let Some(key) = hash_key(&row, &prefilter.columns)? {
+                keys.insert(key);
+            }
+            Ok(rows <= STATS_SCAN_ROWS)
+        },
+    )?;
+    if rows as u64 != stats.rows || rows > STATS_SCAN_ROWS {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    PROBE_NDV_TRACE.with(|trace| trace.set(Some((rows, keys.len()))));
+    if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
+        eprintln!(
+            "runtime_filter_probe_ndv rows={rows} distinct={}",
+            keys.len()
+        );
+    }
+    Ok(Some(keys.len()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4014,16 +4096,24 @@ fn execute_node(
             return Ok(true);
         }
         // Once built, the hash table gives the exact number of distinct,
-        // non-NULL build keys. Probe NDV is unavailable: its estimated row
-        // count is only a heuristic, and missing estimates keep the existing
-        // fallback. EXPLAIN still reports estimates.
+        // non-NULL build keys. Probe row count remains the general heuristic;
+        // a complete small leaf can additionally supply its exact NDV below.
+        // Missing estimates keep the existing fallback; EXPLAIN reports estimates.
         let estimate = runtime_filter_estimate(build_node, probe_node, inputs, scan_stats)
             .map(|(_, probe, reduced)| (table.len() as f64, probe, reduced));
-        let probe_prefilter = (matches!(mode, Mode::Inner)
+        let mut probe_prefilter = (matches!(mode, Mode::Inner)
             && table.len() <= RUNTIME_FILTER_MAX_KEYS
             && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
+        if let Some(prefilter) = &probe_prefilter
+            && let Some(ndv) = complete_probe_ndv(
+                probe_node, inputs, sources, scan_stats, prefilter, view, cancel,
+            )?
+            && (ndv == 0 || table.len() as f64 / ndv as f64 >= 0.1)
+        {
+            probe_prefilter = None;
+        }
         #[cfg(test)]
         RUNTIME_FILTER_TRACE.with(|trace| {
             let mut trace = trace.borrow_mut();
@@ -5534,6 +5624,7 @@ fn select_impl(
         )?;
         let pairs = SharedCell::new(0usize);
         let pair_bytes = SharedCell::new(0usize);
+        let use_scan_cache = cache_candidate_scans && batch_emit.is_none();
         execute_node(
             tree.as_ref().unwrap(),
             batch_emit,
@@ -5541,7 +5632,7 @@ fn select_impl(
             context,
             cancel,
             depth,
-            cache_candidate_scans,
+            use_scan_cache,
             false,
             execute_derived,
             execute_system,
@@ -5686,11 +5777,14 @@ fn select_impl(
             unreachable!()
         };
         let batch_filter = select.selection.as_ref().map(|selection| {
-            crate::expr::CompiledFilter::compile(selection, Some(&combined), context)
+            crate::expr::CompiledFilter::compile_where(selection, Some(&combined), context)
         });
+        let batch_exists = batch_filter
+            .as_ref()
+            .is_some_and(|filter| filter.has_batch_exists() && filter.batch_where_support());
         let batch_group = !apply
             && !update_keys
-            && !cache_candidate_scans
+            && (!cache_candidate_scans || batch_exists)
             && context.outer.is_none()
             && matches!(view, View::Read(..))
             && tree
@@ -5700,7 +5794,7 @@ fn select_impl(
             && plan.batch_support(&combined)
             && batch_filter
                 .as_ref()
-                .is_none_or(|filter| filter.batch_support());
+                .is_none_or(|filter| filter.batch_where_support());
         return crate::query::json_result_metadata(
             &rewritten,
             Some(&combined),

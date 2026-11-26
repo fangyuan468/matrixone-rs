@@ -30,6 +30,9 @@ pub(crate) struct ResolvedScope<'a> {
 }
 
 impl ResolvedScope<'_> {
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
     pub(crate) fn name(&self) -> &str {
         &self.field.name
     }
@@ -339,6 +342,15 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<bool>;
+    /// Probe a prepared correlated EXISTS directly from a column batch.
+    /// None means this plan cannot safely use the batch path.
+    fn probe_exists_batch(
+        &self,
+        plan: &dyn Any,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        batch: &crate::batch::DataBatch,
+    ) -> Result<Option<Vec<bool>>>;
     fn in_subquery(
         &self,
         query: &Query,
