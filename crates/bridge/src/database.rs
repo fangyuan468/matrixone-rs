@@ -110,6 +110,11 @@ enum Request {
         #[serde(default)]
         transaction_isolation: Option<TransactionIsolation>,
     },
+    ServiceEngineOpen {
+        path: String,
+        transaction_isolation: TransactionIsolation,
+        new: bool,
+    },
     EngineClose {
         handle: u64,
     },
@@ -347,6 +352,23 @@ fn invoke(request: Request) -> Result<Value> {
             params: vec![],
             prepare: false,
         }),
+        Request::ServiceEngineOpen {
+            path,
+            transaction_isolation,
+            new,
+        } => {
+            if path.is_empty() || path.len() > 4096 {
+                return Err(internal("invalid data directory"));
+            }
+            let engine = Engine::open_service(Path::new(&path), transaction_isolation, new)?;
+            let mut registry = registry()?;
+            if registry.engines.len() >= 8 {
+                return Err(internal("too many open engines"));
+            }
+            let id = registry.id()?;
+            registry.engines.insert(id, engine);
+            Ok(json!({"handle": id}))
+        }
         Request::EngineOpen {
             path,
             transaction_isolation,

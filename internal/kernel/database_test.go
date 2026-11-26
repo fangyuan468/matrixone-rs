@@ -76,6 +76,47 @@ func TestSessionLifetimeConcurrencyAndRollback(t *testing.T) {
 	}
 }
 
+func TestServiceEngineCloseWithConcurrentSessions(t *testing.T) {
+	engine, err := OpenService(t.TempDir(), "READ-COMMITTED", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	survivor, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer survivor.Close()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			session, err := engine.NewSession()
+			if err != nil {
+				if err.Error() != "engine is closed" {
+					t.Error(err)
+				}
+				return
+			}
+			defer session.Close()
+			if _, err := session.Execute(context.Background(), "SELECT 1"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if _, err := survivor.Execute(context.Background(), "SELECT 1"); err != nil {
+		t.Fatalf("live session after engine close: %v", err)
+	}
+	if _, err := engine.NewSession(); err == nil {
+		t.Fatal("closed service engine accepted a session")
+	}
+}
+
 func TestNativeInvalidInputAndCancellation(t *testing.T) {
 	var reply Reply
 	for _, request := range []any{

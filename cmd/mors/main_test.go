@@ -2,12 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/client"
 )
 
 func TestNonLoopbackServeRequiresExplicitOptIn(t *testing.T) {
@@ -17,6 +24,207 @@ func TestNonLoopbackServeRequiresExplicitOptIn(t *testing.T) {
 	t.Setenv("MORS_PASSWORD", "synthetic")
 	if err := run(); err == nil || !strings.Contains(err.Error(), "--allow-non-loopback") {
 		t.Fatalf("non-loopback listen without opt-in: %v", err)
+	}
+}
+
+// make check builds the same binary that users run before executing Go tests.
+func TestStandardServiceColumnRestart(t *testing.T) {
+	binary, err := filepath.Abs("../../bin/mors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(binary); os.IsNotExist(err) {
+		t.Skip("standard binary not built; run make build")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ready := regexp.MustCompile(`listening on (127\.0\.0\.1:[0-9]+)`)
+	start := func() (*client.Conn, func()) {
+		log, err := os.CreateTemp(t.TempDir(), "server-*.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary, "serve", "--data", data, "--listen", "127.0.0.1:0", "--user", "fixture")
+		cmd.Env = []string{"MORS_PASSWORD=synthetic-wire-test"}
+		cmd.Stdout, cmd.Stderr = log, log
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_ = log.Close()
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("server exit: %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+				t.Error("server did not stop")
+			}
+		}
+		t.Cleanup(stop)
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			contents, _ := os.ReadFile(log.Name())
+			if match := ready.FindSubmatch(contents); match != nil {
+				conn, err := client.Connect(string(match[1]), "fixture", "synthetic-wire-test", "default")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return conn, stop
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("server did not become ready")
+		return nil, nil
+	}
+	conn, stop := start()
+	_ = conn.Close()
+	stop() // No table exists yet: the persisted service marker must survive.
+	conn, stop = start()
+	for _, q := range []string{"CREATE TABLE wire_t(id INT PRIMARY KEY, v INT)", "INSERT INTO wire_t VALUES(1,10),(2,20)"} {
+		if _, err := conn.Execute(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := conn.Execute("INSERT INTO wire_t VALUES(2,99)"); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
+	if _, err := conn.Execute("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Execute("INSERT INTO wire_t VALUES(3,30)"); err == nil {
+		t.Fatal("unsupported explicit transaction insert accepted")
+	}
+	_ = conn.Close() // Disconnect with the transaction open.
+	stop()
+	conn, stop = start()
+	for q, count := range map[string]int{"SELECT v FROM wire_t WHERE id=2": 1, "SELECT v FROM wire_t ORDER BY id": 2} {
+		result, err := conn.Execute(q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if result.RowNumber() != count {
+			t.Fatalf("%s: got %d rows, want %d", q, result.RowNumber(), count)
+		}
+		last, err := result.GetInt(count-1, 0)
+		if err != nil || last != 20 {
+			t.Fatalf("%s: last value %d: %v", q, last, err)
+		}
+	}
+	_ = conn.Close()
+	stop()
+}
+
+func TestServiceInitializationAndLegacyRouting(t *testing.T) {
+	dir := t.TempDir()
+	actual := filepath.Join(dir, "actual")
+	if err := os.Mkdir(actual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(actual, link); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := openService(link, "REPEATABLE-READ", "fixture", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedSession, err := linked.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v TEXT)"); err == nil {
+		t.Fatal("empty symlink target opened with legacy layout")
+	}
+	_ = linkedSession.Close()
+	_ = linked.Close()
+
+	path := filepath.Join(t.TempDir(), "data")
+	if _, err := openService(path, "REPEATABLE-READ", strings.Repeat("a", 16385), "synthetic"); err == nil {
+		t.Fatal("invalid bootstrap identity accepted")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed initialization published destination: %v", err)
+	}
+	engine, err := openService(path, "READ-COMMITTED", "fixture", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"CREATE TABLE t(id INT PRIMARY KEY)", "INSERT INTO t VALUES (42)"} {
+		if _, err := session.Execute(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = openService(path, "READ-COMMITTED", "fixture", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err = engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for statement, expected := range map[string]string{"SELECT id FROM t": "42", "SELECT @@transaction_isolation": `"READ-COMMITTED"`} {
+		result, err := session.Execute(context.Background(), statement)
+		if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0].Value) != expected {
+			t.Fatalf("%s: %+v %v", statement, result, err)
+		}
+	}
+	_ = session.Close()
+	_ = engine.Close()
+
+	legacy := filepath.Join(t.TempDir(), "legacy")
+	engine, err = kernel.Open(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err = engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"CREATE TABLE old(id INT PRIMARY KEY, v TEXT)", "INSERT INTO old VALUES(1, 'legacy')"} {
+		if _, err := session.Execute(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	_ = session.Close()
+	_ = engine.Close()
+	engine, err = openService(legacy, "REPEATABLE-READ", "fixture", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err = engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	result, err := session.Execute(context.Background(), "SELECT v FROM old WHERE id=1")
+	if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0].Value) != `"legacy"` {
+		t.Fatalf("legacy row: %+v %v", result, err)
 	}
 }
 
