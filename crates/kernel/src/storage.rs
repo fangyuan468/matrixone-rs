@@ -6,6 +6,8 @@ pub(crate) mod column_format;
 pub(crate) mod column_write;
 #[path = "storage/column_engine/read.rs"]
 pub(crate) mod column_engine_read;
+#[path = "storage/column_engine/mvcc.rs"]
+pub(crate) mod column_mvcc;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
 use serde::de::{DeserializeSeed, IgnoredAny, SeqAccess, Visitor};
