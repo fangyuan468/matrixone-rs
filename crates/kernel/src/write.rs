@@ -220,7 +220,10 @@ pub(crate) fn index_lock_literal(
     field: &Field,
     context: EvalContext<'_>,
 ) -> Option<Cell> {
-    if !matches!(expr, Expr::Value(Value::Number(..) | Value::Null)) {
+    if !matches!(expr, Expr::Value(Value::Number(..) | Value::Null))
+        && !(matches!(field.kind, Kind::Varchar(_))
+            && matches!(expr, Expr::Value(Value::SingleQuotedString(_))))
+    {
         return None;
     }
     let value = assignment(expr, field, None, &[], context).ok()?;
@@ -933,6 +936,13 @@ pub(crate) fn stage_generation_load(
     match result {
         Ok(reply) => {
             generation.stage().map_err(storage)?;
+            #[cfg(test)]
+            CANCEL_AFTER_GENERATION_STAGE.with(|armed| {
+                if armed.replace(false) {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+            });
+            check_cancel(cancel)?;
             Ok(reply)
         }
         Err(error) => {
@@ -940,6 +950,11 @@ pub(crate) fn stage_generation_load(
             Err(error)
         }
     }
+}
+
+#[cfg(all(test, feature = "rocks-sql"))]
+thread_local! {
+    pub(crate) static CANCEL_AFTER_GENERATION_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(feature = "rocks-sql")]
@@ -2568,6 +2583,14 @@ fn apply_referential_writes(
         #[cfg(test)]
         crate::ownership::checkpoint("index_entries_written")?;
     }
+    #[cfg(all(test, feature = "rocks-sql"))]
+    if !blocks.is_empty() {
+        CANCEL_AFTER_ROWS.with(|armed| {
+            if armed.replace(false) {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+    }
     #[cfg(feature = "rocks-sql")]
     for (schema, prefixes) in blocks {
         if let Some(pending) = pending.as_deref_mut() {
@@ -2586,6 +2609,11 @@ fn apply_referential_writes(
             changes.iter().filter(|(_, value)| value.is_none()).count() as u64
         })
         .sum())
+}
+
+#[cfg(all(test, feature = "rocks-sql"))]
+thread_local! {
+    pub(crate) static CANCEL_AFTER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Apply an already checked branch delta through the normal row/index owner.

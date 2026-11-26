@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — Rocks 写语句检查点与 VARCHAR 唯一键并发（候选）
+
+- Fixed：显式 Rocks 写事务对原生写批、列块提示和 PITR Pending 建立语句边界，失败时联合回退；成功释放嵌套保存点。RC 主键点写支持单列 VARCHAR 唯一索引的规范键锁。
+- Changed：保留现用 Apache-2.0 rocksdb 0.25.0 绑定源码，补充对固定 RocksDB 事务 `PopSavePoint` 的内部适配。
+- Validation：Rocks 受控取消、Go context 超时取消、真实 MySQL 并发与重开探针通过；pristine 官方 select_for_update 整文件仍有失败，精确结果及门禁见事务模块 RESULT。
+- Limitations：不实现通用事务溢写或 redb 多语句检查点；表达式及非主键谓词的部分并发写仍保守排他，不声明完整 MO 兼容。
+
 ### 2026-11-26 — RC 共享写的表级列块检查
 
 - Fixed：Rocks READ COMMITTED 主键点写按目标表当前视图检查列块，避免其他表的列块布局使无块表的异键写入互相阻塞；目标表有块时继续排他。

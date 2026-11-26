@@ -158,13 +158,13 @@ fn shared_writer_upgrades_only_after_other_row_owner_releases() {
 }
 
 #[test]
-fn indexed_write_waits_for_shared_writer_and_preserves_unique_constraint() {
+fn unsupported_indexed_write_waits_for_shared_writer_and_preserves_unique_constraint() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(
         &mut a,
-        "CREATE TABLE q(id INT PRIMARY KEY, v VARCHAR(20) UNIQUE)",
+        "CREATE TABLE q(id INT PRIMARY KEY, v CHAR(20) UNIQUE)",
     );
     sql(&mut a, "INSERT INTO t VALUES(1,10)");
     sql(&mut a, "INSERT INTO q VALUES(1,'10'),(2,'20')");
@@ -194,6 +194,39 @@ fn indexed_write_waits_for_shared_writer_and_preserves_unique_constraint() {
             vec![Cell::Int(2), Cell::Text("20".into())]
         ]
     );
+}
+
+#[test]
+fn varchar_unique_point_writers_keep_row_and_unique_conflicts() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(
+        &mut a,
+        "CREATE TABLE t(id INT PRIMARY KEY, u VARCHAR(25) UNIQUE)",
+    );
+    sql(&mut a, "INSERT INTO t VALUES(1,'one'),(2,'two')");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SELECT * FROM t WHERE id=1 FOR UPDATE");
+    sql(&mut b, "UPDATE t SET u='three' WHERE id=2");
+    sql(&mut a, "UPDATE t SET u='four' WHERE id=1");
+    sql(&mut b, "BEGIN");
+    assert_eq!(
+        b.execute("UPDATE t SET u='four' WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut b, "ROLLBACK");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        b.execute("UPDATE t SET u='four' WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut b, "UPDATE t SET u=NULL WHERE id=2");
+    sql(&mut b, "INSERT INTO t VALUES(3,NULL)");
 }
 
 #[test]

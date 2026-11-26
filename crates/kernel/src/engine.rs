@@ -25,6 +25,8 @@ use std::{
 mod account_sql;
 mod accounts;
 mod bootstrap;
+#[cfg(all(test, feature = "rocks-sql"))]
+mod cancellation_tests;
 mod derived_query;
 mod insert_select;
 mod login_control;
@@ -1018,7 +1020,8 @@ impl Session {
         #[cfg(not(feature = "rocks-sql"))]
         let cache_before = crate::batch::redb_telemetry_enabled()
             .then(|| (Instant::now(), CacheSnapshot::capture(&self.engine.db)));
-        let result = self
+        #[allow(unused_mut)]
+        let mut result = self
             .execute_inner(sql, params, prepare)
             .and_then(|mut reply| {
                 if !prepare {
@@ -1034,6 +1037,12 @@ impl Session {
                 reply.autocommit = self.autocommit;
                 Ok(reply)
             });
+        #[cfg(feature = "rocks-sql")]
+        if let Some(Transaction::Write(tx)) = &self.transaction
+            && let Err(error) = tx.end_statement(result.is_err())
+        {
+            result = Err(storage(format!("statement checkpoint failed: {error}")));
+        }
         self.finish_query_result(query_id.clone());
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stopped.store(true, Ordering::Release);
@@ -2538,7 +2547,11 @@ impl Session {
     ) -> Result<()> {
         self.ensure_transaction_writable()?;
         let write_epoch = match &self.transaction {
-            Some(Transaction::Write(_)) => return Ok(()),
+            Some(Transaction::Write(_tx)) => {
+                #[cfg(feature = "rocks-sql")]
+                _tx.begin_statement().map_err(storage)?;
+                return Ok(());
+            }
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             None => return Ok(()),
         };
@@ -2578,6 +2591,10 @@ impl Session {
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
         self.transaction = Some(Transaction::Write(Box::new(tx)));
+        #[cfg(feature = "rocks-sql")]
+        if let Some(Transaction::Write(tx)) = &self.transaction {
+            tx.begin_statement().map_err(storage)?;
+        }
         #[cfg(feature = "rocks-sql")]
         if let Some(permit) = &mut self.permit {
             permit.may_publish = true;

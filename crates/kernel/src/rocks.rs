@@ -5,7 +5,7 @@ use rocksdb::{
     TransactionDBOptions, TransactionOptions, WriteOptions,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io,
     path::Path,
     sync::{Arc, Condvar, Mutex},
@@ -144,6 +144,7 @@ impl Database {
             generation_bytes: 0,
             generation_count: 0,
             native_savepoint_depth: Cell::new(0),
+            statement: RefCell::new(None),
             history: Default::default(),
             history_drop_savepoints: std::cell::Cell::new(0),
             poisoned: std::cell::Cell::new(false),
@@ -208,6 +209,7 @@ pub(crate) struct WriteTransaction {
     generation_bytes: usize,
     generation_count: usize,
     native_savepoint_depth: Cell<usize>,
+    statement: RefCell<Option<StatementCheckpoint>>,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
     #[cfg(test)]
@@ -216,10 +218,20 @@ pub(crate) struct WriteTransaction {
     poisoned: std::cell::Cell<bool>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
+struct StatementCheckpoint {
+    native: usize,
+    columns: columns::ColumnWrites,
+    history: history::Statement,
+}
 impl WriteTransaction {
-    // RocksDB's C binding cannot pop a successful savepoint. Keep its depth
-    // so an enclosing native checkpoint can unwind every nested savepoint.
-    // This does not checkpoint the Rust-side transaction state.
+    #[cfg(test)]
+    pub(crate) fn history_pending_rows_for_test(&self) -> usize {
+        self.history.row_count()
+    }
+    #[cfg(test)]
+    pub(crate) fn native_savepoint_depth_for_test(&self) -> usize {
+        self.native_savepoint_depth.get()
+    }
     fn native_savepoint(&self) -> Result<usize> {
         let previous = self.native_savepoint_depth.get();
         let next = previous
@@ -228,6 +240,64 @@ impl WriteTransaction {
         self.tx.set_savepoint();
         self.native_savepoint_depth.set(next);
         Ok(previous)
+    }
+
+    fn release_native_savepoint(&self, previous: usize) -> Result<()> {
+        let depth = self.native_savepoint_depth.get();
+        if previous >= depth {
+            return Err(io::Error::other("invalid native savepoint depth"));
+        }
+        for remaining in (previous..depth).rev() {
+            if let Err(error) = self.tx.pop_savepoint() {
+                self.poisoned.set(true);
+                return Err(io::Error::other(error));
+            }
+            self.native_savepoint_depth.set(remaining);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn begin_statement(&self) -> Result<()> {
+        if self.statement.borrow().is_some() {
+            return Ok(());
+        }
+        let history = self.history.begin_statement()?;
+        let native = match self.native_savepoint() {
+            Ok(native) => native,
+            Err(error) => {
+                self.history.end_statement(history, true)?;
+                return Err(error);
+            }
+        };
+        self.statement.replace(Some(StatementCheckpoint {
+            native,
+            columns: self.columns.clone(),
+            history,
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn end_statement(&self, rollback: bool) -> Result<()> {
+        let Some(checkpoint) = self.statement.borrow_mut().take() else {
+            return Ok(());
+        };
+        let result = if rollback {
+            self.rollback_native_savepoint(checkpoint.native)
+        } else {
+            self.release_native_savepoint(checkpoint.native)
+        };
+        if result.is_err() {
+            self.poisoned.set(true);
+            return result;
+        }
+        if rollback {
+            self.columns.restore(&checkpoint.columns);
+        }
+        if let Err(error) = self.history.end_statement(checkpoint.history, rollback) {
+            self.poisoned.set(true);
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn rollback_native_savepoint(&self, previous: usize) -> Result<()> {
@@ -314,7 +384,11 @@ impl WriteTransaction {
         let columns = self.columns.clone();
         let checkpoint = self.native_savepoint().map_err(crate::types::storage)?;
         match operation() {
-            Ok(value) => Ok(value),
+            Ok(value) => {
+                self.release_native_savepoint(checkpoint)
+                    .map_err(crate::types::storage)?;
+                Ok(value)
+            }
             Err(error) => {
                 if let Err(rollback) = self.rollback_native_savepoint(checkpoint) {
                     return Err(crate::types::storage(format!(

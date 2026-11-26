@@ -1,0 +1,93 @@
+//go:build mors_rocks
+
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Exercise the public context-to-native cancellation path with a live write
+// transaction. The separate Rust fault test covers cancellation after row writes.
+func TestRocksStatementContextCancellationPreservesTransaction(t *testing.T) {
+	path := t.TempDir()
+	engine, err := OpenWithTransactionIsolation(path, "READ-COMMITTED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string) Reply {
+		t.Helper()
+		reply, err := session.Execute(context.Background(), query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return reply
+	}
+	exec("CREATE TABLE t(id INT PRIMARY KEY, v INT)")
+	exec("CREATE TABLE prior(id INT PRIMARY KEY)")
+	for start := 0; start < 10000; start += 500 {
+		values := make([]string, 0, 500)
+		for id := start; id < start+500; id++ {
+			values = append(values, fmt.Sprintf("(%d,1)", id))
+		}
+		exec("INSERT INTO t VALUES " + strings.Join(values, ","))
+	}
+	exec("CREATE PITR p FOR TABLE default t RANGE 1 'h'")
+	exec("BEGIN")
+	exec("INSERT INTO prior VALUES(7)")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	_, err = session.Execute(ctx, "UPDATE t SET v=v+1")
+	var native *Error
+	if !errors.As(err, &native) || native.Code != 1317 {
+		t.Fatalf("expected in-flight native cancellation 1317, got %v", err)
+	}
+	if got := exec("SELECT SUM(v) FROM t").Rows; len(got) != 1 || string(got[0][0].Value) != "10000" {
+		t.Fatalf("cancelled write visible in transaction: %+v", got)
+	}
+	reader, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Execute(context.Background(), "SET lock_wait_timeout=1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.Execute(context.Background(), "UPDATE t SET v=2 WHERE id=0")
+	if !errors.As(err, &native) || native.Code != 1205 {
+		t.Fatalf("cancelled statement released transaction lock early: %v", err)
+	}
+	exec("COMMIT")
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine, err = OpenWithTransactionIsolation(path, "READ-COMMITTED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err = engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if got := exec("SELECT SUM(v) FROM t").Rows; len(got) != 1 || string(got[0][0].Value) != "10000" {
+		t.Fatalf("cancelled write survived reopen: %+v", got)
+	}
+	if got := exec("SELECT id FROM prior").Rows; len(got) != 1 || string(got[0][0].Value) != "7" {
+		t.Fatalf("prior write lost: %+v", got)
+	}
+}

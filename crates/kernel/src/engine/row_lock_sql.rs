@@ -310,10 +310,9 @@ fn index_locks(
             !index.is_regular()
                 || index.columns.len() != 1
                 || index.prefix_lengths.iter().any(Option::is_some)
-                || !schema
-                    .fields
-                    .get(index.columns[0])
-                    .is_some_and(|field| field.kind.is_integer())
+                || !schema.fields.get(index.columns[0]).is_some_and(|field| {
+                    field.kind.is_integer() || matches!(field.kind, Kind::Varchar(_))
+                })
         })
     {
         return Ok(None);

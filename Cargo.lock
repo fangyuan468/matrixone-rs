@@ -1833,9 +1833,8 @@ dependencies = [
 [[package]]
 name = "rocksdb"
 version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8d90add70d1d420ee487bce4a1449880a8d147451c6051b2ee5f8354553dcbf"
 dependencies = [
+ "cc",
  "libc",
  "librocksdb-sys",
 ]

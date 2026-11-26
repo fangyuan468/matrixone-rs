@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SUFFIXES = {".go", ".rs", ".py", ".h", ".java"}
+SUFFIXES = {".go", ".rs", ".py", ".h", ".cc", ".java"}
 
 
 def dependency_cycles(graph):

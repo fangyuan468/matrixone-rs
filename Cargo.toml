@@ -1,6 +1,10 @@
 [workspace]
 members = ["crates/kernel", "crates/bridge"]
 resolver = "2"
+exclude = ["third_party/rocksdb"]
+
+[patch.crates-io]
+rocksdb = { path = "third_party/rocksdb" }
 
 [workspace.package]
 version = "0.0.1"

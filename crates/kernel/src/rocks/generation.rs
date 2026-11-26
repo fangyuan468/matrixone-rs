@@ -675,6 +675,10 @@ impl<T: DerefMut<Target = WriteTransaction>> Generation<T> {
             self.tx.rollback_native_savepoint(savepoint)?;
             return Err(error);
         }
+        if let Err(error) = self.tx.release_native_savepoint(savepoint) {
+            self.tx.private_generation = None;
+            return Err(error);
+        }
         self.tx.forget_column_hints();
         if crate::batch::telemetry_enabled() {
             let batch = self.tx.tx.get_writebatch();
@@ -738,7 +742,7 @@ mod tests {
         }])?;
         nested.stage()?;
         assert_eq!(tx.column_budget_left(), column_budget);
-        assert_eq!(tx.native_savepoint_depth.get(), checkpoint + 2);
+        assert_eq!(tx.native_savepoint_depth.get(), checkpoint + 1);
         assert_eq!(
             tx.open_table(crate::storage::ROWS)?
                 .get("second/0001")?

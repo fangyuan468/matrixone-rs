@@ -192,7 +192,8 @@ fn range_start(stamp: u64, length: u32, unit: &str) -> Result<u64> {
     Ok(start.timestamp_nanos_opt().unwrap_or(i64::MIN).max(0) as u64)
 }
 
-type RowPreimages = BTreeMap<(u64, Vec<u8>), Option<Vec<u8>>>;
+type RowPreimageKey = (u64, Vec<u8>);
+type RowPreimages = BTreeMap<RowPreimageKey, Option<Vec<u8>>>;
 
 #[derive(Clone, Default)]
 pub(super) struct Pending {
@@ -201,9 +202,21 @@ pub(super) struct Pending {
     policies: RefCell<Vec<Vec<u8>>>,
     rows: RefCell<RowPreimages>,
     dropped: RefCell<Vec<Vec<u8>>>,
+    statement_rows: RefCell<Option<Vec<RowPreimageKey>>>,
+}
+
+pub(super) struct Statement {
+    enabled: Option<bool>,
+    registrations: usize,
+    policies: usize,
+    dropped: usize,
 }
 
 impl Pending {
+    #[cfg(test)]
+    pub(super) fn row_count(&self) -> usize {
+        self.rows.borrow().len()
+    }
     pub(super) fn restore(&self, saved: &Self) {
         self.enabled.set(saved.enabled.get());
         self.registrations
@@ -211,6 +224,42 @@ impl Pending {
         self.policies.replace(saved.policies.borrow().clone());
         self.rows.replace(saved.rows.borrow().clone());
         self.dropped.replace(saved.dropped.borrow().clone());
+        self.statement_rows
+            .replace(saved.statement_rows.borrow().clone());
+    }
+
+    pub(super) fn begin_statement(&self) -> Result<Statement> {
+        if self.statement_rows.borrow().is_some() {
+            return Err(io::Error::other("nested history statement checkpoint"));
+        }
+        self.statement_rows.replace(Some(Vec::new()));
+        Ok(Statement {
+            enabled: self.enabled.get(),
+            registrations: self.registrations.borrow().len(),
+            policies: self.policies.borrow().len(),
+            dropped: self.dropped.borrow().len(),
+        })
+    }
+
+    pub(super) fn end_statement(&self, checkpoint: Statement, rollback: bool) -> Result<()> {
+        let inserted = self
+            .statement_rows
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| io::Error::other("missing history statement checkpoint"))?;
+        if rollback {
+            self.enabled.set(checkpoint.enabled);
+            self.registrations
+                .borrow_mut()
+                .truncate(checkpoint.registrations);
+            self.policies.borrow_mut().truncate(checkpoint.policies);
+            self.dropped.borrow_mut().truncate(checkpoint.dropped);
+            let mut rows = self.rows.borrow_mut();
+            for key in inserted {
+                rows.remove(&key);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1392,11 +1441,15 @@ impl WriteTransaction {
             return Err(io::Error::other("invalid history row key"));
         }
         let rule = decode_rule(&bytes)?;
-        self.history
-            .rows
-            .borrow_mut()
-            .entry((rule.id, key_bytes.to_vec()))
-            .or_insert_with(|| old.map(<[u8]>::to_vec));
+        let key = (rule.id, key_bytes.to_vec());
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            self.history.rows.borrow_mut().entry(key.clone())
+        {
+            if let Some(inserted) = self.history.statement_rows.borrow_mut().as_mut() {
+                inserted.push(key);
+            }
+            entry.insert(old.map(<[u8]>::to_vec));
+        }
         Ok(())
     }
 
