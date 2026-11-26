@@ -77,12 +77,7 @@ struct Head {
     blocks: Vec<BlockPosition>,
 }
 
-pub(crate) struct RowMutation {
-    pub(crate) row_id: u64,
-    pub(crate) expected: Option<u64>,
-    pub(crate) sort_key: Vec<u8>,
-    pub(crate) row: Option<Row>,
-}
+pub(crate) use crate::rocks::ColumnRowMutation as RowMutation;
 
 /// Call only inside `Publisher::publish_in` while holding the SQL row/key and
 /// constraint locks. expected=None means a never-used RowId, not a deleted row.

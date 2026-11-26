@@ -621,6 +621,7 @@ impl View<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // Carries the existing scan options and visitor across the storage boundary.
     fn column_scan(
         &self,
         name: &str,

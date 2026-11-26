@@ -26,6 +26,13 @@ pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
+pub(crate) struct ColumnRowMutation {
+    pub(crate) row_id: u64,
+    pub(crate) expected: Option<u64>,
+    pub(crate) sort_key: Vec<u8>,
+    pub(crate) row: Option<crate::types::Row>,
+}
+
 struct Inner {
     db: TransactionDB,
     persistent: bool,
@@ -289,7 +296,7 @@ pub(crate) struct WriteTransaction {
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
     pub(crate) column_access: AtomicBool,
-    column_pending: RefCell<Vec<(u64, u64, u64, crate::storage::column_layout::RowMutation)>>,
+    column_pending: RefCell<Vec<(u64, u64, u64, ColumnRowMutation)>>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 struct StatementCheckpoint {
@@ -307,16 +314,14 @@ impl WriteTransaction {
         tenant: u64,
         table: u64,
         index: u64,
-        row: crate::storage::column_layout::RowMutation,
+        row: ColumnRowMutation,
     ) {
         self.column_pending
             .borrow_mut()
             .push((tenant, table, index, row));
     }
 
-    pub(crate) fn take_column_rows(
-        &self,
-    ) -> Vec<(u64, u64, u64, crate::storage::column_layout::RowMutation)> {
+    pub(crate) fn take_column_rows(&self) -> Vec<(u64, u64, u64, ColumnRowMutation)> {
         std::mem::take(&mut *self.column_pending.borrow_mut())
     }
     pub(crate) fn column_candidate(&self) -> bool {

@@ -2137,7 +2137,9 @@ impl Session {
                                     return Err(storage(error));
                                 }
                                 crate::storage::column_mvcc::CommitOutcome::Unknown(error) => {
-                                    return Err(storage(format!("commit outcome unknown: {error}")));
+                                    return Err(storage(format!(
+                                        "commit outcome unknown: {error}"
+                                    )));
                                 }
                             }
                         }

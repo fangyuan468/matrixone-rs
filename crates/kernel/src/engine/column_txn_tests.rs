@@ -38,6 +38,19 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         sql(&mut session, "SELECT v FROM t WHERE id=2").rows,
         vec![vec![Cell::Int(20)]]
     );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE v=10").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id DESC LIMIT 1").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(
+        sql(&mut session, "SELECT v FROM t WHERE id=99")
+            .rows
+            .is_empty()
+    );
     let error = session
         .execute("INSERT INTO t VALUES(3,30),(2,99)", &[], false)
         .unwrap_err();
@@ -51,6 +64,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         "DELETE FROM t WHERE id=1",
         "TRUNCATE TABLE t",
         "INSERT IGNORE INTO t VALUES(5,50)",
+        "CREATE SNAPSHOT saved FOR TABLE default t",
     ] {
         assert!(
             session.execute(statement, &[], false).is_err(),
@@ -103,6 +117,288 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
             vec![Cell::Int(1), Cell::Int(10)],
             vec![Cell::Int(2), Cell::Int(20)]
         ]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_reads_sealed_sql_rows_after_reopen() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "sealed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "INSERT INTO t VALUES(2,20),(1,10)");
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema("default.t").unwrap();
+    let table = schema.id.unwrap();
+    let index = schema.primary_id.unwrap();
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    let ids = [1, 2].map(|id| {
+        let key = column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(id)).unwrap();
+        column_layout::lookup(&read, 0, table, index, &key, 100, 65536)
+            .unwrap()
+            .unwrap()
+    });
+    let block = *reserve_column_ids(&engine.db, ColumnIdKind::Block, 1)
+        .unwrap()
+        .start();
+    let scope = *reserve_column_ids(&engine.db, ColumnIdKind::Generation, 1)
+        .unwrap()
+        .start();
+    let txn = *reserve_column_ids(&engine.db, ColumnIdKind::Transaction, 1)
+        .unwrap()
+        .start();
+    let candidate = column_layout::prepare_seal(
+        &read,
+        0,
+        table,
+        block,
+        &schema.primary,
+        &ids,
+        column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+        CommitOutcome::Committed(_)
+    ));
+    let sealed = engine.db.begin_read().unwrap();
+    let sealed_view = ReadView::borrow_snapshot(&sealed).unwrap();
+    for (id, seq) in ids {
+        assert!(
+            matches!(column_layout::position(&sealed_view, 0, table, id, seq).unwrap(),
+            column_layout::Position::Block { block: actual, .. } if actual == block)
+        );
+    }
+    assert!(
+        sealed
+            .column_object_root()
+            .unwrap()
+            .join(format!("{block:016x}.mobj"))
+            .is_file()
+    );
+    drop(sealed_view);
+    drop(sealed);
+    drop(_access);
+    drop(read);
+    drop(snapshot);
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Int(10)],
+        vec![Cell::Int(2), Cell::Int(20)],
+    ];
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+        expected
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+        expected
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_uses_existing_authorization() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "auth-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut admin = engine.session();
+    sql(&mut admin, "CREATE ROLE r");
+    sql(
+        &mut admin,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    sql(&mut admin, "GRANT ALL ON DATABASE default TO r");
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut root = engine.session_for_user(identity).unwrap();
+    sql(&mut root, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut root, "INSERT INTO t VALUES(1,10)");
+    assert_eq!(
+        sql(&mut root, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    sql(&mut admin, "CREATE ROLE restricted");
+    sql(
+        &mut admin,
+        "CREATE USER denied IDENTIFIED BY 'synthetic' DEFAULT ROLE restricted",
+    );
+    let identity = engine
+        .internal_account_user("sys", "denied", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut denied = engine.session_for_user(identity).unwrap();
+    for statement in ["SELECT * FROM t", "INSERT INTO t VALUES(2,20)"] {
+        assert_eq!(
+            denied.execute(statement, &[], false).unwrap_err().code,
+            20101
+        );
+    }
+    drop(denied);
+    drop(root);
+    drop(admin);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_read_snapshots_follow_isolation() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "isolation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut repeatable = engine.session();
+    let mut committed = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "INSERT INTO t VALUES(1,10)");
+    sql(
+        &mut committed,
+        "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+    );
+    sql(&mut repeatable, "BEGIN");
+    sql(&mut committed, "BEGIN");
+    let initial = vec![vec![Cell::Int(1), Cell::Int(10)]];
+    assert_eq!(
+        sql(&mut repeatable, "SELECT id,v FROM t ORDER BY id").rows,
+        initial
+    );
+    assert_eq!(
+        sql(&mut committed, "SELECT id,v FROM t ORDER BY id").rows,
+        initial
+    );
+    sql(&mut writer, "INSERT INTO t VALUES(2,20)");
+    assert_eq!(
+        sql(&mut repeatable, "SELECT id,v FROM t ORDER BY id").rows,
+        initial
+    );
+    assert_eq!(
+        sql(&mut committed, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    sql(&mut repeatable, "ROLLBACK");
+    sql(&mut committed, "ROLLBACK");
+    drop(repeatable);
+    drop(committed);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_committed_rows_survive_process_kill() {
+    const ENV: &str = "MORS_COLUMN_SQL_KILL_TEST_PATH";
+    if let Some(path) = std::env::var_os(ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "kill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("engine::column_txn_tests::column_sql_committed_rows_survive_process_kill")
+        .env(ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !path.join("ready").exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "SQL child exited before commit"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("SQL child did not commit in time");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=2").rows,
+        vec![vec![Cell::Int(20)]]
     );
     drop(session);
     drop(engine);
