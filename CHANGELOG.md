@@ -70,6 +70,18 @@
 - Limitations：候选未验收；多列 json_value 自然语言和短语、CLONE/临时表的倒排构建及部分 UTF-8 截断未实现。统计查询期从 posting 归并，可能回退基础表扫描；旧 reader 和跨模块格式/写入合流尚未验证。事务模块已复现普通写入后取消仍残留写集，全文共同写入口须联合复验。
 - Changed：在兼容记录补全固定 MO 查询期从索引聚合文档数、长度和词频的源码证据与 Rust 对照；不引入新磁盘格式。
 - Validation：rocks-sql FULLTEXT 定向测试 20 项通过（含双 parser 的倒排路径反证）；真实 mysql CLI 覆盖两种 parser 的 TF-IDF/BM25、回滚及提交后强杀重开。pristine 官方 jsonvalue.sql 为 37 通过 / 1 失败（多列短语拒绝）；membership 和 pushdown 原例通过，其他官方原例有失败及大表超时，详见兼容记录。完整门禁及跨模块取消联测仍未完成。
+### 2026-11-26 — Rocks 数据库 PITR 有界候选
+
+- Added：记录事务化目录前像与策略目录基线，仅在历史和当前目录、表身份及受支持形状均一致时恢复数据库内各表；旧策略以迁移提交时点建立新基线。
+- Validation：Rocks 定向、模拟 v5→v7 的迁移及目录写入故障/强杀、真实 MySQL 的基线旧库升级和旧 reader 拒绝；redb 无主键 SQL 守护通过。完整官方回放和合流验收尚未通过。
+- Limitations：不重建发生变化的数据库对象、schema、权限或复杂依赖；PITR 历史不 GC，transactions 取消原子性和 branches v84 互操作须在合流树验证。
+
+### 2026-11-26 — Rocks 无主键表 PITR 候选
+
+- Added：受限普通无主键表使用表内物理行键保存 PITR 前像，旧层级策略在启动迁移时从真实提交点登记受支持表。
+- Fixed：重复 PITR 名称及目标的错误文本按固定 MO 入口对齐。
+- Validation：Rocks 定向测试、模拟 v5 故障注入及强杀迁移、真实 MySQL 临时服务窄测结果保存在任务回执；官方原文件和完整验收未通过或未完成。
+- Limitations：数据库整体恢复、历史 schema 和 GC 未实现；旧二进制升级未实测，事务取消回滚和 branches 联合身份须在合流后验证。
 
 ### 2026-11-26 — 合流验证候选
 
