@@ -1,5 +1,5 @@
 //! Transaction-local persistent identities for databases, relations and indexes.
-use crate::kv::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
+use crate::kv::{Database, ReadableTable, WriteTransaction};
 use crate::storage::{CATALOG, DATABASE_IDS, DATABASES, FORMAT};
 use crate::types::{Result, Schema, storage};
 use std::collections::BTreeSet;
@@ -8,13 +8,6 @@ use std::ops::RangeInclusive;
 const FIRST_USER_ID: u64 = 100;
 const RELATION_HIGH_WATER: &str = "last_relation_id";
 const INDEX_HIGH_WATER: &str = "last_index_id";
-const COLUMN_COUNTERS: [&str; 4] = [
-    "column_last_row_id",
-    "column_last_block_id",
-    "column_last_transaction_id",
-    "column_last_generation_id",
-];
-
 /// Separate persistent namespaces; transaction and maintenance task IDs share
 /// one namespace because both may address private fragments.
 #[allow(dead_code)]
@@ -26,80 +19,37 @@ pub(crate) enum ColumnIdKind {
     Generation,
 }
 
-/// Reserve before opening a business write transaction: the database writer
-/// gate is not reentrant. An unused reservation is deliberately never returned.
 #[allow(dead_code)]
 pub(crate) fn reserve_column_ids(
     db: &Database,
     kind: ColumnIdKind,
     count: u64,
 ) -> Result<RangeInclusive<u64>> {
-    if count == 0 {
-        return Err(storage("empty column identity reservation"));
-    }
-    let counter = match kind {
-        ColumnIdKind::Row => COLUMN_COUNTERS[0],
-        ColumnIdKind::Block => COLUMN_COUNTERS[1],
-        ColumnIdKind::Transaction => COLUMN_COUNTERS[2],
-        ColumnIdKind::Generation => COLUMN_COUNTERS[3],
-    };
     let tx = db.begin_write().map_err(storage)?;
-    let (first, last) = {
-        let mut format = tx.open_table(FORMAT).map_err(storage)?;
-        let mut present = 0;
-        for name in COLUMN_COUNTERS {
-            if format.get(name).map_err(storage)?.is_some() {
-                present += 1;
-            }
-        }
-        if present == 0 {
-            // The baseline allowed caller-chosen IDs. Without durable high
-            // watermarks an existing key may already carry any one of them.
-            // Refuse automatic bootstrap rather than reuse a persisted ID.
-            let view = db.begin_read().map_err(storage)?;
-            for prefix in [
-                &[1, 2][..],
-                &[1, 3],
-                &[1, 4],
-                &[1, 5],
-                &[1, 6],
-                &[1, 7],
-                &[1, 8],
-                &[1, 9, 3],
-                &[1, 9, 4],
-            ] {
-                if view
-                    .column_page(prefix, prefix, 1)
-                    .map_err(storage)?
-                    .next()
-                    .transpose()
-                    .map_err(storage)?
-                    .is_some()
-                {
-                    return Err(storage(
-                        "column identity bootstrap requires existing-key migration",
-                    ));
-                }
-            }
-            for name in COLUMN_COUNTERS {
-                format.insert(name, 0).map_err(storage)?;
-            }
-        } else if present != COLUMN_COUNTERS.len() {
-            return Err(storage("incomplete column identity counters"));
-        }
-        let previous = format
-            .get(counter)
-            .map_err(storage)?
-            .map_or(0, |v| v.value());
-        let last = previous
-            .checked_add(count)
-            .ok_or_else(|| crate::types::Error::resource("column identities exhausted"))?;
-        let first = previous + 1;
-        format.insert(counter, last).map_err(storage)?;
-        (first, last)
+    reserve_column_ids_in(&tx, kind, count)
+}
+
+/// Reserves durable identities while retaining the caller's existing lease.
+/// Reservations survive business rollback; an uncertain sync requires reopen.
+#[allow(dead_code)]
+pub(crate) fn reserve_column_ids_in(
+    tx: &WriteTransaction,
+    kind: ColumnIdKind,
+    count: u64,
+) -> Result<RangeInclusive<u64>> {
+    let index = match kind {
+        ColumnIdKind::Row => 0,
+        ColumnIdKind::Block => 1,
+        ColumnIdKind::Transaction => 2,
+        ColumnIdKind::Generation => 3,
     };
-    tx.commit().map_err(storage)?;
-    Ok(first..=last)
+    tx.column_reserve_ids(index, count).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::OutOfMemory {
+            crate::types::Error::resource("column identities exhausted")
+        } else {
+            storage(error)
+        }
+    })
 }
 
 fn allocate(tx: &WriteTransaction, counter: &str) -> Result<u64> {
@@ -373,6 +323,91 @@ mod column_id_tests {
             assert_eq!(view.column_get(column_key(1, 2, 2, 0)).unwrap(), None);
         }
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn shared_reservations_are_atomic_and_survive_rollback() {
+        use std::sync::{Arc, Barrier};
+        let db = Arc::new(
+            Database::builder()
+                .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let shared = db.begin_shared_write().unwrap();
+        assert!(reserve_column_ids_in(&shared, ColumnIdKind::Row, 1).is_err());
+        drop(shared);
+        assert_eq!(
+            reserve_column_ids(&db, ColumnIdKind::Row, 1).unwrap(),
+            1..=1
+        );
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db = Arc::clone(&db);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                let tx = db.begin_shared_write().unwrap();
+                barrier.wait();
+                let ids = reserve_column_ids_in(&tx, ColumnIdKind::Transaction, 4).unwrap();
+                tx.abort().unwrap();
+                ids
+            }));
+        }
+        let mut ids = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=32).collect::<Vec<_>>());
+        assert_eq!(
+            reserve_column_ids(&db, ColumnIdKind::Transaction, 1).unwrap(),
+            33..=33
+        );
+    }
+
+    #[test]
+    fn reservation_sync_failure_requires_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-column-id-failure-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        {
+            let db = Database::builder().create(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.fail_after_column_sync_for_test();
+            assert!(reserve_column_ids_in(&tx, ColumnIdKind::Row, 1).is_err());
+            assert!(
+                reserve_column_ids_in(&tx, ColumnIdKind::Row, 1)
+                    .unwrap_err()
+                    .message
+                    .contains("reopen")
+            );
+            drop(tx);
+        }
+        {
+            let db = Database::builder().open(&path).unwrap();
+            assert_eq!(
+                reserve_column_ids(&db, ColumnIdKind::Row, 1).unwrap(),
+                2..=2
+            );
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_rejects_own_uncommitted_column_identity() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.column_put(column_key(1, 2, 1, 0), b"untracked").unwrap();
+        assert!(reserve_column_ids_in(&tx, ColumnIdKind::Block, 1).is_err());
+        tx.abort().unwrap();
+        assert_eq!(
+            reserve_column_ids(&db, ColumnIdKind::Block, 1).unwrap(),
+            1..=1
+        );
     }
 
     #[test]

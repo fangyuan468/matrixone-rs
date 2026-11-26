@@ -174,3 +174,150 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn session_writer_stages_private_fragments_under_both_leases() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids, reserve_column_ids_in};
+    use crate::storage::column_format::private_key;
+    use crate::storage::column_write::{Mutation, PrivateWrites, StagedRow};
+    use std::mem::size_of;
+
+    for (isolation, shared) in [
+        (TransactionIsolation::Snapshot, false),
+        (TransactionIsolation::ReadCommitted, true),
+    ] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-column-session-stage-{}-{}-{shared}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_with_isolation(&path, isolation).unwrap();
+        let publisher = Publisher::open(&engine.db).unwrap();
+        if shared {
+            reserve_column_ids(&engine.db, ColumnIdKind::Row, 1).unwrap();
+        }
+        let mut writer = engine.session();
+        sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut writer, "INSERT INTO t VALUES(1,10)");
+        let before = publisher.read_view().unwrap();
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "UPDATE t SET v=20 WHERE id=1");
+        assert_eq!(writer.permit.as_ref().unwrap().shared, shared);
+        let Some(Transaction::Write(tx)) = writer.transaction.take() else {
+            panic!("missing session writer")
+        };
+        let owner = *reserve_column_ids_in(&tx, ColumnIdKind::Transaction, 1)
+            .unwrap()
+            .start();
+        let generation = *reserve_column_ids_in(&tx, ColumnIdKind::Generation, 1)
+            .unwrap()
+            .start();
+        let make = || {
+            PrivateWrites::new(
+                1,
+                2,
+                owner,
+                generation,
+                false,
+                4,
+                4 * size_of::<StagedRow>() + 128,
+                4,
+                512,
+            )
+            .unwrap()
+        };
+        let mutation = |value: &'static [u8]| Mutation {
+            row_id: 1,
+            sort_key: Box::from(&b""[..]),
+            value: Some(Box::from(value)),
+        };
+        let mut writes = make();
+        writes.push(mutation(b"first")).unwrap();
+        let savepoint = writes.savepoint();
+        tx.begin_statement().unwrap();
+        tx.column_put([1, 4, 98], b"rolled back").unwrap();
+        writes.push(mutation(b"discarded")).unwrap();
+        writes.stage_in(&tx).unwrap();
+        let mut retry = make();
+        retry.push(mutation(b"first")).unwrap();
+        retry.push(mutation(b"discarded")).unwrap();
+        retry.stage_in(&tx).unwrap();
+        assert_eq!(writes.fragments(), retry.fragments());
+        let mut conflict = make();
+        conflict.push(mutation(b"different")).unwrap();
+        assert!(
+            conflict
+                .stage_in(&tx)
+                .unwrap_err()
+                .to_string()
+                .contains("identity reused")
+        );
+        tx.end_statement(true).unwrap();
+        writes.rollback(savepoint).unwrap();
+        assert!(tx.column_get([1, 4, 98]).unwrap().is_none());
+        writes.push(mutation(b"last")).unwrap();
+        writes.stage_in(&tx).unwrap();
+        let private = private_key(1, 2, owner, generation, 0);
+        assert!(before.snapshot().column_get(&private).unwrap().is_none());
+        assert!(
+            publisher
+                .read_view()
+                .unwrap()
+                .snapshot()
+                .column_get([1, 4, 99])
+                .unwrap()
+                .is_none()
+        );
+        let staged_view = engine.db.begin_read().unwrap();
+        let outcome = Publisher::publish_in(*tx, owner, None, None, |tx, seq| {
+            writes.apply(tx, &staged_view, seq, |tx, _, row| {
+                tx.column_put([1, 4, 99], row.mutation.value.as_deref().unwrap())
+            })
+        });
+        assert!(matches!(outcome, CommitOutcome::Committed(_)));
+        writer.permit.take();
+        writer.logical.take();
+        assert!(before.snapshot().column_get([1, 4, 99]).unwrap().is_none());
+        assert_eq!(
+            publisher
+                .read_view()
+                .unwrap()
+                .snapshot()
+                .column_get([1, 4, 99])
+                .unwrap(),
+            Some(b"last".to_vec())
+        );
+        drop(staged_view);
+        drop(before);
+        drop(writer);
+        drop(engine);
+        let engine = Engine::open_with_isolation(&path, isolation).unwrap();
+        assert!(
+            engine
+                .db
+                .begin_read()
+                .unwrap()
+                .column_get(private)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            engine
+                .db
+                .begin_read()
+                .unwrap()
+                .column_get([1, 4, 99])
+                .unwrap(),
+            Some(b"last".to_vec())
+        );
+        assert_eq!(
+            reserve_column_ids(&engine.db, ColumnIdKind::Transaction, 1).unwrap(),
+            (owner + 1)..=(owner + 1)
+        );
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

@@ -401,12 +401,20 @@ impl PrivateWrites {
         });
         Ok(())
     }
-    /// Uses an independent synchronous RocksDB transaction. Never call while
-    /// holding an exclusive SQL writer lease: that would deadlock the owner.
-    /// On an uncertain commit, freeze the buffer. Reopen the database before
-    /// retrying the same ID, so an unsynced in-memory value cannot count as
-    /// evidence of a durable fragment.
-    pub(crate) fn stage(&mut self, db: &Database) -> io::Result<()> {
+    /// Test adapter for older fixtures that do not own a writer lease.
+    #[cfg(test)]
+    fn stage(&mut self, db: &Database) -> io::Result<()> {
+        let tx = db.begin_write()?;
+        self.stage_in(&tx)
+    }
+    /// Stage through an existing lease. A failed synchronous write has an
+    /// uncertain outcome: retain the buffer and reopen before retrying its ID.
+    pub(crate) fn stage_in(&mut self, tx: &WriteTransaction) -> io::Result<()> {
+        if self.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before publish",
+            ));
+        }
         if self.buffer.len() == 0 {
             return Ok(());
         }
@@ -451,18 +459,13 @@ impl PrivateWrites {
                 first_sequence,
                 end_sequence,
             };
-            let tx = db.begin_write()?;
-            match tx.column_lock(reference.key())? {
-                Some(existing) if existing != bytes => {
-                    return Err(invalid(
-                        "private fragment identity reused with different contents",
-                    ));
+            match tx.column_stage_private(&reference.key(), &bytes) {
+                Ok(()) => {}
+                Err(error) => {
+                    attempted_commit = error.kind() == io::ErrorKind::Other;
+                    return Err(error);
                 }
-                Some(_) => {}
-                None => tx.column_put(reference.key(), &bytes)?,
             }
-            attempted_commit = true;
-            tx.commit()?;
             staged = Some(reference);
             Ok(())
         });
@@ -752,8 +755,10 @@ mod tests {
         assert!(a.stage(&db).unwrap_err().to_string().contains("budget"));
         assert_eq!(a.get(&db, 2).unwrap().unwrap().mutation.value, None);
         let tx = db.begin_write().unwrap();
-        tx.column_put(a.fragments()[0].key(), b"corrupt").unwrap();
-        tx.commit().unwrap();
+        assert!(tx.column_put(a.fragments()[0].key(), b"corrupt").is_err());
+        tx.corrupt_private_for_test(&a.fragments()[0].key(), b"corrupt")
+            .unwrap();
+        drop(tx);
         assert!(a.get(&db, 1).unwrap_err().to_string().contains("fragment"));
         let mut tiny = PrivateWrites::new(
             1,
@@ -776,6 +781,140 @@ mod tests {
         );
         tiny.rollback(0).unwrap();
         assert!(tiny.get(&db, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_writers_serialize_conflicting_private_identity() {
+        use std::sync::{Arc, Barrier};
+        let db = Arc::new(
+            Database::builder()
+                .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = [b"one".as_slice(), b"two".as_slice()]
+            .into_iter()
+            .map(|value| {
+                let db = Arc::clone(&db);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let tx = db.begin_shared_write().unwrap();
+                    let mut writes = PrivateWrites::new(
+                        1,
+                        2,
+                        3,
+                        4,
+                        false,
+                        1,
+                        size_of::<StagedRow>() + 32,
+                        1,
+                        128,
+                    )
+                    .unwrap();
+                    writes.push(mutation(1, b"", Some(value))).unwrap();
+                    barrier.wait();
+                    writes.stage_in(&tx).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            outcomes
+                .iter()
+                .any(|r| r.as_ref().is_err_and(|e| e.contains("identity reused")))
+        );
+    }
+
+    #[test]
+    fn borrowed_sync_failure_freezes_writer_until_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-private-sync-failure-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let make = || {
+            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 1, 128).unwrap()
+        };
+        {
+            let db = Database::builder().create(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut writes = make();
+            writes.push(mutation(1, b"", Some(b"one"))).unwrap();
+            tx.fail_next_column_sync_for_test();
+            assert!(writes.stage_in(&tx).is_err());
+            assert!(writes.fragments().is_empty());
+            assert_eq!(
+                writes.push(mutation(2, b"", None)).unwrap_err().0,
+                BufferError::StagePending
+            );
+            let mut retry = make();
+            retry.push(mutation(1, b"", Some(b"one"))).unwrap();
+            assert!(
+                retry
+                    .stage_in(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("reopen")
+            );
+            drop(tx);
+        }
+        {
+            let db = Database::builder().open(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut retry = make();
+            retry.push(mutation(1, b"", Some(b"one"))).unwrap();
+            retry.stage_in(&tx).unwrap();
+            assert_eq!(retry.fragments().len(), 1);
+            assert!(tx.column_stage_private(&[1, 4], b"bad").is_err());
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn uncertain_private_sync_reopens_and_verifies_identity() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-private-uncertain-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let make = || {
+            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 1, 128).unwrap()
+        };
+        {
+            let db = Database::builder().create(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut writes = make();
+            writes.push(mutation(1, b"", Some(b"one"))).unwrap();
+            tx.fail_after_column_sync_for_test();
+            assert!(writes.stage_in(&tx).is_err());
+            let mut retry = make();
+            retry.push(mutation(1, b"", Some(b"one"))).unwrap();
+            assert!(
+                retry
+                    .stage_in(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("reopen")
+            );
+        }
+        {
+            let db = Database::builder().open(&path).unwrap();
+            let tx = db.begin_write().unwrap();
+            let mut retry = make();
+            retry.push(mutation(1, b"", Some(b"one"))).unwrap();
+            retry.stage_in(&tx).unwrap();
+            let mut conflict = make();
+            conflict.push(mutation(1, b"", Some(b"different"))).unwrap();
+            assert!(
+                conflict
+                    .stage_in(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("identity reused")
+            );
+        }
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
