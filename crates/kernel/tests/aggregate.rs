@@ -473,6 +473,60 @@ fn compiled_decimal_arguments_match_staged_scalar_evaluation() {
 }
 
 #[test]
+fn compiled_decimal_literal_operands_keep_exact_values() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE decimal_operands(id INT,d DECIMAL(20,2))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO decimal_operands VALUES (1,NULL),(2,9007199254740993.25)",
+    );
+    let query = "SELECT ANY_VALUE(d+0.25),ANY_VALUE(0.25+d),\
+                 ANY_VALUE(d+(-0.25)) FROM decimal_operands WHERE id>?";
+    session.execute(query, &[], true).unwrap();
+    let expected = vec![vec![
+        Cell::Decimal("9007199254740993.50".into()),
+        Cell::Decimal("9007199254740993.50".into()),
+        Cell::Decimal("9007199254740993.00".into()),
+    ]];
+    assert_eq!(
+        session.execute(query, &[Cell::Int(0)], false).unwrap().rows,
+        expected
+    );
+    assert_eq!(
+        session.execute(query, &[Cell::Int(2)], false).unwrap().rows,
+        vec![vec![Cell::Null; 3]]
+    );
+    assert_eq!(
+        session.execute(query, &[Cell::Int(1)], false).unwrap().rows,
+        expected
+    );
+    let direct = sql(
+        &mut session,
+        "SELECT SUM(d+0.25),AVG(0.25+d) FROM decimal_operands",
+    );
+    let staged = sql(
+        &mut session,
+        "SELECT SUM(a),AVG(b) FROM \
+         (SELECT d+0.25 AS a,0.25+d AS b FROM decimal_operands) evaluated",
+    );
+    assert_eq!(direct.rows, staged.rows);
+    let direct_float = sql(
+        &mut session,
+        "SELECT ANY_VALUE(d+2.5e-1) FROM decimal_operands",
+    );
+    let staged_float = sql(
+        &mut session,
+        "SELECT ANY_VALUE(a) FROM \
+         (SELECT d+2.5e-1 AS a FROM decimal_operands) evaluated",
+    );
+    assert_eq!(direct_float.rows, staged_float.rows);
+}
+
+#[test]
 fn numeric_aggregates_reject_overflow_and_invalid_types_in_queries_and_views() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
