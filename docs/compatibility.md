@@ -61,7 +61,7 @@ Rocks generation 暂存的原生保存点由事务 owner 跟踪深度，允许�
 
 **Unverified（OUTFILE 导出，2026-11-26）：** 现有解析拒绝 `SELECT INTO OUTFILE`，未实现文件写入；两后端的定向守护验证不同权限、租户及隔离临时路径不会创建或覆盖文件。当前本地 LOAD 读取未提供租户写入根目录或可复用的文件写授权，不能据此开放 OUTFILE。固定 MO 使用 ETL 文件服务，提供 CSV、stage 等不同路径和选项；本树均未验收。干净 tester 的官方 `stage/export_format.sql` 为 22 通过、79 失败、0 忽略，详细失败见 backend-check RESULT。
 
-**Partially confirmed（LOCAL 文本客户端流，2026-11-26）：** redb 临时服务由真实 mysql 客户端验证正常导入、回滚、畸形输入、客户端及服务端能力关闭，以及上传中服务上下文取消无残留；上传中断与权限前置拒绝另经协议探针验证，6 MiB 多记录可跨越普通命令的 4 MiB 限额。候选以 256 MiB 有界客户端流复用已有文本 LOAD 写路径，Parquet LOCAL 明确拒绝；现有字符串转换单字段限 4 MiB，5 MiB 字段实际返回 1037。Rocks、官方用例及事务提交阶段取消原子性仍待验收，MO `local_infile` 系统变量尚未实现。见 [ADR 0177](adr/0177-local-infile-stream.md)。
+**Partially confirmed（LOCAL 文本客户端流，2026-11-26）：** redb 与 Rocks 临时服务由真实 mysql 客户端验证正常导入、回滚、畸形输入、客户端及服务端能力关闭，以及上传中服务上下文取消无残留；上传中断与权限前置拒绝另经协议探针验证，6 MiB 多记录可跨越普通命令的 4 MiB 限额。Rocks 的 256 MiB wire 总预算越界协议探针拒绝上传且无残留；5 MiB 字段在两后端均触及现有 4 MiB 字符串转换限制并返回 1037。固定 MO 官方文件 pristine 回放中，指定 LOCAL Parquet 拒绝用例通过，指定 10 条 LOCAL CSV 语句失败（变量列未实现或默认严格模式字段数差异）。MO `local_infile` 系统变量尚未实现，事务提交阶段取消原子性须在合流后复验，完整门禁未运行；最终 redb 上 Parquet 诊断修正后的重建受磁盘预警中断。见 [ADR 0177](adr/0177-local-infile-stream.md)。
 
 **Partially confirmed（文本 LOAD，2026-11-26）：** 默认双引号与反斜杠的字段可包含分隔符、换行和引号，`IGNORE n LINES` 按完整记录跳头。字段按目标类型处理：文本保留空串和空白，非文本裁剪空白，空数值在串行模式为 NULL、显式请求并行时为零；显式 `\\N` 和未引用 `NULL` 保持 NULL。两后端验证列映射、约束与批后错误回滚，Rocks 另覆盖原权限与写入路径。干净 tester 的官方 `issue_24211.sql` 为 11/11，`load_data.sql` 为 210 通过、153 失败、2 忽略；完整兼容未验收。LOCAL 客户端流验收、自定义 NULL 映射、独立空数值配置、OUTFILE、多字节终止符及其他 CSV 选项仍未完成，空行和注释行的 MO 处理尚未对齐；TPC-H 原目录无 LOAD 语句。见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
 

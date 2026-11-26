@@ -1,11 +1,12 @@
 # Changelog
 
-### 2026-11-26 — 客户端文本 LOAD（待验收）
+### 2026-11-26 — 客户端文本 LOAD（部分验收）
 
 - Added：MySQL LOCAL 能力协商与客户端分包接收，使用有界流和已有文本解析、写事务及 generation 暂存；空包完成，断连和取消作为错误。可通过 `--disable-local-infile` 禁用。ABI 增至 14.1。
 - Changed：官方回放器增加显式 `--allow-local-infile`，供隔离测试器向其自行启动的临时服务上传夹具，并将开关写入回放清单。
-- Validation：redb 临时服务上真实 mysql CLI 流、能力关闭、事务回滚、输入断开、上传中服务上下文取消和 6 MiB 多记录通过；双后端、官方回放和完整门禁仍待验收，详见本轮 local-load RESULT。
-- Limitations：LOCAL 仅支持既有文本选项，Parquet 及变量列拒绝；输入总 wire 预算 256 MiB，字符串转换有既有 4 MiB 限额，单条记录及非流式目标仍有既有 16 MiB 预算；尚不声明完整 MO 兼容或取消原子性验收。
+- Fixed：LOCAL Parquet 拒绝诊断按固定 MO 用例对齐。
+- Validation：redb 和 Rocks 临时服务的真实 mysql 流、能力关闭、事务回滚、输入断开、上传中服务上下文取消及 6 MiB 多记录通过；Rocks 上 256 MiB wire 预算越界拒绝且无残留。pristine 官方回放的指定 LOCAL Parquet 用例通过，指定 LOCAL CSV 语句均失败；完整结果见本轮 local-load RESULT。
+- Limitations：LOCAL 仅支持既有文本选项，Parquet 及变量列拒绝；`local_infile` 系统变量未实现。输入总 wire 预算 256 MiB，字符串转换有既有 4 MiB 限额，单条记录及非流式目标仍有既有 16 MiB 预算；官方 CSV 默认严格模式字段数差异、合流后的提交阶段取消原子性和完整门禁仍待验收。
 
 ### 2026-11-26 — 合流验证候选
 

@@ -520,9 +520,7 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
                     .get("format")
                     .is_some_and(|v| v.eq_ignore_ascii_case("parquet"))
                 {
-                    return Err(unsupported(
-                        "LOAD DATA LOCAL is not implemented for Parquet",
-                    ));
+                    return Err(unsupported("load parquet local is not yet implemented"));
                 }
                 if options
                     .get("format")

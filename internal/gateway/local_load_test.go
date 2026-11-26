@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -19,6 +20,80 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	driver "github.com/go-sql-driver/mysql"
 )
+
+// This opt-in wire test sends nearly 256 MiB but deliberately makes the
+// consumer fail early, keeping fixture storage small while the gateway drains.
+func TestLocalLoadTotalWireBudget(t *testing.T) {
+	if os.Getenv("MORS_TEST_LOCAL_BUDGET") != "1" {
+		t.Skip("set MORS_TEST_LOCAL_BUDGET=1 to exercise the 256 MiB wire limit")
+	}
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	config := driver.NewConfig()
+	config.User, config.Passwd, config.Net, config.Addr, config.DBName = "fixture", "fixture-only", "tcp", listener.Addr().String(), "default"
+	db, err := sql.Open("mysql", config.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	execSQL(t, db, "CREATE TABLE budget_t(id INT PRIMARY KEY)")
+	conn, err := client.Connect(listener.Addr().String(), "fixture", "fixture-only", "default", func(c *client.Conn) error { c.SetCapability(mysql.CLIENT_LOCAL_FILES); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(120 * time.Second))
+	conn.ResetSequence()
+	packet := append(make([]byte, 4), mysql.COM_QUERY)
+	packet = append(packet, "LOAD DATA LOCAL INFILE 'client' INTO TABLE budget_t"...)
+	if err := conn.WritePacket(packet); err != nil {
+		t.Fatal(err)
+	}
+	request, err := conn.ReadPacket()
+	if err != nil || len(request) == 0 || request[0] != 0xfb {
+		t.Fatalf("request=%x err=%v", request, err)
+	}
+	const payloadSize = 8 * 1024 * 1024
+	payload := append(make([]byte, 4), bytes.Repeat([]byte("x\n"), payloadSize/2)...)
+	copy(payload[4:], "1\n") // some valid input precedes the failing rows
+	for i := 0; i < 31; i++ {
+		if err := conn.WritePacket(payload); err != nil {
+			t.Fatalf("frame %d was rejected before the wire limit: %v", i, err)
+		}
+	}
+	// The next body would fit only if packet headers were omitted from the
+	// 256 MiB accounting. Send its header alone: the server must close without
+	// waiting for the advertised 8 MiB body.
+	if _, err := conn.Conn.Conn.Write([]byte{0, 0, 128, conn.Sequence}); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if _, err := conn.ReadPacket(); err == nil {
+		t.Fatal("over-budget upload received a success response")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("server waited for an over-budget frame body")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM budget_t").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("over-budget upload left rows: %d, %v", count, err)
+	}
+}
 
 // cancelDuringUpload observes actual socket reads, so cancellation cannot fire
 // before the mysql client has started transferring its local file.
@@ -168,6 +243,20 @@ func TestLocalLoadRealMysqlAndDisconnect(t *testing.T) {
 	}
 	if out, err := run("0", statement); err == nil {
 		t.Fatalf("disabled client accepted local file: %s", out)
+	}
+	parquet := "LOAD DATA LOCAL INFILE {'filepath'='client-only.parquet', 'format'='parquet'} INTO TABLE local_t"
+	if out, err := run("1", parquet); err == nil || !strings.Contains(out, "load parquet local is not yet implemented") {
+		t.Fatalf("LOCAL Parquet should fail before transfer: %v: %s", err, out)
+	}
+	if err := os.WriteFile(path, []byte("3000,"+strings.Repeat("v", 5*1024*1024)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("1", statement); err == nil || !strings.Contains(out, "1037") {
+		t.Fatalf("oversized field should hit existing conversion limit: %v: %s", err, out)
+	}
+	var oversizedRows int
+	if err := db.QueryRow("SELECT count(*) FROM local_t WHERE id=3000").Scan(&oversizedRows); err != nil || oversizedRows != 0 {
+		t.Fatalf("oversized field left rows: count=%d error=%v", oversizedRows, err)
 	}
 	// The client stream has its own budget, independent of the 4 MiB command
 	// limit. Multiple small fields also respect the string conversion limit.

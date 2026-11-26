@@ -62,6 +62,57 @@ func TestLocalLoadPreCancelledContext(t *testing.T) {
 	}
 }
 
+func TestLocalLoadCancellationPreservesRollback(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	for _, query := range []string{"CREATE TABLE target(id INT PRIMARY KEY, v TEXT)", "CREATE TABLE marker(id INT PRIMARY KEY)", "BEGIN", "INSERT INTO marker VALUES (1)"} {
+		if _, err := session.Execute(context.Background(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err = session.ExecuteLocal(ctx, "LOAD DATA LOCAL INFILE 'client' INTO TABLE target FIELDS TERMINATED BY ','", func(push func([]byte) error) error {
+		for batch := 0; batch < 30; batch++ {
+			var rows strings.Builder
+			for row := 0; row < 512; row++ {
+				fmt.Fprintf(&rows, "%d,value\n", batch*512+row)
+			}
+			if err := push([]byte(rows.String())); err != nil {
+				return err
+			}
+		}
+		cancel()
+		return context.Canceled
+	})
+	if err == nil {
+		t.Fatal("cancelled LOCAL upload succeeded")
+	}
+	for query, expected := range map[string]string{"SELECT count(*) FROM target": "0", "SELECT count(*) FROM marker": "1"} {
+		reply, err := session.Execute(context.Background(), query)
+		if err != nil || len(reply.Rows) != 1 || string(reply.Rows[0][0].Value) != expected {
+			t.Fatalf("%s after cancellation: %+v, %v", query, reply, err)
+		}
+	}
+	if _, err := session.Execute(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"target", "marker"} {
+		reply, err := session.Execute(context.Background(), "SELECT count(*) FROM "+table)
+		if err != nil || len(reply.Rows) != 1 || string(reply.Rows[0][0].Value) != "0" {
+			t.Fatalf("%s after rollback: %+v, %v", table, reply, err)
+		}
+	}
+}
+
 func TestLocalLoadConsumerFailureUnblocksProducer(t *testing.T) {
 	engine, err := Open(t.TempDir())
 	if err != nil {
