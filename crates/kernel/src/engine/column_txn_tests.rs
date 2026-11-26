@@ -11,6 +11,54 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_view_borrows_the_snapshot_selected_by_sql_isolation() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-sql-read-view-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    {
+        let engine = Engine::open(&path).unwrap();
+        let publisher = Publisher::open(&engine.db).unwrap();
+        let mut repeatable = engine.session();
+        let mut committed = engine.session();
+        committed.isolation = TransactionIsolation::ReadCommitted;
+        sql(&mut repeatable, "BEGIN");
+        sql(&mut committed, "BEGIN");
+
+        let select_view = |session: &Session| {
+            session
+                .with_view(|view| {
+                    let View::Read(snapshot, _, _) = view else {
+                        panic!("expected a SQL read snapshot");
+                    };
+                    let column = ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+                    assert!(std::ptr::eq(column.snapshot(), snapshot));
+                    Ok((column.read_seq, column.catalog_root))
+                })
+                .unwrap()
+        };
+        assert_eq!(select_view(&repeatable), (0, 0));
+        assert_eq!(select_view(&committed), (0, 0));
+        assert!(matches!(
+            publisher.publish(1, None, Some(7), |_, _| Ok(())),
+            CommitOutcome::Committed(1)
+        ));
+
+        sql(&mut repeatable, "SELECT 1");
+        sql(&mut committed, "SELECT 1");
+        assert_eq!(select_view(&repeatable), (0, 0));
+        assert_eq!(select_view(&committed), (1, 7));
+        sql(&mut repeatable, "COMMIT");
+        assert_eq!(select_view(&repeatable), (1, 7));
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     let path = std::env::temp_dir().join(format!(
         "mors-column-sql-owner-{}-{}",

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-26 — 列引擎复用 SQL 读快照
+
+- Changed：列引擎读视图可借用 SQL 会话已选定的 RocksDB 快照，在同一快照读取提交水位和目录根。保留后台调用方持有独立快照的用法。
+- Validation：列引擎定向 67 项通过，含真实 SQL Session 在 REPEATABLE READ 和 READ COMMITTED 下保留或刷新原快照的交叉验证。
+- Limitations：供列存路由集成使用。表级 SQL 启用、写事务读己之写和产品验收仍待接线。
+
 ### 2026-11-26 — RocksDB 列式引擎第三轮合流
 
 - Added：私有片段和持久 ID 分配借用 SQL 权威写事务的租约。已提交热行支持点查、更新删除及有界排序封存。添加表级启用门禁及可组合的整数和 NULL 统计裁剪。

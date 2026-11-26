@@ -60,11 +60,11 @@ pub(crate) enum TableLayout<'a> {
 }
 
 /// Resolve the authoritative layout and its catalog using exactly this view.
-pub(crate) fn table_layout(
-    view: &super::column_mvcc::ReadView,
+pub(crate) fn table_layout<'a>(
+    view: &'a super::column_mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
-) -> Result<TableLayout<'_>> {
+) -> Result<TableLayout<'a>> {
     let snapshot = view.snapshot();
     match snapshot.column_get(layout_key(tenant, table))?.as_deref() {
         None => Ok(TableLayout::Rocks),

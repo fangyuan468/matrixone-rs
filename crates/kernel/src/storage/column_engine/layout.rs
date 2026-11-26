@@ -177,7 +177,7 @@ pub(crate) fn commit_row(
 }
 
 fn page_all(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     prefix: &[u8],
     max_items: usize,
     max_bytes: usize,
@@ -219,7 +219,7 @@ fn page_all(
 /// Visible index entries for an exact, complete canonical key. SQL uniqueness
 /// must be enforced by the caller under the key lock before committing.
 pub(crate) fn lookup(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     index: u64,
@@ -253,7 +253,7 @@ pub(crate) fn lookup(
 }
 
 pub(crate) fn position(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     row: u64,
@@ -266,7 +266,7 @@ pub(crate) fn position(
     decode(&bytes)
 }
 pub(crate) fn hot_row(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     row: u64,
@@ -279,7 +279,7 @@ pub(crate) fn hot_row(
 }
 
 fn read_hot_key(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     row: u64,
@@ -305,7 +305,7 @@ fn read_hot_key(
 /// is resolved by the position index from this same snapshot, so a block version
 /// is never also emitted as a hot delta. The limits include metadata records.
 pub(crate) fn scan_inputs(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     max_items: usize,
@@ -382,7 +382,7 @@ pub(crate) struct SealCandidate {
 /// callers additionally account for decoded input and encoder scratch memory.
 /// `primary` indexes schema columns and must match the table's bound SQL key.
 pub(crate) fn prepare_seal(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     block: u64,
@@ -674,7 +674,7 @@ pub(crate) fn publish_seal(
 
 /// Fetch a specific logical row version through its snapshot-local location.
 pub(crate) fn read_version(
-    view: &mvcc::ReadView,
+    view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     row_id: u64,
@@ -814,7 +814,7 @@ mod tests {
             },
         ))
     }
-    fn rows(view: &mvcc::ReadView, schema: &Schema) -> Vec<Row> {
+    fn rows(view: &mvcc::ReadView<'_>, schema: &Schema) -> Vec<Row> {
         let inputs = scan_inputs(view, 1, 2, 100, 1024 * 1024).unwrap();
         let mut result: Vec<Row> = Vec::new();
         super::super::column_engine_read::scan(

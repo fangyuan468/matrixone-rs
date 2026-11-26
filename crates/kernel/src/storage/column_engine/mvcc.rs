@@ -35,21 +35,43 @@ fn generation_key(scope: u64) -> Vec<u8> {
     [b"\x01\x09\x04".as_slice(), &scope.to_be_bytes()].concat()
 }
 
+enum ReadSnapshot<'a> {
+    Owned(ReadTransaction),
+    Borrowed(&'a ReadTransaction),
+}
+
+impl ReadSnapshot<'_> {
+    fn get(&self) -> &ReadTransaction {
+        match self {
+            Self::Owned(snapshot) => snapshot,
+            Self::Borrowed(snapshot) => snapshot,
+        }
+    }
+}
+
 /// A snapshot and its logical watermark are acquired from the same physical view.
-pub(crate) struct ReadView {
-    snapshot: ReadTransaction,
+pub(crate) struct ReadView<'a> {
+    snapshot: ReadSnapshot<'a>,
     pub(crate) read_seq: u64,
     pub(crate) catalog_root: u64,
 }
 
-impl ReadView {
-    /// Bind column metadata to the physical snapshot already owned by the SQL
-    /// transaction. Taking another snapshot here could mix SQL and column data
-    /// from different commits.
+impl ReadView<'static> {
     pub(crate) fn from_snapshot(snapshot: ReadTransaction) -> io::Result<Self> {
-        let read_seq = read_u64(snapshot.column_get(WATERMARK)?)?
+        Self::bind(ReadSnapshot::Owned(snapshot))
+    }
+}
+
+impl<'a> ReadView<'a> {
+    /// Bind column metadata to the read snapshot already selected by SQL.
+    pub(crate) fn borrow_snapshot(snapshot: &'a ReadTransaction) -> io::Result<Self> {
+        Self::bind(ReadSnapshot::Borrowed(snapshot))
+    }
+
+    fn bind(snapshot: ReadSnapshot<'a>) -> io::Result<Self> {
+        let read_seq = read_u64(snapshot.get().column_get(WATERMARK)?)?
             .ok_or_else(|| invalid("missing column commit watermark"))?;
-        let catalog_root = read_u64(snapshot.column_get(ROOT)?)?
+        let catalog_root = read_u64(snapshot.get().column_get(ROOT)?)?
             .ok_or_else(|| invalid("missing column catalog root"))?;
         Ok(Self {
             snapshot,
@@ -59,7 +81,7 @@ impl ReadView {
     }
 
     pub(crate) fn snapshot(&self) -> &ReadTransaction {
-        &self.snapshot
+        self.snapshot.get()
     }
 
     pub(crate) fn visible(&self, begin: u64, end: Option<u64>) -> bool {
@@ -77,7 +99,7 @@ pub(crate) enum Isolation {
 /// one statement, whereas SI keeps the original physical view and watermark.
 pub(crate) struct SessionViews {
     isolation: Isolation,
-    snapshot: Option<ReadView>,
+    snapshot: Option<ReadView<'static>>,
 }
 
 impl SessionViews {
@@ -95,7 +117,7 @@ impl SessionViews {
     pub(crate) fn statement<'a>(
         &'a mut self,
         publisher: &Publisher<'_>,
-    ) -> io::Result<&'a ReadView> {
+    ) -> io::Result<&'a ReadView<'static>> {
         if matches!(self.isolation, Isolation::ReadCommitted) || self.snapshot.is_none() {
             self.snapshot = Some(publisher.read_view()?);
         }
@@ -141,7 +163,7 @@ impl<'a> Publisher<'a> {
         Ok(Self { db })
     }
 
-    pub(crate) fn read_view(&self) -> io::Result<ReadView> {
+    pub(crate) fn read_view(&self) -> io::Result<ReadView<'static>> {
         ReadView::from_snapshot(self.db.begin_read()?)
     }
 
@@ -150,7 +172,7 @@ impl<'a> Publisher<'a> {
     /// in-memory write without a confirmed WAL sync.
     pub(crate) fn resolve(&self, id: u64) -> io::Result<Option<u64>> {
         let view = self.read_view()?;
-        let result = read_u64(view.snapshot.column_get(txn_key(id))?)?;
+        let result = read_u64(view.snapshot().column_get(txn_key(id))?)?;
         if result.is_some_and(|seq| seq == 0 || seq > view.read_seq) {
             return Err(invalid("column transaction result exceeds watermark"));
         }

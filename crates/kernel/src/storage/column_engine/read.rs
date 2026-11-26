@@ -411,7 +411,7 @@ pub(crate) struct ReadTrace {
 /// location owner; equal-version relocation is not a replacement.
 #[allow(dead_code)]
 pub(crate) fn scan(
-    view: &super::column_mvcc::ReadView,
+    view: &super::column_mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
     schema: &crate::types::Schema,
