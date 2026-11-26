@@ -32,7 +32,7 @@ func TestStringCodecsOrdinaryPrepared(t *testing.T) {
 		if err != nil || len(types) != 4 {
 			t.Fatalf("metadata: %v %v", types, err)
 		}
-		for i, want := range []string{"VARCHAR", "BLOB", "BIGINT", "VARCHAR"} {
+		for i, want := range []string{"TEXT", "BLOB", "BIGINT", "VARCHAR"} {
 			if types[i].DatabaseTypeName() != want {
 				t.Fatalf("prepared=%v column=%d: %s", prepared, i, types[i].DatabaseTypeName())
 			}
