@@ -588,9 +588,13 @@ pub(super) fn execute(
             return Ok(Some(Reply::default()));
         }
         Statement::Restore {
-            name, at, table, ..
+            name,
+            account,
+            database,
+            at,
+            table,
         } => {
-            timestamp(at)?;
+            let at = timestamp(at)?;
             if !tx
                 .history_policy_exists(&crate::storage::tenant_key(session.tenant, name))
                 .map_err(invalid)?
@@ -602,9 +606,30 @@ pub(super) fn execute(
                 ));
             }
             if table.is_none() {
-                return Err(Error::unsupported(
-                    "database PITR restore is not implemented",
-                ));
+                if *account != publication::account_name(&view, session.tenant)? {
+                    return Err(roles::denied());
+                }
+                if view.virtual_system_database(database)?
+                    || view.subscription(session.tenant, database)?.is_some()
+                {
+                    return Err(Error::unsupported(
+                        "PITR requires a local ordinary database",
+                    ));
+                }
+                view.database_exists(database)?;
+                let physical = view.key(database);
+                let database_id = crate::object_ids::database_id(&tx, &physical)?;
+                tx.restore_database_history(
+                    &crate::storage::tenant_key(session.tenant, name),
+                    &physical,
+                    database_id,
+                    at,
+                )
+                .map_err(invalid)?;
+                check_cancel(&session.cancel)?;
+                tx.commit()
+                    .map_err(|e| storage(format!("PITR commit outcome unknown: {e}")))?;
+                return Ok(Some(Reply::default()));
             }
         }
     }
@@ -703,6 +728,67 @@ mod tests {
             .unwrap()
             .format("%Y-%m-%d %H:%M:%S%.9f")
             .to_string()
+    }
+    #[test]
+    fn v7_database_restore_requires_matching_historical_catalog() {
+        let root = std::env::temp_dir().join(format!(
+            "mors-pitr-v7-database-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cut;
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            sql(&mut s, "CREATE DATABASE d");
+            sql(&mut s, "CREATE TABLE d.a(v INT)");
+            sql(&mut s, "CREATE TABLE d.b(id INT PRIMARY KEY, v INT)");
+            sql(&mut s, "INSERT INTO d.a VALUES(7),(7)");
+            sql(&mut s, "INSERT INTO d.b VALUES(1,10)");
+            sql(&mut s, "CREATE PITR p FOR DATABASE d RANGE 1 'h'");
+            cut = stamp();
+            sql(&mut s, "DELETE FROM d.a");
+            sql(&mut s, "UPDATE d.b SET v=20 WHERE id=1");
+        }
+        {
+            let engine = Engine::open(&root).unwrap();
+            let mut s = engine.session();
+            let restore = format!("RESTORE ACCOUNT sys DATABASE d FROM PITR p '{cut}'");
+            sql(&mut s, &restore);
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM d.a ORDER BY v").rows,
+                vec![vec![Cell::Int(7)], vec![Cell::Int(7)]]
+            );
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM d.b").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+            sql(&mut s, "CREATE TABLE d.extra(v INT)");
+            assert!(s.execute(&restore, &[], false).is_err());
+            sql(&mut s, "DELETE FROM d.a");
+            sql(&mut s, "DROP TABLE d.extra");
+            sql(&mut s, &restore);
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM d.a ORDER BY v").rows,
+                vec![vec![Cell::Int(7)], vec![Cell::Int(7)]]
+            );
+            sql(&mut s, "DROP PITR p");
+            sql(&mut s, "CREATE PITR p FOR DATABASE d RANGE 1 'h'");
+            assert!(s.execute(&restore, &[], false).is_err());
+            let new_cut = stamp();
+            let new_restore = format!("RESTORE ACCOUNT sys DATABASE d FROM PITR p '{new_cut}'");
+            sql(&mut s, &new_restore);
+            sql(&mut s, "DROP TABLE d.a");
+            assert!(s.execute(&new_restore, &[], false).is_err());
+            assert_eq!(
+                sql(&mut s, "SELECT v FROM d.b").rows,
+                vec![vec![Cell::Int(10)]]
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn no_primary_history_restores_duplicate_rows_and_reused_keys_after_restart() {
@@ -1083,6 +1169,7 @@ mod tests {
         for (operation, stage) in [
             ("drop-statement", "pitr_drop_lifecycle"),
             ("drop-commit", "pitr_lifecycle_staged"),
+            ("drop-commit", "pitr_catalog_staged"),
             ("restore", "pitr_restore_dropped_catalog"),
             ("restore", "pitr_restore_dropped_row"),
         ] {
@@ -1167,6 +1254,11 @@ mod tests {
                             &format!(
                                 "RESTORE ACCOUNT sys DATABASE default TABLE t FROM PITR p '{cut}'"
                             ),
+                        );
+                    } else {
+                        sql(
+                            &mut s,
+                            &format!("RESTORE ACCOUNT sys DATABASE default FROM PITR p '{cut}'"),
                         );
                     }
                     assert_eq!(
@@ -1618,7 +1710,7 @@ mod tests {
                 )
                 .unwrap_err()
                 .message
-                .contains("not implemented")
+                .contains("policy target or range mismatch")
             );
             sql(
                 &mut s,

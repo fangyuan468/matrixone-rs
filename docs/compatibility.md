@@ -2418,11 +2418,13 @@ Candidate no-primary-key `DATA BRANCH DIFF` accepts unrelated equivalent tables 
 
 # 2026-11-26：无主键 PITR 候选（未验收）
 
-Rocks 普通无主键表候选按表内物理行键重建历史，旧层级策略迁移时以真实迁移提交建立基线；候选通过定向测试、模拟 v5 故障注入及强杀迁移、真实 MySQL 临时服务重启窄测。重复名称及同一目标的 PITR 策略错误文本依据固定 MO `pkg/frontend/pitr.go` 对齐。真实旧二进制升级和完整验收尚未完成，不能据此声明完整兼容。
+Rocks 普通无主键表候选按表内物理行键重建历史，旧层级策略迁移时以真实迁移提交建立基线；候选通过定向测试、模拟 v5 故障注入及强杀迁移、真实 MySQL 临时服务重启窄测。重复名称及同一目标的 PITR 策略错误文本依据固定 MO `pkg/frontend/pitr.go` 对齐。完整验收尚未完成，不能据此声明完整兼容。
 
 格式采用独立 `+pitr-v6` 行布局后缀。起点 `c8da2bdb` 的 `rocks/table.rs::Source::table` 在打开 rows 时要求精确布局或其已知列布局/历史后缀，而旧 `history.rs::base_layout` 只识别至 `+pitr-v5`；结合旧 `columns.rs::column_layout` 的精确比较，源码表明旧 reader 会在打开新布局 rows 时拒绝，非实机旧二进制验证。它不是跨克隆行身份格式。事务取消回滚及与 branches 联合格式仍需合流验证。
 
-整库恢复、受保护 schema 变更、复杂对象和历史 GC 仍未实现；固定 MO `pkg/frontend/pitr.go:1351-1400,1462-1505,1516-1545` 通过历史目录和历史建表 SQL 重建对象，不能用当前目录替代。官方 `pitr_basic.sql` 未通过；SHOW 元数据、集群策略及其余差异仍待核验和实现。
+续工 `+pitr-v7` 对 Rocks 数据库策略记录目录前像及覆盖基线，仅历史与当前目录和 schema 完全相同、对象身份一致、各表均支持行历史时恢复全库；出现额外或缺失对象、复杂形状、没有覆盖基线或历史早于基线时拒绝。受保护 schema 变更、变更后的库对象/权限重建及历史 GC 尚未实现；固定 MO `pkg/frontend/pitr.go:1351-1400,1462-1505,1516-1545` 能依据历史目录及历史建表 SQL 重建，完整语义不同。
+
+基线 c8da2bdb 的 Rocks 构件实际创建旧库，再由 v7 构件升级；旧时点被拒绝，新时点的无主键重复行整库恢复及重启通过。模拟 v5→v7 的迁移与后续目录写入也经历注入失败和 SIGKILL。c8da2bdb 及 v6 实际 reader 均拒绝打开 v7 合成库。事务取消回滚和 branches v84 仍须合流验证；以上均为有界候选，不代表完整持久化验收。官方 `pitr_basic.sql` 在 v6 候选上的 pristine 增量回放为 172/228，首错为集群策略未实现；SHOW 元数据及其余差异仍待核验和实现。
 
 # 2026-11-26：Rocks 表级 PITR 生命周期候选
 

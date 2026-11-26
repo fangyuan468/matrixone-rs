@@ -461,6 +461,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     || m.ends_with(b"+pitr-v4")
                     || m.ends_with(b"+pitr-v5")
                     || m.ends_with(b"+pitr-v6")
+                    || m.ends_with(b"+pitr-v7")
             }) {
                 let name = K::as_bytes(key.borrow());
                 let name = std::str::from_utf8(name.as_ref()).map_err(io::Error::other)?;
