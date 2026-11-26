@@ -401,8 +401,9 @@ impl PrivateWrites {
         });
         Ok(())
     }
-    /// Convenience entry point for callers without an existing writer lease.
-    pub(crate) fn stage(&mut self, db: &Database) -> io::Result<()> {
+    /// Test adapter for older fixtures that do not own a writer lease.
+    #[cfg(test)]
+    fn stage(&mut self, db: &Database) -> io::Result<()> {
         let tx = db.begin_write()?;
         self.stage_in(&tx)
     }
