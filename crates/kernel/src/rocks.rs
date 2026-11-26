@@ -29,6 +29,8 @@ struct Inner {
     writing: Mutex<WriterState>,
     ready: Condvar,
     commit: Mutex<()>,
+    // True after an auxiliary write has an uncertain sync outcome.
+    column_aux: Mutex<bool>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,7 @@ impl Builder {
             writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
             commit: Mutex::new(()),
+            column_aux: Mutex::new(false),
         })))
     }
 }
@@ -153,6 +156,8 @@ impl Database {
             statement_snapshot: None,
             #[cfg(test)]
             history_test_clock: None,
+            #[cfg(test)]
+            column_fail_sync: Cell::new(0),
         };
         write.refresh_statement_snapshot();
         Ok(write)
@@ -216,6 +221,8 @@ pub(crate) struct WriteTransaction {
     statement_snapshot: Option<ReadTransaction>,
     #[cfg(test)]
     history_test_clock: Option<u64>,
+    #[cfg(test)]
+    column_fail_sync: Cell<u8>,
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
 }
