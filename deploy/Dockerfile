@@ -10,6 +10,7 @@ RUN test "$STORAGE" = rocks-sql && apt-get update && apt-get install -y --no-ins
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml go.mod go.sum ./
 COPY crates ./crates
+COPY third_party ./third_party
 COPY cmd ./cmd
 COPY internal ./internal
 COPY api ./api

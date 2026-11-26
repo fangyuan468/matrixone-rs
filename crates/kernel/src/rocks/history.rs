@@ -2188,6 +2188,39 @@ mod tests {
     };
 
     #[test]
+    fn v7_catalog_statement_undo_preserves_prior_preimages() -> Result<()> {
+        let pending = Pending::default();
+        pending.catalog.borrow_mut().insert(b"prior".to_vec(), None);
+        pending.catalog_bytes.set(5);
+        pending
+            .catalog_baselines
+            .borrow_mut()
+            .push(b"prior".to_vec());
+        let checkpoint = pending.begin_statement()?;
+        pending.catalog.borrow_mut().insert(b"later".to_vec(), None);
+        pending.catalog_bytes.set(10);
+        pending
+            .catalog_baselines
+            .borrow_mut()
+            .push(b"later".to_vec());
+        pending
+            .statement
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .catalog
+            .push(b"later".to_vec());
+        pending.end_statement(checkpoint, true)?;
+        assert_eq!(
+            *pending.catalog.borrow(),
+            BTreeMap::from([(b"prior".to_vec(), None)])
+        );
+        assert_eq!(pending.catalog_bytes.get(), 5);
+        assert_eq!(*pending.catalog_baselines.borrow(), vec![b"prior".to_vec()]);
+        Ok(())
+    }
+
+    #[test]
     fn v7_catalog_pending_rolls_back_with_protected_drop_savepoint() -> Result<()> {
         let root = std::env::temp_dir().join(format!(
             "mors-pitr-v7-savepoint-{}-{}",
