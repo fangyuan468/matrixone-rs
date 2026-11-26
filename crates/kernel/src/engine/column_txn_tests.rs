@@ -770,6 +770,176 @@ fn column_sql_read_snapshots_follow_isolation() {
 }
 
 #[test]
+fn column_sql_transaction_failed_publication_reopens_without_rows() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "txn-failure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
+    FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+    assert!(session.execute("COMMIT", &[], false).is_err());
+    assert!(!FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.get()));
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert!(sql(&mut session, "SELECT id,v FROM t").rows.is_empty());
+    let snapshot = engine.db.begin_read().unwrap();
+    let catalog = snapshot.open_table(CATALOG).unwrap();
+    let encoded = catalog.get("default.t").unwrap().unwrap();
+    let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+    for kind in [KeyKind::Row, KeyKind::Index] {
+        let prefix = table_prefix(kind, 0, schema.id.unwrap());
+        assert_eq!(
+            snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+            0
+        );
+    }
+    assert_eq!(
+        snapshot
+            .open_table(ROWS)
+            .unwrap()
+            .range("default.t/".."default.t0")
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 0);
+    drop(encoded);
+    drop(catalog);
+    drop(snapshot);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_explicit_transaction_survives_process_kill() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    const PATH_ENV: &str = "MORS_COLUMN_SQL_TXN_KILL_PATH";
+    const MODE_ENV: &str = "MORS_COLUMN_SQL_TXN_KILL_MODE";
+    if let Some(path) = std::env::var_os(PATH_ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
+        sql(&mut session, "SAVEPOINT s");
+        sql(&mut session, "INSERT INTO t VALUES(3,30)");
+        sql(&mut session, "ROLLBACK TO SAVEPOINT s");
+        sql(&mut session, "COMMIT");
+        assert_eq!(std::env::var(MODE_ENV).unwrap(), "after");
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    for mode in ["before", "after"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target-r7/sql-test-dbs")
+            .join(format!(
+                "txn-kill-{mode}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg("engine::column_txn_tests::column_sql_explicit_transaction_survives_process_kill")
+            .env(PATH_ENV, &path)
+            .env(MODE_ENV, mode)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if mode == "before" {
+            command.env("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH", path.join("ready"));
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !path.join("ready").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "SQL child exited before {mode} checkpoint"
+            );
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("SQL child did not reach {mode} checkpoint");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let expected = if mode == "after" {
+            vec![
+                vec![Cell::Int(1), Cell::Int(10)],
+                vec![Cell::Int(2), Cell::Int(20)],
+            ]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            sql(&mut session, "SELECT id,v FROM t ORDER BY id").rows,
+            expected
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT v FROM t WHERE id=2").rows,
+            if mode == "after" {
+                vec![vec![Cell::Int(20)]]
+            } else {
+                vec![]
+            }
+        );
+        let snapshot = engine.db.begin_read().unwrap();
+        let catalog = snapshot.open_table(CATALOG).unwrap();
+        let encoded = catalog.get("default.t").unwrap().unwrap();
+        let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+        for kind in [KeyKind::Row, KeyKind::Index] {
+            let prefix = table_prefix(kind, 0, schema.id.unwrap());
+            assert_eq!(
+                snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+                if mode == "after" { 2 } else { 0 }
+            );
+        }
+        assert_eq!(
+            snapshot
+                .open_table(ROWS)
+                .unwrap()
+                .range("default.t/".."default.t0")
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            ReadView::borrow_snapshot(&snapshot).unwrap().read_seq,
+            if mode == "after" { 1 } else { 0 }
+        );
+        drop(encoded);
+        drop(catalog);
+        drop(snapshot);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn column_sql_committed_rows_survive_process_kill() {
     const ENV: &str = "MORS_COLUMN_SQL_KILL_TEST_PATH";
     if let Some(path) = std::env::var_os(ENV) {

@@ -926,6 +926,11 @@ fn execute_persistent_write(
     .map(|reply| (reply, Vec::new()))
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_COLUMN_SQL_BEFORE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
     let rows = tx.column_rows().map_err(storage)?;
     if rows.is_empty() {
@@ -945,6 +950,19 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
                 continue;
             }
             crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)?;
+        }
+        #[cfg(test)]
+        if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
+            return Err(std::io::Error::other(
+                "injected column SQL publication failure",
+            ));
+        }
+        #[cfg(test)]
+        if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH") {
+            std::fs::write(path, b"ready")?;
+            loop {
+                std::thread::park();
+            }
         }
         Ok(())
     }) {
