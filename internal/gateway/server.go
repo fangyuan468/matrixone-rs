@@ -24,8 +24,9 @@ const MaxConnections = 64
 const DefaultMaxConnections = 32
 
 type ServeOptions struct {
-	MaxConnections   int
-	AllowNonLoopback bool
+	MaxConnections     int
+	AllowNonLoopback   bool
+	DisableLocalInfile bool
 }
 
 // Serve preserves the local-only default used by existing hosts and tests.
@@ -56,6 +57,11 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conf := server.NewServer("8.0.30-mo-rust-local-alpha", 46, mysql.AUTH_NATIVE_PASSWORD, nil, nil)
+	if !options.DisableLocalInfile {
+		if err := conf.SetCapability(mysql.CLIENT_LOCAL_FILES); err != nil {
+			return err
+		}
+	}
 	var mu sync.Mutex
 	conns := make(map[net.Conn]struct{})
 	var wg sync.WaitGroup
@@ -96,7 +102,7 @@ func ServeWithOptions(ctx context.Context, listener net.Listener, engine *kernel
 			defer func() { _ = conn.Close(); mu.Lock(); delete(conns, conn); mu.Unlock() }()
 			// Bound aggregate input per command, including fragmented packets.
 			bounded := &boundedConn{Conn: conn, remaining: commandWireBudget}
-			h := &handler{ctx: ctx, bounded: bounded}
+			h := &handler{ctx: ctx, bounded: bounded, localInfile: !options.DisableLocalInfile}
 			defer func() {
 				if h.session != nil {
 					_ = h.session.Close()
@@ -239,6 +245,7 @@ type handler struct {
 	wire          *server.Conn
 	bounded       *boundedConn
 	prepared      int
+	localInfile   bool
 }
 
 func protocolError(err error) error {
@@ -359,7 +366,56 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	}
 	return out, nil
 }
-func (h *handler) HandleQuery(query string) (*mysql.Result, error)        { return h.query(query, nil, false) }
+func (h *handler) HandleQuery(query string) (*mysql.Result, error) {
+	path, err := h.session.LocalInfile(h.ctx, query)
+	if err != nil {
+		return nil, protocolError(err)
+	}
+	if path == nil {
+		return h.query(query, nil, false)
+	}
+	if !h.localInfile || !h.wire.HasCapability(mysql.CLIENT_LOCAL_FILES) {
+		return nil, mysql.NewError(1148, "client does not permit LOCAL INFILE")
+	}
+	h.bounded.beginLocal()
+	_ = h.bounded.SetDeadline(time.Now().Add(30 * time.Second))
+	complete := false
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	stopWatch := func() {}
+	reply, err := h.session.ExecuteLocal(ctx, query, func(push func([]byte) error) error {
+		var inputErr error
+		readErr := h.wire.LocalInfile(*path, func(data []byte) error {
+			if inputErr == nil {
+				inputErr = push(data)
+			}
+			return h.bounded.SetReadDeadline(time.Now().Add(30 * time.Second))
+		})
+		complete = readErr == nil
+		if readErr != nil {
+			return readErr
+		}
+		// After the terminator, no upload read is active. Continue observing a
+		// disconnected client while native execution finishes and commits.
+		stopWatch = watchQueryConnection(h.bounded.Conn, cancel)
+		return inputErr
+	})
+	stopWatch()
+	if err != nil {
+		if !complete { // Unconsumed file bytes must never become another command.
+			h.wire.Close()
+		}
+		_ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		return nil, protocolError(err)
+	}
+	_ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	h.updateStatus(reply)
+	out, err := result(reply, false)
+	if err != nil {
+		return nil, protocolError(err)
+	}
+	return out, nil
+}
 func (h *handler) HandleFieldList(string, string) ([]*mysql.Field, error) { return nil, unsupported() }
 func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	if h.prepared >= maxPreparedStatements {

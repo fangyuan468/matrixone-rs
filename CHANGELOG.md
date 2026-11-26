@@ -23,6 +23,20 @@
 - Fixed：Rocks READ COMMITTED 主键点写按目标表当前视图检查列块，避免其他表的列块布局使无块表的异键写入互相阻塞；目标表有块时继续排他。
 - Validation：本轮定向、真实 MySQL 和恢复证据与未通过项见事务模块交付记录。
 - Limitations：不改变有块表的写入并发，不实现普通 DML 工作区溢写，也不声明完整 MO 事务兼容。
+### 2026-11-26 — LOAD 文本变量列和 LOCAL 字段数
+
+- Added：文本 LOAD 的列清单可混排表列和 `@` 用户变量，按输入字段顺序分发；成功后会话可读取最后一行的变量值，失败不发布变量值，显式事务回滚表写入但不回滚会话变量。LOCAL 与服务器文件共用文本解析。
+- Fixed：LOCAL 文本导入按固定 MO 的 external reader 忽略严格模式字段数检查；服务器文件仍沿用会话严格模式。
+- Validation：redb 真实 mysql 客户端和内核定向测试通过；pristine 官方 `load_data.sql` 同后端由 226 通过/137 失败/2 忽略变为 250 通过/113 失败/2 忽略，指定的十条 LOCAL 语句通过。完整门禁未运行。
+- Limitations：固定 MO 的变量列源码标记为跳过字段，未确认其会话变量赋值；本实现赋值是本轮明确需求，不能声明与 MO 该行为一致。LOAD `SET`、纯变量列及 Parquet 变量列仍拒绝，Rocks 新源码与事务提交阶段取消尚待合流验证，其他 LOAD 兼容差异仍在。
+
+### 2026-11-26 — 客户端文本 LOAD（部分验收）
+
+- Added：MySQL LOCAL 能力协商与客户端分包接收，使用有界流和已有文本解析、写事务及 generation 暂存；空包完成，断连和取消作为错误。可通过 `--disable-local-infile` 禁用。ABI 增至 14.1。
+- Changed：官方回放器增加显式 `--allow-local-infile`，供隔离测试器向其自行启动的临时服务上传夹具，并将开关写入回放清单。
+- Fixed：LOCAL Parquet 拒绝诊断按固定 MO 用例对齐。
+- Validation：redb 和 Rocks 临时服务的真实 mysql 流、能力关闭、事务回滚、输入断开、上传中服务上下文取消及 6 MiB 多记录通过；Rocks 上 256 MiB wire 预算越界拒绝且无残留。pristine 官方回放的指定 LOCAL Parquet 用例通过，指定 LOCAL CSV 语句均失败；完整结果见本轮 local-load RESULT。
+- Limitations：LOCAL 仅支持既有文本选项，Parquet 及变量列拒绝；`local_infile` 系统变量未实现。输入总 wire 预算 256 MiB，字符串转换有既有 4 MiB 限额，单条记录及非流式目标仍有既有 16 MiB 预算；官方 CSV 默认严格模式字段数差异、合流后的提交阶段取消原子性和完整门禁仍待验收。
 
 ### 2026-11-26 — 合流验证候选
 

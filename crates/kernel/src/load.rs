@@ -18,9 +18,9 @@ use sqlparser::{
     tokenizer::{Token, TokenWithSpan, Whitespace},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read},
-    sync::atomic::AtomicBool,
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -42,7 +42,9 @@ pub(crate) enum LoadSource {
 }
 
 pub(crate) struct TextSource {
-    path: String,
+    pub(crate) path: String,
+    pub(crate) local: bool,
+    pub(crate) input: Option<Mutex<Box<dyn Read + Send>>>,
     field_terminator: u8,
     line_terminator: u8,
     ignore_lines: usize,
@@ -53,21 +55,45 @@ pub(crate) struct TextInput {
     pub source: TextSource,
     pub columns: Vec<TextColumn>,
     pub strict: bool,
+    pub variables: LoadVariables,
 }
 
 pub(crate) struct TextColumn {
     kind: Kind,
     ordinary_double: bool,
+    variable: Option<String>,
 }
 
-pub(crate) fn text_columns(schema: &Schema, columns: &[usize]) -> Vec<TextColumn> {
-    columns
+pub(crate) type LoadVariables = Arc<Mutex<BTreeMap<String, Cell>>>;
+
+pub(crate) fn text_columns(
+    schema: &Schema,
+    columns: &[usize],
+    names: &[Ident],
+) -> Result<Vec<TextColumn>> {
+    let mut indices = columns.iter();
+    let mut field = |index: &usize| {
+        let field = &schema.fields[*index];
+        TextColumn {
+            kind: field.kind.clone(),
+            ordinary_double: field.kind == Kind::Float && field.float_display.is_none(),
+            variable: None,
+        }
+    };
+    if names.is_empty() {
+        return Ok(columns.iter().map(field).collect());
+    }
+    names
         .iter()
-        .map(|index| {
-            let field = &schema.fields[*index];
-            TextColumn {
-                kind: field.kind.clone(),
-                ordinary_double: field.kind == Kind::Float && field.float_display.is_none(),
+        .map(|name| {
+            if name.quote_style.is_none() && name.value.starts_with('@') {
+                Ok(TextColumn {
+                    kind: Kind::Text,
+                    ordinary_double: false,
+                    variable: Some(crate::variables::user_variable(name)?),
+                })
+            } else {
+                indices.next().map(&mut field).ok_or_else(invalid_statement)
             }
         })
         .collect()
@@ -255,9 +281,7 @@ impl LoadParser {
         loop {
             let column = self.identifier()?;
             if column.quote_style.is_none() && column.value.starts_with('@') {
-                return Err(unsupported(
-                    "LOAD DATA variable columns are not implemented",
-                ));
+                crate::variables::user_variable(&column)?;
             }
             columns.push(column);
             if self.consume(&Token::RParen) {
@@ -285,6 +309,20 @@ impl LoadParser {
                     unreachable!()
                 };
                 source.field_terminator = text_terminator(&self.string()?)?;
+                if self.consume_word("ENCLOSED") {
+                    self.expect_word("BY")?;
+                    if self.string()? != "\"" {
+                        return Err(unsupported(
+                            "LOAD DATA only supports double-quote enclosure",
+                        ));
+                    }
+                }
+                if self.consume_word("ESCAPED") {
+                    self.expect_word("BY")?;
+                    if self.string()? != "\\" {
+                        return Err(unsupported("LOAD DATA only supports backslash escaping"));
+                    }
+                }
             } else if matches!(source, LoadSource::Text(_)) && self.consume_word("LINES") {
                 if lines || tail_columns {
                     return Err(unsupported("duplicate LOAD DATA LINES clause"));
@@ -494,19 +532,48 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
     let mut parser = LoadParser { tokens, offset: 0 };
     parser.expect_word("LOAD")?;
     parser.expect_word("DATA")?;
-    if parser.consume_word("LOCAL") {
-        return Err(unsupported(
-            "LOAD DATA LOCAL is not implemented for Parquet",
-        ));
-    }
+    let local = parser.consume_word("LOCAL");
     let mut source = if parser.consume_word("INFILE") {
         if matches!(parser.peek(), Token::LBrace) {
-            local_source(parser.options()?)?
+            let mut options = parser.options()?;
+            if local {
+                reject_unknown(&options, &["filepath", "format", "compression"])?;
+                if options
+                    .get("format")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("parquet"))
+                {
+                    return Err(unsupported("load parquet local is not yet implemented"));
+                }
+                if options
+                    .get("format")
+                    .is_some_and(|v| !v.eq_ignore_ascii_case("csv"))
+                    || options
+                        .get("compression")
+                        .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("none"))
+                {
+                    return Err(unsupported("LOAD DATA LOCAL format is not implemented"));
+                }
+                let path = options.remove("filepath").ok_or_else(invalid_statement)?;
+                validate_path(&path)?;
+                LoadSource::Text(TextSource {
+                    path,
+                    local: true,
+                    input: None,
+                    field_terminator: b'\t',
+                    line_terminator: b'\n',
+                    ignore_lines: 0,
+                    parallel: false,
+                })
+            } else {
+                local_source(options)?
+            }
         } else {
             let path = parser.string()?;
             validate_path(&path)?;
             LoadSource::Text(TextSource {
                 path,
+                local,
+                input: None,
                 field_terminator: b'\t',
                 line_terminator: b'\n',
                 ignore_lines: 0,
@@ -514,6 +581,9 @@ pub(crate) fn parse(tokens: Vec<TokenWithSpan>) -> Result<LoadData> {
             })
         }
     } else if parser.consume_word("URL") {
+        if local {
+            return Err(unsupported("LOAD DATA LOCAL URL is not implemented"));
+        }
         parser.expect_word("S3OPTION")?;
         s3_source(parser.options()?)?
     } else {
@@ -1128,7 +1198,7 @@ fn read_text<R: BufRead>(
     columns: &[TextColumn],
     strict: bool,
     row_limit: Option<usize>,
-    cancel: &AtomicBool,
+    (cancel, variables): (&AtomicBool, &LoadVariables),
     mut sink: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<()> {
     let requested_workers = if source.parallel {
@@ -1195,6 +1265,26 @@ fn read_text<R: BufRead>(
             max_batch_rows = max_batch_rows.max(rows.len());
             let count = rows.len();
             let writing = std::time::Instant::now();
+            let rows = if columns.iter().any(|column| column.variable.is_some()) {
+                let mut vars = variables.lock().map_err(|_| object_failure())?;
+                rows.into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .zip(columns)
+                            .filter_map(|(value, column)| {
+                                if let Some(name) = &column.variable {
+                                    vars.insert(name.clone(), value);
+                                    None
+                                } else {
+                                    Some(value)
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                rows
+            };
             sink(rows)?;
             write_time += writing.elapsed();
             written_rows += count;
@@ -1220,16 +1310,36 @@ pub(crate) fn stream_text(
     sink: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<()> {
     check_cancel(cancel)?;
-    let file = std::fs::File::open(&input.source.path).map_err(|_| object_failure())?;
+    let file: Box<dyn Read + '_> = if input.source.local {
+        let stream = input
+            .source
+            .input
+            .as_ref()
+            .ok_or_else(|| unsupported("LOAD DATA LOCAL requires a client stream"))?;
+        // The stream is held by this statement only and its reader is consumed here.
+        Box::new(SharedInput(stream))
+    } else {
+        Box::new(std::fs::File::open(&input.source.path).map_err(|_| object_failure())?)
+    };
     read_text(
         BufReader::new(file),
         &input.source,
         &input.columns,
         input.strict,
         None,
-        cancel,
+        (cancel, &input.variables),
         sink,
     )
+}
+
+struct SharedInput<'a>(&'a Mutex<Box<dyn Read + Send>>);
+impl Read for SharedInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("LOAD DATA stream poisoned"))?
+            .read(buf)
+    }
 }
 
 pub(crate) fn rows(
@@ -1238,19 +1348,37 @@ pub(crate) fn rows(
     columns: &[usize],
     strict: bool,
     cancel: &AtomicBool,
+    names: &[Ident],
+    variables: &LoadVariables,
 ) -> Result<Vec<Row>> {
     match source {
         LoadSource::Text(source) => {
-            let bytes = bounded_local_read(&source.path, cancel)?;
+            let bytes = if source.local {
+                let stream = source
+                    .input
+                    .as_ref()
+                    .ok_or_else(|| unsupported("LOAD DATA LOCAL requires a client stream"))?;
+                let mut bytes = Vec::new();
+                SharedInput(stream)
+                    .take(MAX_SCAN as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| object_failure())?;
+                if bytes.len() > MAX_SCAN {
+                    return Err(Error::resource("LOAD DATA input exceeds 16 MiB"));
+                }
+                Bytes::from(bytes)
+            } else {
+                bounded_local_read(&source.path, cancel)?
+            };
             let mut rows = Vec::new();
-            let columns = text_columns(schema, columns);
+            let columns = text_columns(schema, columns, names)?;
             read_text(
                 BufReader::new(bytes.as_ref()),
                 source,
                 &columns,
                 strict,
                 Some(MAX_ROWS),
-                cancel,
+                (cancel, variables),
                 |batch| {
                     rows.extend(batch);
                     Ok(())

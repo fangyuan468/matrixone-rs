@@ -42,6 +42,7 @@ func run() error {
 	listen := flags.String("listen", "127.0.0.1:16001", "TCP listen address")
 	user := flags.String("user", "local", "single local principal")
 	allowNonLoopback := flags.Bool("allow-non-loopback", false, "explicitly permit container or other non-loopback listeners")
+	disableLocalInfile := flags.Bool("disable-local-infile", false, "reject client LOCAL INFILE uploads")
 	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–64)")
 	transactionIsolation := flags.String("transaction-isolation", "REPEATABLE-READ", "default transaction isolation (REPEATABLE-READ or READ-COMMITTED)")
 	if err := flags.Parse(os.Args[2:]); err != nil {
@@ -77,8 +78,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return gateway.ServeWithOptions(ctx, listener, engine, *user, password, gateway.ServeOptions{
-		MaxConnections:   *maxConnections,
-		AllowNonLoopback: *allowNonLoopback,
+		MaxConnections:     *maxConnections,
+		AllowNonLoopback:   *allowNonLoopback,
+		DisableLocalInfile: *disableLocalInfile,
 	})
 }
 

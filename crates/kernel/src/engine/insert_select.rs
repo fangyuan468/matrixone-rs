@@ -11,7 +11,12 @@ fn load_insert(load: &crate::load::LoadData) -> Insert {
         into: true,
         table_name: load.table.clone(),
         table_alias: None,
-        columns: load.columns.clone(),
+        columns: load
+            .columns
+            .iter()
+            .filter(|column| !(column.quote_style.is_none() && column.value.starts_with('@')))
+            .cloned()
+            .collect(),
         overwrite: false,
         // This empty SELECT is an internal marker for materialized input. The
         // rows come from LOAD, never from executing that marker as SQL.
@@ -44,6 +49,7 @@ pub(super) fn materialize(
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
+    variables: &crate::load::LoadVariables,
 ) -> Result<(Command, Option<WriteInput>)> {
     if let Command::Load(load) = command {
         let target = crate::schema::table_name(&load.table, context.database)?;
@@ -55,8 +61,21 @@ pub(super) fn materialize(
             ));
         }
         let insert = load_insert(&load);
+        if !load.columns.is_empty() && insert.columns.is_empty() {
+            return Err(Error::unsupported("LOAD DATA requires a table column"));
+        }
+        if !matches!(load.source, crate::load::LoadSource::Text(_))
+            && insert.columns.len() != load.columns.len()
+        {
+            return Err(Error::unsupported(
+                "Parquet LOAD DATA variable columns are not implemented",
+            ));
+        }
         let columns = crate::write::insert_columns(&insert, &target_schema)?;
-        let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES");
+        // MO's external reader treats LOCAL input as non-strict even when the
+        // session is in STRICT_TRANS_TABLES; server files retain session mode.
+        let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES")
+            && !matches!(&load.source, crate::load::LoadSource::Text(source) if source.local);
         #[cfg(feature = "rocks-sql")]
         let transactional_generation = if !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
@@ -93,8 +112,9 @@ pub(super) fn materialize(
                 Command::Insert(insert, 0),
                 Some(WriteInput::TextLoad(crate::load::TextInput {
                     source,
-                    columns: crate::load::text_columns(&target_schema, &columns),
+                    columns: crate::load::text_columns(&target_schema, &columns, &load.columns)?,
                     strict,
+                    variables: variables.clone(),
                 })),
             ));
         }
@@ -110,6 +130,8 @@ pub(super) fn materialize(
             &columns,
             strict,
             context.cancel,
+            &load.columns,
+            variables,
         )?;
         return Ok((Command::Insert(insert, 0), Some(WriteInput::Load(rows))));
     }

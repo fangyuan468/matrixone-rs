@@ -73,7 +73,8 @@ func (s *Server) NewCustomizedConn(conn net.Conn, authHandler AuthenticationHand
 	if s.tlsConfig != nil {
 		packetConn = packet.NewTLSConn(conn)
 	} else {
-		packetConn = packet.NewConn(conn)
+		// Keep reads unbuffered so LOCAL file frames can be consumed individually.
+		packetConn = packet.NewTLSConn(conn)
 	}
 
 	challenge, err := secureChallenge()

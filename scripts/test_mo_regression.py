@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from mo_regression import (assess, copy_fixture_tree, first_mismatches, infrastructure_errors, parse_report,
-                           session_fixture_password, tester_events, wait_for_server)
+                           run, session_fixture_password, tester_events, wait_for_server)
 from mo_regression_suite import file_outcomes, inventory
 from mo_regression_report import ddl_clusters, merge, scope_digest, summarize
 from mo_regression_isolate import selected_files, validate_records
@@ -15,6 +15,12 @@ import mo_regression_isolate
 
 
 class ReportTests(unittest.TestCase):
+    def test_local_fixture_upload_rejects_external_server(self):
+        args = argparse.Namespace(mo_source=Path("."), tester_source=Path("."),
+                                  external_address="127.0.0.1:16021", allow_local_infile=True)
+        with self.assertRaisesRegex(ValueError, "disposable server"):
+            run(args)
+
     def test_fixture_copy_is_private_and_rejects_existing_destination(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

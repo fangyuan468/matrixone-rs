@@ -6,11 +6,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    io::{self, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
     },
 };
 
@@ -26,6 +28,52 @@ struct Registry {
     engines: BTreeMap<u64, Arc<Engine>>,
     sessions: BTreeMap<u64, Arc<Connection>>,
     buffers: BTreeMap<u64, Box<[u8]>>,
+    loads: BTreeMap<u64, LocalStream>,
+}
+
+struct LocalStream {
+    sender: SyncSender<Option<Vec<u8>>>,
+    receiver: Option<Receiver<Option<Vec<u8>>>>,
+}
+
+struct LoadReader {
+    receiver: Receiver<Option<Vec<u8>>>,
+    current: io::Cursor<Vec<u8>>,
+    finished: bool,
+    cancel: Arc<AtomicBool>,
+}
+impl Read for LoadReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let count = self.current.read(buf)?;
+            if count != 0 {
+                return Ok(count);
+            }
+            if self.finished {
+                return Ok(0);
+            }
+            if self.cancel.load(Ordering::Acquire) {
+                return Err(io::Error::other("local stream cancelled"));
+            }
+            match self
+                .receiver
+                .recv_timeout(std::time::Duration::from_millis(100))
+            {
+                Ok(Some(bytes)) => self.current = io::Cursor::new(bytes),
+                Ok(None) => self.finished = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "client stream interrupted",
+                    ));
+                }
+            }
+        }
+    }
 }
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     Mutex::new(Registry {
@@ -122,6 +170,26 @@ enum Request {
         #[serde(default)]
         prepare: bool,
     },
+    LocalInspect {
+        handle: u64,
+        sql: String,
+    },
+    LocalStart,
+    LocalChunk {
+        stream: u64,
+        data: Vec<u8>,
+    },
+    LocalFinish {
+        stream: u64,
+    },
+    LocalAbort {
+        stream: u64,
+    },
+    LocalExecute {
+        handle: u64,
+        stream: u64,
+        sql: String,
+    },
     UseDatabase {
         handle: u64,
         name: String,
@@ -181,6 +249,98 @@ fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Re
 
 fn invoke(request: Request) -> Result<Value> {
     match request {
+        Request::LocalInspect { handle, sql } => {
+            let connection = connection(handle)?;
+            let mut session = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            if connection.closed.load(Ordering::Acquire) {
+                return Err(invalid());
+            }
+            Ok(json!({"path": session.local_infile(&sql)?}))
+        }
+        Request::LocalStart => {
+            let mut registry = registry()?;
+            if registry.loads.len() >= 64 {
+                return Err(internal("too many local streams"));
+            }
+            let id = registry.id()?;
+            let (sender, receiver) = mpsc::sync_channel(4);
+            registry.loads.insert(
+                id,
+                LocalStream {
+                    sender,
+                    receiver: Some(receiver),
+                },
+            );
+            Ok(json!({"stream": id}))
+        }
+        Request::LocalChunk { stream, data } => {
+            if data.is_empty() || data.len() > 65536 {
+                return Err(internal("invalid local stream chunk"));
+            }
+            let sender = registry()?
+                .loads
+                .get(&stream)
+                .map(|entry| entry.sender.clone())
+                .ok_or_else(invalid)?;
+            sender
+                .send(Some(data))
+                .map_err(|_| internal("local stream consumer closed"))?;
+            Ok(json!({}))
+        }
+        Request::LocalFinish { stream } => {
+            let sender = registry()?
+                .loads
+                .get(&stream)
+                .map(|entry| entry.sender.clone())
+                .ok_or_else(invalid)?;
+            sender
+                .send(None)
+                .map_err(|_| internal("local stream consumer closed"))?;
+            Ok(json!({}))
+        }
+        Request::LocalAbort { stream } => {
+            registry()?.loads.remove(&stream);
+            Ok(json!({}))
+        }
+        Request::LocalExecute {
+            handle,
+            stream,
+            sql,
+        } => {
+            let receiver = registry()?
+                .loads
+                .get_mut(&stream)
+                .and_then(|entry| entry.receiver.take())
+                .ok_or_else(invalid)?;
+            let connection = connection(handle)?;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut session = connection
+                    .state
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                if connection.closed.load(Ordering::Acquire) {
+                    return Err(invalid());
+                }
+                let reader = LoadReader {
+                    receiver,
+                    current: io::Cursor::new(Vec::new()),
+                    finished: false,
+                    cancel: Arc::clone(&connection.cancel),
+                };
+                serde_json::to_value(session.execute_local(&sql, Box::new(reader))?)
+                    .map_err(|_| internal("result serialization failed"))
+            }));
+            match result {
+                Ok(value) => value,
+                Err(_) => {
+                    connection.engine.stop();
+                    Err(internal("native panic; engine stopped, restart required"))
+                }
+            }
+        }
         Request::UseDatabase { handle, name } => invoke(Request::Execute {
             handle,
             sql: format!("USE `{}`", name.replace('`', "``")),
@@ -448,6 +608,45 @@ pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_stream_requires_explicit_finish_and_cancellation_unblocks_reader() {
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = LoadReader {
+            receiver,
+            current: io::Cursor::new(Vec::new()),
+            finished: false,
+            cancel: cancel.clone(),
+        };
+        sender.send(Some(b"abc".to_vec())).unwrap();
+        sender.send(None).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abc");
+        let (sender, receiver) = mpsc::sync_channel(4);
+        let mut reader = LoadReader {
+            receiver,
+            current: io::Cursor::new(Vec::new()),
+            finished: false,
+            cancel: cancel.clone(),
+        };
+        drop(sender);
+        assert_eq!(
+            reader.read_to_end(&mut Vec::new()).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let (_sender, receiver) = mpsc::sync_channel(4);
+        let mut reader = LoadReader {
+            receiver,
+            current: io::Cursor::new(Vec::new()),
+            finished: false,
+            cancel: cancel.clone(),
+        };
+        let worker = std::thread::spawn(move || reader.read(&mut [0; 1]));
+        cancel.store(true, Ordering::Release);
+        assert!(worker.join().unwrap().is_err());
+    }
 
     // Only invoked by the Go integration test. The release ABI does not expose
     // namespace creation before the account directory can do it atomically.

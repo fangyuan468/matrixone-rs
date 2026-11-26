@@ -275,6 +275,7 @@ pub struct Session {
     last_insert_id: u64,
     sql_prepared: BTreeMap<String, (String, usize, String)>,
     user_variables: crate::user_variable::UserVariables,
+    local_input: RefCell<Option<Box<dyn std::io::Read + Send>>>,
 }
 
 impl Engine {
@@ -439,6 +440,7 @@ impl Engine {
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
             user_variables: BTreeMap::new(),
+            local_input: RefCell::new(None),
         }
     }
     /// Creates only an internal storage namespace. Authentication and account
@@ -1004,6 +1006,36 @@ fn execute_persistent_write(
 }
 
 impl Session {
+    /// Inspect and validate a LOCAL statement before requesting client data.
+    pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
+        if !crate::load::has_statement_prefix(sql) {
+            return Ok(None);
+        }
+        let command = crate::sql::compile(sql, &[], false)?;
+        let crate::sql::Command::Load(load) = command else {
+            return Ok(None);
+        };
+        let crate::load::LoadSource::Text(source) = load.source else {
+            return Ok(None);
+        };
+        if !source.local {
+            return Ok(None);
+        }
+        self.execute(sql, &[], true)?;
+        Ok(Some(source.path))
+    }
+
+    /// Execute with a statement-owned stream; EOF must mean successful client completion.
+    pub fn execute_local(
+        &mut self,
+        sql: &str,
+        input: Box<dyn std::io::Read + Send>,
+    ) -> Result<Reply> {
+        *self.local_input.borrow_mut() = Some(input);
+        let result = self.execute(sql, &[], false);
+        self.local_input.borrow_mut().take();
+        result
+    }
     /// Start an authenticated client without an implicitly selected database.
     pub fn clear_current_database(&mut self) {
         self.database.clear();
@@ -1126,7 +1158,7 @@ impl Session {
                 ..reply
             });
         }
-        let command = if self.remap_hint && self.principal.is_some() {
+        let mut command = if self.remap_hint && self.principal.is_some() {
             self.with_view(|view| {
                 let rules = role_rules::active(
                     &view,
@@ -1139,6 +1171,17 @@ impl Session {
         } else {
             crate::sql::compile(sql, params, prepare)?
         };
+        if let crate::sql::Command::Load(load) = &mut command
+            && let crate::load::LoadSource::Text(source) = &mut load.source
+            && source.local
+            && !prepare
+        {
+            let reader =
+                self.local_input.borrow_mut().take().ok_or_else(|| {
+                    Error::unsupported("LOAD DATA LOCAL requires a client stream")
+                })?;
+            source.input = Some(Mutex::new(reader));
+        }
         let cte_checks = if matches!(
             &command,
             crate::sql::Command::Select(..)
@@ -1283,6 +1326,7 @@ impl Session {
             return Err(error);
         }
         let like_patterns = crate::like::Patterns::default();
+        let load_variables: crate::load::LoadVariables = Default::default();
         let regexp_patterns = crate::regexp::Patterns::default();
         let spill_budget = crate::context::SpillBudget::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
@@ -1856,8 +1900,14 @@ impl Session {
                             ..context
                         };
                         crate::write::validate_prepare(&command, &view, context)?;
-                        let (command, _) =
-                            insert_select::materialize(self, command, &view, context, true)?;
+                        let (command, _) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            true,
+                            &load_variables,
+                        )?;
                         Ok(command)
                     })?;
                     return Ok(Reply {
@@ -1897,8 +1947,14 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let (command, selected_rows) =
-                            insert_select::materialize(self, command, &view, context, false)?;
+                        let (command, selected_rows) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            false,
+                            &load_variables,
+                        )?;
                         self.temporary
                             .as_ref()
                             .expect("temporary create initializes session storage")
@@ -1963,8 +2019,14 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let (command, selected_rows) =
-                            insert_select::materialize(self, command, &view, context, false)?;
+                        let (command, selected_rows) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            false,
+                            &load_variables,
+                        )?;
                         #[cfg(feature = "rocks-sql")]
                         if let Some(plan) = crate::write::generation_load_candidate(
                             &command,
@@ -2071,8 +2133,14 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
-                    let (command, selected_rows) =
-                        insert_select::materialize(self, command, &view, context, false)?;
+                    let (command, selected_rows) = insert_select::materialize(
+                        self,
+                        command,
+                        &view,
+                        context,
+                        false,
+                        &load_variables,
+                    )?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     'persistent_write: {
                         #[cfg(feature = "rocks-sql")]
@@ -2211,6 +2279,20 @@ impl Session {
             result = self.finish_transaction(false).and(result);
         }
         if let Ok(reply) = &mut result {
+            for (name, value) in std::mem::take(
+                &mut *load_variables
+                    .lock()
+                    .map_err(|_| storage("LOAD DATA variables lock poisoned"))?,
+            ) {
+                self.user_variables.insert(
+                    name,
+                    crate::user_variable::UserVariable::new(
+                        value,
+                        crate::types::Kind::Text,
+                        &self.time_zone,
+                    ),
+                );
+            }
             if !prepare {
                 if let Some(name) = dropped_database {
                     restored_databases.push((self.tenant, name));

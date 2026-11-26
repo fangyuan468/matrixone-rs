@@ -12,6 +12,7 @@ import (
 )
 
 const commandWireBudget = 4 * 1024 * 1024
+const localWireBudget = 256 * 1024 * 1024
 const maxPreparedStatements = 32
 
 // boundedConn guards uncompressed MySQL frames before go-mysql allocates their
@@ -25,6 +26,7 @@ type boundedConn struct {
 	bodyLeft  int
 	active    bool
 	command   bool
+	local     bool
 	prefix    [7]byte
 	prefixLen int
 	prefixPos int
@@ -37,8 +39,22 @@ type boundedConn struct {
 func (c *boundedConn) beginCommand() {
 	c.remaining = commandWireBudget
 	c.command = true
+	c.local = false
 	c.commandOp, c.commandID = 0, 0
 	c.hasID = false
+}
+
+func (c *boundedConn) beginLocal() {
+	c.remaining = localWireBudget
+	c.command = false
+	c.local = true
+}
+
+func (c *boundedConn) budgetError() error {
+	if c.local {
+		return errors.New("LOCAL stream exceeds 256 MiB wire budget")
+	}
+	return errors.New("command exceeds 4 MiB wire budget")
 }
 
 func (c *boundedConn) finishCommand() {
@@ -94,14 +110,14 @@ func (c *boundedConn) Read(p []byte) (int, error) {
 	}
 	if !c.active {
 		if c.remaining < len(c.header) {
-			return 0, errors.New("command exceeds 4 MiB wire budget")
+			return 0, c.budgetError()
 		}
 		if _, err := io.ReadFull(c.reader, c.header[:]); err != nil {
 			return 0, err
 		}
 		length := int(c.header[0]) | int(c.header[1])<<8 | int(c.header[2])<<16
 		if length > c.remaining-len(c.header) {
-			return 0, errors.New("packet exceeds 4 MiB wire budget")
+			return 0, c.budgetError()
 		}
 		c.prefixLen, c.prefixPos = 0, 0
 		if c.command {

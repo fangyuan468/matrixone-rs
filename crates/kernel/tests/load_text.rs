@@ -3,6 +3,143 @@ mod common;
 use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
+#[test]
+fn local_stream_uses_client_bytes_and_rejects_interruption() {
+    use std::io::{self, Read};
+    struct Interrupted(bool);
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 {
+                return Err(io::Error::other("disconnected"));
+            }
+            self.0 = true;
+            let bytes = b"3,partial\n";
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE local_t(id INT PRIMARY KEY, value TEXT)",
+    );
+    let statement = "LOAD DATA LOCAL INFILE '/does-not-exist/client.csv' INTO TABLE local_t FIELDS TERMINATED BY ',' ENCLOSED BY '\"' ESCAPED BY '\\\\'";
+    assert_eq!(
+        session.local_infile(statement).unwrap().as_deref(),
+        Some("/does-not-exist/client.csv")
+    );
+    assert!(session.execute(statement, &[], false).is_err());
+    sql(&mut session, "BEGIN");
+    assert_eq!(
+        session
+            .execute_local(statement, Box::new(io::Cursor::new(b"1,one\n2,two\n")))
+            .unwrap()
+            .affected,
+        2
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        session
+            .execute_local(statement, Box::new(Interrupted(false)))
+            .is_err()
+    );
+    assert!(
+        session
+            .execute_local(statement, Box::new(io::Cursor::new(b"4,\"unfinished")))
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM local_t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert!(session.local_infile("LOAD DATA LOCAL INFILE {'filepath'='client.parq','format'='parquet'} INTO TABLE local_t").is_err());
+}
+
+#[test]
+fn local_non_strict_field_count_and_server_strict_mode() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE count_t(a INT, b INT)");
+    sql(&mut session, "SET sql_mode='STRICT_TRANS_TABLES'");
+    let path = fixture.path.join("count.csv");
+    std::fs::write(&path, "1\n2,3,4\n").unwrap();
+    let statement = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE count_t FIELDS TERMINATED BY ','",
+        path.display()
+    );
+    assert!(session.execute(&statement, &[], false).is_err());
+    let local = statement.replacen("DATA INFILE", "DATA LOCAL INFILE", 1);
+    assert_eq!(
+        session
+            .execute_local(&local, Box::new(std::io::Cursor::new(b"1\n2,3,4\n")))
+            .unwrap()
+            .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM count_t ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Null],
+            vec![Cell::Int(2), Cell::Int(3)]
+        ]
+    );
+}
+
+#[test]
+fn local_variable_columns_follow_input_order_and_failed_load_preserves_session() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE variable_t(id INT PRIMARY KEY, value TEXT)",
+    );
+    let statement = "LOAD DATA LOCAL INFILE 'client.csv' INTO TABLE variable_t FIELDS TERMINATED BY ',' (@left,id,value,@right)";
+    assert!(
+        session
+            .local_infile(
+                "LOAD DATA LOCAL INFILE 'client.csv' INTO TABLE variable_t (@@invalid,id)"
+            )
+            .is_err()
+    );
+    sql(&mut session, "BEGIN");
+    session
+        .execute_local(
+            statement,
+            Box::new(std::io::Cursor::new(b"first,1,one,x\nlast,2,two,y\n")),
+        )
+        .unwrap();
+    assert_eq!(
+        sql(&mut session, "SELECT @left, @right").rows,
+        vec![vec![Cell::Text("last".into()), Cell::Text("y".into())]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM variable_t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @left").rows,
+        vec![vec![Cell::Text("last".into())]]
+    );
+    assert!(
+        session
+            .execute_local(
+                statement,
+                Box::new(std::io::Cursor::new(b"changed,1,one,x\nchanged,1,two,y\n"))
+            )
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT @left").rows,
+        vec![vec![Cell::Text("last".into())]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM variable_t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
 fn load(path: &std::path::Path, table: &str) -> String {
     format!(
         "LOAD DATA INFILE '{}' INTO TABLE {table} FIELDS TERMINATED BY '|' LINES TERMINATED BY '\\n' PARALLEL 'true';",
