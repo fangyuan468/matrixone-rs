@@ -1,3 +1,5 @@
+#[path = "storage/column_engine/catalog.rs"]
+pub(crate) mod column_catalog;
 pub(crate) mod column_blocks;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
