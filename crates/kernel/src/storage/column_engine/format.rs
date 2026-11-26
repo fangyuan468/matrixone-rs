@@ -1,0 +1,1381 @@
+//! ADR 0178 v1 keys and independently checked column payloads.
+//!
+//! All IDs are allocated by the caller. SQL values must already have been
+//! bound to the supplied Kind; no implicit SQL coercion is performed here.
+use crate::batch::DataBatch;
+use crate::decimal::FixedDecimal;
+use crate::types::{Cell, Error, Kind, Result, Schema, bad, storage};
+use std::cmp::Ordering;
+use std::str::FromStr;
+
+/// Fixed interoperability bytes from ADR 0178, shared with B/C/E tests.
+pub(crate) const FIXTURE_COLUMN_KEY: [u8; 30] = [
+    0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04,
+];
+pub(crate) const FIXTURE_ROW_POSITION_V9: [u8; 34] = [
+    0x01, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xf6,
+];
+pub(crate) const FIXTURE_ROW_POSITION_V8: [u8; 34] = [
+    0x01, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xf7,
+];
+pub(crate) const FIXTURE_U64_COLUMN: [u8; 49] = [
+    0x4d, 0x43, 0x4f, 0x4c, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x14, 0x7a, 0x27, 0xbd,
+    0x01, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00,
+];
+
+pub(crate) const FIXTURE_DECIMAL_COLUMN: [u8; 65] = [
+    0x4d, 0x43, 0x4f, 0x4c, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x21, 0x00, 0x00, 0x00, 0xa4, 0xcf, 0x3c, 0xef,
+    0x01, 0x83, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00,
+];
+pub(crate) const FIXTURE_TEXT_COLUMN: [u8; 51] = [
+    0x4d, 0x43, 0x4f, 0x4c, 0x01, 0x00, 0x09, 0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x12, 0x34, 0xc9, 0xa8,
+    0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00,
+    0x00, 0x61, 0x00,
+];
+
+pub(crate) const FORMAT_V1: u16 = 1;
+pub(crate) const ROW_ID_COLUMN: u32 = 0;
+pub(crate) const BEGIN_SEQ_COLUMN: u32 = 1;
+pub(crate) const FIRST_USER_COLUMN: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum KeyKind {
+    Table = 1,
+    Block = 2,
+    Column = 3,
+    Row = 4,
+    Index = 5,
+    RowPosition = 6,
+    Overlay = 7,
+    Private = 8,
+}
+
+/// The returned prefix can be used with `prefix_end` as a half-open range.
+pub(crate) fn table_prefix(kind: KeyKind, tenant: u64, table: u64) -> Vec<u8> {
+    let mut out = vec![1, kind as u8];
+    out.extend_from_slice(&tenant.to_be_bytes());
+    out.extend_from_slice(&table.to_be_bytes());
+    out
+}
+
+pub(crate) fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    let index = end.iter().rposition(|byte| *byte != 255)?;
+    end[index] += 1;
+    end.truncate(index + 1);
+    Some(end)
+}
+
+pub(crate) fn block_key(tenant: u64, table: u64, generation: u64, block: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Block, tenant, table);
+    key.extend_from_slice(&generation.to_be_bytes());
+    key.extend_from_slice(&block.to_be_bytes());
+    key
+}
+pub(crate) fn column_key(tenant: u64, table: u64, block: u64, column: u32) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Column, tenant, table);
+    key.extend_from_slice(&block.to_be_bytes());
+    key.extend_from_slice(&column.to_be_bytes());
+    key
+}
+pub(crate) fn row_position_key(tenant: u64, table: u64, row: u64, seq: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::RowPosition, tenant, table);
+    key.extend_from_slice(&row.to_be_bytes());
+    key.extend_from_slice(&(!seq).to_be_bytes());
+    key
+}
+pub(crate) fn overlay_key(tenant: u64, table: u64, block: u64, offset: u32, seq: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Overlay, tenant, table);
+    key.extend_from_slice(&block.to_be_bytes());
+    key.extend_from_slice(&offset.to_be_bytes());
+    key.extend_from_slice(&(!seq).to_be_bytes());
+    key
+}
+pub(crate) fn private_key(
+    tenant: u64,
+    table: u64,
+    owner: u64,
+    generation: u64,
+    piece: u32,
+) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Private, tenant, table);
+    key.extend_from_slice(&owner.to_be_bytes());
+    key.extend_from_slice(&generation.to_be_bytes());
+    key.extend_from_slice(&piece.to_be_bytes());
+    key
+}
+
+fn signed(value: i64) -> [u8; 8] {
+    ((value as u64) ^ (1 << 63)).to_be_bytes()
+}
+fn variable(out: &mut Vec<u8>, value: &[u8]) {
+    for &b in value {
+        if b == 0 {
+            out.extend_from_slice(&[0, 255]);
+        } else {
+            out.push(b);
+        }
+    }
+    out.extend_from_slice(&[0, 0]);
+}
+fn decimal_coefficient(kind: &Kind, value: &Cell) -> Result<i128> {
+    let Kind::Decimal(precision, scale) = kind else {
+        return Err(bad("expected DECIMAL kind"));
+    };
+    if *precision > 38 || *scale > *precision {
+        return Err(Error::unsupported("column DECIMAL precision exceeds 38"));
+    }
+    let Cell::Decimal(_) = value else {
+        return Err(bad("DECIMAL column type mismatch"));
+    };
+    let normalized = crate::decimal::coerce(value.clone(), *precision, *scale)?;
+    if crate::decimal::compare(value, &normalized)? != Ordering::Equal {
+        return Err(bad("DECIMAL value does not match schema scale"));
+    }
+    let Cell::Decimal(s) = normalized else {
+        unreachable!()
+    };
+    let fixed = FixedDecimal::parse(&s).ok_or_else(|| bad("invalid DECIMAL"))?;
+    if fixed.scale != *scale {
+        return Err(bad("invalid DECIMAL scale"));
+    }
+    Ok(fixed.coefficient)
+}
+fn wide_decimal_bytes(kind: &Kind, value: &Cell) -> Result<[u8; 32]> {
+    let Kind::Decimal(precision, scale) = kind else {
+        return Err(bad("expected DECIMAL kind"));
+    };
+    if !(39..=65).contains(precision) || scale > precision {
+        return Err(bad("invalid wide DECIMAL kind"));
+    }
+    if !matches!(value, Cell::Decimal(_)) {
+        return Err(bad("DECIMAL column type mismatch"));
+    }
+    let normalized = crate::decimal::coerce(value.clone(), *precision, *scale)?;
+    if crate::decimal::compare(value, &normalized)? != Ordering::Equal {
+        return Err(bad("DECIMAL value does not match schema scale"));
+    }
+    let Cell::Decimal(text) = normalized else {
+        unreachable!()
+    };
+    let number = bigdecimal::BigDecimal::from_str(&text).map_err(storage)?;
+    let (coefficient, exponent) = number.as_bigint_and_exponent();
+    if exponent != *scale as i64 {
+        return Err(bad("invalid DECIMAL scale"));
+    }
+    let bytes = coefficient.to_signed_bytes_le();
+    if bytes.len() > 32 {
+        return Err(bad("wide DECIMAL overflow"));
+    }
+    let mut output = [if coefficient.sign() == bigdecimal::num_bigint::Sign::Minus {
+        0xff
+    } else {
+        0
+    }; 32];
+    output[..bytes.len()].copy_from_slice(&bytes);
+    Ok(output)
+}
+fn wide_decimal_value(kind: &Kind, bytes: &[u8]) -> Result<Cell> {
+    let Kind::Decimal(_, scale) = kind else {
+        return Err(storage("invalid wide DECIMAL kind"));
+    };
+    let coefficient = bigdecimal::num_bigint::BigInt::from_signed_bytes_le(bytes);
+    let scale = *scale;
+    let number = bigdecimal::BigDecimal::new(coefficient, scale as i64);
+    let value = Cell::Decimal(format!("{number:.scale$}"));
+    wide_decimal_bytes(kind, &value).map_err(|_| storage("invalid wide DECIMAL"))?;
+    Ok(value)
+}
+fn type_code(kind: &Kind) -> Result<(u16, u8, usize)> {
+    Ok(match kind {
+        Kind::Uint64 => (1, 0, 8),
+        Kind::Bool
+        | Kind::Int
+        | Kind::Int32
+        | Kind::Int24
+        | Kind::Int16
+        | Kind::Int8
+        | Kind::Uint32
+        | Kind::Uint24
+        | Kind::Uint16
+        | Kind::Uint8 => (2, 0, 8),
+        Kind::Float | Kind::Float32 => (3, 0, 8),
+        Kind::Decimal(p, s) if (1..=38).contains(p) && *s <= *p => (4, 0, 16),
+        Kind::Decimal(p, s) if (39..=65).contains(p) && *s <= *p => (11, 0, 32),
+        Kind::Date => (5, 1, 0),
+        Kind::DateTime(_) => (6, 1, 0),
+        Kind::Timestamp(_) => (7, 1, 0),
+        Kind::Time(_) => (8, 0, 8),
+        Kind::Json => (12, 1, 0),
+        Kind::Vector(n) if (1..=4096).contains(n) => (13, 0, n * 4),
+        Kind::Vector64(n) if (1..=4096).contains(n) => (14, 0, n * 8),
+        k if k.is_text() => (9, 1, 0),
+        k if k.is_binary() => (10, 1, 0),
+        _ => {
+            return Err(Error::unsupported(
+                "column format does not support this SQL type",
+            ));
+        }
+    })
+}
+
+fn validate_numeric(kind: &Kind, value: &Cell) -> Result<()> {
+    if let Cell::Int(v) = value {
+        let valid = match kind {
+            Kind::Bool => matches!(*v, 0 | 1),
+            Kind::Int8 => i8::try_from(*v).is_ok(),
+            Kind::Int16 => i16::try_from(*v).is_ok(),
+            Kind::Int24 | Kind::Int32 => i32::try_from(*v).is_ok(),
+            Kind::Uint8 => u8::try_from(*v).is_ok(),
+            Kind::Uint16 => u16::try_from(*v).is_ok(),
+            Kind::Uint24 | Kind::Uint32 => u32::try_from(*v).is_ok(),
+            _ => true,
+        };
+        if !valid {
+            return Err(bad("column integer outside schema range"));
+        }
+    }
+    if let (Kind::Float32, Cell::Float(v)) = (kind, value) {
+        if !v.is_finite() || f64::from(*v as f32) != *v {
+            return Err(bad("column FLOAT32 is not representable"));
+        }
+    }
+    Ok(())
+}
+
+/// Encode exactly one bound field. NULL sorts first. Escaped terminators ensure
+/// field boundaries are both decodable and preserve bytewise string ordering.
+pub(crate) fn sort_key_field(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
+    let (code, _, _) = type_code(kind)?;
+    validate_numeric(kind, value)?;
+    let mut out = Vec::new();
+    if matches!(value, Cell::Null) {
+        out.push(0);
+        return Ok(out);
+    }
+    out.push(1);
+    match (code, value) {
+        (1, Cell::UInt(v)) => out.extend_from_slice(&v.to_be_bytes()),
+        (2, Cell::Int(v)) | (8, Cell::Time(v)) => out.extend_from_slice(&signed(*v)),
+        (3, Cell::Float(v)) if v.is_finite() => {
+            let bits = if *v == 0.0 { 0 } else { v.to_bits() };
+            out.extend_from_slice(
+                &(if bits >> 63 != 0 {
+                    !bits
+                } else {
+                    bits ^ (1 << 63)
+                })
+                .to_be_bytes(),
+            );
+        }
+        (11, Cell::Decimal(_)) => {
+            let mut bytes = wide_decimal_bytes(kind, value)?;
+            bytes.reverse();
+            bytes[0] ^= 0x80;
+            out.extend_from_slice(&bytes);
+        }
+        (4, Cell::Decimal(_)) => out.extend_from_slice(
+            &((decimal_coefficient(kind, value)? as u128) ^ (1 << 127)).to_be_bytes(),
+        ),
+        (5, Cell::Date(v))
+        | (6, Cell::DateTime(v))
+        | (7, Cell::Timestamp(v))
+        | (9, Cell::Text(v)) => variable(&mut out, v.as_bytes()),
+        (10, Cell::Binary(v)) => variable(&mut out, v),
+        (12, Cell::Json(v)) => {
+            serde_json::from_str::<serde_json::Value>(v).map_err(storage)?;
+            variable(&mut out, v.as_bytes());
+        }
+        (13, Cell::Vector(v)) if matches!(kind, Kind::Vector(n) if *n == v.len()) => {
+            for n in v {
+                if !n.is_finite() {
+                    return Err(bad("non-finite vector"));
+                }
+                let bits = if *n == 0.0 { 0 } else { n.to_bits() };
+                out.extend_from_slice(
+                    &(if bits >> 31 != 0 {
+                        !bits
+                    } else {
+                        bits ^ (1 << 31)
+                    })
+                    .to_be_bytes(),
+                );
+            }
+        }
+        (14, Cell::Vector64(v)) if matches!(kind, Kind::Vector64(n) if *n == v.len()) => {
+            for n in v {
+                if !n.is_finite() {
+                    return Err(bad("non-finite vector"));
+                }
+                let bits = if *n == 0.0 { 0 } else { n.to_bits() };
+                out.extend_from_slice(
+                    &(if bits >> 63 != 0 {
+                        !bits
+                    } else {
+                        bits ^ (1 << 63)
+                    })
+                    .to_be_bytes(),
+                );
+            }
+        }
+        _ => return Err(bad("column value does not match schema type")),
+    }
+    Ok(out)
+}
+pub(crate) fn sort_key(kinds: &[Kind], values: &[Cell]) -> Result<Vec<u8>> {
+    if kinds.len() != values.len() {
+        return Err(bad("sort key arity mismatch"));
+    }
+    let mut key = Vec::new();
+    for (kind, value) in kinds.iter().zip(values) {
+        key.extend_from_slice(&sort_key_field(kind, value)?);
+    }
+    Ok(key)
+}
+/// Decode a complete sequence of bound fields and return consumed bytes; the
+/// caller may then decode the row ID and descending version suffix.
+pub(crate) fn decode_sort_key(kinds: &[Kind], bytes: &[u8]) -> Result<(Vec<Cell>, usize)> {
+    let mut pos = 0usize;
+    let mut result = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let (code, encoding, width) = type_code(kind)?;
+        let marker = *bytes
+            .get(pos)
+            .ok_or_else(|| storage("truncated sort key"))?;
+        pos += 1;
+        if marker == 0 {
+            result.push(Cell::Null);
+            continue;
+        }
+        if marker != 1 {
+            return Err(storage("invalid sort key marker"));
+        }
+        let raw = if encoding == 0 {
+            let end = pos
+                .checked_add(width)
+                .ok_or_else(|| storage("sort key overflow"))?;
+            let data = bytes
+                .get(pos..end)
+                .ok_or_else(|| storage("truncated sort key"))?
+                .to_vec();
+            pos = end;
+            data
+        } else {
+            let mut data = Vec::new();
+            loop {
+                let b = *bytes
+                    .get(pos)
+                    .ok_or_else(|| storage("truncated sort key"))?;
+                pos += 1;
+                if b != 0 {
+                    data.push(b);
+                    continue;
+                }
+                let escape = *bytes
+                    .get(pos)
+                    .ok_or_else(|| storage("truncated sort key escape"))?;
+                pos += 1;
+                match escape {
+                    0 => break,
+                    255 => data.push(0),
+                    _ => return Err(storage("invalid sort key escape")),
+                }
+            }
+            data
+        };
+        let value = match code {
+            1 => Cell::UInt(u64::from_be_bytes(raw.as_slice().try_into().unwrap())),
+            2 | 8 => {
+                let n = (u64::from_be_bytes(raw.as_slice().try_into().unwrap()) ^ (1 << 63)) as i64;
+                if code == 2 {
+                    Cell::Int(n)
+                } else {
+                    Cell::Time(n)
+                }
+            }
+            3 => {
+                let bits = u64::from_be_bytes(raw.as_slice().try_into().unwrap());
+                let f = f64::from_bits(if bits >> 63 != 0 {
+                    bits ^ (1 << 63)
+                } else {
+                    !bits
+                });
+                if !f.is_finite() || (f == 0.0 && f.is_sign_negative()) {
+                    return Err(storage("invalid sort key float"));
+                }
+                Cell::Float(f)
+            }
+            4 => {
+                let Kind::Decimal(_, scale) = kind else {
+                    unreachable!()
+                };
+                let coefficient =
+                    (u128::from_be_bytes(raw.as_slice().try_into().unwrap()) ^ (1 << 127)) as i128;
+                let value = FixedDecimal {
+                    coefficient,
+                    scale: *scale,
+                }
+                .into_cell();
+                decimal_coefficient(kind, &value)
+                    .map_err(|_| storage("invalid sort key DECIMAL"))?;
+                value
+            }
+            11 => {
+                let mut bytes = raw;
+                bytes[0] ^= 0x80;
+                bytes.reverse();
+                wide_decimal_value(kind, &bytes)?
+            }
+            10 => Cell::Binary(raw),
+            13 => {
+                let mut values = Vec::with_capacity(raw.len() / 4);
+                for chunk in raw.chunks_exact(4) {
+                    let bits = u32::from_be_bytes(chunk.try_into().unwrap());
+                    let f = f32::from_bits(if bits >> 31 != 0 {
+                        bits ^ (1 << 31)
+                    } else {
+                        !bits
+                    });
+                    if !f.is_finite() || (f == 0.0 && f.is_sign_negative()) {
+                        return Err(storage("invalid vector sort key"));
+                    }
+                    values.push(f);
+                }
+                Cell::Vector(values)
+            }
+            14 => {
+                let mut values = Vec::with_capacity(raw.len() / 8);
+                for chunk in raw.chunks_exact(8) {
+                    let bits = u64::from_be_bytes(chunk.try_into().unwrap());
+                    let f = f64::from_bits(if bits >> 63 != 0 {
+                        bits ^ (1 << 63)
+                    } else {
+                        !bits
+                    });
+                    if !f.is_finite() || (f == 0.0 && f.is_sign_negative()) {
+                        return Err(storage("invalid vector sort key"));
+                    }
+                    values.push(f);
+                }
+                Cell::Vector64(values)
+            }
+            _ => {
+                let text = String::from_utf8(raw).map_err(storage)?;
+                match code {
+                    5 => Cell::Date(text),
+                    6 => Cell::DateTime(text),
+                    7 => Cell::Timestamp(text),
+                    9 => Cell::Text(text),
+                    12 => {
+                        serde_json::from_str::<serde_json::Value>(&text).map_err(storage)?;
+                        Cell::Json(text)
+                    }
+                    _ => return Err(storage("unknown sort key type")),
+                }
+            }
+        };
+        validate_numeric(kind, &value).map_err(|_| storage("invalid numeric sort key"))?;
+        result.push(value);
+    }
+    Ok((result, pos))
+}
+
+pub(crate) fn row_key(tenant: u64, table: u64, sorted: &[u8], row: u64, seq: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Row, tenant, table);
+    key.extend_from_slice(sorted);
+    key.extend_from_slice(&row.to_be_bytes());
+    key.extend_from_slice(&(!seq).to_be_bytes());
+    key
+}
+pub(crate) fn index_key(
+    tenant: u64,
+    table: u64,
+    index: u64,
+    sorted: &[u8],
+    row: u64,
+    seq: u64,
+) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Index, tenant, table);
+    key.extend_from_slice(&index.to_be_bytes());
+    key.extend_from_slice(sorted);
+    key.extend_from_slice(&row.to_be_bytes());
+    key.extend_from_slice(&(!seq).to_be_bytes());
+    key
+}
+
+/// Equality key is a separate contract: callers must use the same bound Kind
+/// for building and probing; NaNs and unsupported collations are rejected.
+pub(crate) fn equality_key(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
+    sort_key_field(kind, value)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ColumnStats {
+    pub(crate) null_count: u32,
+    pub(crate) row_count: u32,
+    pub(crate) min: Option<Vec<u8>>,
+    pub(crate) max: Option<Vec<u8>>,
+    bloom: Vec<u8>,
+}
+impl ColumnStats {
+    pub(crate) fn may_be_null(&self) -> bool {
+        self.null_count != 0
+    }
+    pub(crate) fn may_be_non_null(&self) -> bool {
+        self.null_count < self.row_count
+    }
+    /// Bounds are encoded by `sort_key_field` for the same bound SQL kind.
+    pub(crate) fn may_intersect(
+        &self,
+        lower: Option<(&[u8], bool)>,
+        upper: Option<(&[u8], bool)>,
+    ) -> bool {
+        let (Some(min), Some(max)) = (&self.min, &self.max) else {
+            return self.may_be_non_null();
+        };
+        if let Some((v, inclusive)) = lower
+            && (max.as_slice() < v || (!inclusive && max.as_slice() == v))
+        {
+            return false;
+        }
+        if let Some((v, inclusive)) = upper
+            && (min.as_slice() > v || (!inclusive && min.as_slice() == v))
+        {
+            return false;
+        }
+        true
+    }
+    pub(crate) fn may_contain(&self, equality_key: &[u8]) -> bool {
+        bloom_positions(equality_key, self.bloom.len())
+            .all(|bit| self.bloom[bit / 8] & (1 << (bit % 8)) != 0)
+    }
+}
+/// Metadata is stored atomically with the referenced column by the catalog.
+/// A corrupt or missing value must never be used to prune a block.
+pub(crate) fn encode_stats(stats: &ColumnStats) -> Result<Vec<u8>> {
+    let min = stats.min.as_deref().unwrap_or_default();
+    let max = stats.max.as_deref().unwrap_or_default();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"MCS1");
+    out.extend_from_slice(&stats.row_count.to_le_bytes());
+    out.extend_from_slice(&stats.null_count.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(min.len()).map_err(storage)?.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(max.len()).map_err(storage)?.to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(stats.bloom.len())
+            .map_err(storage)?
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(min);
+    out.extend_from_slice(max);
+    out.extend_from_slice(&stats.bloom);
+    let checksum = crc32fast::hash(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    Ok(out)
+}
+pub(crate) fn decode_stats(bytes: &[u8], expected_rows: u32) -> Result<ColumnStats> {
+    if bytes.len() < 28 || &bytes[..4] != b"MCS1" {
+        return Err(storage("invalid column stats header"));
+    }
+    let n = bytes.len();
+    let read = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    if crc32fast::hash(&bytes[..n - 4]) != read(n - 4) {
+        return Err(storage("column stats checksum mismatch"));
+    }
+    let rows = read(4);
+    let null_count = read(8);
+    let min_len = read(12) as usize;
+    let max_len = read(16) as usize;
+    let bloom_len = read(20) as usize;
+    let end = 24usize
+        .checked_add(min_len)
+        .and_then(|v| v.checked_add(max_len))
+        .and_then(|v| v.checked_add(bloom_len));
+    if rows != expected_rows || null_count > rows || end != Some(n - 4) || bloom_len < 8 {
+        return Err(storage("invalid column stats length or row count"));
+    }
+    let min = &bytes[24..24 + min_len];
+    let max = &bytes[24 + min_len..24 + min_len + max_len];
+    if (rows == null_count && (!min.is_empty() || !max.is_empty()))
+        || (rows != null_count && (min.is_empty() || max.is_empty() || min > max))
+    {
+        return Err(storage("invalid column stats bounds"));
+    }
+    Ok(ColumnStats {
+        row_count: rows,
+        null_count,
+        min: (!min.is_empty()).then(|| min.to_vec()),
+        max: (!max.is_empty()).then(|| max.to_vec()),
+        bloom: bytes[24 + min_len + max_len..n - 4].to_vec(),
+    })
+}
+fn bloom_positions(key: &[u8], bytes: usize) -> impl Iterator<Item = usize> {
+    // FNV-1a with double hashing, fixed across platforms and versions.
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in key {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    let step = hash.rotate_left(23) | 1;
+    (0..6).map(move |n| (hash.wrapping_add(step.wrapping_mul(n)) % (bytes as u64 * 8)) as usize)
+}
+
+pub(crate) struct EncodedColumn {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) stats: ColumnStats,
+}
+pub(crate) struct EncodedBlock {
+    pub(crate) rows: u32,
+    pub(crate) columns: Vec<EncodedColumn>,
+}
+
+fn value_bytes(kind: &Kind, value: &Cell) -> Result<Vec<u8>> {
+    let (code, _, _) = type_code(kind)?;
+    validate_numeric(kind, value)?;
+    Ok(match (code, value) {
+        (1, Cell::UInt(v)) => v.to_le_bytes().to_vec(),
+        (2, Cell::Int(v)) | (8, Cell::Time(v)) => v.to_le_bytes().to_vec(),
+        (3, Cell::Float(v)) if v.is_finite() => v.to_le_bytes().to_vec(),
+        (4, Cell::Decimal(_)) => decimal_coefficient(kind, value)?.to_le_bytes().to_vec(),
+        (11, Cell::Decimal(_)) => wide_decimal_bytes(kind, value)?.to_vec(),
+        (5, Cell::Date(v))
+        | (6, Cell::DateTime(v))
+        | (7, Cell::Timestamp(v))
+        | (9, Cell::Text(v)) => v.as_bytes().to_vec(),
+        (10, Cell::Binary(v)) => v.clone(),
+        (12, Cell::Json(v)) => {
+            serde_json::from_str::<serde_json::Value>(v).map_err(storage)?;
+            v.as_bytes().to_vec()
+        }
+        (13, Cell::Vector(v))
+            if matches!(kind, Kind::Vector(n) if *n == v.len())
+                && v.iter().all(|n| n.is_finite()) =>
+        {
+            v.iter().flat_map(|n| n.to_le_bytes()).collect()
+        }
+        (14, Cell::Vector64(v))
+            if matches!(kind, Kind::Vector64(n) if *n == v.len())
+                && v.iter().all(|n| n.is_finite()) =>
+        {
+            v.iter().flat_map(|n| n.to_le_bytes()).collect()
+        }
+        _ => return Err(bad("column value does not match schema type")),
+    })
+}
+
+pub(crate) fn encode_column(
+    kind: &Kind,
+    schema_version: u64,
+    values: &[Cell],
+) -> Result<EncodedColumn> {
+    let (code, encoding, width) = type_code(kind)?;
+    let rows = u32::try_from(values.len()).map_err(storage)?;
+    let bitmap_len = values.len().div_ceil(8);
+    let mut validity = vec![0u8; bitmap_len];
+    let mut data = Vec::new();
+    let mut offsets = vec![0u8; if encoding == 1 { 4 } else { 0 }];
+    let bloom_bytes = values.len().saturating_mul(10).div_ceil(8).max(8);
+    let mut stats = ColumnStats {
+        null_count: 0,
+        row_count: rows,
+        min: None,
+        max: None,
+        bloom: vec![0; bloom_bytes],
+    };
+    for (i, value) in values.iter().enumerate() {
+        if matches!(value, Cell::Null) {
+            stats.null_count += 1;
+            if encoding == 0 {
+                data.resize(
+                    data.len()
+                        .checked_add(width)
+                        .ok_or_else(|| bad("column length overflow"))?,
+                    0,
+                );
+            }
+        } else {
+            validity[i / 8] |= 1 << (i % 8);
+            let order = sort_key_field(kind, value)?;
+            if stats.min.as_ref().is_none_or(|v| order < *v) {
+                stats.min = Some(order.clone());
+            }
+            if stats.max.as_ref().is_none_or(|v| order > *v) {
+                stats.max = Some(order);
+            }
+            let key = equality_key(kind, value)?;
+            for bit in bloom_positions(&key, bloom_bytes) {
+                stats.bloom[bit / 8] |= 1 << (bit % 8);
+            }
+            data.extend_from_slice(&value_bytes(kind, value)?);
+        }
+        if encoding == 1 {
+            offsets.extend_from_slice(&u32::try_from(data.len()).map_err(storage)?.to_le_bytes());
+        }
+    }
+    let length = validity
+        .len()
+        .checked_add(offsets.len())
+        .and_then(|n| n.checked_add(data.len()))
+        .ok_or_else(|| bad("column length overflow"))?;
+    let mut bytes = Vec::with_capacity(32 + length);
+    bytes.extend_from_slice(b"MCOL");
+    bytes.extend_from_slice(&FORMAT_V1.to_le_bytes());
+    bytes.extend_from_slice(&code.to_le_bytes());
+    bytes.extend_from_slice(&[encoding, 0, 0, 0]);
+    bytes.extend_from_slice(&schema_version.to_le_bytes());
+    bytes.extend_from_slice(&rows.to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(length).map_err(storage)?.to_le_bytes());
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes);
+    hasher.update(&validity);
+    hasher.update(&offsets);
+    hasher.update(&data);
+    bytes.extend_from_slice(&hasher.finalize().to_le_bytes());
+    bytes.extend_from_slice(&validity);
+    bytes.extend_from_slice(&offsets);
+    bytes.extend_from_slice(&data);
+    Ok(EncodedColumn { bytes, stats })
+}
+
+/// Optional RLE compression (format compression code 1). The canonical
+/// `encode_column` remains uncompressed and matches the ADR byte fixture.
+pub(crate) fn encode_column_rle(
+    kind: &Kind,
+    schema_version: u64,
+    values: &[Cell],
+) -> Result<EncodedColumn> {
+    let mut column = encode_column(kind, schema_version, values)?;
+    let mut compressed = Vec::new();
+    let mut pos = 32;
+    while pos < column.bytes.len() {
+        let byte = column.bytes[pos];
+        let mut count = 1usize;
+        while count < 255 && pos + count < column.bytes.len() && column.bytes[pos + count] == byte {
+            count += 1;
+        }
+        compressed.push(count as u8);
+        compressed.push(byte);
+        pos += count;
+    }
+    column.bytes.truncate(32);
+    column.bytes[9] = 1;
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&column.bytes[..28]);
+    hasher.update(&compressed);
+    column.bytes[28..32].copy_from_slice(&hasher.finalize().to_le_bytes());
+    column.bytes.extend_from_slice(&compressed);
+    Ok(column)
+}
+
+pub(crate) fn encode_block(
+    schema: &Schema,
+    schema_version: u64,
+    batch: &DataBatch,
+    byte_budget: usize,
+) -> Result<EncodedBlock> {
+    if !batch.complete_columns() {
+        return Err(bad("incomplete column batch"));
+    }
+    let rows = u32::try_from(batch.rows()).map_err(storage)?;
+    let mut columns = Vec::with_capacity(schema.fields.len());
+    let mut size = 0usize;
+    for (i, field) in schema.fields.iter().enumerate() {
+        let mut values = Vec::with_capacity(batch.rows());
+        for row in 0..batch.rows() {
+            let value = batch.row(row).value(i)?.into_cell();
+            if !field.nullable && matches!(value, Cell::Null) {
+                return Err(bad("NULL in non-nullable column"));
+            }
+            values.push(value);
+        }
+        let column = encode_column(&field.kind, schema_version, &values)?;
+        size = size
+            .checked_add(column.bytes.len())
+            .and_then(|v| v.checked_add(column.stats.bloom.len()))
+            .and_then(|v| v.checked_add(column.stats.min.as_ref().map_or(0, Vec::len)))
+            .and_then(|v| v.checked_add(column.stats.max.as_ref().map_or(0, Vec::len)))
+            .ok_or_else(|| bad("block length overflow"))?;
+        if size > byte_budget {
+            return Err(Error::resource("column block exceeds byte budget"));
+        }
+        columns.push(column);
+    }
+    Ok(EncodedBlock { rows, columns })
+}
+
+pub(crate) fn decode_column(kind: &Kind, schema_version: u64, bytes: &[u8]) -> Result<Vec<Cell>> {
+    decode_column_bounded(kind, schema_version, bytes, 16 * 1024 * 1024)
+}
+/// `max_uncompressed` must come from the caller's resource budget.
+pub(crate) fn decode_column_bounded(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    max_uncompressed: usize,
+) -> Result<Vec<Cell>> {
+    let (code, encoding, width) = type_code(kind)?;
+    if bytes.len() < 32 || &bytes[..4] != b"MCOL" {
+        return Err(storage("invalid column header"));
+    }
+    let u16_at = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let u32_at = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let u64_at = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    if u16_at(4) != FORMAT_V1
+        || u16_at(6) != code
+        || bytes[8] != encoding
+        || bytes[9] > 1
+        || bytes[10..12] != [0, 0]
+        || u64_at(12) != schema_version
+    {
+        return Err(storage("unknown or mismatched column format"));
+    }
+    let rows = u32_at(20) as usize;
+    let length = u32_at(24) as usize;
+    let allocation = rows
+        .checked_mul(std::mem::size_of::<Cell>())
+        .and_then(|n| length.checked_mul(2).and_then(|bytes| n.checked_add(bytes)))
+        .ok_or_else(|| Error::resource("column decode budget overflow"))?;
+    if allocation > max_uncompressed {
+        return Err(Error::resource("column exceeds decode budget"));
+    }
+    if length > max_uncompressed {
+        return Err(Error::resource("column exceeds decode budget"));
+    }
+    if bytes[9] == 0 && bytes.len() - 32 != length {
+        return Err(storage("invalid column length"));
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[..28]);
+    hasher.update(&bytes[32..]);
+    if hasher.finalize() != u32_at(28) {
+        return Err(storage("column checksum mismatch"));
+    }
+    let mut decompressed = Vec::new();
+    let payload = if bytes[9] == 0 {
+        &bytes[32..]
+    } else {
+        let encoded = &bytes[32..];
+        if encoded.len() % 2 != 0 {
+            return Err(storage("invalid RLE column"));
+        }
+        for pair in encoded.chunks_exact(2) {
+            let count = pair[0] as usize;
+            if count == 0
+                || decompressed
+                    .len()
+                    .checked_add(count)
+                    .is_none_or(|n| n > length)
+            {
+                return Err(storage("invalid RLE column length"));
+            }
+            decompressed.resize(decompressed.len() + count, pair[1]);
+        }
+        if decompressed.len() != length {
+            return Err(storage("invalid RLE column length"));
+        }
+        &decompressed
+    };
+    let bitmap_len = rows.div_ceil(8);
+    if bitmap_len > payload.len() {
+        return Err(storage("invalid validity bitmap"));
+    }
+    let validity = &payload[..bitmap_len];
+    if rows % 8 != 0 && validity.last().is_some_and(|last| *last >> (rows % 8) != 0) {
+        return Err(storage("invalid validity padding"));
+    }
+    let rest = &payload[bitmap_len..];
+    let mut offsets = Vec::new();
+    let data = if encoding == 0 {
+        if rows.checked_mul(width) != Some(rest.len()) {
+            return Err(storage("invalid fixed column length"));
+        }
+        rest
+    } else {
+        let offset_bytes = rows
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| storage("column offset overflow"))?;
+        if rest.len() < offset_bytes {
+            return Err(storage("invalid column offsets"));
+        }
+        for chunk in rest[..offset_bytes].chunks_exact(4) {
+            offsets.push(u32::from_le_bytes(chunk.try_into().unwrap()) as usize);
+        }
+        let data = &rest[offset_bytes..];
+        if offsets.first() != Some(&0)
+            || offsets.last() != Some(&data.len())
+            || offsets.windows(2).any(|w| w[0] > w[1] || w[1] > data.len())
+        {
+            return Err(storage("invalid column offsets"));
+        }
+        data
+    };
+    let mut out = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let raw = if encoding == 0 {
+            &data[row * width..(row + 1) * width]
+        } else {
+            &data[offsets[row]..offsets[row + 1]]
+        };
+        if validity[row / 8] & (1 << (row % 8)) == 0 {
+            if raw.iter().any(|b| *b != 0) || (encoding == 1 && !raw.is_empty()) {
+                return Err(storage("noncanonical NULL column value"));
+            }
+            out.push(Cell::Null);
+            continue;
+        }
+        let value = match code {
+            1 => Cell::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
+            2 => Cell::Int(i64::from_le_bytes(raw.try_into().unwrap())),
+            3 => {
+                let f = f64::from_le_bytes(raw.try_into().unwrap());
+                if !f.is_finite() {
+                    return Err(storage("non-finite column float"));
+                }
+                Cell::Float(f)
+            }
+            4 => {
+                let Kind::Decimal(_, scale) = kind else {
+                    unreachable!()
+                };
+                let value = FixedDecimal {
+                    coefficient: i128::from_le_bytes(raw.try_into().unwrap()),
+                    scale: *scale,
+                }
+                .into_cell();
+                decimal_coefficient(kind, &value).map_err(|_| storage("invalid column DECIMAL"))?;
+                value
+            }
+            8 => Cell::Time(i64::from_le_bytes(raw.try_into().unwrap())),
+            10 => Cell::Binary(raw.to_vec()),
+            11 => wide_decimal_value(kind, raw)?,
+            13 => {
+                let values: Vec<f32> = raw
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                if values.iter().any(|n| !n.is_finite()) {
+                    return Err(storage("invalid vector"));
+                }
+                Cell::Vector(values)
+            }
+            14 => {
+                let values: Vec<f64> = raw
+                    .chunks_exact(8)
+                    .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                if values.iter().any(|n| !n.is_finite()) {
+                    return Err(storage("invalid vector"));
+                }
+                Cell::Vector64(values)
+            }
+            _ => {
+                let text = std::str::from_utf8(raw).map_err(storage)?.to_owned();
+                match code {
+                    5 => Cell::Date(text),
+                    6 => Cell::DateTime(text),
+                    7 => Cell::Timestamp(text),
+                    9 => Cell::Text(text),
+                    12 => {
+                        serde_json::from_str::<serde_json::Value>(&text).map_err(storage)?;
+                        Cell::Json(text)
+                    }
+                    _ => return Err(storage("unknown column type")),
+                }
+            }
+        };
+        validate_numeric(kind, &value).map_err(|_| storage("invalid numeric column value"))?;
+        out.push(value);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    #[test]
+    fn adr_fixtures() {
+        assert_eq!(column_key(1, 2, 3, 4), FIXTURE_COLUMN_KEY);
+        assert_eq!(row_position_key(1, 2, 5, 9), FIXTURE_ROW_POSITION_V9);
+        assert_eq!(row_position_key(1, 2, 5, 8), FIXTURE_ROW_POSITION_V8);
+        assert_eq!(
+            hex(&column_key(1, 2, 3, 4)),
+            "010300000000000000010000000000000002000000000000000300000004"
+        );
+        assert_eq!(
+            hex(&row_position_key(1, 2, 5, 9)),
+            "0106000000000000000100000000000000020000000000000005fffffffffffffff6"
+        );
+        assert!(row_position_key(1, 2, 5, 9) < row_position_key(1, 2, 5, 8));
+        let col = encode_column(&Kind::Uint64, 7, &[Cell::UInt(42), Cell::Null]).unwrap();
+        assert_eq!(col.bytes, FIXTURE_U64_COLUMN);
+        assert_eq!(
+            hex(&col.bytes),
+            "4d434f4c010001000000000007000000000000000200000011000000147a27bd012a000000000000000000000000000000"
+        );
+        assert_eq!(
+            decode_column(&Kind::Uint64, 7, &col.bytes).unwrap(),
+            vec![Cell::UInt(42), Cell::Null]
+        );
+        let decimal = [Cell::Decimal("-1.25".into()), Cell::Null];
+        assert_eq!(
+            encode_column(&Kind::Decimal(10, 2), 7, &decimal)
+                .unwrap()
+                .bytes,
+            FIXTURE_DECIMAL_COLUMN
+        );
+        assert_eq!(
+            decode_column(&Kind::Decimal(10, 2), 7, &FIXTURE_DECIMAL_COLUMN).unwrap(),
+            decimal
+        );
+        let text = [Cell::Text("".into()), Cell::Null, Cell::Text("a\0".into())];
+        assert_eq!(
+            encode_column(&Kind::Text, 7, &text).unwrap().bytes,
+            FIXTURE_TEXT_COLUMN
+        );
+        assert_eq!(
+            decode_column(&Kind::Text, 7, &FIXTURE_TEXT_COLUMN).unwrap(),
+            text
+        );
+    }
+    #[test]
+    fn order_and_prefix_match_sql_comparison() {
+        for (kind, values) in [
+            (
+                Kind::Int,
+                vec![
+                    Cell::Int(i64::MIN),
+                    Cell::Int(-1),
+                    Cell::Int(0),
+                    Cell::Int(1),
+                    Cell::Int(i64::MAX),
+                ],
+            ),
+            (
+                Kind::Float,
+                vec![
+                    Cell::Float(-100.0),
+                    Cell::Float(-0.0),
+                    Cell::Float(0.0),
+                    Cell::Float(1.0),
+                ],
+            ),
+            (
+                Kind::Decimal(10, 2),
+                vec![
+                    Cell::Decimal("-12.30".into()),
+                    Cell::Decimal("-1.00".into()),
+                    Cell::Decimal("0.00".into()),
+                    Cell::Decimal("2.30".into()),
+                ],
+            ),
+            (
+                Kind::Decimal(65, 2),
+                vec![
+                    Cell::Decimal("-1234567890123456789012345678901234567890.10".into()),
+                    Cell::Decimal("0.00".into()),
+                    Cell::Decimal("1234567890123456789012345678901234567890.10".into()),
+                ],
+            ),
+            (
+                Kind::Binary,
+                vec![
+                    Cell::Binary(vec![]),
+                    Cell::Binary(vec![0]),
+                    Cell::Binary(vec![0, 255]),
+                    Cell::Binary(vec![1]),
+                ],
+            ),
+            (
+                Kind::Json,
+                vec![Cell::Json("[1]".into()), Cell::Json("{}".into())],
+            ),
+            (
+                Kind::Vector(2),
+                vec![
+                    Cell::Vector(vec![-2.0, 4.0]),
+                    Cell::Vector(vec![-0.0, 1.0]),
+                    Cell::Vector(vec![0.0, 1.0]),
+                    Cell::Vector(vec![3.0, -1.0]),
+                ],
+            ),
+            (
+                Kind::Vector64(2),
+                vec![
+                    Cell::Vector64(vec![-2.0, 4.0]),
+                    Cell::Vector64(vec![-0.0, 1.0]),
+                    Cell::Vector64(vec![0.0, 1.0]),
+                    Cell::Vector64(vec![3.0, -1.0]),
+                ],
+            ),
+            (
+                Kind::Text,
+                vec![
+                    Cell::Text("".into()),
+                    Cell::Text("a".into()),
+                    Cell::Text("a\0".into()),
+                    Cell::Text("aa".into()),
+                    Cell::Text("b".into()),
+                ],
+            ),
+        ] {
+            for a in &values {
+                let encoded = sort_key_field(&kind, a).unwrap();
+                let (decoded, consumed) =
+                    decode_sort_key(std::slice::from_ref(&kind), &encoded).unwrap();
+                assert_eq!(consumed, encoded.len());
+                assert_eq!(
+                    crate::expr::compare(a, &decoded[0]).unwrap(),
+                    Ordering::Equal
+                );
+                for b in &values {
+                    let sql = crate::expr::compare(a, b).unwrap();
+                    assert_eq!(
+                        sort_key_field(&kind, a)
+                            .unwrap()
+                            .cmp(&sort_key_field(&kind, b).unwrap()),
+                        sql
+                    );
+                    assert_eq!(
+                        equality_key(&kind, a).unwrap() == equality_key(&kind, b).unwrap(),
+                        sql == Ordering::Equal
+                    );
+                }
+            }
+        }
+        let kinds = [Kind::Text, Kind::Int];
+        let first = sort_key(&kinds[..1], &[Cell::Text("a".into())]).unwrap();
+        let full = sort_key(&kinds, &[Cell::Text("a".into()), Cell::Int(-1)]).unwrap();
+        let other = sort_key(&kinds, &[Cell::Text("aa".into()), Cell::Int(-1)]).unwrap();
+        assert_eq!(
+            decode_sort_key(&kinds, &full).unwrap(),
+            (vec![Cell::Text("a".into()), Cell::Int(-1)], full.len())
+        );
+        for len in 0..full.len() {
+            assert!(decode_sort_key(&kinds, &full[..len]).is_err());
+        }
+        assert!(full.starts_with(&first));
+        assert!(full < prefix_end(&first).unwrap());
+        assert!(other >= prefix_end(&first).unwrap());
+        assert_eq!(prefix_end(&[255, 255]), None);
+    }
+    #[test]
+    fn round_trip_and_pruning() {
+        for (kind, values) in [
+            (Kind::Int, vec![Cell::Null, Cell::Int(-3), Cell::Int(5)]),
+            (
+                Kind::Text,
+                vec![Cell::Text("".into()), Cell::Null, Cell::Text("a\0z".into())],
+            ),
+            (
+                Kind::Decimal(20, 3),
+                vec![
+                    Cell::Decimal("-123.120".into()),
+                    Cell::Null,
+                    Cell::Decimal("8.001".into()),
+                ],
+            ),
+            (
+                Kind::Float,
+                vec![Cell::Float(-0.0), Cell::Null, Cell::Float(3.5)],
+            ),
+            (
+                Kind::Binary,
+                vec![Cell::Binary(vec![0, 255]), Cell::Null, Cell::Binary(vec![])],
+            ),
+            (
+                Kind::Json,
+                vec![
+                    Cell::Json("{}".into()),
+                    Cell::Null,
+                    Cell::Json("[1,2]".into()),
+                ],
+            ),
+            (
+                Kind::Vector(2),
+                vec![
+                    Cell::Vector(vec![-1.0, 0.0]),
+                    Cell::Null,
+                    Cell::Vector(vec![1.0, 2.0]),
+                ],
+            ),
+            (
+                Kind::Vector64(2),
+                vec![
+                    Cell::Vector64(vec![-1.0, 0.0]),
+                    Cell::Null,
+                    Cell::Vector64(vec![1.0, 2.0]),
+                ],
+            ),
+            (
+                Kind::Decimal(65, 2),
+                vec![
+                    Cell::Decimal("-1234567890123456789012345678901234567890.10".into()),
+                    Cell::Null,
+                    Cell::Decimal("1234567890123456789012345678901234567890.10".into()),
+                ],
+            ),
+        ] {
+            let col = encode_column(&kind, 9, &values).unwrap();
+            assert_eq!(decode_column(&kind, 9, &col.bytes).unwrap(), values);
+            let compressed = encode_column_rle(&kind, 9, &values).unwrap();
+            assert_eq!(decode_column(&kind, 9, &compressed.bytes).unwrap(), values);
+            assert!(decode_column_bounded(&kind, 9, &compressed.bytes, 0).is_err());
+            let stored = encode_stats(&col.stats).unwrap();
+            let stats = decode_stats(&stored, values.len() as u32).unwrap();
+            assert!(stats.may_be_null());
+            for i in 0..stored.len() {
+                let mut damaged = stored.clone();
+                damaged[i] ^= 1;
+                assert!(decode_stats(&damaged, values.len() as u32).is_err());
+            }
+            for value in values.iter().filter(|v| !matches!(v, Cell::Null)) {
+                let key = equality_key(&kind, value).unwrap();
+                assert!(col.stats.may_contain(&key));
+                assert!(
+                    col.stats
+                        .may_intersect(Some((&key, true)), Some((&key, true)))
+                );
+            }
+            let min = col.stats.min.as_ref().unwrap();
+            assert!(!col.stats.may_intersect(None, Some((min, false))));
+        }
+        let col = encode_column(&Kind::Int, 1, &[Cell::Null]).unwrap();
+        assert!(!col.stats.may_be_non_null());
+        assert!(!col.stats.may_intersect(None, None));
+    }
+    #[test]
+    fn range_and_bloom_never_prune_matching_values() {
+        let kind = Kind::Int;
+        let values: Vec<Cell> = (-128..=128)
+            .filter(|v| v % 3 == 0)
+            .map(Cell::Int)
+            .chain(std::iter::once(Cell::Null))
+            .collect();
+        let column = encode_column(&kind, 1, &values).unwrap();
+        let encoded = encode_stats(&column.stats).unwrap();
+        let stats = decode_stats(&encoded, values.len() as u32).unwrap();
+        for bound in -130..=130 {
+            let key = sort_key_field(&kind, &Cell::Int(bound)).unwrap();
+            for inclusive in [false, true] {
+                for value in &values {
+                    let Cell::Int(v) = value else { continue };
+                    if *v > bound || (inclusive && *v == bound) {
+                        assert!(stats.may_intersect(Some((&key, inclusive)), None));
+                    }
+                    if *v < bound || (inclusive && *v == bound) {
+                        assert!(stats.may_intersect(None, Some((&key, inclusive))));
+                    }
+                    assert!(stats.may_contain(&equality_key(&kind, value).unwrap()));
+                }
+            }
+        }
+        assert!(stats.may_be_null());
+        let all_null = encode_column(&kind, 1, &[Cell::Null, Cell::Null]).unwrap();
+        let stored = encode_stats(&all_null.stats).unwrap();
+        let loaded = decode_stats(&stored, 2).unwrap();
+        assert!(loaded.may_be_null());
+        assert!(!loaded.may_be_non_null());
+        assert!(!loaded.may_intersect(None, None));
+    }
+    #[test]
+    fn batch_entry_checks_budget_and_schema() {
+        let schema: Schema = serde_json::from_str(r#"{"fields":[{"name":"id","kind":"Int","nullable":false},{"name":"name","kind":"Text","nullable":true}]}"#).unwrap();
+        let mut batch = DataBatch::new(&schema, None).unwrap();
+        for row in [
+            vec![Cell::Int(1), Cell::Text("one".into())],
+            vec![Cell::Int(2), Cell::Null],
+        ] {
+            for (i, v) in row.iter().enumerate() {
+                batch.push_projected_value(i, v).unwrap();
+            }
+            batch.finish_projected_row();
+        }
+        let block = encode_block(&schema, 10, &batch, 4096).unwrap();
+        assert_eq!(block.rows, 2);
+        assert_eq!(
+            decode_column(&Kind::Int, 10, &block.columns[0].bytes).unwrap(),
+            vec![Cell::Int(1), Cell::Int(2)]
+        );
+        assert_eq!(
+            decode_column(&Kind::Text, 10, &block.columns[1].bytes).unwrap(),
+            vec![Cell::Text("one".into()), Cell::Null]
+        );
+        assert!(encode_block(&schema, 10, &batch, 1).is_err());
+    }
+    #[test]
+    fn rocksdb_reopen_reads_column_and_stats() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-column-format-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = column_key(1, 2, 3, 4);
+        let values = [Cell::Int(-5), Cell::Null, Cell::Int(11)];
+        let column = encode_column(&Kind::Int, 7, &values).unwrap();
+        {
+            let db = rocksdb::DB::open_default(&path).unwrap();
+            db.put(&key, &column.bytes).unwrap();
+            db.put(b"stats", encode_stats(&column.stats).unwrap())
+                .unwrap();
+        }
+        {
+            let db = rocksdb::DB::open_default(&path).unwrap();
+            let bytes = db.get(&key).unwrap().unwrap();
+            assert_eq!(decode_column(&Kind::Int, 7, &bytes).unwrap(), values);
+            let stats = decode_stats(&db.get(b"stats").unwrap().unwrap(), 3).unwrap();
+            for value in values.iter().filter(|v| !matches!(v, Cell::Null)) {
+                assert!(stats.may_contain(&equality_key(&Kind::Int, value).unwrap()));
+            }
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn reject_corruption_and_unknown_headers() {
+        let col = encode_column(&Kind::Text, 3, &[Cell::Text("abc".into()), Cell::Null]).unwrap();
+        for i in 0..col.bytes.len() {
+            let mut bad = col.bytes.clone();
+            bad[i] ^= 1;
+            assert!(decode_column(&Kind::Text, 3, &bad).is_err(), "byte {i}");
+        }
+        for n in 0..col.bytes.len() {
+            assert!(decode_column(&Kind::Text, 3, &col.bytes[..n]).is_err());
+        }
+        assert!(decode_column(&Kind::Text, 4, &col.bytes).is_err());
+        assert!(decode_column(&Kind::Int, 3, &col.bytes).is_err());
+        // Recompute CRC to exercise structural checks independently of checksum.
+        let fix_crc = |b: &mut Vec<u8>| {
+            let mut h = crc32fast::Hasher::new();
+            h.update(&b[..28]);
+            h.update(&b[32..]);
+            b[28..32].copy_from_slice(&h.finalize().to_le_bytes());
+        };
+        let mut invalid_offsets = col.bytes.clone();
+        invalid_offsets[33..37].copy_from_slice(&1u32.to_le_bytes());
+        fix_crc(&mut invalid_offsets);
+        assert!(decode_column(&Kind::Text, 3, &invalid_offsets).is_err());
+        let mut invalid_rle = encode_column_rle(&Kind::Text, 3, &[Cell::Text("abc".into())])
+            .unwrap()
+            .bytes;
+        invalid_rle[32] = 0;
+        fix_crc(&mut invalid_rle);
+        assert!(decode_column(&Kind::Text, 3, &invalid_rle).is_err());
+    }
+}
