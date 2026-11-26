@@ -54,10 +54,12 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
         vec![vec![Cell::Int(11)]]
     );
     sql(&mut reader, "SET lock_wait_timeout=1");
-    assert!(
+    assert_eq!(
         reader
             .execute("UPDATE t SET v=30 WHERE id=1", &[], false)
-            .is_err()
+            .unwrap_err()
+            .code,
+        1205
     );
 
     let Some(Transaction::Write(tx)) = writer.transaction.take() else {
@@ -85,10 +87,12 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     assert!(writer.logical.is_some());
     let outcome = Publisher::publish_in(*tx, 123, None, Some(7), |tx, seq| {
         assert_eq!(seq, 1);
-        assert!(
+        assert_eq!(
             reader
                 .execute("UPDATE t SET v=30 WHERE id=1", &[], false)
-                .is_err()
+                .unwrap_err()
+                .code,
+            1205
         );
         tx.column_put([1, 4, 1], b"committed")?;
         Ok(())
