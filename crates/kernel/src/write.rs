@@ -887,6 +887,9 @@ pub(crate) fn generation_load_candidate(
         return Ok(None);
     }
     let (name, schema, _, scope) = dml_schema(command, view, context)?;
+    if view.column_table(&name)?.is_some() {
+        return Ok(None);
+    }
     if schema
         .fields
         .iter()
@@ -2510,13 +2513,11 @@ fn apply_referential_writes(
         && let Some((tenant, schema)) = view.column_table(&roots[0].name)?
     {
         let root = &roots[0];
-        if root.operation != ReferentialOperation::Insert
-            || !schema.foreign_keys.is_empty()
+        if !schema.foreign_keys.is_empty()
             || !crate::foreign_keys::dependents(view, &root.name)?.is_empty()
-            || root.changes.iter().any(|(_, value)| value.is_none())
         {
             return Err(Error::unsupported(
-                "column candidate only supports ordinary inserts",
+                "column candidate does not support foreign keys",
             ));
         }
         let table = schema.id.ok_or_else(|| storage("missing table identity"))?;
@@ -2530,6 +2531,65 @@ fn apply_referential_writes(
         let read =
             crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         let private = tx.column_rows().map_err(storage)?;
+        if root.operation != ReferentialOperation::Insert {
+            if root.changes.is_empty() {
+                return Ok(0);
+            }
+            if root.lineage.iter().any(|(before, after)| before != after) {
+                return Err(Error::unsupported(
+                    "column primary key updates are not implemented",
+                ));
+            }
+            let existing: HashMap<_, _> =
+                view.rows(&root.name, cancel, None)?.into_iter().collect();
+            for (key, value) in &root.changes {
+                check_cancel(cancel)?;
+                let old = existing
+                    .get(key)
+                    .ok_or_else(|| storage("column write source disappeared"))?;
+                let sort_key = crate::storage::column_format::sort_key_field(
+                    &schema.fields[primary].kind,
+                    &old[primary],
+                )?;
+                let pending = private.iter().find(|(t, relation, _, row)| {
+                    *t == tenant
+                        && *relation == table
+                        && row.sort_key == sort_key
+                        && row.row.is_some()
+                });
+                let (row_id, expected) = if let Some((_, _, _, row)) = pending {
+                    (row.row_id, row.expected)
+                } else {
+                    let (row_id, seq) = crate::storage::column_layout::lookup(
+                        &read, tenant, table, index, &sort_key, 100_000, MAX_SCAN,
+                    )
+                    .map_err(storage)?
+                    .ok_or_else(|| storage("column write source missing from index"))?;
+                    (row_id, Some(seq))
+                };
+                let row = value
+                    .as_ref()
+                    .map(|bytes| serde_json::from_slice(bytes))
+                    .transpose()
+                    .map_err(storage)?;
+                tx.stage_column_row(
+                    tenant,
+                    table,
+                    index,
+                    crate::storage::column_layout::RowMutation {
+                        row_id,
+                        expected,
+                        sort_key,
+                        row,
+                    },
+                )
+                .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+            }
+            return Ok(root.changes.len() as u64);
+        }
+        if root.changes.iter().any(|(_, value)| value.is_none()) {
+            return Err(Error::unsupported("column insert requires ordinary rows"));
+        }
         let mut staged = Vec::with_capacity(root.changes.len());
         for (_, value) in &root.changes {
             check_cancel(cancel)?;
@@ -2539,17 +2599,21 @@ fn apply_referential_writes(
                 &schema.fields[primary].kind,
                 &row[primary],
             )?;
-            if private.iter().any(|(t, relation, _, pending)| {
-                *t == tenant
-                    && *relation == table
-                    && pending.row.is_some()
-                    && pending.sort_key == key
-            }) || crate::storage::column_layout::lookup(
-                &read, tenant, table, index, &key, 100_000, MAX_SCAN,
-            )
-            .map_err(storage)?
-            .is_some()
-            {
+            let mut pending = private
+                .iter()
+                .filter(|(t, relation, _, pending)| {
+                    *t == tenant && *relation == table && pending.sort_key == key
+                })
+                .peekable();
+            if if pending.peek().is_some() {
+                pending.any(|(_, _, _, pending)| pending.row.is_some())
+            } else {
+                crate::storage::column_layout::lookup(
+                    &read, tenant, table, index, &key, 100_000, MAX_SCAN,
+                )
+                .map_err(storage)?
+                .is_some()
+            } {
                 return Err(duplicate_primary(&schema, &row)?);
             }
             staged.push((key, row));
@@ -2578,6 +2642,13 @@ fn apply_referential_writes(
             .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
         }
         return Ok(count);
+    }
+    for root in &roots {
+        if view.column_table(&root.name)?.is_some() {
+            return Err(Error::unsupported(
+                "multi-table column writes are not implemented",
+            ));
+        }
     }
     let writes = prepare_referential_writes(view, roots, cancel)?;
     let mut prepared = Vec::with_capacity(writes.len());
@@ -3957,9 +4028,10 @@ fn execute_with_columns(
                             || insert.replace_into
                             || insert.overwrite
                             || insert.or.is_some()
-                            || !insert.source.as_ref().is_some_and(|source| {
-                                matches!(source.body.as_ref(), SetExpr::Values(_))
-                            }))
+                            || (!load_input
+                                && !insert.source.as_ref().is_some_and(|source| {
+                                    matches!(source.body.as_ref(), SetExpr::Values(_))
+                                })))
                     {
                         return Err(Error::unsupported(
                             "column candidate supports INSERT VALUES only",

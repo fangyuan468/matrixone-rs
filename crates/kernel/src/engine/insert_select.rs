@@ -55,6 +55,14 @@ pub(super) fn materialize(
         let target = crate::schema::table_name(&load.table, context.database)?;
         crate::write::protect_system_table(view, &target)?;
         let target_schema = view.schema(&target)?;
+        let column_target = view.column_table(&target)?.is_some();
+        if column_target
+            && !matches!(&load.source, crate::load::LoadSource::Text(source) if source.local)
+        {
+            return Err(Error::unsupported(
+                "column candidate supports LOAD DATA LOCAL text only",
+            ));
+        }
         if target_schema.view {
             return Err(Error::unsupported(
                 "writes through views are not implemented",
@@ -80,6 +88,7 @@ pub(super) fn materialize(
             && matches!(load.source, crate::load::LoadSource::Text(_))
             && session.transaction.is_some()
             && view.temporary(&target)?.is_none()
+            && !column_target
             && !target_schema.fields.iter().any(|field| {
                 matches!(
                     field.kind,

@@ -1201,10 +1201,17 @@ impl Session {
             let temporary =
                 self.with_view(|view| temporary::target(&command, &view, &self.database))?;
             if matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
-                && (temporary || !matches!(command, crate::sql::Command::Insert(..)))
+                && (temporary
+                    || !matches!(
+                        command,
+                        crate::sql::Command::Insert(..)
+                            | crate::sql::Command::Update(..)
+                            | crate::sql::Command::Delete(..)
+                            | crate::sql::Command::Load(..)
+                    ))
             {
                 return Err(Error::unsupported(
-                    "only persistent INSERT is supported while column savepoints are active",
+                    "only persistent INSERT, UPDATE, DELETE and LOAD are supported while column savepoints are active",
                 ));
             }
             if !prepare && !temporary {
@@ -1835,6 +1842,9 @@ impl Session {
                     }
                     let command = crate::relation_bind::write(command)?;
                     let command = self.with_view(|view| {
+                        let _load_access = matches!(command, crate::sql::Command::Load(..))
+                            .then(|| view.column_access())
+                            .flatten();
                         if matches!(command, crate::sql::Command::CreateView(..)) {
                             self.check_ctes(
                                 &cte_checks,
@@ -1994,6 +2004,9 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
+                        let _load_access = matches!(command, crate::sql::Command::Load(..))
+                            .then(|| view.column_access())
+                            .flatten();
                         let (command, selected_rows) = insert_select::materialize(
                             self,
                             command,
@@ -2002,13 +2015,15 @@ impl Session {
                             false,
                             &load_variables,
                         )?;
-                        if let Some(plan) = crate::write::generation_load_candidate(
+                        let generation_plan = crate::write::generation_load_candidate(
                             &command,
                             &selected_rows,
                             tx,
                             &view,
                             context,
-                        )? {
+                        )?;
+                        drop(_load_access);
+                        if let Some(plan) = generation_plan {
                             drop(subqueries);
                             let Some(Transaction::Write(tx)) = &mut self.transaction else {
                                 unreachable!("write transaction disappeared")
@@ -2023,9 +2038,14 @@ impl Session {
                             );
                         }
                         let creator = view_creator(&command, &view, self.principal.as_ref())?;
-                        let _column_access = matches!(command, crate::sql::Command::Insert(..))
-                            .then(|| view.column_access())
-                            .flatten();
+                        let _column_access = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                        )
+                        .then(|| view.column_access())
+                        .flatten();
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (tx, &view),
@@ -2102,6 +2122,9 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
+                    let _load_access = matches!(command, crate::sql::Command::Load(..))
+                        .then(|| view.column_access())
+                        .flatten();
                     let (command, selected_rows) = insert_select::materialize(
                         self,
                         command,
@@ -2112,13 +2135,15 @@ impl Session {
                     )?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     'persistent_write: {
-                        if let Some(plan) = crate::write::generation_load_candidate(
+                        let generation_plan = crate::write::generation_load_candidate(
                             &command,
                             &selected_rows,
                             &tx,
                             &view,
                             context,
-                        )? {
+                        )?;
+                        drop(_load_access);
+                        if let Some(plan) = generation_plan {
                             drop(subqueries);
                             let reply = crate::write::execute_generation_load(
                                 plan,
@@ -2161,9 +2186,14 @@ impl Session {
                                 | crate::sql::Command::Delete(..)
                                 | crate::sql::Command::MergeDataBranch { .. }
                         );
-                        let _column_access = matches!(command, crate::sql::Command::Insert(..))
-                            .then(|| view.column_access())
-                            .flatten();
+                        let _column_access = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                        )
+                        .then(|| view.column_access())
+                        .flatten();
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (&tx, &view),

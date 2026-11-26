@@ -11,6 +11,253 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_sql_local_load_transaction_atomicity() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "load-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut a = engine.session();
+    let mut b = engine.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    assert_eq!(
+        a.execute("LOAD DATA INFILE 'synthetic.csv' INTO TABLE t", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    assert_eq!(
+        a.local_infile(load).unwrap().as_deref(),
+        Some("synthetic.csv")
+    );
+    a.execute_local(load, Box::new(std::io::Cursor::new(b"1,10\n2,20\n")))
+        .unwrap();
+    let mut large = (100..100 + crate::batch::BATCH_ROWS as i32 + 1)
+        .map(|id| format!("{id},10\n"))
+        .collect::<String>();
+    large.push_str("1,99\n");
+    assert_eq!(
+        a.execute_local(load, Box::new(std::io::Cursor::new(large)))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT s");
+    a.execute_local(load, Box::new(std::io::Cursor::new(b"3,30\n4,40\n")))
+        .unwrap();
+    assert_eq!(
+        a.execute_local(load, Box::new(std::io::Cursor::new(b"5,50\n1,11\n")))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut a, "SELECT id FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)]
+        ]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT s");
+    sql(&mut a, "COMMIT");
+    let snapshot = engine.db.begin_read().unwrap();
+    let catalog = snapshot.open_table(CATALOG).unwrap();
+    let encoded = catalog.get("default.t").unwrap().unwrap();
+    let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+    for kind in [KeyKind::Row, KeyKind::Index] {
+        let prefix = table_prefix(kind, 0, schema.id.unwrap());
+        assert_eq!(
+            snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+            2
+        );
+    }
+    assert_eq!(
+        snapshot
+            .open_table(ROWS)
+            .unwrap()
+            .range("default.t/".."default.t0")
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 1);
+    drop(encoded);
+    drop(catalog);
+    drop(snapshot);
+    sql(&mut a, "BEGIN");
+    a.execute_local(load, Box::new(std::io::Cursor::new(b"6,60\n")))
+        .unwrap();
+    assert_eq!(
+        sql(&mut b, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut a, "COMMIT");
+    drop(a);
+    drop(b);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(6)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_transaction_update_delete_and_reopen() {
+    use crate::storage::column_format::{KeyKind, table_prefix};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "update-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut a = engine.session();
+    let mut b = engine.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "SAVEPOINT original");
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    a.cancel.store(true, Ordering::Release);
+    assert_eq!(
+        a.execute("DELETE FROM t WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1317
+    );
+    a.cancel.store(false, Ordering::Release);
+    sql(&mut a, "DELETE FROM t WHERE id=2");
+    assert_eq!(
+        sql(&mut a, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    sql(&mut a, "ROLLBACK TO SAVEPOINT original");
+    assert_eq!(
+        sql(&mut a, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
+    sql(&mut a, "DELETE FROM t WHERE id=2");
+    sql(&mut a, "INSERT INTO t VALUES(3,30)");
+    sql(&mut a, "UPDATE t SET v=31 WHERE id=3");
+    sql(&mut a, "DELETE FROM t WHERE id=3");
+    sql(&mut a, "COMMIT");
+    assert_eq!(
+        sql(&mut b, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    let catalog = snapshot.open_table(CATALOG).unwrap();
+    let encoded = catalog.get("default.t").unwrap().unwrap();
+    let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
+    for kind in [KeyKind::Row, KeyKind::Index] {
+        let prefix = table_prefix(kind, 0, schema.id.unwrap());
+        assert_eq!(
+            snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
+            4
+        );
+    }
+    assert_eq!(
+        snapshot
+            .open_table(ROWS)
+            .unwrap()
+            .range("default.t/".."default.t0")
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(ReadView::borrow_snapshot(&snapshot).unwrap().read_seq, 2);
+    drop(encoded);
+    drop(catalog);
+    drop(snapshot);
+    drop(a);
+    drop(b);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+    let mut old_snapshot = engine.session();
+    sql(&mut old_snapshot, "BEGIN");
+    assert_eq!(
+        sql(&mut old_snapshot, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "DELETE FROM t WHERE id=1");
+    sql(&mut session, "INSERT INTO t VALUES(1,12)");
+    assert_eq!(
+        session
+            .execute("INSERT INTO t VALUES(1,13)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(12)]]
+    );
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(&mut old_snapshot, "SELECT id,v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+    sql(&mut old_snapshot, "ROLLBACK");
+    drop(old_snapshot);
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_transaction_insert_savepoint_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -205,8 +452,7 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         .unwrap_err();
     assert_eq!(error.code, 1062);
     for statement in [
-        "UPDATE t SET v=11 WHERE id=1",
-        "DELETE FROM t WHERE id=1",
+        "UPDATE t SET id=7 WHERE id=1",
         "TRUNCATE TABLE t",
         "INSERT IGNORE INTO t VALUES(5,50)",
         "CREATE SNAPSHOT saved FOR TABLE default t",
@@ -366,6 +612,30 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
         sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
         vec![vec![Cell::Int(10)]]
     );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE t SET v=15 WHERE id=1");
+    sql(&mut session, "DELETE FROM t WHERE id=2");
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(15)]]
+    );
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(15)]]
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(15)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(15)]]
+    );
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
@@ -414,12 +684,30 @@ fn column_sql_uses_existing_authorization() {
         .unwrap()
         .session;
     let mut denied = engine.session_for_user(identity).unwrap();
-    for statement in ["SELECT * FROM t", "INSERT INTO t VALUES(2,20)"] {
+    for statement in [
+        "SELECT * FROM t",
+        "INSERT INTO t VALUES(2,20)",
+        "UPDATE t SET v=11 WHERE id=1",
+        "DELETE FROM t WHERE id=1",
+    ] {
         assert_eq!(
             denied.execute(statement, &[], false).unwrap_err().code,
             20101
         );
     }
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    assert_eq!(denied.local_infile(load).unwrap_err().code, 20101);
+    assert_eq!(
+        denied
+            .execute_local(load, Box::new(std::io::Cursor::new(b"2,20\n")))
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert_eq!(
+        sql(&mut root, "SELECT id,v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
     drop(denied);
     drop(root);
     drop(admin);

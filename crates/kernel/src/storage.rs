@@ -675,7 +675,11 @@ impl View<'_> {
         };
         if let Some(value) = point {
             let key = column_format::sort_key_field(&schema.fields[primary].kind, value)?;
-            if let Some(row) = pending.iter().find(|row| row.sort_key == key) {
+            if let Some(row) = pending
+                .iter()
+                .find(|row| row.sort_key == key && row.row.is_some())
+                .or_else(|| pending.iter().find(|row| row.sort_key == key))
+            {
                 if let Some(row) = &row.row {
                     visit(row.clone())?;
                 }
