@@ -7,6 +7,9 @@
 **待验收候选（2026-11-26，RC 跨表列块与共享点写）：** Rocks RC 共享点写准入按目标表在事务视图的块头检查，不再将另一表的列块布局视为目标表有块；目标表有块时仍排他，块与行扫描使用既有快照和失效规则。固定 MO 参考 `lockop`、`lock_table_local` 和 `disttae/txn.go`；该有限修复不提供 MO 通用事务工作区、一般并发写或完整事务兼容。实际测试与恢复证据见事务模块 RESULT 和 [ADR 0174](adr/0174-local-row-locks.md)。
 
 Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围，避免此前空范围提示掩盖新列块；失败不减免累计代预算。语句检查点候选范围和验收见上，普通事务溢写尚未实现。
+**Partially confirmed（2026-11-26，持久视图精确数值算术）：** 普通视图中结果类型为 DECIMAL 的加减乘除走已有 bound SELECT 绑定和执行，保存结果类型并在读取时重绑定；redb 定向及 loopback MySQL 客户端覆盖大数、刻度、NULL、溢出、嵌套与重开，CTE 和聚合视图也有定向测试。官方 numeric 原文件 9/9，DECIMAL 主文件 520 通过、62 失败、8 忽略，派生视图文件 126 通过、21 失败；普通查询裸小数字面量仍可能按浮点处理。受原表达式及视图形状限制，完整 MO 视图兼容未因此扩展；Rocks、旧 reader 和完整门禁尚待验收。见 [持久视图 ADR](adr/persisted-bound-views.md)。
+
+Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围，避免此前空范围提示掩盖新列块；失败不清除提示或减免累计代预算。通用语句 checkpoint 及普通事务溢写尚未实现。
 
 **待验收候选（2026-11-26，单表 DELETE LIMIT）：** 在已有单表 DELETE 路径对 WHERE 筛选后的目标行数设上限，并复用行数表达式、权限、事务、外键及索引 owner；无 ORDER BY 的受限形状才进入该路径。ORDER BY、多表和 LIMIT 子查询继续拒绝，扫描仍受已有有界物化约束。实际验证和未覆盖项见历史模块 RESULT；此候选不代表 MO 完整 DELETE 或无主键 DATA BRANCH 能力已对齐。
 

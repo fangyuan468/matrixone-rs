@@ -37,6 +37,11 @@
 - Fixed：LOCAL Parquet 拒绝诊断按固定 MO 用例对齐。
 - Validation：redb 和 Rocks 临时服务的真实 mysql 流、能力关闭、事务回滚、输入断开、上传中服务上下文取消及 6 MiB 多记录通过；Rocks 上 256 MiB wire 预算越界拒绝且无残留。pristine 官方回放的指定 LOCAL Parquet 用例通过，指定 LOCAL CSV 语句均失败；完整结果见本轮 local-load RESULT。
 - Limitations：LOCAL 仅支持既有文本选项，Parquet 及变量列拒绝；`local_infile` 系统变量未实现。输入总 wire 预算 256 MiB，字符串转换有既有 4 MiB 限额，单条记录及非流式目标仍有既有 16 MiB 预算；官方 CSV 默认严格模式字段数差异、合流后的提交阶段取消原子性和完整门禁仍待验收。
+### 2026-11-26 — 持久视图的精确数值算术
+
+- Fixed：普通视图中绑定为 DECIMAL 的加减乘除复用既有 SELECT 绑定和数值执行器，保存 bound 定义及其结果类型；其他旧视图限制继续检查。
+- Validation：redb 定向测试和临时 loopback MySQL 客户端覆盖大整数部分、刻度、NULL、负数、溢出、嵌套、CTE、聚合与重开；定向测试另覆盖减法的正反操作数。官方 numeric 原文件 9/9，DECIMAL 主文件 520/62/8，派生视图文件 126/21/0（通过/失败/忽略）。
+- Limitations：普通查询裸小数字面量仍可能走浮点；不扩展 DECIMAL 转换或其他视图形状。Rocks、旧 reader 和完整门禁尚待验收。
 
 ### 2026-11-26 — 合流验证候选
 

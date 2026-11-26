@@ -3506,12 +3506,19 @@ fn execute_with_columns(
                 crate::relation_bind::query(&query, true)?
             };
             crate::views::validate_dependencies(&query, &view, database, &name, cancel)?;
-            let bound = expanded_relations || crate::aggregate::needed(&query);
+            let mut bound = expanded_relations || crate::aggregate::needed(&query);
             let mut schema = if bound {
                 crate::views::bound_schema(&query, &view, context, cancel)?
             } else {
                 crate::views::ensure_legacy_readable(&query)?;
-                crate::views::schema(&query, &view, context, cancel)?
+                let (legacy_schema, decimal) =
+                    crate::views::schema_for_create(&query, &view, context, cancel)?;
+                if decimal {
+                    bound = true;
+                    crate::views::bound_schema(&query, &view, context, cancel)?
+                } else {
+                    legacy_schema
+                }
             };
             if bound
                 && !matches!(crate::sql::compile_stored(&query.to_string(), false),
