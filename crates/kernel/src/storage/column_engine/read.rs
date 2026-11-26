@@ -1,8 +1,8 @@
 //! Helpers for reading a versioned column block.
 //!
-//! This module is not yet wired to the new column engine. A caller must obtain
-//! the base rows and both overlay streams for the same block from the *same*
-//! leased read view.
+//! The SQL owner must supply committed overlays from the *same* leased read
+//! view and the transaction owner's final private state. SQL routing is not
+//! yet connected to this internal entry point.
 use crate::types::{Result, check_cancel, storage};
 use std::sync::atomic::AtomicBool;
 
@@ -426,6 +426,66 @@ pub(crate) struct ScanInputs {
     pub(crate) deltas: Vec<DeltaRow>,
 }
 
+/// A committed base version, or a transaction-local insertion with no base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowIdentity {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: Option<u64>,
+}
+
+/// Final transaction-local state, sorted strictly by row_id. `None` row is a
+/// tombstone; `begin_seq` is the committed base used by the transaction owner.
+pub(crate) struct PrivateRow {
+    pub(crate) row_id: u64,
+    pub(crate) begin_seq: Option<u64>,
+    pub(crate) row: Option<crate::types::Row>,
+}
+
+// Reserve conservative space for vector growth and cloned variable-size cells.
+// The caller separately accounts for its borrowed input and allocator overhead.
+fn charge_batch<'a>(
+    used: &mut usize,
+    budget: usize,
+    values: impl Iterator<Item = &'a crate::types::Cell>,
+) -> Result<()> {
+    use crate::types::Cell;
+    let mut cost = 2 * std::mem::size_of::<RowIdentity>();
+    for cell in values {
+        let payload = match cell {
+            Cell::Decimal(v)
+            | Cell::Date(v)
+            | Cell::DateTime(v)
+            | Cell::Timestamp(v)
+            | Cell::Json(v)
+            | Cell::Text(v) => v.len(),
+            Cell::Binary(v) => v.len(),
+            Cell::Vector(v) => v
+                .len()
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
+            Cell::Vector64(v) => v
+                .len()
+                .checked_mul(std::mem::size_of::<f64>())
+                .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
+            _ => 0,
+        };
+        cost = cost
+            .checked_add(std::mem::size_of::<Cell>())
+            .and_then(|n| n.checked_add(payload))
+            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
+    }
+    *used = used
+        .checked_add(
+            cost.checked_mul(2)
+                .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
+        )
+        .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
+    if *used > budget {
+        return Err(crate::types::Error::resource("column scan budget exceeded"));
+    }
+    Ok(())
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct ReadTrace {
     pub(crate) blocks: Vec<u64>,
@@ -454,15 +514,53 @@ pub(crate) fn scan(
     tenant: u64,
     table: u64,
     request: ScanRequest<'_>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    mut emit: impl FnMut(crate::batch::DataBatch) -> Result<bool>,
+) -> Result<ReadTrace> {
+    scan_rows(
+        view,
+        tenant,
+        table,
+        ScanRowsRequest {
+            scan: request,
+            private: &[],
+            target: None,
+        },
+        may_match,
+        predicate,
+        |batch, _| emit(batch),
+    )
+}
+
+pub(crate) struct ScanRowsRequest<'a> {
+    pub(crate) scan: ScanRequest<'a>,
+    pub(crate) private: &'a [PrivateRow],
+    pub(crate) target: Option<u64>,
+}
+
+/// Read rows with stable identity; `target` restricts to one RowId, using the
+/// same view, coverage, predicate and private overlay as a full scan. Ordering
+/// is block/offset, then hot RowId, then private RowId; it is not SQL order.
+pub(crate) fn scan_rows(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    request: ScanRowsRequest<'_>,
     mut may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     mut predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
-    mut emit: impl FnMut(crate::batch::DataBatch) -> Result<bool>,
+    mut emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
     use crate::types::{Cell, Kind};
     use std::collections::BTreeMap;
 
+    let ScanRowsRequest {
+        scan,
+        private,
+        target,
+    } = request;
     let ScanRequest {
         schema,
         projection,
@@ -470,11 +568,34 @@ pub(crate) fn scan(
         inputs,
         budget,
         cancel,
-    } = request;
+    } = scan;
     check_cancel(cancel)?;
     if projection.len() != schema.fields.len() || predicate_columns.len() != schema.fields.len() {
         return Err(corrupt("invalid column scan projection"));
     }
+    for (i, entry) in private.iter().enumerate() {
+        check_cancel(cancel)?;
+        if i > 0 && private[i - 1].row_id >= entry.row_id {
+            return Err(corrupt(
+                "private rows must have unique ascending identities",
+            ));
+        }
+        if entry
+            .row
+            .as_ref()
+            .is_some_and(|row| row.len() != schema.fields.len())
+        {
+            return Err(corrupt("invalid private row width"));
+        }
+        if entry.begin_seq.is_some_and(|seq| seq > view.read_seq) {
+            return Err(corrupt("private base version is newer than read view"));
+        }
+    }
+    let is_private = |id| {
+        private
+            .binary_search_by_key(&id, |entry| entry.row_id)
+            .is_ok()
+    };
     let catalog = catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
     if catalog.schema.columns.len() != schema.fields.len()
         || catalog
@@ -502,7 +623,17 @@ pub(crate) fn scan(
             continue;
         }
         trace.blocks.push(block.block_id);
-        let mut used = 0usize;
+        // Bound identity/selection scratch in addition to decoded columns.
+        let mut used = (block.rows as usize)
+            .checked_mul(
+                std::mem::size_of::<BaseVersion>()
+                    + 2 * std::mem::size_of::<u32>()
+                    + std::mem::size_of::<RowIdentity>(),
+            )
+            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
+        if used > budget {
+            return Err(crate::types::Error::resource("column scan budget exceeded"));
+        }
         let mut load = |id: u32, kind: &Kind| -> Result<Vec<Cell>> {
             check_cancel(cancel)?;
             let reference = block
@@ -572,6 +703,10 @@ pub(crate) fn scan(
             view.read_seq,
             cancel,
         )?;
+        selected.retain(|offset| {
+            let id = base[*offset as usize].row_id;
+            !is_private(id) && target.is_none_or(|wanted| wanted == id)
+        });
         let mut columns: Vec<Option<Vec<Cell>>> = (0..schema.fields.len()).map(|_| None).collect();
         for (i, required) in predicate_columns.iter().enumerate() {
             if *required && !selected.is_empty() {
@@ -597,8 +732,19 @@ pub(crate) fn scan(
             }
         }
         let mut batch = DataBatch::new_empty(schema, Some(projection))?;
+        let mut identities = Vec::new();
+        let mut batch_used = 0;
         for offset in filtered {
             check_cancel(cancel)?;
+            charge_batch(
+                &mut batch_used,
+                budget.saturating_sub(used),
+                projection
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, required)| **required)
+                    .map(|(i, _)| &columns[i].as_ref().unwrap()[offset as usize]),
+            )?;
             for (i, required) in projection.iter().enumerate() {
                 if *required {
                     batch
@@ -606,14 +752,21 @@ pub(crate) fn scan(
                 }
             }
             batch.finish_projected_row();
+            let version = base[offset as usize];
+            identities.push(RowIdentity {
+                row_id: version.row_id,
+                begin_seq: Some(version.begin_seq),
+            });
             if batch.rows() == BATCH_ROWS {
-                if !emit(batch)? {
+                if !emit(batch, &identities)? {
                     return Ok(trace);
                 }
+                identities.clear();
+                batch_used = 0;
                 batch = DataBatch::new_empty(schema, Some(projection))?;
             }
         }
-        if batch.rows() != 0 && !emit(batch)? {
+        if batch.rows() != 0 && !emit(batch, &identities)? {
             return Ok(trace);
         }
     }
@@ -635,8 +788,13 @@ pub(crate) fn scan(
         latest.insert(delta.row_id, delta);
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
+    let mut identities = Vec::new();
+    let mut batch_used = 0;
     for delta in latest.values() {
         check_cancel(cancel)?;
+        if is_private(delta.row_id) || target.is_some_and(|wanted| wanted != delta.row_id) {
+            continue;
+        }
         let Some(row) = &delta.row else { continue };
         if row.len() != schema.fields.len() {
             return Err(corrupt("invalid delta row width"));
@@ -644,21 +802,75 @@ pub(crate) fn scan(
         if !predicate(row)? {
             continue;
         }
+        charge_batch(
+            &mut batch_used,
+            budget,
+            row.iter()
+                .zip(projection)
+                .filter_map(|(cell, required)| required.then_some(cell)),
+        )?;
         for (i, required) in projection.iter().enumerate() {
             if *required {
                 batch.push_projected_value(i, &row[i])?;
             }
         }
         batch.finish_projected_row();
+        identities.push(RowIdentity {
+            row_id: delta.row_id,
+            begin_seq: Some(delta.begin_seq),
+        });
         if batch.rows() == BATCH_ROWS {
-            if !emit(batch)? {
+            if !emit(batch, &identities)? {
                 return Ok(trace);
             }
+            identities.clear();
+            batch_used = 0;
+            batch = DataBatch::new_empty(schema, Some(projection))?;
+        }
+    }
+    if batch.rows() != 0 && !emit(batch, &identities)? {
+        return Ok(trace);
+    }
+    let mut batch = DataBatch::new_empty(schema, Some(projection))?;
+    identities.clear();
+    batch_used = 0;
+    for entry in private {
+        check_cancel(cancel)?;
+        if target.is_some_and(|wanted| wanted != entry.row_id) {
+            continue;
+        }
+        let Some(row) = &entry.row else { continue };
+        if !predicate(row)? {
+            continue;
+        }
+        charge_batch(
+            &mut batch_used,
+            budget,
+            row.iter()
+                .zip(projection)
+                .filter_map(|(cell, required)| required.then_some(cell)),
+        )?;
+        for (i, required) in projection.iter().enumerate() {
+            if *required {
+                batch.push_projected_value(i, &row[i])?;
+            }
+        }
+        batch.finish_projected_row();
+        identities.push(RowIdentity {
+            row_id: entry.row_id,
+            begin_seq: entry.begin_seq,
+        });
+        if batch.rows() == BATCH_ROWS {
+            if !emit(batch, &identities)? {
+                return Ok(trace);
+            }
+            identities.clear();
+            batch_used = 0;
             batch = DataBatch::new_empty(schema, Some(projection))?;
         }
     }
     if batch.rows() != 0 {
-        emit(batch)?;
+        emit(batch, &identities)?;
     }
     Ok(trace)
 }
@@ -1155,6 +1367,229 @@ mod rocks_scan_tests {
         drop(view);
         drop(old);
         drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod authoritative_tests {
+    use super::*;
+    use crate::kv::Database;
+    use crate::storage::{column_catalog as catalog, column_layout as layout, column_mvcc as mvcc};
+    use crate::types::{Cell, Field, Schema};
+
+    #[test]
+    fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "mors-read-identity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let fields: Vec<Field> = ["k", "v"]
+                .into_iter()
+                .map(|name| {
+                    serde_json::from_value(
+                        serde_json::json!({"name":name,"kind":"Int","nullable":false}),
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let schema: Schema =
+                serde_json::from_value(serde_json::json!({"fields":fields,"primary":null}))
+                    .unwrap();
+            let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+            assert!(matches!(
+                publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cs)),
+                mvcc::CommitOutcome::Committed(_)
+            ));
+            let commit = |txid, id, expected, value: Option<i64>| match publisher.publish(
+                txid,
+                None,
+                None,
+                |tx, seq| {
+                    layout::commit_row(
+                        tx,
+                        1,
+                        2,
+                        None,
+                        seq,
+                        layout::RowMutation {
+                            row_id: id,
+                            expected,
+                            sort_key: vec![],
+                            row: value.map(|v| vec![Cell::Int(v), Cell::Int(v * 10)]),
+                        },
+                    )
+                },
+            ) {
+                mvcc::CommitOutcome::Committed(seq) => seq,
+                _ => panic!("commit failed"),
+            };
+            let a = commit(2, 1, None, Some(1));
+            let b = commit(3, 2, None, Some(2));
+            let before_seal = publisher.read_view().unwrap();
+            let candidate = layout::prepare_seal(
+                &before_seal,
+                1,
+                2,
+                10,
+                &[],
+                &[(1, a), (2, b)],
+                layout::SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                layout::publish_seal(db.begin_write().unwrap(), 4, 99, candidate),
+                mvcc::CommitOutcome::Committed(_)
+            ));
+            let sealed = publisher.read_view().unwrap();
+            let c = commit(5, 3, None, Some(3));
+            let updated = commit(6, 1, Some(a), Some(9));
+            let view = publisher.read_view().unwrap();
+            let private = [
+                PrivateRow {
+                    row_id: 1,
+                    begin_seq: Some(updated),
+                    row: Some(vec![Cell::Int(99), Cell::Int(990)]),
+                },
+                PrivateRow {
+                    row_id: 2,
+                    begin_seq: Some(b),
+                    row: None,
+                },
+                PrivateRow {
+                    row_id: 4,
+                    begin_seq: None,
+                    row: Some(vec![Cell::Int(99), Cell::Int(991)]),
+                },
+            ];
+            let run =
+                |v: &mvcc::ReadView<'_>, private: &[PrivateRow], target, filter: i64, budget| {
+                    let inputs = layout::scan_inputs(v, 1, 2, 100, 1_000_000).unwrap();
+                    let cat = catalog::catalog_snapshot(v.snapshot(), 1, 2).unwrap();
+                    let prune = PrunePredicate {
+                        column_id: cat.schema.columns[0].id,
+                        kind: crate::types::Kind::Int,
+                        op: PruneOp::Eq(Cell::Int(filter)),
+                    };
+                    let mut out = Vec::new();
+                    let trace = scan_rows(
+                        v,
+                        1,
+                        2,
+                        ScanRowsRequest {
+                            scan: ScanRequest {
+                                schema: &schema,
+                                projection: &[false, true],
+                                predicate_columns: &[true, false],
+                                inputs: &inputs,
+                                budget,
+                                cancel: &AtomicBool::new(false),
+                            },
+                            private,
+                            target,
+                        },
+                        |block| Ok(prune.may_match_block(block, &cat.schema)),
+                        |row| Ok(row[0] == Cell::Int(filter)),
+                        |batch, ids| {
+                            assert_eq!(batch.rows(), ids.len());
+                            for (i, id) in ids.iter().enumerate() {
+                                out.push((*id, batch.row(i).value(1)?.into_cell()));
+                            }
+                            Ok(true)
+                        },
+                    );
+                    trace.map(|trace| (out, trace))
+                };
+            let (old, _) = run(&sealed, &[], None, 1, 1_000_000).unwrap();
+            assert_eq!(
+                old,
+                vec![(
+                    RowIdentity {
+                        row_id: 1,
+                        begin_seq: Some(a)
+                    },
+                    Cell::Int(10)
+                )]
+            );
+            let (hot, _) = run(&view, &[], None, 9, 1_000_000).unwrap();
+            assert_eq!(
+                hot,
+                vec![(
+                    RowIdentity {
+                        row_id: 1,
+                        begin_seq: Some(updated)
+                    },
+                    Cell::Int(90)
+                )]
+            );
+            let (private_scan, trace) = run(&view, &private, None, 99, 1_000_000).unwrap();
+            assert!(trace.blocks.is_empty());
+            assert_eq!(
+                private_scan,
+                vec![
+                    (
+                        RowIdentity {
+                            row_id: 1,
+                            begin_seq: Some(updated)
+                        },
+                        Cell::Int(990)
+                    ),
+                    (
+                        RowIdentity {
+                            row_id: 4,
+                            begin_seq: None
+                        },
+                        Cell::Int(991)
+                    )
+                ]
+            );
+            assert_eq!(
+                run(&view, &private, Some(1), 99, 1_000_000).unwrap().0,
+                private_scan[..1]
+            );
+            assert!(
+                run(&view, &private, Some(2), 2, 1_000_000)
+                    .unwrap()
+                    .0
+                    .is_empty()
+            );
+            assert_eq!(
+                run(&view, &private, Some(3), 3, 1_000_000).unwrap().0,
+                vec![(
+                    RowIdentity {
+                        row_id: 3,
+                        begin_seq: Some(c)
+                    },
+                    Cell::Int(30)
+                )]
+            );
+            assert!(run(&sealed, &[], None, 1, 1).is_err());
+            assert!(run(&view, &private, Some(1), 99, 1).is_err());
+            let unordered = [
+                PrivateRow {
+                    row_id: 2,
+                    begin_seq: Some(b),
+                    row: None,
+                },
+                PrivateRow {
+                    row_id: 1,
+                    begin_seq: Some(a),
+                    row: None,
+                },
+            ];
+            assert!(run(&view, &unordered, None, 1, 1_000_000).is_err());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
