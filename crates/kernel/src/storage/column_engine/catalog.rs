@@ -48,10 +48,24 @@ fn head_key(tenant: u64, table: u64) -> Vec<u8> {
     key.push(0);
     key
 }
-fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
+pub(crate) fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
     key.push(super::column_format::TABLE_LAYOUT_MARKER);
     key
+}
+
+/// Until SQL can read and write the authoritative layout, do not let a
+/// catalog-bound SQL operation silently fall back to legacy row records.
+pub(crate) fn require_legacy_layout(marker: Option<&[u8]>) -> crate::types::Result<()> {
+    match marker {
+        None => Ok(()),
+        Some([1]) => Err(crate::types::Error::unsupported(
+            "SQL access to authoritative column tables is not implemented",
+        )),
+        Some(_) => Err(crate::types::storage(
+            "unknown or damaged table layout marker",
+        )),
+    }
 }
 
 pub(crate) enum TableLayout<'a> {

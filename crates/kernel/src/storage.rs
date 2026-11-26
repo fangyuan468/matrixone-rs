@@ -772,8 +772,12 @@ impl View<'_> {
     }
 
     pub(crate) fn read_key(&self, name: &str) -> Result<String> {
+        Ok(self.read_relation(name)?.1)
+    }
+
+    fn read_relation(&self, name: &str) -> Result<(u64, String)> {
         if self.format_version()? < crate::publication_storage::VERSION {
-            return Ok(self.key(name));
+            return Ok((self.tenant(), self.key(name)));
         }
         let resolved = match self {
             Self::Read(tx, tenant, _) => crate::publication_storage::resolve_relation(
@@ -794,9 +798,9 @@ impl View<'_> {
             )?,
         };
         if let Some(resolved) = resolved {
-            Ok(tenant_key(resolved.tenant, &resolved.name))
+            Ok((resolved.tenant, tenant_key(resolved.tenant, &resolved.name)))
         } else {
-            Ok(self.key(name))
+            Ok((self.tenant(), self.key(name)))
         }
     }
 
@@ -822,11 +826,21 @@ impl View<'_> {
                 .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
             serde_json::from_slice(bytes.value()).map_err(storage)
         }
-        let key = self.read_key(name)?;
-        match self {
+        let (tenant, key) = self.read_relation(name)?;
+        let schema = match self {
             Self::Read(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
             Self::Write(tx, _, _) => get(&tx.open_table(CATALOG).map_err(storage)?, name, &key),
+        }?;
+        if let Some(id) = schema.id {
+            let marker_key = column_catalog::layout_key(tenant, id);
+            let marker = match self {
+                Self::Read(tx, _, _) => tx.column_get(marker_key),
+                Self::Write(tx, _, _) => tx.column_get(marker_key),
+            }
+            .map_err(storage)?;
+            column_catalog::require_legacy_layout(marker.as_deref())?;
         }
+        Ok(schema)
     }
     pub(crate) fn scan_stats(
         &self,

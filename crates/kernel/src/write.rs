@@ -2930,6 +2930,13 @@ fn execute_with_columns(
             } else {
                 view.tables(&name)?
             };
+            // Database-wide range deletion bypasses per-table DROP. Validate
+            // every relation before deleting any rows, indexes or catalog.
+            for table in &tables {
+                check_cancel(cancel)?;
+                view.without_temporary()
+                    .schema(&format!("{name}.{table}"))?;
+            }
             tx.history_check_database_drop(
                 context.tenant,
                 crate::object_ids::database_id(tx, &view.key(&name))?,
