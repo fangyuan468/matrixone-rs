@@ -51,6 +51,12 @@ fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
     key.extend_from_slice(&version.to_be_bytes());
     key
 }
+fn statistics_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
+    key.push(4);
+    key.extend_from_slice(&version.to_be_bytes());
+    key
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Column {
     pub id: u32,
@@ -173,6 +179,65 @@ struct Head {
     generation: u64,
     block_count: u64,
 }
+
+/// Optimizer estimates only. They are never a substitute for block pruning data.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct TableStatistics {
+    pub version: u64,
+    pub schema_version: u64,
+    pub sampled_at_seq: u64,
+    pub sampled_rows: u64,
+    pub estimated_rows: u64,
+    pub estimated_bytes: u64,
+}
+
+/// Publish immutable statistics alongside the caller's catalog transaction.
+pub(crate) fn publish_statistics(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    statistics: &TableStatistics,
+) -> Result<()> {
+    if statistics.version == 0 || statistics.schema_version == 0 {
+        return Err(invalid("invalid statistics or schema version"));
+    }
+    let head_bytes = tx
+        .column_lock(head_key(tenant, table))?
+        .ok_or_else(|| invalid("missing column catalog"))?;
+    let head: Head = decode(&head_bytes)?;
+    if head.schema_version != statistics.schema_version {
+        return Err(invalid("statistics schema version is not current"));
+    }
+    let key = statistics_key(tenant, table, statistics.version);
+    let value = encode(statistics)?;
+    if let Some(existing) = tx.column_lock(&key)? {
+        return if existing == value {
+            Ok(())
+        } else {
+            Err(invalid("statistics version reused"))
+        };
+    }
+    tx.column_put(key, value)
+}
+
+pub(crate) fn statistics(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    version: u64,
+) -> Result<TableStatistics> {
+    let stats: TableStatistics = load_snapshot(view, &statistics_key(tenant, table, version))?;
+    if stats.version != version || version == 0 || stats.schema_version == 0 {
+        return Err(invalid("invalid statistics reference"));
+    }
+    let schema: SchemaVersion =
+        load_snapshot(view, &schema_key(tenant, table, stats.schema_version))?;
+    schema.validate()?;
+    if schema.version != stats.schema_version {
+        return Err(invalid("statistics schema reference mismatch"));
+    }
+    Ok(stats)
+}
 pub(crate) struct CatalogSnapshot<'a> {
     view: &'a ReadTransaction,
     tenant: u64,
@@ -254,6 +319,9 @@ impl BlockPages<'_> {
                             &schema_key(catalog.tenant, catalog.table, block.schema_version),
                         )?;
                         old.validate()?;
+                        if old.version != block.schema_version {
+                            return Err(invalid("schema reference mismatch"));
+                        }
                         entry.insert(old)
                     }
                 }
@@ -488,6 +556,39 @@ pub(crate) fn read_column(
     check_payload(view.column_get_bounded(key, size)?, reference)
 }
 
+/// Validate the published directory on one snapshot, with bounded pages and
+/// column reads. This is an explicit per-table startup/inspection primitive;
+/// the SQL owner must enumerate tables and call it before enabling the layout.
+pub(crate) fn inspect_table(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    page_size: usize,
+    column_budget: usize,
+) -> Result<()> {
+    let catalog = catalog_snapshot(view, tenant, table)?;
+    let mut pages = catalog.block_pages();
+    loop {
+        let blocks = pages.next_page(page_size)?;
+        if blocks.is_empty() {
+            break;
+        }
+        for block in blocks {
+            for reference in &block.columns {
+                read_column(
+                    view,
+                    tenant,
+                    table,
+                    block.block_id,
+                    reference,
+                    column_budget,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Root mutations acquire this same key. D must also synchronize active view
 // registration and any GC watermark advance with this lock before deletion.
 fn retention_key(tenant: u64, table: u64) -> Vec<u8> {
@@ -694,6 +795,46 @@ mod tests {
         serde_json::from_value(serde_json::json!({"name": name, "kind": "Int", "nullable": false}))
             .unwrap()
     }
+    #[test]
+    fn inspect_and_versioned_statistics_survive_reopen_and_detect_damage() {
+        let root = TestDir::new();
+        let stats = TableStatistics {
+            version: 1,
+            schema_version: 1,
+            sampled_at_seq: 2,
+            sampled_rows: 2,
+            estimated_rows: 3,
+            estimated_bytes: 40,
+        };
+        {
+            let db = root.open();
+            let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+            let tx = db.begin_write().unwrap();
+            create(&tx, 1, 2, &schema).unwrap();
+            let block = stage(&tx, 9, &[0, 1, 2]);
+            publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
+            publish_statistics(&tx, 1, 2, &stats).unwrap();
+            publish_statistics(&tx, 1, 2, &stats).unwrap();
+            let mut different = stats.clone();
+            different.estimated_rows += 1;
+            assert!(publish_statistics(&tx, 1, 2, &different).is_err());
+            tx.commit().unwrap();
+        }
+        {
+            let db = root.open();
+            let view = db.begin_read().unwrap();
+            inspect_table(&view, 1, 2, 1, 10).unwrap();
+            assert_eq!(statistics(&view, 1, 2, 1).unwrap(), stats);
+            assert!(inspect_table(&view, 1, 2, 0, 10).is_err());
+            assert!(inspect_table(&view, 1, 2, 1, 1).is_err());
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(column_key(1, 2, 9, 2)).unwrap();
+            tx.commit().unwrap();
+            assert!(inspect_table(&db.begin_read().unwrap(), 1, 2, 1, 10).is_err());
+            // The original physical snapshot remains consistent.
+            inspect_table(&view, 1, 2, 1, 10).unwrap();
+        }
+    }
     fn stage(tx: &WriteTransaction, block: u64, ids: &[u32]) -> BlockMeta {
         let columns: Vec<_> = ids
             .iter()
@@ -896,6 +1037,27 @@ mod tests {
             current.block_pages().next_page(1).unwrap()[0].schema_version,
             1
         );
+    }
+
+    #[test]
+    fn historical_schema_payload_must_match_its_key() {
+        let root = TestDir::new();
+        let db = root.open();
+        let mut schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let block = stage(&tx, 9, &[0, 1, 2]);
+        publish(&tx, 1, 2, 0, &schema, &[block.clone()]).unwrap();
+        schema.version = 2;
+        publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
+        tx.commit().unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.column_put(schema_key(1, 2, 1), encode(&schema).unwrap())
+            .unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        let catalog = catalog_snapshot(&view, 1, 2).unwrap();
+        assert!(catalog.block_pages().next_page(1).is_err());
     }
     #[test]
     fn catalog_does_not_read_corrupt_unprojected_payload_after_reopen() {
