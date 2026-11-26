@@ -4,8 +4,6 @@ mod common;
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
 
 #[test]
 fn float32_rounding_comparison_arithmetic_and_transactions() {
@@ -249,25 +247,13 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     sql(&mut s, "CREATE TABLE f(x FLOAT)");
     drop(s);
     assert_eq!(version(&mut f), 67);
-    assert!(!f.path.join("sequences.redb").exists());
+    assert!(!f.path.join("sequences.rocks").exists());
     let mut s = f.session();
     sql(&mut s, "DROP TABLE f");
     sql(&mut s, "CREATE TABLE v(v VECF64(1))");
     drop(s);
     assert_eq!(version(&mut f), 67);
     f.engine.take();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("version", 78)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
-    #[cfg(feature = "rocks-sql")]
     physical::open(&f.path)
         .put(physical::key("format", b"version"), 78u64.to_le_bytes())
         .unwrap();

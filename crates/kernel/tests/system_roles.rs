@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
 
 #[test]
 fn system_role_login_deletion_recreation_and_tenant_isolation() {
@@ -138,21 +135,9 @@ fn missing_retired_role_tombstone_is_detected() {
     sql(&mut sys, "DROP ROLE r");
     drop(sys);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .delete(physical::key("retired_role_ids_v1", &role_id.to_be_bytes()))
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<u64, u64>::new("retired_role_ids_v1"))
-            .unwrap()
-            .remove(role_id)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

@@ -1,22 +1,11 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Reply, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("query_result_format");
-#[cfg(not(feature = "rocks-sql"))]
-const RECORDS: TableDefinition<&str, &[u8]> = TableDefinition::new("query_result_records_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const SETTINGS: TableDefinition<u64, &[u8]> = TableDefinition::new("query_result_settings_v1");
-
-#[cfg(feature = "rocks-sql")]
 fn sidecar(path: &std::path::Path) -> rocksdb::DB {
     rocksdb::DB::open(
         &rocksdb::Options::default(),
@@ -434,13 +423,6 @@ fn tenant_isolation_drop_and_sidecar_reopen() {
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     // Reopen once to exercise orphan cleanup, then close before inspecting the sidecar directly.
     fixture.engine.take();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("query_results.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 0);
-    }
-    #[cfg(feature = "rocks-sql")]
     assert!(physical::keys_in(&sidecar(&fixture.path), "query_result_records_v1").is_empty());
 }
 
@@ -720,19 +702,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     drop(session);
     fixture.engine.take();
 
-    #[cfg(not(feature = "rocks-sql"))]
-    let sidecar = fixture.path.join("query_results.redb");
-    #[cfg(not(feature = "rocks-sql"))]
-    let db = Database::open(&sidecar).unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    let tx = db.begin_write().unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    let (key, original) = {
-        let records = tx.open_table(RECORDS).unwrap();
-        let (key, value) = records.iter().unwrap().next().unwrap().unwrap();
-        (key.value().to_owned(), value.value().to_vec())
-    };
-    #[cfg(feature = "rocks-sql")]
     let (key, original) = {
         let db = sidecar(&fixture.path);
         let keys = physical::keys_in(&db, "query_result_records_v1");
@@ -747,16 +716,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     let mut json: serde_json::Value = serde_json::from_slice(&original).unwrap();
     json["query_id"] = serde_json::Value::String("d8fb97e7-e30e-11ed-8d80-d6aeb943c8b4".into());
     let corrupted = serde_json::to_vec(&json).unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        tx.open_table(RECORDS)
-            .unwrap()
-            .insert(key.as_str(), corrupted.as_slice())
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
-    #[cfg(feature = "rocks-sql")]
     sidecar(&fixture.path)
         .put(
             physical::key("query_result_records_v1", key.as_bytes()),
@@ -765,18 +724,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
         .unwrap();
     assert!(Engine::open(&fixture.path).is_err());
 
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(&sidecar).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(RECORDS)
-            .unwrap()
-            .insert(key.as_str(), original.as_slice())
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
-    #[cfg(feature = "rocks-sql")]
     sidecar(&fixture.path)
         .put(
             physical::key("query_result_records_v1", key.as_bytes()),
@@ -789,15 +736,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
     drop((session, engine));
 
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(&sidecar).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(FORMAT).unwrap().insert("version", 2).unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
-    #[cfg(feature = "rocks-sql")]
     sidecar(&fixture.path)
         .put(
             physical::key("query_result_format", b"version"),
@@ -815,26 +753,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     let mut orphan: serde_json::Value = serde_json::from_slice(&original).unwrap();
     orphan["account_id"] = serde_json::Value::from(999);
     let orphan = serde_json::to_vec(&orphan).unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(&sidecar).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(FORMAT).unwrap().insert("version", 1).unwrap();
-        tx.open_table(RECORDS)
-            .unwrap()
-            .insert(format!("{:016x}:{id}", 999).as_str(), orphan.as_slice())
-            .unwrap();
-        tx.open_table(SETTINGS)
-            .unwrap()
-            .insert(
-                999,
-                br#"{"enabled":true,"maxsize":100,"timeout":24}"#.as_slice(),
-            )
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
-    #[cfg(feature = "rocks-sql")]
     {
         let db = sidecar(&fixture.path);
         let mut batch = rocksdb::WriteBatch::default();
@@ -861,14 +779,6 @@ fn corrupt_sidecar_record_format_and_orphan_fail_closed() {
     sql(&mut session, "SET save_query_result = ON");
     assert_eq!(scan(&mut session, &id).rows, vec![vec![Cell::Int(1)]]);
     drop((session, engine));
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(&sidecar).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(tx.open_table(RECORDS).unwrap().iter().unwrap().count(), 1);
-        assert!(tx.open_table(SETTINGS).unwrap().get(999).unwrap().is_none());
-    }
-    #[cfg(feature = "rocks-sql")]
     {
         let db = sidecar(&fixture.path);
         assert_eq!(physical::keys_in(&db, "query_result_records_v1").len(), 1);

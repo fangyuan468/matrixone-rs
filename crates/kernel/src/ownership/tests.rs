@@ -281,7 +281,6 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view_alias"
                 ) {
                     use crate::kv::ReadableDatabase;
-                    #[cfg(feature = "rocks-sql")]
                     use crate::kv::ReadableTable;
                     let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();
@@ -547,7 +546,6 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view_alias"
                 ) {
                     use crate::kv::ReadableDatabase;
-                    #[cfg(feature = "rocks-sql")]
                     use crate::kv::ReadableTable;
                     let db = crate::storage::open_test_database(&path);
                     let tx = db.begin_read().unwrap();

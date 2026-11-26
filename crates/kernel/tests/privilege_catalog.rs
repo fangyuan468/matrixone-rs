@@ -1,18 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
-
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
-#[cfg(not(feature = "rocks-sql"))]
-const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
@@ -552,7 +544,6 @@ fn creator_only_and_corrupt_creator_metadata_have_explicit_lifecycles() {
         fixture.engine.take();
 
         if corruption != "valid" {
-            #[cfg(feature = "rocks-sql")]
             {
                 let db = physical::open(&fixture.path);
                 match corruption {
@@ -573,34 +564,6 @@ fn creator_only_and_corrupt_creator_metadata_have_explicit_lifecycles() {
                         .unwrap(),
                     _ => unreachable!(),
                 }
-            }
-            #[cfg(not(feature = "rocks-sql"))]
-            {
-                let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-                let tx = db.begin_write().unwrap();
-                match corruption {
-                    "old-format" => {
-                        tx.open_table(FORMAT)
-                            .unwrap()
-                            .insert("version", 71)
-                            .unwrap();
-                    }
-                    "duplicate" => {
-                        tx.open_table(OWNERS)
-                            .unwrap()
-                            .insert(format!("d.t/{s:016x}").as_str(), 9)
-                            .unwrap();
-                    }
-                    "wildcard" => {
-                        tx.open_table(OWNERS)
-                            .unwrap()
-                            .insert(format!("@d:*/{r:016x}").as_str(), 9)
-                            .unwrap();
-                    }
-                    _ => unreachable!(),
-                }
-                tx.commit().unwrap();
-                drop(db);
             }
             assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
         } else {

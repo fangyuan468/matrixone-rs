@@ -4,8 +4,6 @@ mod common;
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableTable, TableDefinition};
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.into())
@@ -264,7 +262,6 @@ fn table_comment_storage_rejects_early_versions_and_oversized_metadata() {
         sql(&mut s, "CREATE TABLE commented(id INT) COMMENT='kept'");
         drop(s);
         f.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&f.path);
             let key = physical::key("catalog_v1", b"default.commented");
@@ -277,39 +274,6 @@ fn table_comment_storage_rejects_early_versions_and_oversized_metadata() {
                 schema["comment"] = "你".repeat(2049).into();
                 db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            {
-                let mut catalog = tx
-                    .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
-                    .unwrap();
-                let original = catalog
-                    .get("default.commented")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .to_vec();
-                let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
-                if corruption == "version" {
-                    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-                        .unwrap()
-                        .insert("version", 75)
-                        .unwrap();
-                } else {
-                    schema["comment"] = "你".repeat(2049).into();
-                    catalog
-                        .insert(
-                            "default.commented",
-                            serde_json::to_vec(&schema).unwrap().as_slice(),
-                        )
-                        .unwrap();
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         let error = match Engine::open(&f.path) {
             Ok(_) => panic!("accepted corrupt table comment metadata: {corruption}"),
@@ -550,7 +514,6 @@ fn index_prefix_storage_rejects_early_versions_and_invalid_metadata() {
         );
         drop(s);
         f.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&f.path);
             let key = physical::key("catalog_v1", b"default.prefixed");
@@ -563,39 +526,6 @@ fn index_prefix_storage_rejects_early_versions_and_invalid_metadata() {
                 schema["indexes"][0]["prefix_lengths"][0] = 0.into();
                 db.put(key, serde_json::to_vec(&schema).unwrap()).unwrap();
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            {
-                let mut catalog = tx
-                    .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
-                    .unwrap();
-                let original = catalog
-                    .get("default.prefixed")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .to_vec();
-                let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
-                if corruption == "version" {
-                    tx.open_table(TableDefinition::<&str, u64>::new("format"))
-                        .unwrap()
-                        .insert("version", 75)
-                        .unwrap();
-                } else {
-                    schema["indexes"][0]["prefix_lengths"][0] = 0.into();
-                    catalog
-                        .insert(
-                            "default.prefixed",
-                            serde_json::to_vec(&schema).unwrap().as_slice(),
-                        )
-                        .unwrap();
-                }
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         let error = match Engine::open(&f.path) {
             Ok(_) => panic!("accepted corrupt index prefix metadata: {corruption}"),
@@ -723,7 +653,6 @@ fn comment_catalog_rejects_forged_version_and_oversized_persisted_metadata() {
         sql(&mut s, "CREATE TABLE c(v TEXT COMMENT 'persisted')");
         drop(s);
         f.engine.take();
-        #[cfg(feature = "rocks-sql")]
         if oversized {
             let db = physical::open(&f.path);
             let keys = physical::keys_in(&db, "catalog_v1");
@@ -735,29 +664,6 @@ fn comment_catalog_rejects_forged_version_and_oversized_persisted_metadata() {
             db.put(key, serde_json::to_vec(&data).unwrap()).unwrap();
         } else {
             physical::downgrade_v67_metadata(&f.path, 61);
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            if oversized {
-                let mut catalog = tx
-                    .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
-                    .unwrap();
-                let (key, data) = {
-                    let mut it = catalog.iter().unwrap();
-                    let (key, data) = it.next().unwrap().unwrap();
-                    (key.value().to_owned(), data.value().to_vec())
-                };
-                let mut data: serde_json::Value = serde_json::from_slice(&data).unwrap();
-                data["fields"][0]["comment"] = serde_json::Value::String("x".repeat(1025));
-                catalog
-                    .insert(key.as_str(), serde_json::to_vec(&data).unwrap().as_slice())
-                    .unwrap();
-            } else {
-                common::downgrade_v67_metadata(&tx, 61);
-            }
-            tx.commit().unwrap();
         }
         assert!(Engine::open(&f.path).is_err());
     }

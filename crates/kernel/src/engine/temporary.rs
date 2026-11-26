@@ -1,4 +1,4 @@
-//! Session-private relations reuse the regular redb schema and write owners.
+//! Session-private relations reuse the regular SQL schema and write owners.
 use super::*;
 use crate::sql::Command;
 
@@ -168,14 +168,6 @@ impl Temporary {
             &creator,
             initialize_format,
         )?;
-        #[cfg(not(feature = "rocks-sql"))]
-        let used = {
-            let stats = tx.stats().map_err(storage)?;
-            stats
-                .allocated_pages()
-                .saturating_mul(stats.page_size() as u64)
-        };
-        #[cfg(feature = "rocks-sql")]
         let used = tx.logical_bytes().map_err(storage)?;
         if used > MAX_BYTES {
             return Err(Error::resource(

@@ -4,8 +4,6 @@ mod common;
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.into())
@@ -208,99 +206,14 @@ fn fixed_float_metadata_assignment_views_and_format_gate() {
     drop(s);
 
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         assert_eq!(physical::format_version(&fixture.path), 67);
         physical::downgrade_v67_metadata(&fixture.path, 63);
     }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let format = TableDefinition::<&str, u64>::new("format");
-        let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(format)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            67
-        );
-        drop(tx);
-        let tx = db.begin_write().unwrap();
-        let catalog = TableDefinition::<&str, &[u8]>::new("catalog_v1");
-        let entries = tx
-            .open_table(catalog)
-            .unwrap()
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (key.value().to_owned(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut table = tx.open_table(catalog).unwrap();
-        for (key, value) in entries {
-            let mut schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
-            schema.as_object_mut().unwrap().remove("created_time");
-            table
-                .insert(
-                    key.as_str(),
-                    serde_json::to_vec(&schema).unwrap().as_slice(),
-                )
-                .unwrap();
-        }
-        drop(table);
-        let definitions = TableDefinition::<&str, &[u8]>::new("view_definitions_v1");
-        let entries = tx
-            .open_table(definitions)
-            .unwrap()
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (key.value().to_owned(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut table = tx.open_table(definitions).unwrap();
-        for (key, value) in entries {
-            let mut definition: serde_json::Value = serde_json::from_slice(&value).unwrap();
-            let definition = definition.as_object_mut().unwrap();
-            definition.remove("source");
-            definition.remove("creator");
-            definition.remove("definer");
-            table
-                .insert(
-                    key.as_str(),
-                    serde_json::to_vec(&definition).unwrap().as_slice(),
-                )
-                .unwrap();
-        }
-        drop(table);
-        tx.open_table(format)
-            .unwrap()
-            .insert("version", 63)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(physical::key("format", b"version"), 64u64.to_le_bytes())
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("version", 64)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let mut s = fixture.session();
     assert_eq!(

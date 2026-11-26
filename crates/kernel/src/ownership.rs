@@ -1,5 +1,5 @@
 //! Transactional, role-scoped ownership records for the supported SQL subset.
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::{ident, table_name};
 use crate::sql::{Command, relation};
 use crate::storage::{CATALOG, DATABASES, FORMAT, FormatFeature, View, tenant_key};

@@ -5,8 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
 
 fn value(session: &mut Session, scope: &str) -> i64 {
     let result = sql(session, &format!("SELECT @@{scope}.enable_privilege_cache"));
@@ -95,23 +93,11 @@ fn corrupt_global_setting_is_rejected_on_reopen() {
     sql(&mut session, "SET GLOBAL enable_privilege_cache = off");
     drop(session);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         let key = physical::key("format", b"privilege_cache/0000000000000000");
         assert!(db.get(&key).unwrap().is_some());
         db.put(key, 2u64.to_le_bytes()).unwrap();
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("privilege_cache/0000000000000000", 2)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
     }
     assert!(Engine::open(&fixture.path).is_err());
 }

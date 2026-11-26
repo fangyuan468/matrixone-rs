@@ -1,7 +1,6 @@
 //! Column/table metadata and minimum reader version share the DDL transaction.
 use crate::engine::{Cell, Engine, Session};
 use crate::kv::ReadableDatabase;
-#[cfg(feature = "rocks-sql")]
 use crate::kv::ReadableTable;
 use std::{
     fs,

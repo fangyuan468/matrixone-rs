@@ -1,19 +1,11 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{ReadableTable, TableDefinition};
 use sha1::{Digest, Sha1};
-
-#[cfg(not(feature = "rocks-sql"))]
-const HISTORY: TableDefinition<&str, &[u8]> = TableDefinition::new("password_history_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 fn verifier(password: &str) -> [u8; 20] {
     Sha1::digest(Sha1::digest(password.as_bytes())).into()
@@ -200,7 +192,6 @@ fn corrupt_history_is_rejected_when_opening() {
         sql(&mut session, "CREATE USER u IDENTIFIED BY 'synthetic'");
         drop(session);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let key = physical::key("password_history_v1", b"u0000000000000000/u");
@@ -221,43 +212,6 @@ fn corrupt_history_is_rejected_when_opening() {
                 _ => unreachable!(),
             }
         }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match damage {
-                "missing" => {
-                    tx.delete_table(HISTORY).unwrap();
-                }
-                "version" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("version", 38)
-                        .unwrap();
-                }
-                "invalid" => {
-                    tx.open_table(HISTORY)
-                        .unwrap()
-                        .insert("u0000000000000000/u", b"[]".as_slice())
-                        .unwrap();
-                }
-                "orphan" => {
-                    let mut table = tx.open_table(HISTORY).unwrap();
-                    let bytes = table
-                        .get("u0000000000000000/u")
-                        .unwrap()
-                        .unwrap()
-                        .value()
-                        .to_vec();
-                    table
-                        .insert("u0000000000000000/missing", bytes.as_slice())
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
-        }
         assert!(Engine::open(&fixture.path).is_err(), "{damage}");
     }
 }
@@ -271,7 +225,6 @@ fn interval_expiry_and_backward_clock_do_not_bypass_history() {
     drop(session);
     for (offset, allow) in [(-86_402_i64, true), (86_402, false)] {
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let key = physical::key("password_history_v1", b"u0000000000000000/u");
@@ -283,34 +236,6 @@ fn interval_expiry_and_backward_clock_do_not_bypass_history() {
                 .as_secs();
             records[0]["at"] = serde_json::json!(now.checked_add_signed(offset).unwrap());
             db.put(key, serde_json::to_vec(&records).unwrap()).unwrap();
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            {
-                let mut table = tx.open_table(HISTORY).unwrap();
-                let bytes = table
-                    .get("u0000000000000000/u")
-                    .unwrap()
-                    .unwrap()
-                    .value()
-                    .to_vec();
-                let mut records: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs();
-                records[0]["at"] = serde_json::json!(now.checked_add_signed(offset).unwrap());
-                table
-                    .insert(
-                        "u0000000000000000/u",
-                        serde_json::to_vec(&records).unwrap().as_slice(),
-                    )
-                    .unwrap();
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         fixture.engine = Some(Engine::open(&fixture.path).unwrap());
         let mut session = fixture.session();

@@ -1,5 +1,5 @@
 //! Table data privileges, tied to tenant, role, object and original grant level.
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::schema::ident;
 use crate::storage::{CATALOG, DATABASES, FORMAT, View, tenant_key};
 use crate::types::{Result, check_cancel, storage};
@@ -259,7 +259,7 @@ pub(crate) fn set(
 #[allow(clippy::too_many_arguments)]
 fn set_bits(
     tx: &WriteTransaction,
-    table: TableDefinition<&str, u8>,
+    table: TableDefinition<&'static str, u8>,
     tenant: u64,
     scope: &str,
     local: bool,
@@ -710,8 +710,7 @@ pub(crate) fn validate(
                 true
             } else if let Some((database, table)) = scope.split_once('.') {
                 let valid_db = ident(database).is_ok_and(|name| name == database);
-                // Reuse the already-open validation handle: redb does not
-                // permit a second handle to the same table in this write tx.
+                // Reuse the already-open catalog validation handle.
                 let virtual_database = database == crate::storage::SYSTEM_DATABASE
                     && databases
                         .get(tenant_key(tenant, database).as_str())

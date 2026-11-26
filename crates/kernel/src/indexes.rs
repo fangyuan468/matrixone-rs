@@ -1,5 +1,5 @@
 //! Transactional secondary index entries for supported CREATE TABLE definitions.
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::storage::{FORMAT, ROWS};
 use crate::types::*;
 use std::{

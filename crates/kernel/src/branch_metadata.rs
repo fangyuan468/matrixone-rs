@@ -1,8 +1,6 @@
 //! Persistent branch edges shared by the branch and protected DDL owners.
 use crate::kv::TableDefinition;
-#[cfg(feature = "rocks-sql")]
-use crate::kv::{ReadableTable, TableHandle, WriteTransaction};
-#[cfg(feature = "rocks-sql")]
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::types::{Result, storage};
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +21,6 @@ pub(crate) struct Branch {
 }
 
 /// New PITR table identities cannot preserve a live branch edge.
-#[cfg(feature = "rocks-sql")]
 pub(crate) fn reject_history_drop_with_branch(
     tx: &WriteTransaction,
     tenant: u64,

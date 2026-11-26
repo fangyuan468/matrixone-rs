@@ -1,7 +1,5 @@
 //! Autonomous sequence commits must survive rollback of the main row transaction.
-use crate::kv::{
-    Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction,
-};
+use crate::kv::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use crate::storage::{CATALOG, FORMAT};
 use crate::types::*;
 use std::{
@@ -42,11 +40,7 @@ pub(crate) struct Sequences {
 impl Sequences {
     pub(crate) fn open(path: &Path, expected: Option<Identity>) -> Result<Self> {
         let sequences = Self {
-            path: Some(path.join(if cfg!(feature = "rocks-sql") {
-                "sequences.rocks"
-            } else {
-                "sequences.redb"
-            })),
+            path: Some(path.join("sequences.rocks")),
             db: Mutex::new(None),
         };
         if let Some(expected) = expected {
@@ -68,14 +62,6 @@ impl Sequences {
 
     fn check_memory_budget(&self, tx: &WriteTransaction) -> Result<()> {
         if self.path.is_none() {
-            #[cfg(not(feature = "rocks-sql"))]
-            let used = {
-                let stats = tx.stats().map_err(storage)?;
-                stats
-                    .allocated_pages()
-                    .saturating_mul(stats.page_size() as u64)
-            };
-            #[cfg(feature = "rocks-sql")]
             let used = tx.logical_bytes().map_err(storage)?;
             if used > 8 * 1024 * 1024 {
                 return Err(Error::resource(
@@ -110,8 +96,7 @@ impl Sequences {
                 None => builder.create_with_backend(crate::kv::backends::InMemoryBackend::new()),
             }
             .map_err(storage)?;
-            let mut tx = db.begin_write().map_err(storage)?;
-            tx.set_durability(Durability::Immediate).map_err(storage)?;
+            let tx = db.begin_write().map_err(storage)?;
             {
                 let mut meta = tx.open_table(META).map_err(storage)?;
                 if exists {
@@ -163,8 +148,7 @@ impl Sequences {
         starts: Option<&HashMap<usize, u64>>,
     ) -> Result<()> {
         let guard = self.lock(true)?;
-        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         let identity = identity(&tx)?;
         let object;
         {
@@ -307,8 +291,7 @@ impl Sequences {
             return Ok(());
         };
         let guard = self.lock(false)?;
-        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         {
             let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
             for (index, high) in high_water {
@@ -347,8 +330,7 @@ impl Sequences {
             return Ok(0);
         };
         let guard = self.lock(false)?;
-        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         let mut last = 0;
         let mut exhaustion = None;
         #[cfg(test)]

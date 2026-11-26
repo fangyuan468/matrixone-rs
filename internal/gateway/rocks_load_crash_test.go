@@ -1,4 +1,4 @@
-//go:build mors_rocks && unix
+//go:build unix
 
 package gateway
 

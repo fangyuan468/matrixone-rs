@@ -1,4 +1,4 @@
-//! Single-node mo_ctl barriers over synchronously committed redb state.
+//! Single-node mo_ctl barriers over synchronously committed RocksDB state.
 use super::*;
 use crate::kv::ReadableTable;
 use crate::storage::{CATALOG, View};

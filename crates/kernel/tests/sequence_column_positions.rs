@@ -5,13 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
-
-#[cfg(not(feature = "rocks-sql"))]
-const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
 fn auto_increment_counters_follow_columns_through_add_rollback_restart_and_truncate() {
@@ -90,7 +83,6 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
         original = serde_json::to_vec(&schema).unwrap();
     }
     for corruption in ["version", "duplicate", "non-auto", "out-of-range"] {
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&f.path);
             let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -109,37 +101,6 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
             )
             .unwrap();
         }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            let mut schema: serde_json::Value = serde_json::from_slice(&original).unwrap();
-            match corruption {
-                "version" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("version", 58)
-                        .unwrap();
-                }
-                "duplicate" => {
-                    schema["fields"][2]["sequence_slot"] = 0.into();
-                }
-                "non-auto" => {
-                    schema["fields"][0]["sequence_slot"] = 3.into();
-                }
-                "out-of-range" => {
-                    schema["fields"][1]["sequence_slot"] = 64.into();
-                }
-                _ => unreachable!(),
-            }
-            let data = serde_json::to_vec(&schema).unwrap();
-            tx.open_table(CATALOG)
-                .unwrap()
-                .insert("default.t", data.as_slice())
-                .unwrap();
-            tx.commit().unwrap();
-            drop(db);
-        }
         let error = match Engine::open(&f.path) {
             Ok(_) => panic!("accepted {corruption} sequence metadata"),
             Err(error) => error,
@@ -150,27 +111,12 @@ fn slots_upgrade_only_when_needed_and_invalid_metadata_fails_closed() {
                 .contains("invalid auto-increment counter slot"),
             "{error:?}"
         );
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&f.path);
             db.put(physical::key("format", b"version"), 59u64.to_le_bytes())
                 .unwrap();
             db.put(physical::key("catalog_v1", b"default.t"), &original)
                 .unwrap();
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(FORMAT)
-                .unwrap()
-                .insert("version", 59)
-                .unwrap();
-            tx.open_table(CATALOG)
-                .unwrap()
-                .insert("default.t", original.as_slice())
-                .unwrap();
-            tx.commit().unwrap();
         }
     }
     f.engine = Some(Engine::open(&f.path).unwrap());

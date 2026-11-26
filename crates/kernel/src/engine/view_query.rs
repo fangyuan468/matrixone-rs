@@ -1520,7 +1520,7 @@ mod tests {
 
     #[test]
     fn corrupt_view_metadata_fails_closed_on_reopen() {
-        use redb::{Database, TableDefinition};
+        use crate::kv::{Database, TableDefinition};
         const DEFINITIONS: TableDefinition<&str, &[u8]> =
             TableDefinition::new("view_definitions_v1");
         const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
@@ -1543,7 +1543,9 @@ mod tests {
             }
             sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
             drop((admin, engine));
-            let db = Database::create(path.join("mors.redb")).unwrap();
+            let db = Database::builder()
+                .open(path.join(crate::storage::DATABASE_FILE))
+                .unwrap();
             let tx = db.begin_write().unwrap();
             match damage {
                 "missing" => {

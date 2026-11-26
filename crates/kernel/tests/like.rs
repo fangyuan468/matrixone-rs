@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableTable, TableDefinition};
 
 #[test]
 fn wildcard_escapes_and_unicode_are_matched_as_sql_strings() {
@@ -485,7 +482,6 @@ fn legacy_view_with_backslashes_remains_readable() {
 
     // Old releases could persist this SQL after displaying a four-backslash
     // literal. Its legacy reader resolves the two stored backslashes to one.
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         let keys = physical::keys_in(&db, "view_definitions_v1");
@@ -496,28 +492,6 @@ fn legacy_view_with_backslashes_remains_readable() {
         definition["sql"] = serde_json::Value::String(r"SELECT 'a\\_b' AS s".into());
         db.put(key, serde_json::to_vec(&definition).unwrap())
             .unwrap();
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        const DEFINITIONS: TableDefinition<&str, &[u8]> =
-            TableDefinition::new("view_definitions_v1");
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        {
-            let mut definitions = tx.open_table(DEFINITIONS).unwrap();
-            let (key, mut definition): (String, serde_json::Value) = {
-                let (key, value) = definitions.iter().unwrap().next().unwrap().unwrap();
-                (
-                    key.value().into(),
-                    serde_json::from_slice(value.value()).unwrap(),
-                )
-            };
-            definition["sql"] = serde_json::Value::String(r"SELECT 'a\\_b' AS s".into());
-            let data = serde_json::to_vec(&definition).unwrap();
-            definitions.insert(key.as_str(), data.as_slice()).unwrap();
-        }
-        tx.commit().unwrap();
-        drop(db);
     }
 
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());

@@ -57,7 +57,6 @@ pub(super) fn materialize(
         let insert = load_insert(&load);
         let columns = crate::write::insert_columns(&insert, &target_schema)?;
         let strict = crate::variables::sql_mode_enabled(context.sql_mode, "STRICT_TRANS_TABLES");
-        #[cfg(feature = "rocks-sql")]
         let transactional_generation = if !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
             && session.transaction.is_some()
@@ -77,8 +76,6 @@ pub(super) fn materialize(
         } else {
             false
         };
-        #[cfg(not(feature = "rocks-sql"))]
-        let transactional_generation = false;
         let stream_text = !prepare
             && matches!(load.source, crate::load::LoadSource::Text(_))
             && (session.transaction.is_none() || transactional_generation)

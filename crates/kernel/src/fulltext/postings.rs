@@ -3,7 +3,7 @@ use super::{
     Mode, Operator, Pattern, index_for, mode, parse_boolean, parse_natural, search_string, tokenize,
 };
 use crate::context::EvalContext;
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::storage::{FORMAT, View};
 use crate::types::{Cell, Error, Index, MAX_SCAN, Result, Row, Schema, check_cancel, storage};
 use sqlparser::ast::{BinaryOperator, Expr};

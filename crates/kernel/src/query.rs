@@ -429,8 +429,7 @@ where
             });
         prefilter.iter().filter(|&&selected| selected).count() < output_columns
     });
-    // redb write transactions permit one open rows table at a time. Finish the
-    // outer scan before fulltext statistics or a subquery reads the same view.
+    // Finish the outer scan before computing nested reads on the write view.
     let materialize_nested_read =
         matches!(view, View::Write(..)) && (crate::fulltext::needed(query) || has_subquery(query));
     let ordered_storage = ordered_source
@@ -739,7 +738,6 @@ where
                                         schema_ref,
                                         cancel,
                                         batch_projection.as_deref(),
-                                        #[cfg(feature = "rocks-sql")]
                                         &|zones, integers| {
                                             batch_selection.as_ref().is_none_or(|f| {
                                                 f.may_match_block(
@@ -799,7 +797,6 @@ where
                                         schema_ref,
                                         cancel,
                                         batch_projection.as_deref(),
-                                        #[cfg(feature = "rocks-sql")]
                                         &|zones, integers| {
                                             batch_selection.as_ref().is_none_or(|f| {
                                                 f.may_match_block(

@@ -52,7 +52,7 @@ bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解�
 
 | 操作 | 输入 | 结果 / 生命周期 |
 |---|---|---|
-| engine_open / engine_close | 独立目录、可选 `READ-COMMITTED`/`REPEATABLE-READ` 默认隔离 / 句柄 | redb 独占目录；缺省隔离保持 Snapshot；关闭公开句柄后拒绝新会话 |
+| engine_open / engine_close | 独立目录、可选 `READ-COMMITTED`/`REPEATABLE-READ` 默认隔离 / 句柄 | RocksDB 独占目录；缺省隔离保持 Snapshot；关闭公开句柄后拒绝新会话 |
 | session_open / session_close | 引擎及可选 `no_database` / 会话句柄 | Arc 保活引擎；关闭取消并等待，未提交事务回滚 |
 | tenant_session_open | 引擎句柄、受信任的非零租户 ID、可选 `no_database` | 空间必须存在；读取后重新核验引擎句柄，绑定不可变空间；不是认证或账号创建接口 |
 | account_admin_lookup | 引擎句柄、账号和管理员名称 | 仅受信任进程内；返回非零空间 ID 和敏感摘要或空，读取后重新核验引擎句柄；不是授权接口 |
@@ -74,7 +74,7 @@ EngineClose 移除公开句柄，已有子会话继续有效；最后一个引�
 Go state 锁不跨长 SQL，Close 先取消再等 call 锁；旧取消 goroutine 完成后才能 reset 下一请求。
 取消点在校验/扫描阶段；写集合开始应用后完成该有界语句，不以晚到取消声称数据已回滚。
 成功持久提交保持成功；commit I/O 失败标记结果未知并停用引擎，要求重启核对。
-取消不能中断 redb 正在执行的磁盘 I/O，尚无该阶段最坏时延承诺。
+取消不能中断 RocksDB 正在执行的磁盘 I/O，尚无该阶段最坏时延承诺。
 
 Rust panic 不穿越 ABI；SQL panic 停用该引擎。catch_unwind 不能恢复 abort、OOM 或内存不安全。
 Go race 不证明 native 无数据竞争；任意非空指针的可读性仍是 C 调用方义务。

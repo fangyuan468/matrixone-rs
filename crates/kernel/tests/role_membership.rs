@@ -5,8 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
@@ -327,7 +325,6 @@ fn account_admin_membership_is_rejected_before_v77() {
     sql(&mut system, "CREATE ROLE r");
     drop(system);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(
             physical::key(
@@ -337,20 +334,6 @@ fn account_admin_membership_is_rejected_before_v77() {
             [0u8],
         )
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-            .unwrap()
-            .insert(
-                format!("\u{1}{tenant:016x}/0000000000000000/0000000000000001").as_str(),
-                false,
-            )
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 
@@ -363,24 +346,12 @@ fn orphan_membership_is_rejected_on_open() {
     sql(&mut sys, "GRANT r TO u");
     drop(sys);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(
             physical::key("role_memberships_v1", b"0000000000009999/0000000000000001"),
             [1u8],
         )
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
-            .unwrap()
-            .insert("0000000000009999/0000000000000001", true)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 
@@ -395,24 +366,12 @@ fn legacy_exhausted_ids_cannot_collide_with_public() {
     );
     drop(sys);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(
             physical::key("format", b"last_principal_id"),
             u64::MAX.to_le_bytes(),
         )
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("last_principal_id", u64::MAX)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     assert!(

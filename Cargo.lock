@@ -1389,7 +1389,6 @@ dependencies = [
  "memchr",
  "object_store",
  "parquet",
- "redb",
  "regex",
  "regex-syntax",
  "rocksdb",
@@ -1728,15 +1727,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core",
-]
-
-[[package]]
-name = "redb"
-version = "4.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b317ef681e18f6091efbfab532eaf924a135c492d9d0299d0fbfae07e92a39b"
-dependencies = [
- "libc",
 ]
 
 [[package]]

@@ -237,7 +237,6 @@ fn parallel_and_serial_text_load_match_and_report_global_error_rows() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn column_blocks_follow_commits_rollback_and_schema_replacement() {
     let fixture = Fixture::new();
@@ -288,7 +287,6 @@ fn column_blocks_follow_commits_rollback_and_schema_replacement() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn range_columns_match_rows_after_gap_insert_key_move_and_rollback() {
     let fixture = Fixture::new();

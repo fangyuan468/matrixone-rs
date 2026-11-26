@@ -1,13 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, TableDefinition};
 
 #[test]
 fn scoped_display_and_connect_follow_roles_and_revocation() {
@@ -172,9 +169,6 @@ fn tenant_deletion_preserves_other_tenant_display_grants() {
 
 #[test]
 fn invalid_v16_privilege_metadata_is_rejected_on_restart() {
-    #[cfg(not(feature = "rocks-sql"))]
-    const GRANTS: TableDefinition<&str, u8> =
-        TableDefinition::new("database_create_table_grants_v1");
     for (key, marker) in [
         ("@/0000000000000001", 2),
         ("d/0000000000000001", 4),
@@ -188,7 +182,6 @@ fn invalid_v16_privilege_metadata_is_rejected_on_restart() {
         sql(&mut admin, "GRANT CONNECT ON ACCOUNT * TO r");
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             assert!(
@@ -201,14 +194,6 @@ fn invalid_v16_privilege_metadata_is_rejected_on_restart() {
                 [marker],
             )
             .unwrap();
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            tx.open_table(GRANTS).unwrap().insert(key, marker).unwrap();
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{key} {marker}");
     }

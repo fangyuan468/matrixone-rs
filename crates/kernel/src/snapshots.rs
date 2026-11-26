@@ -1,7 +1,7 @@
 //! Durable relation snapshots in an internal namespace outside account catalogs.
 use crate::branch_metadata::{BRANCHES, Branch};
 use crate::context::EvalContext;
-use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
 use crate::sequences::Sequences;
 use crate::sql::{Command, SnapshotScope};
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};

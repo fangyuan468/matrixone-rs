@@ -1,22 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableDatabase, TableDefinition, TableHandle};
-
-#[cfg(not(feature = "rocks-sql"))]
-const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
-#[cfg(not(feature = "rocks-sql"))]
-const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_validation_ids_tmp");
 
 #[test]
 fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
@@ -108,23 +96,12 @@ fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
         4
     );
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     assert!(
         physical::open(&fixture.path)
             .get(b"\0account_validation_ids_tmp")
             .unwrap()
             .is_none()
     );
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert!(
-            !tx.list_tables()
-                .unwrap()
-                .any(|table| table.name() == VALIDATION_IDS.name())
-        );
-    }
 }
 
 #[test]
@@ -168,7 +145,6 @@ fn historical_account_without_creation_time_remains_readable_as_null() {
         .create_internal_account("first", "admin", [7; 20])
         .unwrap();
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     {
         let db = physical::open(&fixture.path);
         db.put(
@@ -178,20 +154,6 @@ fn historical_account_without_creation_time_remains_readable_as_null() {
         .unwrap();
         db.put(physical::key("format", b"version"), 75u64.to_le_bytes())
             .unwrap();
-    }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(ACCOUNTS)
-            .unwrap()
-            .insert("first", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
-            .unwrap();
-        tx.open_table(FORMAT)
-            .unwrap()
-            .insert("version", 75)
-            .unwrap();
-        tx.commit().unwrap();
     }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     assert_eq!(
@@ -212,22 +174,10 @@ fn invalid_names_are_rejected_without_format_upgrade() {
         "CREATE TABLE existing(id INT PRIMARY KEY)",
     );
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     let version_before = physical::open(&fixture.path)
         .get(physical::key("format", b"version"))
         .unwrap()
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    let version_before = {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        tx.open_table(FORMAT)
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value()
-    };
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     for (name, admin) in [
@@ -245,7 +195,6 @@ fn invalid_names_are_rejected_without_format_upgrade() {
         );
     }
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     assert_eq!(
         physical::open(&fixture.path)
             .get(physical::key("format", b"version"))
@@ -253,20 +202,6 @@ fn invalid_names_are_rejected_without_format_upgrade() {
             .unwrap(),
         version_before
     );
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        assert_eq!(
-            tx.open_table(FORMAT)
-                .unwrap()
-                .get("version")
-                .unwrap()
-                .unwrap()
-                .value(),
-            version_before
-        );
-    }
 }
 
 #[test]
@@ -324,23 +259,12 @@ fn exhausted_account_ids_do_not_stop_existing_accounts() {
         .create_internal_account("test", "admin", [7; 20])
         .unwrap();
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(
             physical::key("format", b"last_account_id"),
             u64::MAX.to_le_bytes(),
         )
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(FORMAT)
-            .unwrap()
-            .insert("last_account_id", u64::MAX)
-            .unwrap();
-        tx.commit().unwrap();
-    }
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     assert_eq!(
@@ -385,116 +309,7 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
             .create_internal_account("test", "admin", [7; 20])
             .unwrap();
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         corrupt_rocks_directory(&fixture.path, fault);
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            match fault {
-                "missing_accounts" => {
-                    tx.delete_table(ACCOUNTS).unwrap();
-                }
-                "missing_admins" => {
-                    tx.delete_table(ADMINS).unwrap();
-                }
-                "missing_account" => {
-                    tx.open_table(ACCOUNTS).unwrap().remove("test").unwrap();
-                }
-                "bad_record" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("test", &b"not json"[..])
-                        .unwrap();
-                }
-                "bad_created_time" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert(
-                            "test",
-                            &b"{\"tenant\":1,\"admin\":\"admin\",\"created_time\":\"invalid\"}"[..],
-                        )
-                        .unwrap();
-                }
-                "oversized_record" => {
-                    let value = format!("{{\"tenant\":1,\"admin\":\"{}\"}}", "x".repeat(4096));
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("test", value.as_bytes())
-                        .unwrap();
-                }
-                "bad_tenant" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("test", &b"{\"tenant\":2,\"admin\":\"admin\"}"[..])
-                        .unwrap();
-                }
-                "duplicate_tenant" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("other", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
-                        .unwrap();
-                }
-                "duplicate_tenant_distinct_admins" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("other", &b"{\"tenant\":1,\"admin\":\"other\"}"[..])
-                        .unwrap();
-                    tx.open_table(ADMINS)
-                        .unwrap()
-                        .insert("\x010000000000000001/other", &[8; 20][..])
-                        .unwrap();
-                }
-                "duplicate_tenant_and_orphan_admin" => {
-                    tx.open_table(ACCOUNTS)
-                        .unwrap()
-                        .insert("other", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
-                        .unwrap();
-                    tx.open_table(ADMINS)
-                        .unwrap()
-                        .insert("\x010000000000000002/orphan", &[8; 20][..])
-                        .unwrap();
-                }
-                "persisted_scratch_table" => {
-                    tx.open_table(VALIDATION_IDS)
-                        .unwrap()
-                        .insert(1, ())
-                        .unwrap();
-                }
-                "missing_admin" => {
-                    tx.open_table(ADMINS)
-                        .unwrap()
-                        .remove("\x010000000000000001/admin")
-                        .unwrap();
-                }
-                "bad_verifier" => {
-                    tx.open_table(ADMINS)
-                        .unwrap()
-                        .insert("\x010000000000000001/admin", &b"short"[..])
-                        .unwrap();
-                }
-                "orphan_admin" => {
-                    tx.open_table(ADMINS)
-                        .unwrap()
-                        .insert("\x010000000000000001/orphan", &[0; 20][..])
-                        .unwrap();
-                }
-                "missing_high_water" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .remove("last_account_id")
-                        .unwrap();
-                }
-                "low_high_water" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("last_account_id", 0)
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-        }
         assert!(Engine::open(&fixture.path).is_err(), "accepted {fault}");
         assert!(
             Engine::open(&fixture.path).is_err(),
@@ -503,7 +318,6 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
     }
 }
 
-#[cfg(feature = "rocks-sql")]
 fn corrupt_rocks_directory(path: &std::path::Path, fault: &str) {
     let db = physical::open(path);
     let key = |table: &str, suffix: &str| physical::key(table, suffix.as_bytes());

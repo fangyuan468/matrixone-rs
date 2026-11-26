@@ -894,7 +894,6 @@ fn mo_text_load_batches_atomically_and_preserves_values() {
     assert_eq!(sql(&mut session, &load(&invalid, "rejected")).affected, 1);
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_late_load_error_preserves_prior_writes_without_partial_rows() {
     let fixture = Fixture::new();
@@ -932,7 +931,6 @@ fn transaction_late_load_error_preserves_prior_writes_without_partial_rows() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_load_larger_than_materialization_limit_is_private_until_commit() {
     use std::io::Write;
@@ -968,7 +966,6 @@ fn transaction_load_larger_than_materialization_limit_is_private_until_commit() 
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_staged_load_preserves_existing_snapshot() {
     let fixture = Fixture::new();
@@ -997,7 +994,6 @@ fn transaction_staged_load_preserves_existing_snapshot() {
     sql(&mut snapshot, "COMMIT");
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_staged_load_failure_and_rollback_preserve_other_writes() {
     let fixture = Fixture::new();
@@ -1054,7 +1050,6 @@ fn transaction_staged_load_failure_and_rollback_preserve_other_writes() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_staged_load_then_writes_and_recreates_table() {
     let fixture = Fixture::new();
@@ -1091,7 +1086,6 @@ fn transaction_staged_load_then_writes_and_recreates_table() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn staged_load_invalidates_column_hints_before_later_writes() {
     for existing_layout in [false, true] {
@@ -1143,7 +1137,6 @@ fn staged_load_invalidates_column_hints_before_later_writes() {
     }
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_multiple_staged_tables_publish_together() {
     let fixture = Fixture::new();
@@ -1179,7 +1172,6 @@ fn transaction_multiple_staged_tables_publish_together() {
     }
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_staged_load_keeps_other_tables_pitr_preimage() {
     let fixture = Fixture::new();
@@ -1217,7 +1209,6 @@ fn transaction_staged_load_keeps_other_tables_pitr_preimage() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_generation_load_exceeds_old_write_set_budget() {
     let fixture = Fixture::new();
@@ -1245,7 +1236,6 @@ fn rocks_generation_load_exceeds_old_write_set_budget() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_generation_load_requires_insert_privilege() {
     let fixture = Fixture::new();
@@ -1287,7 +1277,6 @@ fn rocks_generation_load_requires_insert_privilege() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_large_text_load_and_late_error_rolls_back() {
     let fixture = Fixture::new();
@@ -1326,7 +1315,6 @@ fn rocks_large_text_load_and_late_error_rolls_back() {
     assert_eq!(sql(&mut session, &load(&input, "rejected")).affected, 1);
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_generation_unordered_batches_reject_duplicate_below_prior_maximum() {
     let fixture = Fixture::new();
@@ -1369,7 +1357,6 @@ fn rocks_generation_unordered_batches_reject_duplicate_below_prior_maximum() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn transaction_generation_limit_preserves_prior_writes() {
     let fixture = Fixture::new();
@@ -1403,7 +1390,6 @@ fn transaction_generation_limit_preserves_prior_writes() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn startup_reclaim_preserves_sql_snapshots_and_clones() {
     let mut fixture = Fixture::new();
@@ -1452,7 +1438,6 @@ fn startup_reclaim_preserves_sql_snapshots_and_clones() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_indexed_text_load_keeps_unique_index_semantics() {
     let fixture = Fixture::new();
@@ -1476,7 +1461,6 @@ fn rocks_indexed_text_load_keeps_unique_index_semantics() {
     );
 }
 
-#[cfg(feature = "rocks-sql")]
 #[test]
 fn rocks_generation_composite_and_hidden_keys_survive_writes_and_restart() {
     let mut fixture = Fixture::new();
@@ -1544,7 +1528,7 @@ fn rocks_generation_composite_and_hidden_keys_survive_writes_and_restart() {
     );
 }
 
-#[cfg(all(feature = "rocks-sql", unix))]
+#[cfg(unix)]
 #[test]
 fn rocks_loading_session_does_not_publish_before_commit() {
     use std::io::Write;

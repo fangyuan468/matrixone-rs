@@ -1330,8 +1330,6 @@ fn join_enforces_work_budget_even_when_no_pairs_match() {
 #[test]
 fn multi_source_stored_view_is_rejected_on_reopen() {
     use mors_kernel::engine::Engine;
-    #[cfg(not(feature = "rocks-sql"))]
-    use redb::{Database, ReadableTable, TableDefinition};
 
     let mut fixture = Fixture::new();
     let mut session = fixture.session();
@@ -1350,20 +1348,6 @@ fn multi_source_stored_view_is_rejected_on_reopen() {
         definition["sql"] = "SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id".into();
         serde_json::to_vec(&definition).unwrap()
     };
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        {
-            let mut definitions = tx
-                .open_table(TableDefinition::<&str, &[u8]>::new("view_definitions_v1"))
-                .unwrap();
-            let encoded = alter(definitions.get("d.v").unwrap().unwrap().value());
-            definitions.insert("d.v", encoded.as_slice()).unwrap();
-        }
-        tx.commit().unwrap();
-    }
-    #[cfg(feature = "rocks-sql")]
     {
         let db = rocksdb::DB::open(
             &rocksdb::Options::default(),

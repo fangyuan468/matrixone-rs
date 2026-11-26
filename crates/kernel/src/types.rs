@@ -49,22 +49,18 @@ impl Display for HistoryProtectedDdl {
 
 impl std::error::Error for HistoryProtectedDdl {}
 
-#[cfg(feature = "rocks-sql")]
 #[derive(Debug)]
 pub(crate) struct GenerationBudgetExceeded(pub(crate) &'static str);
 
-#[cfg(feature = "rocks-sql")]
 impl Display for GenerationBudgetExceeded {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.0)
     }
 }
 
-#[cfg(feature = "rocks-sql")]
 impl std::error::Error for GenerationBudgetExceeded {}
 
 pub(crate) fn storage(error: impl Display + 'static) -> Error {
-    #[cfg(feature = "rocks-sql")]
     if let Some(error) = (&error as &dyn std::any::Any).downcast_ref::<std::io::Error>()
         && error
             .get_ref()

@@ -69,7 +69,6 @@ impl<'a> Statement<'a> {
         }
     }
 
-    // A redb write view cannot reopen ROWS from within an active scan.
     // Prepare each statement-scoped corpus before JOIN starts streaming.
     pub(super) fn prepare(&self, query: &Query, context: EvalContext<'_>) -> Result<()> {
         let mut bound = query.clone();

@@ -5,8 +5,6 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, UserSessionIdentity};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
 
 fn identity(engine: &Engine, user: &str) -> UserSessionIdentity {
     engine
@@ -154,7 +152,6 @@ fn invalid_owner_role_is_rejected_on_reopen() {
     sql(&mut user, "CREATE DATABASE mine");
     drop(user);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(
             physical::key(
@@ -164,17 +161,6 @@ fn invalid_owner_role_is_rejected_on_reopen() {
             [1u8],
         )
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(TableDefinition::<&str, u8>::new("object_owners_v1"))
-            .unwrap()
-            .insert("\u{1}0000000000000001/mine/000000000000ffff", 1)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

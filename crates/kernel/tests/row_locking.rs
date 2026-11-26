@@ -1,5 +1,3 @@
-#![cfg(feature = "rocks-sql")]
-
 #[allow(dead_code)]
 mod common;
 use common::{Fixture, sql};

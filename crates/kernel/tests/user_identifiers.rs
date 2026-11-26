@@ -1,16 +1,10 @@
 mod common;
-#[cfg(feature = "rocks-sql")]
 #[path = "common/physical.rs"]
 #[allow(dead_code)]
 mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::Engine;
-#[cfg(not(feature = "rocks-sql"))]
-use redb::TableDefinition;
-
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 
 #[test]
 fn names_survive_restart_and_remain_tenant_and_case_sensitive() {
@@ -113,21 +107,9 @@ fn old_format_rejects_an_extended_user_key() {
     sql(&mut sys, "CREATE USER `ü$x` IDENTIFIED BY 'synthetic'");
     drop(sys);
     fixture.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&fixture.path)
         .put(physical::key("format", b"version"), 31u64.to_le_bytes())
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(FORMAT)
-            .unwrap()
-            .insert("version", 31)
-            .unwrap();
-        tx.commit().unwrap();
-        drop(db);
-    }
     assert!(Engine::open(&fixture.path).is_err());
 }
 

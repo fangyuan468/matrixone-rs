@@ -3,7 +3,6 @@ use std::path::Path;
 
 #[allow(dead_code)] // Used by schema-copy integration tests.
 pub fn catalog_schemas(path: &Path) -> std::collections::BTreeMap<String, serde_json::Value> {
-    #[cfg(feature = "rocks-sql")]
     {
         let db = open(path);
         assert_eq!(db.get(b"\0catalog_v1").unwrap().unwrap(), b"&str:&[u8]");
@@ -18,39 +17,16 @@ pub fn catalog_schemas(path: &Path) -> std::collections::BTreeMap<String, serde_
             })
             .collect()
     }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        use redb::{ReadableDatabase, ReadableTable, TableDefinition};
-        let db = redb::Database::open(path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let catalog = tx
-            .open_table(TableDefinition::<&str, &[u8]>::new("catalog_v1"))
-            .unwrap();
-        catalog
-            .iter()
-            .unwrap()
-            .map(|entry| {
-                let (key, value) = entry.unwrap();
-                (
-                    key.value().to_owned(),
-                    serde_json::from_slice(value.value()).unwrap(),
-                )
-            })
-            .collect()
-    }
 }
 
-#[cfg(feature = "rocks-sql")]
 pub fn open(path: &Path) -> rocksdb::DB {
     rocksdb::DB::open(&rocksdb::Options::default(), path.join("mors.rocks")).unwrap()
 }
 
-#[cfg(feature = "rocks-sql")]
 pub fn key(table: &str, suffix: &[u8]) -> Vec<u8> {
     [b"\x01", table.as_bytes(), b"\0", suffix].concat()
 }
 
-#[cfg(feature = "rocks-sql")]
 pub fn keys_in(db: &rocksdb::DB, table: &str) -> Vec<String> {
     assert!(
         db.get([b"\0", table.as_bytes()].concat())
@@ -68,7 +44,6 @@ pub fn keys_in(db: &rocksdb::DB, table: &str) -> Vec<String> {
     .collect()
 }
 
-#[cfg(feature = "rocks-sql")]
 #[allow(dead_code)]
 pub fn delete_table(db: &rocksdb::DB, table: &str) {
     let marker = [b"\0".as_slice(), table.as_bytes()].concat();
@@ -89,8 +64,7 @@ pub fn delete_table(db: &rocksdb::DB, table: &str) {
     db.write(batch).unwrap();
 }
 
-pub fn table_keys<V: redb::Value + 'static>(path: &Path, table: &str) -> Vec<String> {
-    #[cfg(feature = "rocks-sql")]
+pub fn table_keys<V>(path: &Path, table: &str) -> Vec<String> {
     {
         let db = open(path);
         assert_eq!(
@@ -99,25 +73,10 @@ pub fn table_keys<V: redb::Value + 'static>(path: &Path, table: &str) -> Vec<Str
         );
         keys_in(&db, table)
     }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        use redb::{ReadableDatabase, ReadableTable};
-        let db = redb::Database::open(path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let entries = tx
-            .open_table(redb::TableDefinition::<&str, V>::new(table))
-            .unwrap();
-        entries
-            .iter()
-            .unwrap()
-            .map(|entry| entry.unwrap().0.value().to_owned())
-            .collect()
-    }
 }
 
 #[allow(dead_code)] // Each integration binary uses only its required inspection helpers.
 pub fn format_version(path: &Path) -> u64 {
-    #[cfg(feature = "rocks-sql")]
     {
         let db = open(path);
         assert_eq!(db.get(b"\0format").unwrap().unwrap(), b"&str:u64");
@@ -129,19 +88,8 @@ pub fn format_version(path: &Path) -> u64 {
                 .unwrap(),
         )
     }
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        use redb::ReadableDatabase;
-        let db = redb::Database::open(path.join("mors.redb")).unwrap();
-        let tx = db.begin_read().unwrap();
-        let format = tx
-            .open_table(redb::TableDefinition::<&str, u64>::new("format"))
-            .unwrap();
-        format.get("version").unwrap().unwrap().value()
-    }
 }
 
-#[cfg(feature = "rocks-sql")]
 #[allow(dead_code)] // Used by fixtures that exercise pre-v67 metadata.
 pub fn downgrade_v67_metadata(path: &Path, version: u64) {
     let db = open(path);

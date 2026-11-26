@@ -1,5 +1,8 @@
 //! Component experiment, not a SQL server or MO-compatible storage format.
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use rocksdb::{
+    BlockBasedOptions, Cache, IteratorMode, Options, TransactionDB, TransactionOptions,
+    WriteOptions,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use std::{error::Error, io::Write, path::Path, time::Instant};
@@ -7,10 +10,13 @@ use std::{error::Error, io::Write, path::Path, time::Instant};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const ACCOUNTS: u64 = 10_000;
 const INITIAL: u64 = 10_000;
-const TABLE: TableDefinition<u64, u64> = TableDefinition::new("accounts");
+fn balance(bytes: Option<Vec<u8>>) -> Result<u64> {
+    let bytes = bytes.ok_or("missing account")?;
+    Ok(u64::from_le_bytes(bytes.as_slice().try_into()?))
+}
 
 enum Store {
-    Redb(Database),
+    Rocks(TransactionDB),
     Sqlite(Connection),
 }
 
@@ -18,11 +24,19 @@ impl Store {
     fn open(backend: &str, dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         match backend {
-            "redb" => Ok(Self::Redb(
-                Database::builder()
-                    .set_cache_size(8 * 1024 * 1024)
-                    .create(dir.join("data.redb"))?,
-            )),
+            "rocksdb" => {
+                let path = dir.join("data.rocks");
+                let mut options = Options::default();
+                options.create_if_missing(!path.exists());
+                let mut table = BlockBasedOptions::default();
+                table.set_block_cache(&Cache::new_lru_cache(8 * 1024 * 1024));
+                options.set_block_based_table_factory(&table);
+                Ok(Self::Rocks(TransactionDB::open(
+                    &options,
+                    &Default::default(),
+                    path,
+                )?))
+            }
             "sqlite" => {
                 let db = Connection::open(dir.join("data.sqlite"))?;
                 db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -42,14 +56,12 @@ impl Store {
 
     fn seed(&mut self) -> Result<()> {
         match self {
-            Self::Redb(db) => {
-                let mut tx = db.begin_write()?;
-                tx.set_durability(Durability::Immediate)?;
-                {
-                    let mut t = tx.open_table(TABLE)?;
-                    for id in 0..ACCOUNTS {
-                        t.insert(id, INITIAL)?;
-                    }
+            Self::Rocks(db) => {
+                let mut writes = WriteOptions::default();
+                writes.set_sync(true);
+                let tx = db.transaction_opt(&writes, &TransactionOptions::default());
+                for id in 0..ACCOUNTS {
+                    tx.put(id.to_be_bytes(), INITIAL.to_le_bytes())?;
                 }
                 tx.commit()?;
             }
@@ -70,22 +82,23 @@ impl Store {
     // Kill checkpoints are after debit, after both writes, or after durable commit.
     fn transfer(&mut self, checkpoint: &str, commit: bool) -> Result<()> {
         match self {
-            Self::Redb(db) => {
-                let mut tx = db.begin_write()?;
-                tx.set_durability(Durability::Immediate)?;
-                {
-                    let mut t = tx.open_table(TABLE)?;
-                    let a = t.get(0)?.ok_or("missing debit account")?.value();
-                    let b = t.get(1)?.ok_or("missing credit account")?.value();
-                    t.insert(0, a.checked_sub(1).ok_or("insufficient funds")?)?;
-                    pause_at(checkpoint, "half-write");
-                    t.insert(1, b + 1)?;
-                }
+            Self::Rocks(db) => {
+                let mut writes = WriteOptions::default();
+                writes.set_sync(true);
+                let tx = db.transaction_opt(&writes, &TransactionOptions::default());
+                let a = balance(tx.get(0u64.to_be_bytes())?)?;
+                let b = balance(tx.get(1u64.to_be_bytes())?)?;
+                tx.put(
+                    0u64.to_be_bytes(),
+                    a.checked_sub(1).ok_or("insufficient funds")?.to_le_bytes(),
+                )?;
+                pause_at(checkpoint, "half-write");
+                tx.put(1u64.to_be_bytes(), (b + 1).to_le_bytes())?;
                 pause_at(checkpoint, "pre-commit");
                 if commit {
                     tx.commit()?;
                 } else {
-                    tx.abort()?;
+                    tx.rollback()?;
                 }
             }
             Self::Sqlite(db) => {
@@ -116,16 +129,17 @@ impl Store {
 
     fn balances(&self) -> Result<Vec<(u64, u64)>> {
         match self {
-            Self::Redb(db) => {
-                let tx = db.begin_read()?;
-                let t = tx.open_table(TABLE)?;
-                t.iter()?
-                    .map(|r| {
-                        let (k, v) = r?;
-                        Ok((k.value(), v.value()))
-                    })
-                    .collect()
-            }
+            Self::Rocks(db) => db
+                .snapshot()
+                .iterator(IteratorMode::Start)
+                .map(|r| {
+                    let (k, v) = r?;
+                    Ok((
+                        u64::from_be_bytes(k.as_ref().try_into()?),
+                        u64::from_le_bytes(v.as_ref().try_into()?),
+                    ))
+                })
+                .collect(),
             Self::Sqlite(db) => {
                 let mut stmt = db.prepare("SELECT id,balance FROM accounts ORDER BY id")?;
                 Ok(stmt
@@ -159,11 +173,10 @@ impl Store {
         let mut checksum = 0u64;
         // Both reuse one read snapshot and a prepared lookup where applicable.
         match self {
-            Self::Redb(db) => {
-                let tx = db.begin_read()?;
-                let t = tx.open_table(TABLE)?;
+            Self::Rocks(db) => {
+                let snapshot = db.snapshot();
                 for i in 0..count {
-                    checksum += t.get((i * 7919) % ACCOUNTS)?.ok_or("missing key")?.value();
+                    checksum += balance(snapshot.get(((i * 7919) % ACCOUNTS).to_be_bytes())?)?;
                 }
             }
             Self::Sqlite(db) => {
@@ -186,22 +199,15 @@ impl Store {
 
     fn snapshot_check(&mut self, dir: &Path) -> Result<()> {
         match self {
-            Self::Redb(db) => {
-                let read = db.begin_read()?;
-                let table = read.open_table(TABLE)?;
-                assert_eq!(table.get(0)?.unwrap().value(), INITIAL);
-                let tx = db.begin_write()?;
-                {
-                    tx.open_table(TABLE)?.insert(0, INITIAL - 1)?;
-                }
-                tx.commit()?;
-                assert_eq!(table.get(0)?.unwrap().value(), INITIAL);
-                drop(table);
-                drop(read);
-                assert_eq!(
-                    db.begin_read()?.open_table(TABLE)?.get(0)?.unwrap().value(),
-                    INITIAL - 1
-                );
+            Self::Rocks(db) => {
+                let snapshot = db.snapshot();
+                let key = 0u64.to_be_bytes();
+                assert_eq!(balance(snapshot.get(key)?)?, INITIAL);
+                let mut writes = WriteOptions::default();
+                writes.set_sync(true);
+                db.put_opt(key, (INITIAL - 1).to_le_bytes(), &writes)?;
+                assert_eq!(balance(snapshot.get(key)?)?, INITIAL);
+                assert_eq!(balance(db.get(key)?)?, INITIAL - 1);
             }
             Self::Sqlite(db) => {
                 let mut reader = Connection::open(dir.join("data.sqlite"))?;
@@ -239,7 +245,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
         return Err(
-            "usage: storage-lab redb|sqlite seed|check|crash|bench|idle DIR [stage|transfers]"
+            "usage: storage-lab rocksdb|sqlite seed|check|crash|bench|idle DIR [stage|transfers]"
                 .into(),
         );
     }
@@ -289,8 +295,8 @@ fn main() -> Result<()> {
                 "seed_us": seed_us, "transfers": 200, "transfer_us": transfer_us,
                 "point_reads": 20000, "point_read_us": point_read_us, "scan_us": scan_us,
                 "rollback": "passed", "snapshot": "passed", "cache_budget_bytes": 8388608,
-                "sqlite_version": rusqlite::version(), "durability": if backend == "redb" {
-                    "Immediate (COW)" } else { "WAL synchronous=FULL fullfsync=ON (macOS)" }})
+                "sqlite_version": rusqlite::version(), "durability": if backend == "rocksdb" {
+                    "WAL sync=true" } else { "WAL synchronous=FULL fullfsync=ON (macOS)" }})
             );
         }
         _ => return Err("unknown operation".into()),

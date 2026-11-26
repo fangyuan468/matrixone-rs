@@ -4,8 +4,6 @@ mod common;
 mod physical;
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::ReadableDatabase;
 use std::sync::atomic::Ordering;
 
 #[test]
@@ -345,20 +343,9 @@ fn unknown_format_and_contradictory_defaults_are_rejected() {
     );
     drop(s);
     f.engine.take();
-    #[cfg(feature = "rocks-sql")]
     physical::open(&f.path)
         .put(physical::key("format", b"version"), 99u64.to_le_bytes())
         .unwrap();
-    #[cfg(not(feature = "rocks-sql"))]
-    {
-        let db = redb::Database::open(f.path.join("mors.redb")).unwrap();
-        let tx = db.begin_write().unwrap();
-        tx.open_table(redb::TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .insert("version", 99)
-            .unwrap();
-        tx.commit().unwrap();
-    }
     assert_eq!(Engine::open(&f.path).err().unwrap().code, 1235);
 }
 
@@ -1020,83 +1007,6 @@ fn auto_increment_multiple_columns_mixed_values_and_boundaries() {
 }
 
 #[test]
-#[cfg(not(feature = "rocks-sql"))]
-fn sequence_store_format_identity_and_missing_file_fail_closed() {
-    use redb::TableDefinition;
-    let mut f = Fixture::new();
-    let mut s = f.session();
-    sql(&mut s, "CREATE TABLE generated(id INT AUTO_INCREMENT)");
-    sql(&mut s, "INSERT INTO generated VALUES()");
-    // Creating f64 afterwards must never lower the creation-metadata format.
-    sql(&mut s, "CREATE TABLE vector64(v VECF64(1))");
-    drop(s);
-    f.engine.take();
-    let main = redb::Database::open(f.path.join("mors.redb")).unwrap();
-    let tx = main.begin_read().unwrap();
-    assert_eq!(
-        tx.open_table(TableDefinition::<&str, u64>::new("format"))
-            .unwrap()
-            .get("version")
-            .unwrap()
-            .unwrap()
-            .value(),
-        67
-    );
-    drop(tx);
-    drop(main);
-    let sidecar = f.path.join("sequences.redb");
-    let saved = f.path.join("saved.redb");
-    std::fs::rename(&sidecar, &saved).unwrap();
-    assert!(
-        Engine::open(&f.path).is_err(),
-        "missing counter file must not reset numbers"
-    );
-    assert!(!sidecar.exists());
-    let mut other = Fixture::new();
-    let mut s = other.session();
-    sql(&mut s, "CREATE TABLE generated(id INT AUTO_INCREMENT)");
-    drop(s);
-    other.engine.take();
-    std::fs::copy(other.path.join("sequences.redb"), &sidecar).unwrap();
-    assert!(
-        Engine::open(&f.path).is_err(),
-        "wrong counter identity must be rejected"
-    );
-    std::fs::copy(&saved, &sidecar).unwrap();
-    f.engine = Some(Engine::open(&f.path).unwrap());
-    let mut s = f.session();
-    assert_eq!(sql(&mut s, "INSERT INTO generated VALUES()").insert_id, 2);
-    drop(s);
-    f.engine.take();
-    let counters = redb::Database::open(&sidecar).unwrap();
-    let tx = counters.begin_write().unwrap();
-    tx.open_table(TableDefinition::<&str, u64>::new("meta_v1"))
-        .unwrap()
-        .insert("version", 999)
-        .unwrap();
-    tx.commit().unwrap();
-    drop(counters);
-    assert!(
-        Engine::open(&f.path).is_err(),
-        "unknown counter format must be rejected"
-    );
-    std::fs::copy(&saved, &sidecar).unwrap();
-    use std::io::{Seek, SeekFrom, Write};
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&sidecar)
-        .unwrap();
-    file.seek(SeekFrom::Start(0)).unwrap();
-    file.write_all(b"damaged!").unwrap();
-    drop(file);
-    assert!(
-        Engine::open(&f.path).is_err(),
-        "damaged counter header must be rejected"
-    );
-}
-
-#[test]
-#[cfg(feature = "rocks-sql")]
 fn sequence_store_format_identity_and_missing_file_fail_closed() {
     use std::io::{Seek, SeekFrom, Write};
 

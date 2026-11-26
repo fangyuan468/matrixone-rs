@@ -203,14 +203,9 @@ impl Store {
         }
         let db = Database::builder()
             .set_cache_size(2 * 1024 * 1024)
-            .create(path.join(if cfg!(feature = "rocks-sql") {
-                "query_results.rocks"
-            } else {
-                "query_results.redb"
-            }))
+            .create(path.join("query_results.rocks"))
             .map_err(storage)?;
-        let mut tx = db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = db.begin_write().map_err(storage)?;
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
@@ -298,8 +293,7 @@ impl Store {
             .writing
             .lock()
             .map_err(|_| storage("query result write lock poisoned"))?;
-        let mut tx = self.db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = self.db.begin_write().map_err(storage)?;
         tx.open_table(SETTINGS)
             .map_err(storage)?
             .insert(
@@ -395,8 +389,7 @@ impl Store {
             .writing
             .lock()
             .map_err(|_| storage("query result write lock poisoned"))?;
-        let mut tx = self.db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = self.db.begin_write().map_err(storage)?;
         {
             let mut records = tx.open_table(RECORDS).map_err(storage)?;
             let now = now_micros()?;
@@ -473,8 +466,7 @@ impl Store {
             .writing
             .lock()
             .map_err(|_| storage("query result write lock poisoned"))?;
-        let mut tx = self.db.begin_write().map_err(storage)?;
-        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let tx = self.db.begin_write().map_err(storage)?;
         let prefix = format!("{tenant:016x}:");
         let end = format!("{tenant:016x};");
         tx.open_table(RECORDS)
@@ -1333,11 +1325,7 @@ mod tests {
                         drop((session, engine));
                     } else {
                         let db = Database::builder()
-                            .open(path.join(if cfg!(feature = "rocks-sql") {
-                                "query_results.rocks"
-                            } else {
-                                "query_results.redb"
-                            }))
+                            .open(path.join("query_results.rocks"))
                             .unwrap();
                         let tx = db.begin_read().unwrap();
                         let records = tx.open_table(RECORDS).unwrap();

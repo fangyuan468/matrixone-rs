@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-26 — SQL 统一使用 RocksDB
+
+- Changed：默认构建、容器、实验和测试统一使用 RocksDB，移除运行时 redb 依赖和双后端分支。
+- Compatibility：已有 RocksDB 主库、序列和保存结果的物理布局保持原样。旧 redb 目录拒绝打开，保留原数据。主库缓存变量为 `MORS_ROCKSDB_CACHE_MIB`。
+
 ### 2026-11-26 — 双后端物理验证夹具
 
 - Fixed：格式版本、目录、授权、租户、历史损坏和大范围清理等集成夹具按选定后端读取或注入对应的物理数据；保留 redb 的原始断言，在 RocksDB 上检查实际表标记、键和值。全文倒排和格式门禁的原有 redb 测试也覆盖 RocksDB。

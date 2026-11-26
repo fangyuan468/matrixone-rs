@@ -5,20 +5,7 @@ mod physical;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, Session};
-#[cfg(not(feature = "rocks-sql"))]
-use redb::{Database, ReadableTable, TableDefinition};
 use std::sync::Arc;
-
-#[cfg(not(feature = "rocks-sql"))]
-const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
-#[cfg(not(feature = "rocks-sql"))]
-const DATABASE_GRANTS: TableDefinition<&str, u8> =
-    TableDefinition::new("database_create_table_grants_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
-#[cfg(not(feature = "rocks-sql"))]
-const TABLE_OPTIONS: TableDefinition<&str, u8> =
-    TableDefinition::new("table_data_grant_options_v1");
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
@@ -421,7 +408,6 @@ fn v73_rejects_legacy_new_bits_unknown_bits_and_orphan_options() {
         }
         drop(admin);
         fixture.engine.take();
-        #[cfg(feature = "rocks-sql")]
         {
             let db = physical::open(&fixture.path);
             let options = "table_data_grant_options_v1";
@@ -458,56 +444,6 @@ fn v73_rejects_legacy_new_bits_unknown_bits_and_orphan_options() {
                 }
                 _ => unreachable!(),
             }
-        }
-        #[cfg(not(feature = "rocks-sql"))]
-        {
-            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
-            let tx = db.begin_write().unwrap();
-            let table_key = {
-                let options = tx.open_table(TABLE_OPTIONS).unwrap();
-                let (key, _) = options.iter().unwrap().next().unwrap().unwrap();
-                key.value().to_owned()
-            };
-            let database_key = {
-                let grants = tx.open_table(DATABASE_GRANTS).unwrap();
-                let (key, _) = grants.iter().unwrap().next().unwrap().unwrap();
-                key.value().to_owned()
-            };
-            match corruption {
-                "reference-in-v72" | "show-option-in-v72" => {
-                    tx.open_table(FORMAT)
-                        .unwrap()
-                        .insert("version", 72)
-                        .unwrap();
-                }
-                "unknown-extended-bit" => {
-                    let mut grants = tx.open_table(EXTENDED_GRANTS).unwrap();
-                    let old = grants.get(table_key.as_str()).unwrap().unwrap().value();
-                    grants.insert(table_key.as_str(), old | 8).unwrap();
-                }
-                "orphan-reference-option" => {
-                    tx.open_table(EXTENDED_GRANTS)
-                        .unwrap()
-                        .remove(table_key.as_str())
-                        .unwrap();
-                }
-                "show-option-without-grant" => {
-                    tx.open_table(DATABASE_GRANTS)
-                        .unwrap()
-                        .insert(database_key.as_str(), 128)
-                        .unwrap();
-                }
-                "show-option-on-account" => {
-                    let role = database_key.rsplit_once('/').unwrap().1;
-                    tx.open_table(DATABASE_GRANTS)
-                        .unwrap()
-                        .insert(format!("@/{role}").as_str(), 132)
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().unwrap();
-            drop(db);
         }
         assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
     }

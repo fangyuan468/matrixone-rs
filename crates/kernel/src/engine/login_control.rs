@@ -485,13 +485,7 @@ mod tests {
                 "SET GLOBAL connection_control_max_connection_delay=300000",
             );
             drop((session, engine));
-            let db = Database::builder()
-                .create(path.join(if cfg!(feature = "rocks-sql") {
-                    "mors.rocks"
-                } else {
-                    "mors.redb"
-                }))
-                .unwrap();
+            let db = Database::builder().create(path.join("mors.rocks")).unwrap();
             let tx = db.begin_write().unwrap();
             match damage {
                 "record" => {
