@@ -9,6 +9,8 @@ pub(crate) mod column_format;
 pub(crate) mod column_layout;
 #[path = "storage/column_engine/mvcc.rs"]
 pub(crate) mod column_mvcc;
+#[path = "storage/column_engine/object.rs"]
+pub(crate) mod column_objects;
 #[allow(dead_code)]
 #[path = "storage/column_engine/write.rs"]
 pub(crate) mod column_write;
