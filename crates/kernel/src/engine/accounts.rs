@@ -199,6 +199,9 @@ impl Engine {
             }
         };
         let start = tenant_key(account.tenant, "");
+        #[cfg(feature = "rocks-sql")]
+        tx.history_check_account_drop(account.tenant)
+            .map_err(storage)?;
         let end = format!("\x01{:016x}0", account.tenant);
         check_cancel(cancel)?;
         // redb performs range removal within this single transaction. If a

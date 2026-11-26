@@ -2484,6 +2484,34 @@ fn eval_uncached(
                 );
             }
             match function_name.as_str() {
+                "cast_range_value_unit" if values.len() == 2 => {
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    let length = recurse(values[0])?;
+                    let unit = recurse(values[1])?;
+                    if length == Cell::Null || unit == Cell::Null {
+                        return Ok(Cell::Null);
+                    }
+                    let length = match length {
+                        Cell::Int(n) => {
+                            u8::try_from(n).map_err(|_| bad("invalid PITR range value"))?
+                        }
+                        Cell::UInt(n) => {
+                            u8::try_from(n).map_err(|_| bad("invalid PITR range value"))?
+                        }
+                        _ => return Err(Error::unsupported("invalid PITR range value")),
+                    };
+                    let Cell::Text(unit) = unit else {
+                        return Err(Error::unsupported("invalid PITR range unit"));
+                    };
+                    let factor = match unit.as_str() {
+                        "h" => 1,
+                        "d" => 24,
+                        "mo" => 720,
+                        "y" => 8760,
+                        _ => return Err(bad("invalid PITR range unit")),
+                    };
+                    Ok(Cell::Int(i64::from(length) * factor))
+                }
                 "json_extract" => {
                     crate::json::extract(recurse(values[0])?, recurse(values[1])?, false)
                 }

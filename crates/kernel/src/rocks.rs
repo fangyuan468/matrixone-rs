@@ -5,6 +5,7 @@ use rocksdb::{
     TransactionDBOptions, TransactionOptions, WriteOptions,
 };
 use std::{
+    cell::Cell,
     io,
     path::Path,
     sync::{Arc, Condvar, Mutex},
@@ -12,7 +13,7 @@ use std::{
 
 pub(crate) mod columns;
 pub(crate) mod generation;
-mod history;
+pub(crate) mod history;
 mod table;
 pub(crate) use redb::{Durability, TableDefinition, TableHandle};
 pub(crate) use table::*;
@@ -142,8 +143,10 @@ impl Database {
             private_generation: None,
             generation_bytes: 0,
             generation_count: 0,
-            native_savepoint_depth: 0,
+            native_savepoint_depth: Cell::new(0),
             history: Default::default(),
+            history_drop_savepoints: std::cell::Cell::new(0),
+            poisoned: std::cell::Cell::new(false),
             statement_snapshot: None,
             #[cfg(test)]
             history_test_clock: None,
@@ -204,34 +207,40 @@ pub(crate) struct WriteTransaction {
     private_generation: Option<generation::Reference>,
     generation_bytes: usize,
     generation_count: usize,
-    native_savepoint_depth: usize,
+    native_savepoint_depth: Cell<usize>,
     history: history::Pending,
     statement_snapshot: Option<ReadTransaction>,
     #[cfg(test)]
     history_test_clock: Option<u64>,
+    history_drop_savepoints: std::cell::Cell<usize>,
+    poisoned: std::cell::Cell<bool>,
 }
 pub(crate) struct Savepoint(ReadTransaction);
 impl WriteTransaction {
     // RocksDB's C binding cannot pop a successful savepoint. Keep its depth
     // so an enclosing native checkpoint can unwind every nested savepoint.
     // This does not checkpoint the Rust-side transaction state.
-    fn native_savepoint(&mut self) -> Result<usize> {
-        let previous = self.native_savepoint_depth;
+    fn native_savepoint(&self) -> Result<usize> {
+        let previous = self.native_savepoint_depth.get();
         let next = previous
             .checked_add(1)
             .ok_or_else(|| io::Error::other("native savepoint depth exhausted"))?;
         self.tx.set_savepoint();
-        self.native_savepoint_depth = next;
+        self.native_savepoint_depth.set(next);
         Ok(previous)
     }
 
-    fn rollback_native_savepoint(&mut self, previous: usize) -> Result<()> {
-        if previous >= self.native_savepoint_depth {
+    fn rollback_native_savepoint(&self, previous: usize) -> Result<()> {
+        let depth = self.native_savepoint_depth.get();
+        if previous >= depth {
             return Err(io::Error::other("invalid native savepoint depth"));
         }
-        while self.native_savepoint_depth > previous {
-            self.tx.rollback_to_savepoint().map_err(io::Error::other)?;
-            self.native_savepoint_depth -= 1;
+        for remaining in (previous..depth).rev() {
+            if let Err(error) = self.tx.rollback_to_savepoint() {
+                self.poisoned.set(true);
+                return Err(io::Error::other(error));
+            }
+            self.native_savepoint_depth.set(remaining);
         }
         Ok(())
     }
@@ -263,6 +272,11 @@ impl WriteTransaction {
     }
 
     pub(crate) fn commit(self) -> Result<()> {
+        if self.poisoned.get() {
+            return Err(io::Error::other(
+                "transaction cannot commit after failed statement rollback",
+            ));
+        }
         // PITR's clock and old values must be published in the same order as
         // the corresponding durable RocksDB commits.
         let _commit = self
@@ -276,6 +290,42 @@ impl WriteTransaction {
     }
     pub(crate) fn abort(self) -> Result<()> {
         self.tx.rollback().map_err(io::Error::other)
+    }
+
+    pub(crate) fn history_drop_statement<T>(
+        &self,
+        table: &str,
+        operation: impl FnOnce() -> crate::types::Result<T>,
+    ) -> crate::types::Result<T> {
+        if !self
+            .history_registered(table)
+            .map_err(crate::types::storage)?
+        {
+            return operation();
+        }
+        let count = self.history_drop_savepoints.get();
+        if count >= 64 {
+            return Err(crate::types::Error::resource(
+                "too many protected table drops in one transaction",
+            ));
+        }
+        self.history_drop_savepoints.set(count + 1);
+        let history = self.history.clone();
+        let columns = self.columns.clone();
+        let checkpoint = self.native_savepoint().map_err(crate::types::storage)?;
+        match operation() {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if let Err(rollback) = self.rollback_native_savepoint(checkpoint) {
+                    return Err(crate::types::storage(format!(
+                        "protected DROP rollback failed: {rollback}"
+                    )));
+                }
+                self.history.restore(&history);
+                self.columns.restore(&columns);
+                Err(error)
+            }
+        }
     }
     fn put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
         let key = generation::physical_key(table::Source::Write(self), key.as_ref())?;

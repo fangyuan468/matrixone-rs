@@ -738,7 +738,7 @@ mod tests {
         }])?;
         nested.stage()?;
         assert_eq!(tx.column_budget_left(), column_budget);
-        assert_eq!(tx.native_savepoint_depth, checkpoint + 2);
+        assert_eq!(tx.native_savepoint_depth.get(), checkpoint + 2);
         assert_eq!(
             tx.open_table(crate::storage::ROWS)?
                 .get("second/0001")?
@@ -753,7 +753,7 @@ mod tests {
                 .is_none()
         );
         tx.rollback_native_savepoint(checkpoint)?;
-        assert_eq!(tx.native_savepoint_depth, checkpoint);
+        assert_eq!(tx.native_savepoint_depth.get(), checkpoint);
         assert!(
             tx.tx
                 .get(b"statement-write")
@@ -806,7 +806,7 @@ mod tests {
         generation.fail_stage_after_reference = true;
         assert!(generation.stage().is_err());
         assert_eq!(tx.column_budget_left(), column_budget);
-        assert_eq!(tx.native_savepoint_depth, checkpoint + 1);
+        assert_eq!(tx.native_savepoint_depth.get(), checkpoint + 1);
         assert!(
             tx.tx
                 .get(reference_key(b"target"))

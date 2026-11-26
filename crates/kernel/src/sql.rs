@@ -1433,6 +1433,8 @@ pub(crate) enum Command {
         if_exists: bool,
     },
     ShowSnapshots,
+    #[cfg(feature = "rocks-sql")]
+    ShowPitr(Option<Expr>),
     RestoreAccount {
         account: String,
         to_account: Option<String>,
@@ -3924,14 +3926,44 @@ fn parse_branch_relation(tokens: &[Token], index: &mut usize) -> Result<BranchRe
 }
 
 fn parse_snapshot_statement(sql: &str, legacy: bool) -> Result<Option<Command>> {
-    let mut tokens = tokenize(sql, legacy)?
-        .into_iter()
+    let raw = tokenize(sql, legacy)?;
+    let mut tokens = raw
+        .iter()
         .filter_map(|token| {
-            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(token.token)
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF))
+                .then_some(token.token.clone())
         })
         .collect::<Vec<_>>();
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
+    }
+    #[cfg(feature = "rocks-sql")]
+    if snapshot_word(&tokens, 0, "show") && snapshot_word(&tokens, 1, "pitr") {
+        if tokens.len() == 2 {
+            return Ok(Some(Command::ShowPitr(None)));
+        }
+        if !snapshot_word(&tokens, 2, "where") {
+            return Err(bad("invalid SHOW PITR clause"));
+        }
+        let mut expression = raw
+            .iter()
+            .filter(|token| !matches!(token.token, Token::Whitespace(_) | Token::EOF))
+            .skip(3)
+            .cloned()
+            .collect::<Vec<_>>();
+        if expression
+            .last()
+            .is_some_and(|token| token.token == Token::SemiColon)
+        {
+            expression.pop();
+        }
+        let dialect = MySqlDialect {};
+        let mut parser = Parser::new(&dialect).with_tokens_with_locations(expression);
+        let filter = parser.parse_expr().map_err(|e| bad(e.to_string()))?;
+        if parser.peek_token().token != Token::EOF {
+            return Err(bad("invalid SHOW PITR predicate"));
+        }
+        return Ok(Some(Command::ShowPitr(Some(filter))));
     }
     if snapshot_word(&tokens, 0, "data") && snapshot_word(&tokens, 1, "branch") {
         let mut index = 2;
