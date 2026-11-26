@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -87,92 +86,25 @@ func run() error {
 	})
 }
 
-// Publish a new database only after its existing bootstrap owner has committed.
-// A crash before rename leaves the destination untouched; a crash after rename
-// leaves a fully initialized database that can be opened normally.
+// Initialize authorization before the listener can be opened. A failed
+// bootstrap is retried by the same owner when the service is restarted.
 func openService(path, isolation, user, password string) (*kernel.Engine, error) {
 	if strings.ContainsAny(user, ":#\x00") {
 		return nil, errors.New("invalid bootstrap user")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
+	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, err
 	}
-	info, err := os.Lstat(abs)
-	newDatabase := os.IsNotExist(err)
-	if err != nil && !newDatabase {
-		return nil, err
-	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		abs, err = filepath.EvalSymlinks(abs)
-		if err != nil {
-			return nil, err
-		}
-		info, err = os.Stat(abs)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err == nil && info.IsDir() {
-		entries, err := os.ReadDir(abs)
-		if err != nil {
-			return nil, err
-		}
-		newDatabase = len(entries) == 0
-	}
-	if !newDatabase {
-		return kernel.OpenService(path, isolation, false)
-	}
-	parent := filepath.Dir(abs)
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return nil, err
-	}
-	stage, err := os.MkdirTemp(parent, ".mors-init-")
-	if err != nil {
-		return nil, err
-	}
-	published := false
-	defer func() {
-		if !published {
-			_ = os.RemoveAll(stage) // private directory created by this invocation
-		}
-	}()
-	engine, err := kernel.OpenService(stage, isolation, true)
+	engine, err := kernel.OpenService(path, isolation, false)
 	if err != nil {
 		return nil, err
 	}
 	var verifier [20]byte
 	copy(verifier[:], mysql.NativePasswordHash([]byte(password)))
-	initErr := engine.InitializeBootstrap(user, verifier)
-	closeErr := engine.Close()
-	if initErr != nil {
-		return nil, initErr
+	if err := engine.InitializeBootstrap(user, verifier); err != nil {
+		return nil, errors.Join(err, engine.Close())
 	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if err := syncDirectory(stage); err != nil {
-		return nil, err
-	}
-	// os.Rename refuses an existing directory even when it is empty. POSIX
-	// rename atomically replaces an empty directory and rejects a nonempty one.
-	if err := syscall.Rename(stage, abs); err != nil {
-		return nil, err
-	}
-	published = true
-	if err := syncDirectory(parent); err != nil {
-		return nil, err
-	}
-	return kernel.OpenService(abs, isolation, false)
-}
-
-func syncDirectory(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	return errors.Join(err, dir.Close())
+	return engine, nil
 }
 
 func runPing(args []string) error {

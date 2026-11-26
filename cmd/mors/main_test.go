@@ -173,8 +173,8 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if _, err := openService(path, "REPEATABLE-READ", strings.Repeat("a", 16385), "synthetic"); err == nil {
 		t.Fatal("invalid bootstrap identity accepted")
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("failed initialization published destination: %v", err)
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("new data directory permissions: %v %v", info, err)
 	}
 	engine, err := openService(path, "READ-COMMITTED", "fixture", "synthetic")
 	if err != nil {
@@ -212,7 +212,8 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	_ = session.Close()
 	_ = engine.Close()
 
-	legacy := filepath.Join(t.TempDir(), "legacy")
+	legacyParent := t.TempDir()
+	legacy := filepath.Join(legacyParent, "legacy")
 	engine, err = kernel.Open(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +229,10 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	}
 	_ = session.Close()
 	_ = engine.Close()
+	if err := os.Chmod(legacyParent, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(legacyParent, 0700) })
 	engine, err = openService(legacy, "REPEATABLE-READ", "fixture", "synthetic")
 	if err != nil {
 		t.Fatal(err)
@@ -241,6 +246,51 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	result, err := session.Execute(context.Background(), "SELECT v FROM old WHERE id=1")
 	if err != nil || len(result.Rows) != 1 || string(result.Rows[0][0].Value) != `"legacy"` {
 		t.Fatalf("legacy row: %+v %v", result, err)
+	}
+}
+
+func TestServiceRetryWithReadOnlyParent(t *testing.T) {
+	parent := t.TempDir()
+	data := filepath.Join(parent, "volume")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0700) })
+	oldArgs, oldOutput := os.Args, log.Writer()
+	t.Cleanup(func() { os.Args = oldArgs; log.SetOutput(oldOutput) })
+	os.Args = []string{"mors", "serve", "--data", data, "--listen", "127.0.0.1:0", "--user", strings.Repeat("a", 16385)}
+	t.Setenv("MORS_PASSWORD", "synthetic")
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	if err := run(); err == nil {
+		t.Fatal("invalid bootstrap identity accepted")
+	}
+	if strings.Contains(output.String(), "listening on") {
+		t.Fatal("service announced readiness after failed bootstrap")
+	}
+	for i := 0; i < 2; i++ {
+		engine, err := openService(data, "READ-COMMITTED", "fixture", "synthetic")
+		if err != nil {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		session, err := engine.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := session.Execute(context.Background(), "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)"); err == nil {
+				t.Fatal("retried new database selected legacy layout")
+			}
+		}
+		if err := session.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

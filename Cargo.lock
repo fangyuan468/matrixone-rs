@@ -1385,6 +1385,7 @@ dependencies = [
  "ecb",
  "fhex",
  "futures",
+ "libc",
  "md-5 0.10.6",
  "memchr",
  "object_store",

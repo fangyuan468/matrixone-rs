@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -77,6 +77,49 @@ impl Builder {
         let path = path.as_ref();
         self.build(path, !path.try_exists()?, None)
     }
+    /// Publish a newly created service store inside its writable data directory.
+    /// Existing stores always use the normal damage checks in `create`.
+    pub(crate) fn create_service(&self, path: &Path) -> Result<Database> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return self.create(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("missing store parent"))?;
+        let stage = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".mors-rocks-init-{}-{id}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        };
+        let mut published = false;
+        let result = (|| {
+            #[cfg(test)]
+            service_creation_checkpoint("service_rocks_before_create")?;
+            drop(self.build(&stage, true, None)?);
+            std::fs::File::open(&stage)?.sync_all()?;
+            #[cfg(test)]
+            service_creation_checkpoint("service_rocks_before_publish")?;
+            install_new_store(&stage, path)?;
+            published = true;
+            std::fs::File::open(parent)?.sync_all()?;
+            #[cfg(test)]
+            service_creation_checkpoint("service_rocks_after_publish")?;
+            self.create(path)
+        })();
+        if !published {
+            let _ = std::fs::remove_dir_all(stage);
+        }
+        result
+    }
     pub(crate) fn create_with_backend(&self, _: backends::InMemoryBackend) -> Result<Database> {
         self.build(
             // MockFileSystem requires an absolute path. Each instance has an isolated
@@ -117,6 +160,60 @@ impl Builder {
         })))
     }
 }
+
+// Atomic no-replace matters when another service or a pre-existing path wins
+// the race. Plain rename can silently replace an empty directory or symlink.
+fn install_new_store(stage: &Path, path: &Path) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let stage = CString::new(stage.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid store path"))?;
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid store path"))?;
+    // SAFETY: both C strings are NUL-terminated and live throughout the call;
+    // the OS only reads them, and the exclusive flag prevents replacement.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            stage.as_ptr(),
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: the same pointer and lifetime conditions apply to renamex_np.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(stage.as_ptr(), path.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    return Err(io::Error::other(
+        "exclusive store installation is unsupported",
+    ));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+fn service_creation_checkpoint(stage: &str) -> Result<()> {
+    use std::io::Write;
+    if std::env::var("MORS_TEST_SERVICE_FAIL").as_deref() == Ok(stage) {
+        return Err(io::Error::other("injected service store creation failure"));
+    }
+    if std::env::var("MORS_TEST_SERVICE_CRASH").as_deref() == Ok(stage) {
+        println!("service-checkpoint:{stage}");
+        std::io::stdout().flush()?;
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     pub(crate) fn enable_column_candidate(&self) {
         self.0.column_candidate.store(true, Ordering::Release);
@@ -694,5 +791,53 @@ impl WriteTransaction {
                 let (key, value) = item.map_err(io::Error::other)?;
                 Ok(total.saturating_add((key.len() + value.len()) as u64))
             })
+    }
+}
+
+#[cfg(test)]
+mod service_install_tests {
+    use super::*;
+
+    #[test]
+    fn exclusive_install_preserves_existing_paths_and_has_one_winner() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let root =
+            std::env::temp_dir().join(format!("mors-exclusive-install-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let stage = root.join("stage");
+        let target = root.join("target");
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        let inode = std::fs::metadata(&target).unwrap().ino();
+        assert!(install_new_store(&stage, &target).is_err());
+        assert_eq!(std::fs::metadata(&target).unwrap().ino(), inode);
+        std::fs::remove_dir(&target).unwrap();
+        symlink("missing", &target).unwrap();
+        assert!(install_new_store(&stage, &target).is_err());
+        assert_eq!(std::fs::read_link(&target).unwrap(), Path::new("missing"));
+        std::fs::remove_file(&target).unwrap();
+        let second = root.join("second");
+        std::fs::create_dir(&second).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = [stage, second]
+            .into_iter()
+            .map(|source| {
+                let barrier = barrier.clone();
+                let target = target.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    install_new_store(&source, &target).is_ok()
+                })
+            })
+            .collect();
+        assert_eq!(
+            handles
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|won| *won)
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

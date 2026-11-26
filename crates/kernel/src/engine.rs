@@ -246,7 +246,7 @@ impl Engine {
     }
 
     /// Open the service layout selected by its persisted format. `new` is only
-    /// for an empty, privately staged service database.
+    /// for explicitly asserting an empty service database.
     pub fn open_service(
         path: &Path,
         isolation: TransactionIsolation,
@@ -270,10 +270,15 @@ impl Engine {
         {
             return Err(storage("data directory belongs to another storage engine"));
         }
-        let db = Database::builder()
-            .set_cache_size(rocksdb_cache_bytes)
-            .create(path.join(crate::storage::DATABASE_FILE))
-            .map_err(storage)?;
+        let mut builder = Database::builder();
+        builder.set_cache_size(rocksdb_cache_bytes);
+        let store = path.join(crate::storage::DATABASE_FILE);
+        let db = if service {
+            builder.create_service(&store)
+        } else {
+            builder.create(&store)
+        }
+        .map_err(storage)?;
         let tx = db.begin_write().map_err(storage)?;
         let version;
         {
@@ -288,10 +293,13 @@ impl Engine {
                 if marker.is_some_and(|v| v != 1) {
                     return Err(storage("invalid column service marker"));
                 }
+                if column_candidate && (stored_version.is_some() || marker.is_some()) {
+                    return Err(storage("new service database is not empty"));
+                }
+                if stored_version.is_none() && marker.is_none() {
+                    column_candidate = true;
+                }
                 if column_candidate {
-                    if stored_version.is_some() || marker.is_some() {
-                        return Err(storage("new service database is not empty"));
-                    }
                     format.insert("column_service", 1).map_err(storage)?;
                 } else {
                     column_candidate = marker == Some(1)
@@ -2809,6 +2817,129 @@ fn namespace_checkpoint(stage: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod service_initialization_tests {
+    use super::*;
+
+    #[test]
+    fn service_store_creation_survives_failure_and_crash() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        if let Some(path) = std::env::var_os("MORS_TEST_SERVICE_CREATE_CHILD") {
+            assert!(
+                Engine::open_service(Path::new(&path), TransactionIsolation::Snapshot, false)
+                    .is_err()
+            );
+            return;
+        }
+        for stage in [
+            "service_rocks_before_create",
+            "service_rocks_before_publish",
+            "service_rocks_after_publish",
+        ] {
+            for mode in ["FAIL", "CRASH"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-service-create-{}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                std::fs::create_dir(&path).unwrap();
+                let test_name = format!(
+                    "{}::service_store_creation_survives_failure_and_crash",
+                    module_path!().split_once("::").unwrap().1
+                );
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test_name, "--nocapture"])
+                    .env("MORS_TEST_SERVICE_CREATE_CHILD", &path)
+                    .env(format!("MORS_TEST_SERVICE_{mode}"), stage)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                if mode == "CRASH" {
+                    let output = child.stdout.take().unwrap();
+                    let expected = format!("service-checkpoint:{stage}");
+                    let (send, recv) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(output).lines() {
+                            if line.unwrap().contains(&expected) {
+                                let _ = send.send(());
+                                return;
+                            }
+                        }
+                    });
+                    let reached = recv.recv_timeout(Duration::from_secs(60));
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    reached.expect("creation checkpoint not reached");
+                } else {
+                    assert!(child.wait().unwrap().success());
+                }
+                assert_eq!(
+                    path.join(crate::storage::DATABASE_FILE).exists(),
+                    stage == "service_rocks_after_publish"
+                );
+                let engine =
+                    Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+                assert!(engine.column_candidate);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(
+                        std::fs::metadata(path.join(crate::storage::DATABASE_FILE))
+                            .unwrap()
+                            .permissions()
+                            .mode()
+                            & 0o777,
+                        0o700
+                    );
+                }
+                engine.initialize_bootstrap("fixture", [1; 20]).unwrap();
+                drop(engine);
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn service_recovers_unformatted_rocks_database_as_column_layout() {
+        let path =
+            std::env::temp_dir().join(format!("mors-service-unformatted-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        // Simulate a stop after RocksDB creation but before the format transaction.
+        drop(
+            Database::builder()
+                .create(path.join(crate::storage::DATABASE_FILE))
+                .unwrap(),
+        );
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert!(engine.column_candidate);
+        assert!(
+            engine
+                .initialize_bootstrap(&"a".repeat(16385), [1; 20])
+                .is_err()
+        );
+        drop(engine);
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert!(engine.column_candidate);
+        engine.initialize_bootstrap("fixture", [1; 20]).unwrap();
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn service_does_not_replace_damaged_existing_store() {
+        let path =
+            std::env::temp_dir().join(format!("mors-service-damaged-{}", std::process::id()));
+        let store = path.join(crate::storage::DATABASE_FILE);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("evidence"), b"existing").unwrap();
+        assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
+        assert_eq!(std::fs::read(store.join("evidence")).unwrap(), b"existing");
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }
 
 #[cfg(test)]

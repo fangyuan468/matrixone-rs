@@ -110,8 +110,7 @@ func OpenWithTransactionIsolation(path string, isolation string) (*Engine, error
 	return open(path, isolation, false, false)
 }
 
-// OpenService routes persisted service layouts; newLayout is reserved for a
-// privately staged empty directory that has not yet been published.
+// OpenService routes persisted layouts; newLayout asserts an empty database.
 func OpenService(path string, isolation string, newLayout bool) (*Engine, error) {
 	return open(path, isolation, true, newLayout)
 }
