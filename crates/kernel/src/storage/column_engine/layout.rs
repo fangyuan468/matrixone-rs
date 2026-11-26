@@ -1299,6 +1299,28 @@ mod tests {
             });
             assert!(trace.blocks.is_empty());
             assert_eq!(result, vec![Cell::Int(999)]);
+            // A previously published candidate may have only the legacy,
+            // unbound field. Re-publish its real column references unchanged.
+            let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+            let mut blocks = directory.block_pages().next_page(10).unwrap();
+            blocks[0].statistics = Some(blocks[0].column_statistics[0].payload.clone());
+            blocks[0].column_statistics.clear();
+            committed(publisher.publish(11, None, None, |tx, _| {
+                catalog::publish(tx, 1, 2, directory.generation, &directory.schema, &blocks)
+            }));
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            let pred = PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int,
+                op: PruneOp::Eq(Cell::Int(100)),
+            };
+            let (trace, result) = run(&view, &pred);
+            assert_eq!(trace.blocks, vec![10]);
+            assert_eq!(result, vec![Cell::Int(999)]);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
