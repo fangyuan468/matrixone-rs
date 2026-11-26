@@ -1,3 +1,5 @@
+#[path = "storage/column_engine/mvcc.rs"]
+pub(crate) mod column_mvcc;
 pub(crate) mod column_blocks;
 use crate::kv::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use crate::types::*;
