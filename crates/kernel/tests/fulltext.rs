@@ -1101,6 +1101,70 @@ fn indexed_scoring_does_not_decode_unmatched_base_rows() {
     }
 }
 
+#[cfg(feature = "rocks-sql")]
+#[test]
+fn rocks_indexed_scoring_does_not_decode_unmatched_base_rows() {
+    use rocksdb::{IteratorMode, Options, TransactionDB, TransactionDBOptions};
+
+    for parser in ["", " WITH PARSER json_value"] {
+        let mut fixture = Fixture::new();
+        let mut s = fixture.session();
+        sql(&mut s, "CREATE TABLE docs(id INT PRIMARY KEY, body TEXT)");
+        sql(
+            &mut s,
+            r#"INSERT INTO docs VALUES (1,'["red"]'),(2,'["blue"]')"#,
+        );
+        sql(
+            &mut s,
+            &format!("CREATE FULLTEXT INDEX ft ON docs(body){parser}"),
+        );
+        drop(s);
+        drop(fixture.engine.take());
+        let open = || -> TransactionDB {
+            TransactionDB::open(
+                &Options::default(),
+                &TransactionDBOptions::default(),
+                fixture.path.join("mors.rocks"),
+            )
+            .unwrap()
+        };
+        let db = open();
+        let key = db
+            .iterator(IteratorMode::Start)
+            .find_map(|entry| {
+                let (key, value) = entry.unwrap();
+                if !key.starts_with(b"\x01rows_v1\0") {
+                    return None;
+                }
+                let row: Vec<Cell> = serde_json::from_slice(&value).ok()?;
+                (row.first() == Some(&Cell::Int(2))).then_some(key)
+            })
+            .unwrap();
+        db.put(key, b"invalid row").unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        let query = "SELECT id FROM docs WHERE MATCH(body) AGAINST('red' IN BOOLEAN MODE)";
+        assert_eq!(ids(sql(&mut s, query)), vec![1]);
+        drop(s);
+        drop(fixture.engine.take());
+        let db = open();
+        let marker = db
+            .iterator(IteratorMode::Start)
+            .find_map(|entry| {
+                let (key, _) = entry.unwrap();
+                (key.starts_with(b"\x01fulltext_postings_v1\0") && key.ends_with(b"!"))
+                    .then_some(key)
+            })
+            .unwrap();
+        db.delete(marker).unwrap();
+        drop(db);
+        fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+        let mut s = fixture.session();
+        assert!(s.execute(query, &[], false).is_err());
+    }
+}
+
 #[test]
 fn fulltext_zero_scores_still_match_and_ddl_rejects_unsupported_shapes() {
     let fixture = Fixture::new();
