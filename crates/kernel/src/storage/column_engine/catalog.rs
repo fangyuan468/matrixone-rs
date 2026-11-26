@@ -54,6 +54,28 @@ fn layout_key(tenant: u64, table: u64) -> Vec<u8> {
     key
 }
 
+// This marker is published with the block. It prevents a damaged object
+// reference from being interpreted as an older inline MCOL value.
+fn object_block_key(tenant: u64, table: u64, block: u64) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
+    key.push(8);
+    key.extend_from_slice(&block.to_be_bytes());
+    key
+}
+
+pub(crate) fn mark_object_block(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    block: u64,
+) -> Result<()> {
+    let key = object_block_key(tenant, table, block);
+    if tx.column_lock(&key)?.is_some() {
+        return Err(invalid("object block ID reused"));
+    }
+    tx.column_put(key, [1])
+}
+
 pub(crate) enum TableLayout<'a> {
     Rocks,
     Column(CatalogSnapshot<'a>),
@@ -232,6 +254,63 @@ pub(crate) struct ColumnRef {
     pub column_id: u32,
     pub bytes: u64,
     pub checksum: u32,
+}
+
+/// Versioned location record stored at the existing column key. Legacy MCOL
+/// values are distinguishable and continue to use the old read path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ObjectLocation {
+    pub object_id: u64,
+    pub block_id: u64,
+    pub column_id: u32,
+    pub offset: u64,
+    pub len: u64,
+    pub checksum: u32,
+}
+
+const OBJECT_REFERENCE: &[u8; 4] = b"MREF";
+
+pub(crate) fn encode_object_location(location: &ObjectLocation) -> Result<Vec<u8>> {
+    let mut bytes = OBJECT_REFERENCE.to_vec();
+    bytes.extend_from_slice(&encode(location)?);
+    Ok(bytes)
+}
+
+fn object_location(
+    bytes: &[u8],
+    block: u64,
+    reference: &ColumnRef,
+) -> Result<Option<ObjectLocation>> {
+    if !bytes.starts_with(OBJECT_REFERENCE) {
+        return Ok(None);
+    }
+    let record = &bytes[OBJECT_REFERENCE.len()..];
+    let location: ObjectLocation = decode(record)?;
+    if location.object_id == 0
+        || location.block_id != block
+        || location.column_id != reference.column_id
+        || location.len != reference.bytes
+        || location.checksum != reference.checksum
+        || location.offset.checked_add(location.len).is_none()
+    {
+        return Err(invalid("invalid published object location"));
+    }
+    Ok(Some(location))
+}
+
+fn resolve_location(
+    marker: Option<&[u8]>,
+    bytes: &[u8],
+    block: u64,
+    reference: &ColumnRef,
+) -> Result<Option<ObjectLocation>> {
+    match marker {
+        None => Ok(None),
+        Some([1]) => object_location(bytes, block, reference)?
+            .map(Some)
+            .ok_or_else(|| invalid("object block has no object reference")),
+        Some(_) => Err(invalid("unknown object block format")),
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ColumnStatistics {
@@ -502,8 +581,8 @@ pub(crate) fn create(
     )
 }
 
-/// Publish a complete generation in the caller's transaction. Column bytes must
-/// already be in that transaction or committed as immutable private candidates.
+/// Publish a complete generation in the caller's transaction. Column locations
+/// must already be staged, and referenced immutable objects must be synced.
 /// D must publish every related index, location and commit record atomically.
 pub(crate) fn publish(
     tx: &WriteTransaction,
@@ -571,6 +650,7 @@ pub(crate) fn publish(
             old
         };
         validate_block(block, &block_schema)?;
+        let marker = tx.column_get(object_block_key(tenant, table, block.block_id))?;
         for reference in &block.columns {
             let payload = tx.column_get(column_key(
                 tenant,
@@ -578,7 +658,11 @@ pub(crate) fn publish(
                 block.block_id,
                 reference.column_id,
             ))?;
-            check_payload(payload, reference)?;
+            let payload = payload.ok_or_else(|| invalid("missing published column location"))?;
+            let object = resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
+            if object.is_none() {
+                check_payload(Some(payload), reference)?;
+            }
         }
     }
     if schema.version != previous.version {
@@ -641,7 +725,27 @@ pub(crate) fn read_column(
         return Err(io::Error::other("column payload exceeds read budget"));
     }
     let key = column_key(tenant, table, block, reference.column_id);
-    check_payload(view.column_get_bounded(key, size)?, reference)
+    // The small location record may be larger than a tiny MCOL payload.
+    let bytes = view
+        .column_get_bounded(key, size.max(1024))?
+        .ok_or_else(|| invalid("missing published column location"))?;
+    let marker = view.column_get(object_block_key(tenant, table, block))?;
+    let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
+    match location {
+        None => check_payload(Some(bytes), reference),
+        Some(location) => {
+            let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+            let range = super::column_objects::ObjectRange {
+                object_id: location.object_id,
+                block_id: location.block_id,
+                column_id: location.column_id,
+                offset: location.offset,
+                len: location.len,
+                checksum: location.checksum,
+            };
+            check_payload(Some(objects.read(&range, budget)?), reference)
+        }
+    }
 }
 
 /// Validate the published directory on one snapshot, with bounded pages and
@@ -1528,5 +1632,39 @@ mod tests {
             assert!(current.roots.contains_key("pitr:snapshot"));
             assert_eq!(retention_snapshot(&snapshot, 1, 2).unwrap().roots.len(), 2);
         }
+    }
+
+    #[test]
+    fn object_location_rejects_damage_and_wrong_identity() {
+        let reference = ColumnRef {
+            column_id: 2,
+            bytes: 49,
+            checksum: 123,
+        };
+        let location = ObjectLocation {
+            object_id: 7,
+            block_id: 8,
+            column_id: 2,
+            offset: 64,
+            len: 49,
+            checksum: 123,
+        };
+        let encoded = encode_object_location(&location).unwrap();
+        assert_eq!(
+            object_location(&encoded, 8, &reference).unwrap(),
+            Some(location)
+        );
+        assert!(object_location(&encoded, 9, &reference).is_err());
+        let mut damaged = encoded;
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(object_location(&damaged, 8, &reference).is_err());
+        assert!(
+            object_location(b"unknown", 8, &reference)
+                .unwrap()
+                .is_none()
+        );
+        assert!(object_location(b"MCOL", 8, &reference).unwrap().is_none());
+        assert!(resolve_location(Some(&[1]), b"MCOL", 8, &reference).is_err());
+        assert!(resolve_location(Some(&[2]), b"MCOL", 8, &reference).is_err());
     }
 }

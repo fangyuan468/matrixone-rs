@@ -7,7 +7,7 @@ use rocksdb::{
 use std::{
     cell::{Cell, RefCell},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
 };
 
@@ -26,6 +26,7 @@ type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 struct Inner {
     db: TransactionDB,
     persistent: bool,
+    column_object_root: Option<PathBuf>,
     writing: Mutex<WriterState>,
     ready: Condvar,
     commit: Mutex<()>,
@@ -86,11 +87,17 @@ impl Builder {
         opts.set_write_buffer_size(self.cache.max(256 * 1024));
         opts.set_max_open_files(128);
         let persistent = env.is_none();
+        let column_object_root = if persistent {
+            Some(path.join("column-objects"))
+        } else {
+            None
+        };
         let db = TransactionDB::open(&opts, &TransactionDBOptions::default(), path)
             .map_err(io::Error::other)?;
         Ok(Database(Arc::new(Inner {
             db,
             persistent,
+            column_object_root,
             writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
             commit: Mutex::new(()),
@@ -102,6 +109,38 @@ impl Database {
     pub(crate) fn builder() -> Builder {
         Builder { cache: 8 << 20 }
     }
+}
+
+impl Inner {
+    /// Sync the parent even when the directory exists: another creator may
+    /// have installed it without completing the parent sync yet.
+    fn create_column_object_root(&self) -> Result<&Path> {
+        let root = self
+            .column_object_root
+            .as_deref()
+            .ok_or_else(|| io::Error::other("column objects require a persistent database"))?;
+        match std::fs::create_dir(root) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(root)?.file_type().is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "column object root is not a directory",
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let parent = root
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(root)
+    }
+}
+
+impl Database {
     pub(crate) fn begin_write(&self) -> Result<WriteTransaction> {
         self.begin_write_mode(false)
     }
@@ -188,6 +227,15 @@ pub(crate) struct ReadTransaction {
     _owner: Arc<Inner>,
 }
 impl ReadTransaction {
+    pub(crate) fn create_column_object_root(&self) -> Result<&Path> {
+        self._owner.create_column_object_root()
+    }
+    pub(crate) fn column_object_root(&self) -> Result<&Path> {
+        self._owner
+            .column_object_root
+            .as_deref()
+            .ok_or_else(|| io::Error::other("column objects require a persistent database"))
+    }
     pub(crate) fn close(self) -> Result<()> {
         drop(self);
         Ok(())

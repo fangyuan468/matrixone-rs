@@ -384,7 +384,7 @@ pub(crate) struct SealCandidate {
     blocks: Vec<catalog::BlockMeta>,
     rows: Vec<HotRow>,
     meta: catalog::BlockMeta,
-    columns: Vec<(u32, Vec<u8>)>,
+    locations: Vec<(u32, Vec<u8>)>,
 }
 
 pub(crate) struct SealBudget {
@@ -397,6 +397,8 @@ pub(crate) struct SealBudget {
 /// then RowId. Limits bound rows, persisted output bytes and directory entries;
 /// callers additionally account for decoded input and encoder scratch memory.
 /// `primary` indexes schema columns and must match the table's bound SQL key.
+/// `block` must be a globally unique, durably reserved block ID; it is also
+/// the object ID. IDs and orphaned objects are never reused, even on failure.
 pub(crate) fn prepare_seal(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -577,6 +579,48 @@ pub(crate) fn prepare_seal(
         column_statistics,
         columns: references,
     };
+    // Persist outside the publication transaction. A failed or stale candidate
+    // may leave an orphan; it must not be removed without a GC protection proof.
+    let payload_bytes = columns.iter().try_fold(0usize, |sum, (_, bytes)| {
+        sum.checked_add(bytes.len())
+            .ok_or_else(|| invalid("seal output size overflow"))
+    })?;
+    let statistics_bytes = total - payload_bytes;
+    let object_budget = max_bytes
+        .checked_sub(statistics_bytes)
+        .ok_or_else(|| invalid("seal object budget exceeded"))?;
+    let inputs: Vec<_> = columns
+        .iter()
+        .map(|(id, bytes)| (block, *id, bytes.as_slice()))
+        .collect();
+    let objects =
+        super::column_objects::ColumnObjects::open(view.snapshot().create_column_object_root()?)?;
+    let ranges = objects.persist(block, &inputs, object_budget)?;
+    if ranges.len() != columns.len() {
+        return Err(invalid("object range count mismatch"));
+    }
+    let mut locations = Vec::with_capacity(ranges.len());
+    for (range, (id, bytes)) in ranges.into_iter().zip(&columns) {
+        if range.object_id != block
+            || range.block_id != block
+            || range.column_id != *id
+            || range.len != bytes.len() as u64
+            || range.checksum != crc32fast::hash(bytes)
+        {
+            return Err(invalid("object range identity mismatch"));
+        }
+        locations.push((
+            *id,
+            catalog::encode_object_location(&catalog::ObjectLocation {
+                object_id: range.object_id,
+                block_id: range.block_id,
+                column_id: range.column_id,
+                offset: range.offset,
+                len: range.len,
+                checksum: range.checksum,
+            })?,
+        ));
+    }
     Ok(SealCandidate {
         tenant,
         table,
@@ -586,7 +630,7 @@ pub(crate) fn prepare_seal(
         blocks,
         rows,
         meta,
-        columns,
+        locations,
     })
 }
 
@@ -626,12 +670,13 @@ impl SealCandidate {
                 return Err(invalid("seal row changed"));
             }
         }
-        for (id, bytes) in &self.columns {
+        catalog::mark_object_block(tx, self.tenant, self.table, self.meta.block_id)?;
+        for (id, location) in &self.locations {
             let key = format::column_key(self.tenant, self.table, self.meta.block_id, *id);
             if tx.column_lock(&key)?.is_some() {
                 return Err(invalid("block payload ID reused"));
             }
-            tx.column_put(key, bytes)?;
+            tx.column_put(key, location)?;
         }
         for (offset, row) in self.rows.iter().enumerate() {
             let hk = head_key(self.tenant, self.table, row.row_id);
@@ -880,6 +925,125 @@ mod tests {
             _ => panic!(),
         });
         result
+    }
+
+    #[test]
+    fn object_publication_process_kill_and_reopen() {
+        const CHILD: &str = "MORS_OBJECT_PUBLICATION_CHILD";
+        const ROOT: &str = "MORS_OBJECT_PUBLICATION_ROOT";
+        if let Ok(mode) = std::env::var(CHILD) {
+            let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let db = Database::builder().create(root.join("db")).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = put(&db, 2, 11, None, 9, Some(90));
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_seal(
+                &view,
+                1,
+                2,
+                31,
+                &[0],
+                &[(11, seq)],
+                SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            if mode == "after" {
+                assert_eq!(
+                    committed(publish_seal(db.begin_write().unwrap(), 3, 99, candidate)),
+                    3
+                );
+            }
+            std::fs::write(root.join("ready"), b"ready").unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        for mode in ["before", "after"] {
+            let root = path(mode);
+            std::fs::create_dir(&root).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("storage::column_layout::tests::object_publication_process_kill_and_reopen")
+                .env(CHILD, mode)
+                .env(ROOT, &root)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !root.join("ready").exists() && std::time::Instant::now() < deadline {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("child exited before fault point: {status}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let reached = root.join("ready").exists();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(reached, "child did not reach fault point");
+            {
+                let db = Database::builder().open(root.join("db")).unwrap();
+                let publisher = mvcc::Publisher::open(&db).unwrap();
+                let view = publisher.read_view().unwrap();
+                assert_eq!(
+                    read_version(&view, 1, 2, 11, 2, 65536).unwrap(),
+                    Some(vec![Cell::Int(9), Cell::Int(90)])
+                );
+                assert_eq!(
+                    publisher.resolve(3).unwrap(),
+                    if mode == "after" { Some(3) } else { None }
+                );
+                assert_eq!(
+                    view.committed_transaction(3).unwrap(),
+                    if mode == "after" { Some(3) } else { None }
+                );
+                let stored = view
+                    .snapshot()
+                    .column_get(format::column_key(1, 2, 31, 2))
+                    .unwrap();
+                if mode == "before" {
+                    assert!(stored.is_none());
+                    assert!(matches!(
+                        position(&view, 1, 2, 11, 2).unwrap(),
+                        Position::Hot { .. }
+                    ));
+                } else {
+                    assert!(stored.unwrap().starts_with(b"MREF"));
+                    assert!(matches!(
+                        position(&view, 1, 2, 11, 2).unwrap(),
+                        Position::Block { .. }
+                    ));
+                    assert_eq!(
+                        committed(publisher.publish(3, None, None, |_, _| panic!("retry applied"))),
+                        3
+                    );
+                    let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+                    let block = directory.block_pages().next_page(1).unwrap().remove(0);
+                    let reference = block.columns.iter().find(|r| r.column_id == 2).unwrap();
+                    let old_payload =
+                        catalog::read_column(view.snapshot(), 1, 2, 31, reference, 65536).unwrap();
+                    let tx = db.begin_write().unwrap();
+                    tx.column_put(format::column_key(1, 2, 31, 2), old_payload)
+                        .unwrap();
+                    tx.commit().unwrap();
+                    let damaged_view = publisher.read_view().unwrap();
+                    assert!(read_version(&damaged_view, 1, 2, 11, 2, 65536).is_err());
+                    assert!(read_version(&view, 1, 2, 11, 2, 65536).is_ok());
+                    let object = root.join("db/column-objects/000000000000001f.mobj");
+                    let mut damaged = std::fs::read(&object).unwrap();
+                    damaged[0] ^= 1;
+                    std::fs::write(&object, damaged).unwrap();
+                    assert!(read_version(&view, 1, 2, 11, 2, 65536).is_err());
+                    std::fs::remove_file(&object).unwrap();
+                    assert!(read_version(&view, 1, 2, 11, 2, 65536).is_err());
+                }
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
     #[test]
     fn rocks_enabled_layout_preserves_marker_through_writes_seal_and_reopen() {
