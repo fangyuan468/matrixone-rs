@@ -4,6 +4,137 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn nested_same_table_scans_keep_transaction_view_and_release_resources() {
+    use std::sync::atomic::Ordering;
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE nested_a(id INT PRIMARY KEY, v INT)",
+        "CREATE TABLE nested_b(id INT PRIMARY KEY)",
+        "CREATE VIEW nested_v AS SELECT id FROM nested_b",
+        "INSERT INTO nested_a VALUES(1,10),(2,20)",
+        "INSERT INTO nested_b VALUES(1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let query = "SELECT a.id,x.id FROM nested_a a JOIN nested_a x ON x.id=a.id WHERE EXISTS(SELECT 1 FROM nested_b b WHERE b.id=a.id) ORDER BY a.id";
+    let expected = vec![vec![Cell::Int(1), Cell::Int(1)]];
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "START TRANSACTION READ ONLY");
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "ROLLBACK");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO nested_b VALUES(2)");
+    let written = vec![
+        vec![Cell::Int(1), Cell::Int(1)],
+        vec![Cell::Int(2), Cell::Int(2)],
+    ];
+    assert_eq!(sql(&mut session, query).rows, written);
+    assert_eq!(sql(&mut session, "SELECT a.id FROM nested_a a WHERE a.id IN (SELECT v.id FROM nested_v v WHERE v.id=a.id) ORDER BY a.id").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+    session.cancel.store(true, Ordering::Release);
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    session.cancel.store(false, Ordering::Release);
+    assert_eq!(sql(&mut session, query).rows, written);
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(sql(&mut session, query).rows, expected);
+    sql(&mut session, "INSERT INTO nested_b VALUES(3)");
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM nested_b").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn correlated_in_rechecks_permissions_and_reads_transaction_snapshot() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE ci_security",
+        "CREATE TABLE ci_security.a(k INT, v INT)",
+        "CREATE TABLE ci_security.b(k INT, v INT)",
+        "INSERT INTO ci_security.a VALUES(1,10),(2,20)",
+        "INSERT INTO ci_security.b VALUES(1,10),(2,NULL)",
+        "CREATE ROLE ci_reader",
+        "CREATE USER ci_user IDENTIFIED BY 'synthetic' DEFAULT ROLE ci_reader",
+        "GRANT SELECT ON TABLE ci_security.a TO ci_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "ci_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let statement = "SELECT a.v FROM ci_security.a a WHERE a.v IN (SELECT b.v FROM ci_security.b b WHERE b.k=a.k)";
+    assert!(user.execute(statement, &[], true).is_err());
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE ci_security.b TO ci_reader",
+    );
+    assert!(user.execute(statement, &[], true).is_ok());
+    assert_eq!(sql(&mut user, statement).rows, vec![vec![Cell::Int(10)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE ci_security.b FROM ci_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE ci_security.b TO ci_reader",
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE ci_security.a FROM ci_reader",
+    );
+    assert!(user.execute(statement, &[], false).is_err());
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "INSERT INTO ci_security.b VALUES(2,20)");
+    assert_eq!(
+        sql(&mut admin, statement).rows,
+        vec![vec![Cell::Int(10)], vec![Cell::Int(20)]]
+    );
+    sql(&mut admin, "ROLLBACK");
+    assert_eq!(sql(&mut admin, statement).rows, vec![vec![Cell::Int(10)]]);
+}
+
+#[test]
+fn parenthesized_predicate_subqueries_keep_scope_and_clauses() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE par_outer(id INT)",
+        "CREATE TABLE par_inner(id INT)",
+        "INSERT INTO par_outer VALUES(1),(2),(NULL)",
+        "INSERT INTO par_inner VALUES(1),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT o.id FROM par_outer o WHERE EXISTS ((SELECT 1 FROM par_inner i WHERE i.id=o.id)) ORDER BY o.id").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT o.id FROM par_outer o WHERE NOT EXISTS ((SELECT 1 FROM par_inner i WHERE i.id=o.id)) ORDER BY o.id").rows,
+        vec![vec![Cell::Null], vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT EXISTS (((SELECT id FROM par_inner WHERE id=9) UNION (SELECT id FROM par_inner WHERE id=9)))").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT EXISTS ((SELECT id FROM par_inner LIMIT 0))"
+        )
+        .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
 fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -271,6 +402,7 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         "CREATE DATABASE semi_security",
         "CREATE TABLE semi_security.a(id INT)",
         "CREATE TABLE semi_security.b(id INT)",
+        "CREATE VIEW semi_security.v AS SELECT id FROM semi_security.b",
         "INSERT INTO semi_security.a VALUES(1),(2)",
         "CREATE ROLE semi_reader",
         "CREATE USER semi_user IDENTIFIED BY 'synthetic' DEFAULT ROLE semi_reader",
@@ -285,19 +417,33 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         .session;
     let mut user = engine.session_for_user(identity).unwrap();
     let statement = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id)";
-    assert!(user.execute(statement, &[], true).is_err());
-    assert!(user.execute(statement, &[], false).is_err());
+    let joined = "SELECT a.id FROM semi_security.a a JOIN semi_security.a x ON x.id=a.id WHERE EXISTS(SELECT 1 FROM semi_security.b b WHERE b.id=a.id AND b.id<>x.id)";
+    let inner_view = "SELECT a.id FROM semi_security.a a WHERE EXISTS(SELECT 1 FROM semi_security.v b WHERE b.id=a.id)";
+    let parenthesized = "SELECT a.id FROM semi_security.a a WHERE EXISTS ((SELECT 1 FROM semi_security.b b WHERE b.id=a.id))";
+    let union =
+        "SELECT EXISTS (((SELECT id FROM semi_security.a) UNION (SELECT id FROM semi_security.b)))";
+    for query in [statement, parenthesized, joined, union] {
+        assert!(user.execute(query, &[], true).is_err());
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(
         &mut admin,
         "GRANT SELECT ON TABLE semi_security.b TO semi_reader",
     );
-    assert!(user.execute(statement, &[], true).is_ok());
-    assert!(sql(&mut user, statement).rows.is_empty());
+    for query in [statement, parenthesized, joined] {
+        let prepared = user.execute(query, &[], true);
+        assert!(prepared.is_ok(), "{query}: {prepared:?}");
+        assert!(sql(&mut user, query).rows.is_empty());
+    }
+    assert!(user.execute(union, &[], true).is_ok());
+    assert_eq!(sql(&mut user, union).rows, vec![vec![Cell::Int(1)]]);
     sql(
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.a FROM semi_reader",
     );
-    assert!(user.execute(statement, &[], false).is_err());
+    for query in [statement, parenthesized, joined, union] {
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(
         &mut admin,
         "GRANT SELECT ON TABLE semi_security.a TO semi_reader",
@@ -306,12 +452,21 @@ fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
         &mut admin,
         "REVOKE SELECT ON TABLE semi_security.b FROM semi_reader",
     );
-    assert!(user.execute(statement, &[], false).is_err());
+    for query in [statement, parenthesized, joined, union] {
+        assert!(user.execute(query, &[], false).is_err());
+    }
     sql(&mut admin, "BEGIN");
     sql(&mut admin, "INSERT INTO semi_security.b VALUES(1)");
-    assert_eq!(sql(&mut admin, statement).rows, vec![vec![Cell::Int(1)]]);
+    for query in [statement, parenthesized] {
+        assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(1)]]);
+    }
+    assert!(sql(&mut admin, joined).rows.is_empty());
+    assert_eq!(sql(&mut admin, inner_view).rows, vec![vec![Cell::Int(1)]]);
     sql(&mut admin, "ROLLBACK");
-    assert!(sql(&mut admin, statement).rows.is_empty());
+    for query in [statement, parenthesized] {
+        assert!(sql(&mut admin, query).rows.is_empty());
+    }
+    assert!(sql(&mut admin, inner_view).rows.is_empty());
 }
 
 #[test]

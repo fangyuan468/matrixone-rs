@@ -80,6 +80,20 @@ OR、LIMIT、聚合、外侧 JOIN、深层相关、视图内侧、其他相关�
 
 ## 依据
 
+### 2026-11-26 有界相关 IN 三值匹配组
+
+固定 MO `flatten_subquery.go::flattenSubquery/insertMarkJoin` 对相关谓词要求 TRUE，再对输出比较生成可空 MARK，NOT IN 对 mark 取反；`pushdown.go::pushdownFilters` 只有在适当的 mark 使用和可空条件下才降级连接。Rust 在既有子查询绑定、来源授权后，复用 EXISTS 的有界安全键提取和同一行残余复验，针对直接整数输出保留每个相关键下的完整行；每个实际符合 WHERE 的行按既有 IN 比较累积 TRUE/UNKNOWN，空组 FALSE，NOT IN 对最终结果取反。外层键为 NULL 时等值相关条件不能为 TRUE，因此组为空。匹配组按查询和完整作用域缓存，预算不足或不支持的形状走原执行；扫描及逐候选检查取消，不新增持久化或物理 JOIN 接口。
+
+仅一个普通内表、只读事务 View、安全整数等值相关键和已有简单比较残余可进入；内层视图、临时表、写 View、深层相关、复杂投影或聚合、LIMIT 和其他不能证明的形状回退。此为行式有界改编，未实现 MO 通用 MARK JOIN、向量执行或 spill；后端及原始 SQL 的具体验证范围以交付记录为准。
+
+### 2026-11-26 匹配组与普通表达式入口接续
+
+固定 MO `flatten_subquery.go::flattenSubquery/insertMarkJoin` 提取相关条件并将可空关联谓词按 TRUE 匹配；`colexec/hashjoin/join.go::container.probe/evalNonEqCondition` 在等值键匹配的同一组内对每行复验不等残余。参考文件按 Apache-2.0 授权；本实现适配现有行式执行器，不复制向量算子。
+
+单普通内表、一个或多个整数等值相关键、简单整数比较及同类型时间列的本地比较可建立有界匹配组。按键查找后逐条以现有表达式 owner 执行完整谓词，只有 TRUE 成立；NULL 键不进入组，NULL 残余不是匹配，重复行仍按同一外行的存在性处理。单键且无相关残余继续使用去重键集合；每组行及键保守计入既有子查询预算，不足时回退。JOIN、聚合和 OR 的普通表达式调用路径按查询及作用域缓存可用计划；内侧视图、深层相关、复杂表达式及不安全类型仍回退。内侧独立过滤保留事务视图与原来源鉴权。IN/NOT IN 继续走原 MARK 三值逻辑；不存在通用 MARK 去关联、spill 或 MO 计划树的声明。具体测试与官方结果以交付记录为准。
+
+2026-11-26 括号入口接续：`engine/subquery.rs` 在现有子查询作用域内去除不带查询子句的 `SetExpr::Query` 包装，再按原 owner 验证和执行被包裹的 SELECT/UNION；带任何子句的包装不被消除。固定 MO `mysql_sql.y::select_with_parens` 构造可嵌套的 `ParenSelect`。此处不改变事务、鉴权或资源所有权，也不实现通用去关联；最终官方回放及权限复测以本轮交付记录为准。
+
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。
 - 现有 [`sqlparser 0.53.0` 的 `InSubquery` / `Exists` AST](https://docs.rs/sqlparser/0.53.0/sqlparser/ast/enum.Expr.html) 提供独立子查询边界和否定标志，继续复用它及其 visitor，不增加第二个 SQL 解析器。[PostgreSQL 子查询表达式文档](https://www.postgresql.org/docs/current/functions-subquery.html)给出 IN、NOT IN 的 NULL 和空集合语义；版本行为以 MO 原结果及隔离对照为准。此前 [ADR 0099](0099-bounded-table-joins.md) 实际试过 DataFusion 46.0.1，其 redb 快照、逐来源鉴权、取消、内存计费和本项目 sqlparser 版本的集成尚未验证，因此不将其样例直接接入内核。
 - 本项目派生来源已经在同一事务视图逐来源鉴权并返回真实内部 schema，可复用该路径；既有 `IN` 列表的三值比较不能通过把结果机械转成常量列表来替代，包括空集合、类型、内存预算及准备时鉴权。

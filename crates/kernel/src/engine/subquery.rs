@@ -18,14 +18,28 @@ use std::{
 };
 
 struct ExistsFilter {
-    outer: Expr,
-    keys: HashSet<crate::join::HashKey>,
+    outer: Vec<Expr>,
+    rows: ExistsFilterRows,
+    output: Option<Expr>,
+}
+
+enum ExistsFilterRows {
+    Keys(HashSet<crate::join::HashKey>),
+    Groups(Box<ExistsFilterGroups>),
+}
+
+struct ExistsFilterGroups {
+    rows: HashMap<crate::join::HashKey, Vec<Row>>,
+    schema: Schema,
+    columns: Vec<OuterColumn>,
+    predicate: Expr,
 }
 
 #[cfg(test)]
 thread_local! {
     static EXISTS_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
     static EXISTS_FILTER_TEST_BUDGET: Counter<usize> = const { Counter::new(usize::MAX) };
+    static IN_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -562,6 +576,8 @@ struct Entry {
     correlated: bool,
     rows: Option<Rc<Vec<Row>>>,
     exists: Option<bool>,
+    exists_filter: Option<Option<Rc<ExistsFilter>>>,
+    in_filter: Option<Option<Rc<ExistsFilter>>>,
     membership: Option<Membership>,
     grouped: Option<GroupedCache>,
 }
@@ -945,15 +961,16 @@ impl<'a, 'v> Execution<'a, 'v> {
         Ok(Depth(&self.depth))
     }
 
-    // MO pulls correlated filter predicates above a MARK join. Restrict the
-    // first direct SEMI/ANTI lowering to integer column equality and simple,
-    // independent integer residuals, for which building eagerly is safe.
+    // Based on MatrixOne flatten_subquery.go (Apache-2.0): correlated
+    // predicates are evaluated for each candidate in the same join group.
+    // Only simple, non-throwing comparisons are safe to build eagerly here.
     fn build_exists_filter(
         &self,
         query: &Query,
         caller: EvalContext<'_>,
         source: Option<&Schema>,
         row: &[Cell],
+        for_in: bool,
     ) -> Result<Option<ExistsFilter>> {
         let Some(source) = source else {
             return Ok(None);
@@ -963,8 +980,14 @@ impl<'a, 'v> Execution<'a, 'v> {
             || query.with.is_some()
             || query.order_by.is_some()
             || query.limit.is_some()
+            || !query.limit_by.is_empty()
             || query.offset.is_some()
             || query.fetch.is_some()
+            || (for_in
+                && (!query.locks.is_empty()
+                    || query.for_clause.is_some()
+                    || query.settings.is_some()
+                    || query.format_clause.is_some()))
         {
             return Ok(None);
         }
@@ -1017,7 +1040,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         let name =
             crate::schema::table_name(crate::sql::relation(&select.from[0])?, caller.database)?;
         let local_schema = self.view.schema(&name)?;
-        if local_schema.view {
+        if local_schema.view || (for_in && self.view.temporary(&name)?.is_some()) {
             return Ok(None);
         }
         let local_columns = crate::relation_bind::scope_columns(&bound, Some(&local_schema))?;
@@ -1037,6 +1060,27 @@ impl<'a, 'v> Execution<'a, 'v> {
         let local_context = EvalContext {
             scope_columns: Some(&local_columns),
             ..context
+        };
+        let output = if for_in {
+            let [item] = select.projection.as_slice() else {
+                return Ok(None);
+            };
+            let expr = match item {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+                _ => return Ok(None),
+            };
+            if !matches!(
+                crate::bind::unparenthesized(expr),
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+            ) || dependencies(expr, &local_schema, &local_columns, context)? != (true, false)
+                || !crate::bind::validate_expr_in(expr, Some(&local_schema), local_context)?
+                    .is_integer()
+            {
+                return Ok(None);
+            }
+            Some(expr.clone())
+        } else {
+            None
         };
         fn column(expr: &Expr) -> bool {
             matches!(
@@ -1062,8 +1106,9 @@ impl<'a, 'v> Execution<'a, 'v> {
         };
         let mut predicates = Vec::new();
         conjuncts(selection, &mut predicates);
-        let mut key = None;
+        let mut keys = Vec::new();
         let mut residual = None;
+        let mut grouped = false;
         for predicate in predicates {
             let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(predicate) else {
                 return Ok(None);
@@ -1077,9 +1122,6 @@ impl<'a, 'v> Execution<'a, 'v> {
                     _ => None,
                 };
                 if let Some((inner, outer)) = pair {
-                    if key.is_some() {
-                        return Ok(None);
-                    }
                     let inner_kind =
                         crate::bind::validate_expr_in(inner, Some(&local_schema), local_context)?;
                     let outer_kind = crate::bind::validate_expr_in(outer, Some(source), context)?;
@@ -1092,9 +1134,56 @@ impl<'a, 'v> Execution<'a, 'v> {
                     {
                         return Ok(None);
                     }
-                    key = Some((inner.clone(), outer.clone()));
+                    keys.push((inner.clone(), outer.clone()));
                     continue;
                 }
+            }
+            if column(left)
+                && column(right)
+                && matches!(
+                    op,
+                    BinaryOperator::Eq
+                        | BinaryOperator::NotEq
+                        | BinaryOperator::Lt
+                        | BinaryOperator::LtEq
+                        | BinaryOperator::Gt
+                        | BinaryOperator::GtEq
+                )
+            {
+                let l = dependencies(left, &local_schema, &local_columns, context)?;
+                let r = dependencies(right, &local_schema, &local_columns, context)?;
+                if !matches!(l, (true, false) | (false, true))
+                    || !matches!(r, (true, false) | (false, true))
+                    || (l == (false, true) && r == (false, true))
+                {
+                    return Ok(None);
+                }
+                let kind = |expr: &Expr, deps| {
+                    if deps == (true, false) {
+                        crate::bind::validate_expr_in(expr, Some(&local_schema), local_context)
+                    } else {
+                        crate::bind::validate_expr_in(expr, Some(source), context)
+                    }
+                };
+                let lk = kind(left, l)?;
+                let rk = kind(right, r)?;
+                if !(lk.is_integer() && rk.is_integer())
+                    && !(l == (true, false)
+                        && r == (true, false)
+                        && lk == rk
+                        && matches!(
+                            lk,
+                            Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_) | Kind::Time(_)
+                        ))
+                {
+                    return Ok(None);
+                }
+                if l == (true, false) && r == (true, false) {
+                    append_conjunct(&mut residual, predicate.clone());
+                } else {
+                    grouped = true;
+                }
+                continue;
             }
             // Integer comparisons cannot raise an evaluation error on rows
             // which the original correlated predicate would not have visited.
@@ -1123,14 +1212,22 @@ impl<'a, 'v> Execution<'a, 'v> {
             }
             append_conjunct(&mut residual, predicate.clone());
         }
-        let Some((inner, outer)) = key else {
+        if keys.is_empty() {
             return Ok(None);
-        };
+        }
+        let outer = keys.iter().map(|(_, outer)| outer.clone()).collect();
+        let inner: Vec<_> = keys.into_iter().map(|(inner, _)| inner).collect();
+        grouped |= inner.len() > 1 || for_in;
+        let predicate = selection.clone();
         let mut build = bound;
         let SetExpr::Select(select) = build.body.as_mut() else {
             unreachable!()
         };
-        select.projection = vec![SelectItem::UnnamedExpr(inner)];
+        select.projection = if grouped {
+            vec![SelectItem::Wildcard(Default::default())]
+        } else {
+            vec![SelectItem::UnnamedExpr(inner[0].clone())]
+        };
         select.selection = residual;
         let independent = EvalContext {
             outer: None,
@@ -1139,19 +1236,50 @@ impl<'a, 'v> Execution<'a, 'v> {
             candidate_primary_in: None,
             ..caller
         };
-        let mut keys = HashSet::new();
+        let mut key_set = HashSet::new();
+        let mut groups: HashMap<crate::join::HashKey, Vec<Row>> = HashMap::new();
+        let mut bytes = 0usize;
         let available = MAX_RESULT.saturating_sub(self.bytes.get());
         #[cfg(test)]
         let available = available.min(EXISTS_FILTER_TEST_BUDGET.with(Counter::get));
         let mut sink = |row: Row| {
             check_cancel(&self.session.cancel)?;
-            if let Some(key) = crate::join::hash_key(&row, &[0])?
-                && !keys.contains(&key)
-            {
-                if keys.len().saturating_add(1).saturating_mul(128) > available {
+            let values = if grouped {
+                inner
+                    .iter()
+                    .map(|expr| {
+                        crate::expr::eval(
+                            expr,
+                            Some(&local_schema),
+                            &row,
+                            EvalContext {
+                                scope_columns: Some(&local_columns),
+                                ..independent
+                            },
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                row.clone()
+            };
+            let indexes: Vec<_> = (0..values.len()).collect();
+            if let Some(key) = crate::join::hash_key(&values, &indexes)? {
+                let additional = if grouped {
+                    grouped_row_bytes(&row).saturating_add(128)
+                } else if !key_set.contains(&key) {
+                    128
+                } else {
+                    0
+                };
+                if bytes.saturating_add(additional) > available {
                     return Err(Error::resource("semi join hash exceeds subquery budget"));
                 }
-                keys.insert(key);
+                bytes = bytes.saturating_add(additional);
+                if grouped {
+                    groups.entry(key).or_default().push(row);
+                } else {
+                    key_set.insert(key);
+                }
             }
             Ok(true)
         };
@@ -1184,10 +1312,28 @@ impl<'a, 'v> Execution<'a, 'v> {
             Err(error) if error.code == 1037 => return Ok(None),
             Err(error) => return Err(error),
         }
-        self.charge_bytes(keys.len().saturating_mul(128))?;
+        self.charge_bytes(bytes)?;
         #[cfg(test)]
-        EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
-        Ok(Some(ExistsFilter { outer, keys }))
+        if for_in {
+            IN_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
+        } else {
+            EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
+        }
+        let rows = if grouped {
+            ExistsFilterRows::Groups(Box::new(ExistsFilterGroups {
+                rows: groups,
+                schema: local_schema,
+                columns: local_columns,
+                predicate,
+            }))
+        } else {
+            ExistsFilterRows::Keys(key_set)
+        };
+        Ok(Some(ExistsFilter {
+            outer,
+            rows,
+            output,
+        }))
     }
 
     fn execute(
@@ -1200,6 +1346,26 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: Option<&[crate::types::Cell]>,
     ) -> Result<(Reply, Schema, bool)> {
         let _depth = self.enter()?;
+        // Parentheses can introduce a Query around the actual SELECT/UNION.
+        // Remove only clause-free wrappers; clauses on either level must keep
+        // their original evaluation order and validation.
+        let mut query = query;
+        while query.with.is_none()
+            && query.order_by.is_none()
+            && query.limit.is_none()
+            && query.limit_by.is_empty()
+            && query.offset.is_none()
+            && query.fetch.is_none()
+            && query.locks.is_empty()
+            && query.for_clause.is_none()
+            && query.settings.is_none()
+            && query.format_clause.is_none()
+        {
+            let SetExpr::Query(inner) = query.body.as_ref() else {
+                break;
+            };
+            query = inner;
+        }
         crate::sql::validate_subquery(query)?;
         let correlated = Counter::new(false);
         let outer = OuterScope {
@@ -1287,6 +1453,8 @@ impl<'a, 'v> Execution<'a, 'v> {
             if correlated {
                 entry.rows = None;
                 entry.exists = None;
+                entry.exists_filter = None;
+                entry.in_filter = None;
                 entry.membership = None;
             }
         } else {
@@ -1300,6 +1468,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                 correlated,
                 rows: None,
                 exists: None,
+                exists_filter: None,
+                in_filter: None,
                 membership: None,
                 grouped: None,
             });
@@ -2004,6 +2174,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                     correlated: false,
                     rows: candidate.entry.rows.clone(),
                     exists: None,
+                    exists_filter: None,
+                    in_filter: None,
                     membership: None,
                     grouped: None,
                 });
@@ -2029,6 +2201,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                         correlated: false,
                         rows: Some(rows.clone()),
                         exists: None,
+                        exists_filter: None,
+                        in_filter: None,
                         membership: None,
                         grouped: None,
                     })
@@ -2159,6 +2333,114 @@ impl<'a, 'v> Execution<'a, 'v> {
         }
         self.comparisons.set(count);
         Ok(())
+    }
+
+    // MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+    // flatten_subquery.go flattenSubquery/insertMarkJoin (Apache-2.0): correlated predicates
+    // admit only TRUE rows; IN's equality produces a nullable mark, and NOT IN
+    // negates that mark. Preserve the original row for every residual check.
+    fn correlated_in_plan(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Option<Rc<ExistsFilter>>> {
+        let (_, correlated) = self.prepare_shared(query, context, source)?;
+        // A write view can be used by UPDATE/DELETE while its input changes.
+        // Until statement snapshot ownership is explicit, keep the old path.
+        if !correlated || self.view_definition || !matches!(self.view, View::Read(..)) {
+            return Ok(None);
+        }
+        let cached = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+            .and_then(|entry| entry.in_filter.clone());
+        if let Some(cached) = cached {
+            return Ok(cached);
+        }
+        let plan = self
+            .build_exists_filter(query, context, source, row, true)?
+            .map(Rc::new);
+        self.entries
+            .borrow_mut()
+            .iter_mut()
+            .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+            .unwrap()
+            .in_filter = Some(plan.clone());
+        Ok(plan)
+    }
+
+    fn probe_correlated_in(
+        &self,
+        plan: &ExistsFilter,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+        values: &[Cell],
+        negated: bool,
+    ) -> Result<Cell> {
+        check_cancel(&self.session.cancel)?;
+        let outer_values = plan
+            .outer
+            .iter()
+            .map(|expr| crate::expr::eval(expr, schema, row, context))
+            .collect::<Result<Vec<_>>>()?;
+        let indexes: Vec<_> = (0..outer_values.len()).collect();
+        let Some(key) = crate::join::hash_key(&outer_values, &indexes)? else {
+            return Ok(Cell::Int(i64::from(negated)));
+        };
+        let ExistsFilterRows::Groups(groups) = &plan.rows else {
+            return Err(bad("invalid correlated IN group"));
+        };
+        let ExistsFilterGroups {
+            rows,
+            schema: inner,
+            columns,
+            predicate,
+        } = groups.as_ref();
+        let output = plan
+            .output
+            .as_ref()
+            .ok_or_else(|| bad("invalid correlated IN output"))?;
+        let correlated = Counter::new(false);
+        let outer = OuterScope {
+            schema,
+            columns: context.scope_columns.unwrap_or(&[]),
+            row: Some(row),
+            parent: context.outer,
+            correlated: &correlated,
+        };
+        let local = EvalContext {
+            outer: Some(&outer),
+            scope_columns: Some(columns),
+            ..context
+        };
+        let mut unknown = false;
+        if let Some(candidates) = rows.get(&key) {
+            for candidate in candidates {
+                check_cancel(&self.session.cancel)?;
+                if crate::expr::truth(crate::expr::eval(predicate, Some(inner), candidate, local)?)?
+                    != Some(true)
+                {
+                    continue;
+                }
+                let result = crate::expr::eval(output, Some(inner), candidate, local)?;
+                self.compare_row()?;
+                match Self::compare_in_row(values, &[result])? {
+                    Some(true) => return Ok(Cell::Int(i64::from(!negated))),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+        }
+        Ok(if unknown {
+            Cell::Null
+        } else {
+            Cell::Int(i64::from(negated))
+        })
     }
 
     fn compare_in_row(values: &[Cell], row: &[Cell]) -> Result<Option<bool>> {
@@ -2754,6 +3036,9 @@ impl Subqueries for Execution<'_, '_> {
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell> {
+        if let Some(plan) = self.correlated_in_plan(query, context, source, row)? {
+            return self.probe_correlated_in(&plan, context, source, row, values, negated);
+        }
         let (rows, membership, _) = self.membership(query, context, source, row)?;
         self.probe_membership(&rows, &membership, values, negated)
     }
@@ -2765,6 +3050,9 @@ impl Subqueries for Execution<'_, '_> {
         source: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>> {
+        if let Some(plan) = self.correlated_in_plan(query, context, source, row)? {
+            return Ok(Some(plan as Rc<dyn Any>));
+        }
         let (rows, membership, correlated) = self.membership(query, context, source, row)?;
         Ok((!correlated).then(|| Rc::new(PreparedIn { rows, membership }) as Rc<dyn Any>))
     }
@@ -2772,9 +3060,15 @@ impl Subqueries for Execution<'_, '_> {
     fn probe_in_subquery(
         &self,
         prepared: &dyn Any,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
         values: &[Cell],
         negated: bool,
     ) -> Result<Cell> {
+        if let Some(plan) = prepared.downcast_ref::<ExistsFilter>() {
+            return self.probe_correlated_in(plan, context, source, row, values, negated);
+        }
         let prepared = prepared
             .downcast_ref::<PreparedIn>()
             .ok_or_else(|| bad("invalid prepared IN subquery"))?;
@@ -2789,6 +3083,31 @@ impl Subqueries for Execution<'_, '_> {
         row: &[Cell],
     ) -> Result<bool> {
         let (_, correlated) = self.prepare_shared(query, context, source)?;
+        if correlated && !self.view_definition {
+            let cached = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+                .and_then(|entry| entry.exists_filter.clone());
+            let plan = if let Some(cached) = cached {
+                cached
+            } else {
+                let plan = self
+                    .build_exists_filter(query, context, source, row, false)?
+                    .map(Rc::new);
+                let mut entries = self.entries.borrow_mut();
+                let entry = entries
+                    .iter_mut()
+                    .find(|entry| &entry.query == query && entry.scope.matches(context, source))
+                    .unwrap();
+                entry.exists_filter = Some(plan.clone());
+                plan
+            };
+            if let Some(plan) = plan {
+                return self.probe_exists_filter(plan.as_ref(), context, source, row);
+            }
+        }
         if !correlated
             && let Some(exists) = self
                 .entries
@@ -2826,7 +3145,7 @@ impl Subqueries for Execution<'_, '_> {
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>> {
         Ok(self
-            .build_exists_filter(query, context, schema, row)?
+            .build_exists_filter(query, context, schema, row, false)?
             .map(|plan| Rc::new(plan) as Rc<dyn Any>))
     }
 
@@ -2841,8 +3160,54 @@ impl Subqueries for Execution<'_, '_> {
         let plan = plan
             .downcast_ref::<ExistsFilter>()
             .ok_or_else(|| bad("invalid semi join plan"))?;
-        let value = crate::expr::eval(&plan.outer, schema, row, context)?;
-        Ok(crate::join::hash_key(&[value], &[0])?.is_some_and(|key| plan.keys.contains(&key)))
+        let values = plan
+            .outer
+            .iter()
+            .map(|expr| crate::expr::eval(expr, schema, row, context))
+            .collect::<Result<Vec<_>>>()?;
+        let indexes: Vec<_> = (0..values.len()).collect();
+        let Some(key) = crate::join::hash_key(&values, &indexes)? else {
+            return Ok(false);
+        };
+        match &plan.rows {
+            ExistsFilterRows::Keys(keys) => Ok(keys.contains(&key)),
+            ExistsFilterRows::Groups(groups) => {
+                let ExistsFilterGroups {
+                    rows,
+                    schema: inner,
+                    columns,
+                    predicate,
+                } = groups.as_ref();
+                let correlated = Counter::new(false);
+                let outer = OuterScope {
+                    schema,
+                    columns: context.scope_columns.unwrap_or(&[]),
+                    row: Some(row),
+                    parent: context.outer,
+                    correlated: &correlated,
+                };
+                let local = EvalContext {
+                    outer: Some(&outer),
+                    scope_columns: Some(columns),
+                    ..context
+                };
+                if let Some(candidates) = rows.get(&key) {
+                    for candidate in candidates {
+                        check_cancel(&self.session.cancel)?;
+                        if crate::expr::truth(crate::expr::eval(
+                            predicate,
+                            Some(inner),
+                            candidate,
+                            local,
+                        )?)? == Some(true)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+        }
     }
 
     fn derived_rows(&self, query: &Query) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
@@ -2857,6 +3222,141 @@ impl Subqueries for Execution<'_, '_> {
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
+
+    #[test]
+    fn correlated_in_builds_once_with_nullable_mark_and_same_row_residuals() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-corr-in-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE ci_outer(seq INT, k INT, x INT, a INT, b INT)",
+            "CREATE TABLE ci_inner(k INT, x INT, a INT, b INT)",
+            "INSERT INTO ci_outer VALUES (1,1,10,5,5),(2,1,11,5,5),(3,1,99,5,5),(4,2,NULL,5,5),(5,3,NULL,5,5),(6,NULL,10,5,5),(7,4,10,5,5)",
+            "INSERT INTO ci_inner VALUES (1,10,6,4),(1,10,6,4),(1,NULL,6,4),(1,11,6,6),(1,11,4,4),(2,7,6,4),(4,10,6,4),(NULL,10,6,4)",
+        ] {
+            run(&mut session, sql);
+        }
+        let query = "SELECT o.seq, o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b), o.x NOT IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) FROM ci_outer o ORDER BY o.seq";
+        let expected = vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Null, Cell::Null],
+            vec![Cell::Int(3), Cell::Null, Cell::Null],
+            vec![Cell::Int(4), Cell::Null, Cell::Null],
+            vec![Cell::Int(5), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(6), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(7), Cell::Int(1), Cell::Int(0)],
+        ];
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, query).rows, expected);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        println!("correlated IN/NOT IN: seven outer rows, one group build");
+        let filtered = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq";
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(
+            run(&mut session, filtered).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(7)]]
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(0));
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, query).rows, expected);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        EXISTS_FILTER_TEST_BUDGET.with(|n| n.set(usize::MAX));
+        run(&mut session, "BEGIN");
+        run(&mut session, "INSERT INTO ci_inner VALUES(1,11,6,4)");
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(
+            run(&mut session, query).rows[1],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Int(0)]
+        );
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        run(&mut session, "ROLLBACK");
+        assert_eq!(run(&mut session, query).rows, expected);
+        run(
+            &mut session,
+            "CREATE VIEW ci_view AS SELECT k,x,a,b FROM ci_inner",
+        );
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_view i WHERE i.k=o.k AND i.a>o.a AND i.b<o.b) ORDER BY o.seq").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(7)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k LIMIT 0)").rows.is_empty());
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT o.x FROM ci_inner o WHERE o.k=o.k) ORDER BY o.seq").rows, vec![vec![Cell::Int(1)],vec![Cell::Int(2)],vec![Cell::Int(6)],vec![Cell::Int(7)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 0);
+        run(&mut session, "INSERT INTO ci_inner VALUES(1,99,5,2)");
+        let composite = "SELECT o.seq FROM ci_outer o WHERE o.x IN (SELECT i.x FROM ci_inner i WHERE i.k=o.k AND i.a=o.a) ORDER BY o.seq";
+        IN_FILTER_BUILDS.with(|n| n.set(0));
+        assert_eq!(run(&mut session, composite).rows, vec![vec![Cell::Int(3)]]);
+        assert_eq!(IN_FILTER_BUILDS.with(Counter::get), 1);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    // Run explicitly with MO_Q21_FILE pointing at the unmodified upstream SQL.
+    #[test]
+    #[ignore = "requires the fixed MO Q21 source file"]
+    fn official_q21_executes_both_correlated_groups() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-q21-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE DATABASE tpch",
+            "USE tpch",
+            "CREATE TABLE supplier(s_suppkey INT, s_name VARCHAR(50), s_nationkey INT)",
+            "CREATE TABLE nation(n_nationkey INT, n_name VARCHAR(50))",
+            "CREATE TABLE orders(o_orderkey INT, o_orderstatus VARCHAR(1))",
+            "CREATE TABLE lineitem(l_orderkey INT, l_suppkey INT, l_receiptdate DATE, l_commitdate DATE)",
+            "INSERT INTO supplier VALUES(1,'Supplier A',1),(2,'Supplier B',1)",
+            "INSERT INTO nation VALUES(1,'BRAZIL')",
+            "INSERT INTO orders VALUES(1,'F')",
+            "INSERT INTO lineitem VALUES(1,1,'2020-01-02','2020-01-01'),(1,2,'2020-01-01','2020-01-02')",
+        ] {
+            run(&mut session, sql);
+        }
+        let file =
+            std::env::var_os("MO_Q21_FILE").expect("set MO_Q21_FILE to the fixed upstream q21.sql");
+        let sql = std::fs::read_to_string(file).unwrap();
+        let (use_database, query) = sql.split_once(';').expect("Q21 starts with USE");
+        run(&mut session, use_database);
+        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+        assert_eq!(
+            run(&mut session, query).rows,
+            vec![vec![Cell::Text("Supplier A".into()), Cell::Int(1)]]
+        );
+        let builds = EXISTS_FILTER_BUILDS.with(Counter::get);
+        assert_eq!(builds, 2);
+        println!("original Q21: rows=1, exists_filter_builds={builds}");
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn where_exists_builds_once_and_preserves_results() {
@@ -2912,7 +3412,7 @@ mod semi_anti_tests {
             &mut session,
             "SELECT o.seq FROM semi_outer o WHERE o.seq=1 OR EXISTS(SELECT 1 FROM semi_inner i WHERE i.k=o.k AND i.flag=1) ORDER BY o.seq",
             vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
-            0,
+            1,
         );
         check(
             &mut session,
@@ -2926,7 +3426,51 @@ mod semi_anti_tests {
             &mut session,
             "SELECT o.seq FROM semi_outer o JOIN semi_extra e ON e.seq=o.seq WHERE EXISTS(SELECT 1 FROM semi_inner i WHERE i.k=o.k AND i.flag=1) ORDER BY o.seq",
             vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
-            0,
+            1,
+        );
+        for sql in [
+            "CREATE TABLE group_outer(seq INT, k INT, v INT)",
+            "CREATE TABLE group_inner(k INT, v INT, received DATE, committed DATE)",
+            "INSERT INTO group_outer VALUES(1,1,10),(2,1,20),(3,1,NULL),(4,2,10),(5,NULL,10)",
+            "INSERT INTO group_inner VALUES(1,10,'2020-01-02','2020-01-01'),(1,10,'2020-01-02','2020-01-01'),(1,20,'2020-01-01','2020-01-02'),(2,NULL,'2020-01-02','2020-01-01'),(NULL,20,'2020-01-02','2020-01-01')",
+        ] {
+            run(&mut session, sql);
+        }
+        check(
+            &mut session,
+            "SELECT o.seq FROM group_outer o WHERE EXISTS(SELECT 1 FROM group_inner i WHERE i.k=o.k AND i.v<>o.v AND i.received>i.committed) ORDER BY o.seq",
+            vec![vec![Cell::Int(2)]],
+            1,
+        );
+        check(
+            &mut session,
+            "SELECT o.seq FROM group_outer o WHERE NOT EXISTS(SELECT 1 FROM group_inner i WHERE i.k=o.k AND i.v<>o.v AND i.received>i.committed) ORDER BY o.seq",
+            vec![
+                vec![Cell::Int(1)],
+                vec![Cell::Int(3)],
+                vec![Cell::Int(4)],
+                vec![Cell::Int(5)],
+            ],
+            1,
+        );
+        check(
+            &mut session,
+            "SELECT o.seq FROM group_outer o WHERE EXISTS(SELECT 1 FROM group_inner i WHERE i.k=o.k AND i.v=o.v) ORDER BY o.seq",
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]],
+            1,
+        );
+        check(
+            &mut session,
+            "SELECT o.k, COUNT(*) FROM group_outer o JOIN semi_extra e ON e.seq=o.seq WHERE EXISTS(SELECT 1 FROM group_inner i WHERE i.k=o.k AND i.v<>o.v) AND NOT EXISTS(SELECT 1 FROM group_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed) GROUP BY o.k",
+            vec![vec![Cell::Int(1), Cell::Int(1)]],
+            2,
+        );
+        run(&mut session, "DELETE FROM group_inner");
+        check(
+            &mut session,
+            "SELECT o.seq FROM group_outer o WHERE NOT EXISTS(SELECT 1 FROM group_inner i WHERE i.k=o.k AND i.v<>o.v) ORDER BY o.seq",
+            (1..=5).map(|n| vec![Cell::Int(n)]).collect(),
+            1,
         );
         check(
             &mut session,

@@ -2,6 +2,16 @@
 
 Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围，避免此前空范围提示掩盖新列块；失败不清除提示或减免累计代预算。通用语句 checkpoint 及普通事务溢写尚未实现。
 
+**redb 写事务嵌套扫描（2026-11-26，阶段候选）：** 写 View 的同表别名 JOIN 和相关子查询可在有界批次间释放底层行表句柄，保留事务内读取与回滚；适用范围和双后端、原文件结果以阶段交付记录为准。详见 [ADR 0124](adr/0124-read-snapshot-first-write-upgrade.md)。
+
+**有界相关 IN（2026-11-26，阶段候选）：** 单普通内表、直接整数输出及安全整数相关等值键可按当前只读 View 建立一次匹配组；完整关联谓词对同一候选行复验，IN/NOT IN 保留 NULL、空集和 UNKNOWN。写视图、内侧视图、复杂形状及预算不足沿用原路径；不代表通用 MARK JOIN。详见 [ADR 0106](adr/0106-independent-predicate-subqueries.md) 和本阶段官方回放记录。
+
+**有界 INNER JOIN 规划（2026-11-26，阶段候选）：** 三个及以上普通来源、直接整数比较合取的显式 INNER 链可使用同事务完整有界扫描统计和连接图排序；保留原 ON 作用域与 `SELECT *` 列序。多表 EXPLAIN 显示逻辑树、过滤及哈希候选，实际构建侧由执行器动态选择。外连接、复杂条件、聚合及排序等不进入该显式链重排，统计不含持久 ANALYZE/NDV；官方原文件和测试边界见本阶段交付记录。详见 [ADR 0099](adr/0099-bounded-table-joins.md)。
+
+**相关 EXISTS 匹配组（2026-11-26，阶段候选）：** 单内表、整数等值相关键及简单列比较残余可在普通表达式路径缓存同键候选并逐行复验完整谓词，覆盖外层 JOIN 和聚合；NULL 键不匹配，NOT EXISTS 反转存在性。复杂形状、内侧视图、深层相关及预算不足回退，IN/NOT IN 保持既有三值路径。Rocks 合成 SQL 验证结果和构建次数；官方原文件、权限、事务、视图及尚未对齐范围以本轮交付记录为准，不代表完整 MO 去关联或性能验收。详见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+
+**括号谓词子查询入口（2026-11-26，部分验证）：** 对不携带查询子句的外层括号，子查询执行器继续验证和执行其中的 SELECT/UNION，保留原有作用域、来源鉴权和事务视图；不会消除带 ORDER BY、LIMIT 等子句的节点。固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::select_with_parens` 支持嵌套括号；此处只修复现有执行路径，不移植 MO 关系计划。Rocks 子查询测试 46/46 通过，含权限和事务；官方 `subquery-with-exists.sql` 从 231 成功、4 失败变为 233 成功、2 失败（14 忽略），整文件仍未通过。通用去关联、MARK/ANTI、统计计划和 Q21 仍未验收。
+
 Rocks generation 暂存的原生保存点由事务 owner 跟踪深度，允许原生外层边界逐层回退内层暂存。该基础机制不提供 SQL 保存点或语句回滚，也不回退历史、列块和代预算等批外状态；成功保存点仍保留到事务结束。见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
 
 普通事务工作区的后续方向已确定为按语句边界溢写并统一原子提交，不新增事务总硬上限；此方向尚未实现。当前空表 LOAD 的物理代预算不约束普通写批、历史前像或进程总内存。具体所有权与未决实现边界见 [ADR 0175](adr/0175-rocks-load-workspace.md)。
@@ -35,6 +45,8 @@ Rocks generation 暂存的原生保存点由事务 owner 跟踪深度，允许�
 **本地候选（2026-11-25，相关 EXISTS）：** 外侧单表普通 SELECT 的 WHERE 顶层合取中，受限内侧单表整数等值相关 EXISTS / NOT EXISTS 可按内侧残余构建一次有预算的去重 JOIN 键集合，再按外行探测；NULL 不匹配，重复内键不增加结果。复杂形状、预算不足、不同单元表示的无符号整数及 NOT IN 保持原路径。redb 与 rocks-sql 合成 SQL 已核对构建次数、结果、权限和事务；RocksDB 临时 MySQL 协议服务通过。`make check` 和 `make inventory` 被既有依赖环阻断。本候选未证明完整 MO MARK、所有子查询或性能等价。设计和边界见 [ADR 0106](adr/0106-independent-predicate-subqueries.md#2026-11-25-where-相关-exists-半连接与反连接)。
 
 本地候选（2026-11-25）：普通哈希 INNER JOIN 复用构建键过滤存储探测叶，存储探测叶空键 DROP、最多 10,000 个不同键 IN、超限 PASS；仅已证明 hash 兼容的等值列，完整 ON 仍复验。外连接、非哈希、外部溢写及非存储叶保持现有路径。redb 与 rocks-sql 定向 SQL、权限守护及 RocksDB MySQL 协议测试通过；同一键投影查询的基线/当前哈希探测分别为 20,001/2 行。独立验收与完整 MO 运行时过滤尚未完成。上游源码与边界见 [ADR 0099](adr/0099-bounded-table-joins.md)。
+
+本地候选（2026-11-26）：普通 INNER JOIN 依据已有完整有界行数和固定谓词选择率估算过滤候选；统计未知沿用原路径。Rocks 单 DATE 等值键的构建范围可保守裁剪已有日期块，行级键查找和完整 ON 仍复验；EXPLAIN 报告候选与估算而非运行结果。非主键整数仍无块统计或块裁剪，NDV、完整 MO 成本传播与消息板未实现。原版用例结果和未通过项见优化器交付记录。
 
 **Partially confirmed（2026-11-25，default FULLTEXT posting）：** 独立 `CREATE FULLTEXT INDEX`（及相同 ALTER ADD owner）构建事务持久的词项、文档身份和位置；顶层单词自然语言 MATCH 按已提交 posting 取候选，再由原 owner 计算匹配与分数。redb 和 RocksDB 的 SQL、已提交候选、故障注入与进程强杀已做定向验证，真实 MySQL 客户端还验证了独立临时 redb 服务的事务与重启。已建立的旧全文索引没有完成标记时继续扫描，内联索引、ngram、CLONE、重塑后的 ALTER/TRUNCATE 和其他查询形状仍回退扫描。首次构建把数据库最低 reader 版本升为 v80；没有 posting 表的 v80 库拒绝打开。统计仍扫描整表，未声明加速或完整 MO 全文兼容。具体验证范围见本轮 RESULT 和 [ADR 0152](adr/0152-parameterized-fulltext-match.md)。
 
@@ -753,6 +765,8 @@ UPDATE 剩余 **5** 条失败为 ORDER BY/LIMIT 及级联 **2**、自增列更�
 扩大全目标 Clippy 初次以 exit 101 检出本块两处 `redundant_guards`，将运算符直接写入 match 模式后，最终运行以 exit **0** 完成，用时 **457.48 秒**；17 个 Rust 目标也在最终源码上重新通过。仅使用 `unnecessary_map_or`、`collapsible_if`、`items_after_test_module`、`approx_constant` 四项既有允许，没有本块 lint 豁免。
 
 `deterministic_arithmetic_column_default_subscope_accepted=true`、`typed_string_column_default_subscope_accepted=true`、`create_alter_insert_update_multi_update_odku_prepare_default_reuse_subscope_accepted=true`、`column_default_catalog_and_restart_subscope_accepted=true` 仅接受上述有界子范围；edge 和事务 PREPARE 文件严格验收为 true，三份主文件为 false，`selected_official_files_accepted=false`。`full_column_default_expression_support=false`、`general_dynamic_function_default_support=false`、`now_function_default_support=false`、`date_constructor_default_support=false`、`float_expression_to_decimal_default_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_transaction_isolation_and_lock_support=false`、`full_persistent_recovery_verified=false`、`user_first_stage_complete=false`。任意函数、列引用、变量、参数、子查询、生成列及通用表达式默认值未接受；既有 FLOAT 表达式写 DECIMAL 的拒绝保持。未跑聚合 make check、1009、历史长清单或 make experiments，真实断电、满盘和跨格式迁移未验证。未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+2026-11-26 增量：已支持的非递归 WITH SELECT、WITH UPDATE 和持久视图逐声明使用同一事务 View 绑定与鉴权，包括未引用声明；视图读取使用对应 DEFINER/INVOKER 身份并重新检查授权。没有保存原始 DDL 的旧视图无法恢复之前丢失的声明。会因展开丢失、复制或重排占位符的形状明确拒绝，完整参数身份绑定、递归和嵌套 WITH 仍未实现。双后端、真实 MySQL 和完整门禁各以本轮 RESULT 的具体结果为准；MO 参考服务本轮未验证。以下 `unused_cte_catalog_prebinding_support=false` 为原阶段的历史结论，不代表本增量后的已测子范围。
 
 Confirmed（WITH UPDATE 的非递归 CTE 只读来源，`f9b13a1e…`）：固定 MO `pkg/sql/parsers/tree/update.go::Update` 保存 `With`，`pkg/sql/plan/build_update.go::selectUpdateTables` 将其传给内部 SELECT，`pkg/sql/plan/query_builder.go::preprocessCte/bindNoRecursiveCte/buildTable` 统一绑定 CTE 声明与引用。
 

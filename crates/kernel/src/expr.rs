@@ -1149,7 +1149,14 @@ impl CompiledFilter {
                     .map(|expr| eval(expr, schema, row, context))
                     .collect::<Result<Vec<_>>>()?;
                 if let Some(plan) = plan {
-                    executor.probe_in_subquery(plan.as_ref(), &values, *negated)
+                    executor.probe_in_subquery(
+                        plan.as_ref(),
+                        context,
+                        schema,
+                        row,
+                        &values,
+                        *negated,
+                    )
                 } else {
                     executor.in_subquery(subquery, context, schema, row, &values, *negated)
                 }
