@@ -51,7 +51,7 @@ thread_local! {
 fn join_build_limit() -> usize {
     #[cfg(test)]
     {
-        return MAX_RESULT.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get()));
+        MAX_RESULT.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get()))
     }
     #[cfg(not(test))]
     {
