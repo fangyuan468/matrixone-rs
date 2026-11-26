@@ -388,17 +388,20 @@ fn any_value_keeps_types_nulls_and_nested_string_projections() {
         sql(&mut s, "SELECT * FROM choices_v").rows,
         vec![vec![Cell::Text("你好".into())]]
     );
-    let error = s
-        .execute(
-            "CREATE VIEW choices_decimal AS SELECT d+0.25 AS v FROM choices",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(error.code, 1235);
+    sql(
+        &mut s,
+        "CREATE VIEW choices_decimal AS SELECT d+0.25 AS v FROM choices",
+    );
     assert_eq!(
-        error.message,
-        "stored views using new arithmetic or integer/text comparisons are not implemented"
+        sql(
+            &mut s,
+            "SELECT v FROM choices_decimal WHERE v IS NOT NULL ORDER BY v"
+        )
+        .rows,
+        vec![
+            vec![Cell::Decimal("2.75".into())],
+            vec![Cell::Decimal("9007199254740993.50".into())],
+        ]
     );
     assert!(
         s.execute("SELECT ANY_VALUE(SUM(d)) FROM choices", &[], false)

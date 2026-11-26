@@ -720,6 +720,25 @@ pub(crate) fn schema(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Schema> {
+    schema_inner(query, view, context, cancel, false).map(|(schema, _)| schema)
+}
+
+pub(crate) fn schema_for_create(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<(Schema, bool)> {
+    schema_inner(query, view, context, cancel, true)
+}
+
+fn schema_inner(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    allow_bound_decimal: bool,
+) -> Result<(Schema, bool)> {
     struct Between;
     impl Visitor for Between {
         type Break = ();
@@ -824,7 +843,11 @@ pub(crate) fn schema(
     let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
     // Older readers cannot execute scalar division or string addition.
     // Existing vector/numeric arithmetic views keep their reader contract.
-    struct NewArithmetic<'a>(Option<&'a Schema>);
+    struct NewArithmetic<'a> {
+        source: Option<&'a Schema>,
+        allow_bound_decimal: bool,
+        bound_decimal: bool,
+    }
     impl Visitor for NewArithmetic<'_> {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
@@ -834,8 +857,27 @@ pub(crate) fn schema(
                 return ControlFlow::Break(());
             }
             if matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "abs" | "sqrt"))
-                && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
+                && !matches!(crate::bind::validate_expr(expr, self.source), Ok(kind) if crate::vector_ops::is_vector(&kind))
             {
+                return ControlFlow::Break(());
+            }
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: sqlparser::ast::BinaryOperator::Plus
+                        | sqlparser::ast::BinaryOperator::Minus
+                        | sqlparser::ast::BinaryOperator::Multiply
+                        | sqlparser::ast::BinaryOperator::Divide,
+                    ..
+                }
+            ) && matches!(
+                crate::bind::validate_expr(expr, self.source),
+                Ok(Kind::Decimal(..))
+            ) {
+                if self.allow_bound_decimal {
+                    self.bound_decimal = true;
+                    return ControlFlow::Continue(());
+                }
                 return ControlFlow::Break(());
             }
             if matches!(
@@ -847,8 +889,8 @@ pub(crate) fn schema(
                     ..
                 }
             ) && matches!(
-                crate::bind::validate_expr(expr, self.0),
-                Ok(Kind::Uint64 | Kind::Decimal(..))
+                crate::bind::validate_expr(expr, self.source),
+                Ok(Kind::Uint64)
             ) {
                 return ControlFlow::Break(());
             }
@@ -858,7 +900,7 @@ pub(crate) fn schema(
                     op: sqlparser::ast::BinaryOperator::Divide,
                     ..
                 }
-            ) && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
+            ) && !matches!(crate::bind::validate_expr(expr, self.source), Ok(kind) if crate::vector_ops::is_vector(&kind))
             {
                 return ControlFlow::Break(());
             }
@@ -873,8 +915,8 @@ pub(crate) fn schema(
                         | sqlparser::ast::BinaryOperator::GtEq
                 )
                 && let (Ok(left), Ok(right)) = (
-                    crate::bind::validate_expr(left, self.0),
-                    crate::bind::validate_expr(right, self.0),
+                    crate::bind::validate_expr(left, self.source),
+                    crate::bind::validate_expr(right, self.source),
                 )
             {
                 let text =
@@ -892,7 +934,7 @@ pub(crate) fn schema(
                     ..
                 }
             ) && matches!(
-                crate::bind::validate_expr(expr, self.0),
+                crate::bind::validate_expr(expr, self.source),
                 Ok(Kind::Varchar(_))
             ) {
                 return ControlFlow::Break(());
@@ -900,7 +942,12 @@ pub(crate) fn schema(
             ControlFlow::Continue(())
         }
     }
-    if query.visit(&mut NewArithmetic(source.as_ref())).is_break() {
+    let mut arithmetic = NewArithmetic {
+        source: source.as_ref(),
+        allow_bound_decimal,
+        bound_decimal: false,
+    };
+    if query.visit(&mut arithmetic).is_break() {
         return Err(Error::unsupported(
             "stored views using new arithmetic or integer/text comparisons are not implemented",
         ));
@@ -968,19 +1015,22 @@ pub(crate) fn schema(
     if fields.is_empty() || fields.len() > 64 {
         return Err(Error::unsupported("view requires 1..64 columns"));
     }
-    Ok(Schema {
-        fields,
-        id: None,
-        database_id: None,
-        primary_id: None,
-        primary: vec![],
-        indexes: Vec::new(),
-        foreign_keys: Vec::new(),
-        sequence: None,
-        created_time: None,
-        comment: String::new(),
-        view: true,
-    })
+    Ok((
+        Schema {
+            fields,
+            id: None,
+            database_id: None,
+            primary_id: None,
+            primary: vec![],
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            sequence: None,
+            created_time: None,
+            comment: String::new(),
+            view: true,
+        },
+        arithmetic.bound_decimal,
+    ))
 }
 
 fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
