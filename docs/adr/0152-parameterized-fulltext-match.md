@@ -11,6 +11,14 @@ Rust 的统一 `Bind` 访客在执行前把普通 `Expr::Value(Value::Placeholde
 
 ## 持久倒排的实施决策（2026-11-25）
 
+2026-11-26 第二轮评分设计（待验证）：有完成标记的 default 索引从同一事务视图的 v80 posting 重建文档词项并计算文档数、平均长度及各查询项文档频率，不再无条件扫描和分词基础表。posting 仍按既有事务入口维护；无标记、临时表或索引重建超出既有内存预算时回退原扫描，保持旧库及不可优化形状的语义。不新增全局格式版本或表；索引统计仍需扫描词项，不宣称已实现 MO 的统计索引或性能等价。评分行仍由原 evaluator 复验，事务可见性与旧路径相同。参考固定 MO `pkg/fulltext/sql.go` 和 `pkg/sql/plan/apply_indices_fulltext.go`，其词频及文档长度来自索引表；来源 Matrix Origin Apache-2.0，未复制源码。
+
+固定 MO 的具体统计路径：`pkg/sql/colexec/table_function/fulltext_tokenize.go:270-271` 为有词文档保存 `__DocLen`；`fulltext.go:42-43,724-731` 查询时对索引项计算文档数及平均长度；`fulltext.go:611-615,696-712` 对匹配结果按文档归并词频；`pkg/fulltext/sql.go:242-245` 为 json_value 查询生成索引表过滤。与 MO 查询期从索引聚合的口径一致，本实现不另建写时持久计数；其全 posting 归并策略与 MO 查询计划和预算并不相同。
+
+第二轮 json_value 设计（待验证）：固定 MO `bytejson/fttokenizer.go::TokenizeValue` 和 `fulltext_tokenize.go` 对 JSON 叶值保留整词（包括数字和空字符串），布尔文本匹配使用整个词。支持 JSON 或文本 JSON 列，持久索引键额外携带叶值序号以区分同一位置的多个空词；现有 default 键不变。多列仅接受不依赖位置的布尔查询，自然语言和短语明确拒绝：MO 的跨列位置依赖其 JSON 二进制编码长度，当前未实现。旧 reader 不认识 json_value 目录项，应拒绝打开。截断恰好拆分 UTF-8 时沿既有 JSON parser 显式拒绝，不能宣称完全 MO 等价。使用同一事务的 backfill、DML、回滚和完成标记；老式未标记路径保留扫描。新能力和持久性只在实际回放与恢复验证通过后接受。
+
+第二轮内联索引候选（待验证）：普通持久 `CREATE TABLE` 对内联 json_value 索引在目录写入的同一事务内建立空 posting 完成标记，之后 INSERT/CTAS 经原写入 owner 维护。暂不对 CLONE 的原始行复制或会话临时表创建标记，避免完成标记与复制数据不一致；它们继续扫描。事务模块首个提交已落地，该 CREATE 分支的共同入口仍需合流和故障注入验证。
+
 2026-11-26 JSON 分词候选（Unverified）：依据固定 MO `pkg/container/bytejson/fttokenizer.go::TokenizeValue`、`pkg/sql/colexec/table_function/fulltext_tokenize.go`，只接受一个 JSON 类型列的 `WITH PARSER json`，递归取值而不取对象键，跳过 JSON boolean/null，按有限字节位置送入既有全文分词与评分。沿当前事务视图扫描并复验，不标记持久 posting；SQL NULL 不产生词项。文本型 JSON、多列、`json_value`、截断恰逢 UTF-8 字符边界内部等形状明确不支持。输入与结果受预算限制并检查取消；固定版本源为 Matrix Origin Apache-2.0，未复制 Go 实现。双后端及真实客户端验证完成前不得宣称兼容或持久性已验。
 
 该候选允许目录中出现 `json` parser，重启校验须同步识别单 JSON 列；不改变行数据及 posting 布局。旧 reader 的原校验不接受该 parser，按源码会拒绝打开含该索引的库；新旧 reader 实际重启、回滚及故障行为尚未验证。此目录契约与 storage owner 合流时须一并核对，不能仅合并 DDL 入口。

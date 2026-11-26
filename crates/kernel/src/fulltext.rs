@@ -107,7 +107,7 @@ enum Query {
 
 struct Prepared {
     columns: Vec<usize>,
-    json_parser: bool,
+    parser: String,
     query: Query,
     nrow: u64,
     average_doc_len: f64,
@@ -199,10 +199,26 @@ pub(crate) fn validate(
     modifier: &Option<SearchModifier>,
     schema: Option<&Schema>,
 ) -> Result<Kind> {
-    search_string(value)?;
-    mode(modifier)?;
-    index_for(schema, columns)?;
+    let search = search_string(value)?;
+    let mode = mode(modifier)?;
+    let index = index_for(schema, columns)?;
+    validate_multi_value(index, search, mode)?;
     Ok(Kind::Float32)
+}
+
+fn validate_multi_value(index: &crate::types::Index, search: &str, mode: Mode) -> Result<()> {
+    if index.parser != "json_value" || index.columns.len() <= 1 {
+        return Ok(());
+    }
+    fn has_phrase(pattern: &Pattern) -> bool {
+        pattern.operator == Operator::Phrase || pattern.children.iter().any(has_phrase)
+    }
+    if mode == Mode::Natural || parse_boolean(search, true)?.iter().any(has_phrase) {
+        return Err(Error::unsupported(
+            "multi-column json_value natural language and phrase search are not implemented",
+        ));
+    }
+    Ok(())
 }
 
 impl crate::context::Fulltext for Statement<'_> {
@@ -230,8 +246,7 @@ impl crate::context::Fulltext for Statement<'_> {
             let prepared = Prepared::new(
                 self.view,
                 table,
-                index.columns.clone(),
-                index.parser == "json",
+                index,
                 search_string(value)?,
                 mode(modifier)?,
                 context.fulltext_relevancy_algorithm,
@@ -257,16 +272,16 @@ impl Prepared {
     fn new(
         view: &View<'_>,
         table: &str,
-        columns: Vec<usize>,
-        json_parser: bool,
+        index: &crate::types::Index,
         search: &str,
         mode: Mode,
         algorithm: &str,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Self> {
+        validate_multi_value(index, search, mode)?;
         let query = match mode {
             Mode::Natural => Query::Natural(parse_natural(search)?),
-            Mode::Boolean => Query::Boolean(parse_boolean(search)?),
+            Mode::Boolean => Query::Boolean(parse_boolean(search, index.parser == "json_value")?),
         };
         let keywords = match &query {
             Query::Natural(leaves) => leaves.len(),
@@ -282,8 +297,8 @@ impl Prepared {
             }
         };
         let mut prepared = Self {
-            columns,
-            json_parser,
+            columns: index.columns.clone(),
+            parser: index.parser.clone(),
             query,
             nrow: 0,
             average_doc_len: 0.0,
@@ -291,28 +306,36 @@ impl Prepared {
             bm25,
         };
         let mut total_doc_len = 0u64;
-        view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
-            check_cancel(cancel)?;
-            let Some(tokens) = prepared.tokens(&row, cancel)? else {
-                return Ok(true);
-            };
-            if tokens.is_empty() {
-                return Ok(true);
-            }
-            prepared.nrow = prepared.nrow.saturating_add(1);
-            total_doc_len = total_doc_len.saturating_add(tokens.len() as u64);
-            let counts = prepared.document_vector(&tokens);
-            for (index, count) in counts.into_iter().enumerate() {
-                if count > 0 {
-                    prepared.aggcnt[index] = prepared.aggcnt[index].saturating_add(1);
-                }
-            }
-            Ok(true)
+        let indexed = postings::documents(view, table, index, cancel, |tokens| {
+            prepared.accumulate(tokens, &mut total_doc_len);
         })?;
+        if !indexed {
+            view.for_each_row(table, cancel, None, None, None, &mut |(_, row)| {
+                check_cancel(cancel)?;
+                let Some(tokens) = prepared.tokens(&row, cancel)? else {
+                    return Ok(true);
+                };
+                prepared.accumulate(&tokens, &mut total_doc_len);
+                Ok(true)
+            })?;
+        }
         if prepared.nrow > 0 {
             prepared.average_doc_len = total_doc_len as f64 / prepared.nrow as f64;
         }
         Ok(prepared)
+    }
+
+    fn accumulate(&mut self, tokens: &[Token], total_doc_len: &mut u64) {
+        if tokens.is_empty() {
+            return;
+        }
+        self.nrow = self.nrow.saturating_add(1);
+        *total_doc_len = total_doc_len.saturating_add(tokens.len() as u64);
+        for (index, count) in self.document_vector(tokens).into_iter().enumerate() {
+            if count > 0 {
+                self.aggcnt[index] = self.aggcnt[index].saturating_add(1);
+            }
+        }
     }
 
     fn tokens(
@@ -320,9 +343,12 @@ impl Prepared {
         row: &[Cell],
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<Vec<Token>>> {
-        if self.json_parser {
+        if self.parser == "json_value" {
+            return json::value_columns(&self.columns, row, cancel);
+        }
+        if self.parser == "json" {
             return match row.get(self.columns[0]) {
-                Some(Cell::Json(value)) => json::tokens(value, cancel).map(Some),
+                Some(Cell::Json(value)) => json::tokens(value, false, cancel).map(Some),
                 Some(Cell::Null) | None => Ok(None),
                 _ => Err(Error::unsupported(
                     "FULLTEXT json parser requires a JSON column",
@@ -368,7 +394,9 @@ impl Prepared {
                 );
                 vec![count; result_count(&patterns[0])]
             }
-            Query::Boolean(patterns) => boolean_vector(patterns, tokens),
+            Query::Boolean(patterns) => {
+                boolean_vector(patterns, tokens, self.parser == "json_value")
+            }
         }
     }
 
@@ -961,20 +989,30 @@ fn assign_indices(pattern: &mut Pattern, index: &mut usize) {
     }
 }
 
-fn prepare_matchers(pattern: &mut Pattern) -> Result<()> {
+fn prepare_matchers(pattern: &mut Pattern, value_only: bool) -> Result<()> {
     match pattern.operator {
-        Operator::Text => pattern.matcher = parse_natural(&pattern.text)?,
+        Operator::Text => {
+            pattern.matcher = if value_only {
+                vec![Leaf {
+                    text: pattern.text.clone(),
+                    star: false,
+                    position: 0,
+                }]
+            } else {
+                parse_natural(&pattern.text)?
+            }
+        }
         Operator::Phrase => return Ok(()),
         _ => {
             for child in &mut pattern.children {
-                prepare_matchers(child)?;
+                prepare_matchers(child, value_only)?;
             }
         }
     }
     Ok(())
 }
 
-fn parse_boolean(input: &str) -> Result<Vec<Pattern>> {
+fn parse_boolean(input: &str, value_only: bool) -> Result<Vec<Pattern>> {
     let parsed = parse_boolean_raw(&crate::schema::fold_name(input))?;
     for pattern in &parsed {
         validate_pattern(pattern)?;
@@ -1033,7 +1071,7 @@ fn parse_boolean(input: &str) -> Result<Vec<Pattern>> {
     let mut index = 0usize;
     for pattern in &mut patterns {
         assign_indices(pattern, &mut index);
-        prepare_matchers(pattern)?;
+        prepare_matchers(pattern, value_only)?;
     }
     Ok(patterns)
 }
@@ -1090,9 +1128,16 @@ fn phrase_count(leaves: &[Leaf], tokens: &[Token]) -> usize {
         .count()
 }
 
-fn raw_count(pattern: &Pattern, tokens: &[Token]) -> u64 {
+fn raw_count(pattern: &Pattern, tokens: &[Token], value_only: bool) -> u64 {
     match pattern.operator {
-        Operator::Text => u64::from(phrase_count(&pattern.matcher, tokens) > 0),
+        Operator::Text => {
+            let count = phrase_count(&pattern.matcher, tokens) as u64;
+            if value_only {
+                count
+            } else {
+                u64::from(count > 0)
+            }
+        }
         Operator::Star => tokens
             .iter()
             .filter(|token| {
@@ -1109,11 +1154,17 @@ fn add_count(counts: &mut [u8], index: usize, count: u64) {
     counts[index] = counts[index].saturating_add(count.min(255) as u8);
 }
 
-fn emit_boolean(pattern: &Pattern, tokens: &[Token], bases: Option<&[u64]>, counts: &mut [u8]) {
+fn emit_boolean(
+    pattern: &Pattern,
+    tokens: &[Token],
+    bases: Option<&[u64]>,
+    counts: &mut [u8],
+    value_only: bool,
+) {
     let mut found = Vec::new();
     leaves(pattern, &mut found);
     for leaf in found {
-        let raw = raw_count(leaf, tokens);
+        let raw = raw_count(leaf, tokens, value_only);
         if let Some(bases) = bases {
             let count = bases.iter().fold(0u64, |sum, base| {
                 sum.saturating_add(base.saturating_mul(raw))
@@ -1125,7 +1176,7 @@ fn emit_boolean(pattern: &Pattern, tokens: &[Token], bases: Option<&[u64]>, coun
     }
 }
 
-fn boolean_vector(patterns: &[Pattern], tokens: &[Token]) -> Vec<u8> {
+fn boolean_vector(patterns: &[Pattern], tokens: &[Token], value_only: bool) -> Vec<u8> {
     let mut counts = vec![0; patterns.iter().map(result_count).sum()];
     let Some(first) = patterns.first() else {
         return counts;
@@ -1135,11 +1186,11 @@ fn boolean_vector(patterns: &[Pattern], tokens: &[Token]) -> Vec<u8> {
             let mut required = Vec::new();
             leaves(first, &mut required);
             let base = required.iter().fold(1u64, |product, leaf| {
-                product.saturating_mul(raw_count(leaf, tokens))
+                product.saturating_mul(raw_count(leaf, tokens, value_only))
             });
             add_count(&mut counts, first.index, base);
             for pattern in &patterns[1..] {
-                emit_boolean(pattern, tokens, Some(&[base]), &mut counts);
+                emit_boolean(pattern, tokens, Some(&[base]), &mut counts, value_only);
             }
         }
         Operator::Plus => {
@@ -1147,18 +1198,18 @@ fn boolean_vector(patterns: &[Pattern], tokens: &[Token]) -> Vec<u8> {
             leaves(first, &mut required);
             let bases = required
                 .iter()
-                .map(|leaf| raw_count(leaf, tokens))
+                .map(|leaf| raw_count(leaf, tokens, value_only))
                 .collect::<Vec<_>>();
             for (leaf, base) in required.into_iter().zip(&bases) {
                 add_count(&mut counts, leaf.index, *base);
             }
             for pattern in &patterns[1..] {
-                emit_boolean(pattern, tokens, Some(&bases), &mut counts);
+                emit_boolean(pattern, tokens, Some(&bases), &mut counts, value_only);
             }
         }
         _ => {
             for pattern in patterns {
-                emit_boolean(pattern, tokens, None, &mut counts);
+                emit_boolean(pattern, tokens, None, &mut counts, value_only);
             }
         }
     }

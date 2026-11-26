@@ -492,6 +492,11 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                                     .get(index.columns[0])
                                     .is_some_and(|field| field.kind == Kind::Json)
                         }
+                        "json_value" => index.columns.iter().all(|&column| {
+                            schema.fields.get(column).is_some_and(|field| {
+                                field.kind == Kind::Json || field.kind.is_text()
+                            })
+                        }),
                         "" | "default" | "ngram" => index.columns.iter().all(|&column| {
                             schema
                                 .fields

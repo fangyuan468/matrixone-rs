@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — FULLTEXT json_value 与评分候选
+
+- Added：JSON 或文本 JSON 列的 `json_value` 叶值匹配，以及独立建索引和普通持久建表内联索引的事务性倒排候选；多列限不依赖位置的布尔查询。
+- Changed：完成标记可用且预算允许时从 posting 重建评分语料统计；其余情况回退原行扫描。
+- Validation：redb FULLTEXT 集中测试 22 项通过，包含多列、事务回滚、重开及 default/json_value 倒排路径反证；redb 故障注入和进程强杀覆盖回填与更新的提交前后边界。完整门禁、Rocks、真实 MySQL 和官方回放尚未完成。
+- Limitations：候选未验收；多列 json_value 自然语言和短语、CLONE/临时表的倒排构建及部分 UTF-8 截断未实现。统计查询期从 posting 归并，可能回退基础表扫描；旧 reader 和跨模块格式/写入合流尚未验证。事务模块已复现普通写入后取消仍残留写集，全文共同写入口须联合复验。
+
 ### 2026-11-26 — 合流验证候选
 
 - Changed：合并 SQL 装载、事务、优化器、列批和溢写、检索、数据分支与 PITR。JOIN 的 DATE 运行时范围裁剪覆盖列批探测，并保留外连接的探测输入；全文 JOIN 保留原始来源绑定。

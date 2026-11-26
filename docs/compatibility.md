@@ -4,7 +4,7 @@ Rocks 事务在成功暂存 generation 后重新判定列布局和失效范围�
 
 **待验收候选（2026-11-26，单表 DELETE LIMIT）：** 在已有单表 DELETE 路径对 WHERE 筛选后的目标行数设上限，并复用行数表达式、权限、事务、外键及索引 owner；无 ORDER BY 的受限形状才进入该路径。ORDER BY、多表和 LIMIT 子查询继续拒绝，扫描仍受已有有界物化约束。实际验证和未覆盖项见历史模块 RESULT；此候选不代表 MO 完整 DELETE 或无主键 DATA BRANCH 能力已对齐。
 
-**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON、多列、`json_value` 尚不支持。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
+**Partially confirmed（2026-11-26，JSON 全文子范围）：** 单个 JSON 类型列的 `WITH PARSER json` 通过原全文评分 owner 对值分词，不使用持久 posting；文本型 JSON 和多列仍不支持。`json_value` 后续候选见本文件末尾。双后端内核 SQL 定向通过，真实 MySQL 和官方原文件待验证，不能据此声明 MO 兼容；进展见检索模块 RESULT。
 
 **Partially confirmed（2026-11-26，单表全文标量评分）：** 单表 WHERE 中作为标量操作数的 MATCH 使用实际语料分数，裸 MATCH、AND/OR/NOT 维持命中语义，零分命中仍可通过布尔过滤；不安全 posting 裁剪仍回退。JOIN WHERE/ON 的标量 MATCH 保持明确拒绝。固定 MO 源码绑定分数类型，隔离 4.2.8 参考镜像对部分标量比较等形状返回不支持，该镜像与固定源码构件等价尚未验证；完整边界和验收证据见检索模块 RESULT。
 
@@ -2421,3 +2421,7 @@ Candidate no-primary-key `DATA BRANCH DIFF` accepts unrelated equivalent tables 
 表级策略另支持 MO 的等价语法 `FOR DATABASE db TABLE t`；它复用同一持久规则，并不代表数据库级策略已实现。
 
 现有受限表级 PITR 增加普通 SQL 的 DROP/ALTER（含 IF EXISTS）与 h、d、mo、y 范围；策略按创建租户隔离，DROP 撤销表注册但暂不回收历史。旧小时策略按原格式读取，非小时策略令旧 reader 拒绝而非误解释。日历窗口按 UTC 计算；时间字符串仍按 UTC 解析，与 MO 服务本地时区存在差异。仅限单整数主键且无索引、外键、自增等既有限制；账户、库、集群、继承、SHOW、DDL 历史、已删除对象恢复和 GC 均未对齐。定向验证与官方原文件结果见任务 RESULT，不能将此子集视为完整 PITR 或生产持久性验收。
+
+# 2026-11-26 FULLTEXT json_value 与评分候选（未验收）
+
+JSON 或文本 JSON 列支持 `WITH PARSER json_value` 候选；叶值作为完整词而非 `json` parser 的二次分词，独立 CREATE INDEX 可回填现有事务性 posting，持久表内联索引也初始化完成标记。完成标记存在且归并在 16 MiB 预算内时，评分的文档数、长度与查询项频率从该事务快照的 posting 重建，否则回退扫描。固定 MO 同样在查询期从索引聚合统计，源码入口见 ADR 0152；Rust 查询仍对候选行重新分词复验，并扫描完整 posting，不能宣称执行计划或性能等价。CLONE、临时表、旧索引和部分形状仍无完成标记；多列只接受不依赖位置的布尔查询，多列自然语言和短语明确拒绝，MO 支持多列。截断拆开 UTF-8 字符时明确拒绝，与 MO 的字节截断不同；排名数值与 MO 的完整差异尚未核验。redb 定向测试、索引路径反证及回填/更新的注入失败和进程强杀恢复通过；Rocks、真实 MySQL、原版官方 SQL、旧 reader、普通写取消原子性、物理断电和完整门禁均未验收。相关格式和共享写入口须与并行模块协调，详见 ADR 0152 与本任务收据。

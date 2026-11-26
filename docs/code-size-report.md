@@ -77,9 +77,9 @@
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 3068 |
 | [crates/kernel/src/foreign_key_write_tests.rs](../crates/kernel/src/foreign_key_write_tests.rs) | 215 |
 | [crates/kernel/src/foreign_keys.rs](../crates/kernel/src/foreign_keys.rs) | 428 |
-| [crates/kernel/src/fulltext.rs](../crates/kernel/src/fulltext.rs) | 1252 |
-| [crates/kernel/src/fulltext/json.rs](../crates/kernel/src/fulltext/json.rs) | 88 |
-| [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 553 |
+| [crates/kernel/src/fulltext.rs](../crates/kernel/src/fulltext.rs) | 1303 |
+| [crates/kernel/src/fulltext/json.rs](../crates/kernel/src/fulltext/json.rs) | 135 |
+| [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 790 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1980 |
 | [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 5756 |
@@ -110,13 +110,13 @@
 | [crates/kernel/src/rocks/history.rs](../crates/kernel/src/rocks/history.rs) | 2406 |
 | [crates/kernel/src/rocks/table.rs](../crates/kernel/src/rocks/table.rs) | 988 |
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 692 |
-| [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1550 |
+| [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1555 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 564 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 956 |
 | [crates/kernel/src/snapshots.rs](../crates/kernel/src/snapshots.rs) | 2210 |
 | [crates/kernel/src/sort.rs](../crates/kernel/src/sort.rs) | 60 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5841 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 2116 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 2121 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 784 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -141,8 +141,8 @@
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 222 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 1313 |
 | [crates/kernel/src/window.rs](../crates/kernel/src/window.rs) | 386 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 4159 |
-| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2498 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 4179 |
+| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 2535 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 280 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 641 |
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 241 |
@@ -196,7 +196,7 @@
 | [crates/kernel/tests/extended_grant_options.rs](../crates/kernel/tests/extended_grant_options.rs) | 541 |
 | [crates/kernel/tests/foreign_keys.rs](../crates/kernel/tests/foreign_keys.rs) | 543 |
 | [crates/kernel/tests/format_math.rs](../crates/kernel/tests/format_math.rs) | 877 |
-| [crates/kernel/tests/fulltext.rs](../crates/kernel/tests/fulltext.rs) | 1294 |
+| [crates/kernel/tests/fulltext.rs](../crates/kernel/tests/fulltext.rs) | 1625 |
 | [crates/kernel/tests/generate_series.rs](../crates/kernel/tests/generate_series.rs) | 430 |
 | [crates/kernel/tests/hyphen_identifiers.rs](../crates/kernel/tests/hyphen_identifiers.rs) | 232 |
 | [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
@@ -521,6 +521,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 514 个代码文件，201144 行。
+合计 514 个代码文件，201744 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

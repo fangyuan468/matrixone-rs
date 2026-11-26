@@ -301,7 +301,10 @@ pub(crate) fn bind_fulltext_options(extracted: &IndexOptions) -> Result<IndexOpt
     let mut options = extracted.clone();
     options.algorithm = "fulltext".into();
     options.parser = options.parser.to_ascii_lowercase();
-    if !matches!(options.parser.as_str(), "" | "default" | "ngram" | "json") {
+    if !matches!(
+        options.parser.as_str(),
+        "" | "default" | "ngram" | "json" | "json_value"
+    ) {
         return Err(Error::unsupported(format!(
             "Fulltext parser {} not supported",
             options.parser
@@ -908,14 +911,16 @@ pub(crate) fn index_definitions(
                 ));
             }
             if fulltext {
-                let supported = if options.parser == "json" {
+                let supported = if options.parser == "json_value" {
+                    fields[index].kind == Kind::Json || fields[index].kind.is_text()
+                } else if options.parser == "json" {
                     fields[index].kind == Kind::Json
                 } else {
                     fields[index].kind.is_text()
                 };
                 if !supported {
                     return Err(Error::unsupported(
-                        "fulltext index supports text with default/ngram or one JSON column with json parser",
+                        "fulltext index supports text with default/ngram, one JSON column with json, or JSON/text columns with json_value",
                     ));
                 }
             } else if ivfflat {

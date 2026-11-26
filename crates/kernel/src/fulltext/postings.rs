@@ -1,19 +1,24 @@
-//! Durable default-parser posting lists. A marker makes legacy indexes scan-only.
+//! Durable posting lists. A marker makes legacy indexes scan-only.
 use super::{
-    Mode, Operator, Pattern, index_for, mode, parse_boolean, parse_natural, search_string, tokenize,
+    Mode, Operator, Pattern, Token, index_for, mode, parse_boolean, parse_natural, search_string,
+    tokenize,
 };
 use crate::context::EvalContext;
 use crate::kv::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use crate::storage::{FORMAT, View};
 use crate::types::{Cell, Error, Index, MAX_SCAN, Result, Row, Schema, check_cancel, storage};
 use sqlparser::ast::{BinaryOperator, Expr};
-use std::{collections::BTreeSet, fmt::Write as _, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    sync::atomic::AtomicBool,
+};
 
 const POSTINGS: TableDefinition<&str, u8> = TableDefinition::new("fulltext_postings_v1");
 const VERSION: u64 = 80;
 
 pub(crate) fn eligible(index: &Index) -> bool {
-    index.is_fulltext() && matches!(index.parser.as_str(), "" | "default")
+    index.is_fulltext() && matches!(index.parser.as_str(), "" | "default" | "json_value")
 }
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -81,30 +86,47 @@ fn unhex(input: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(storage)
 }
 
-fn keys(table: &str, index: &Index, row_key: &str, row: &Row) -> Result<Vec<String>> {
+fn keys(
+    table: &str,
+    index: &Index,
+    row_key: &str,
+    row: &Row,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
     let prefix = prefix(table, index)?;
     let row_id = row_key
         .strip_prefix(&format!("{table}/"))
         .ok_or_else(|| storage("invalid fulltext row key"))?;
-    let mut content = String::new();
-    for (position, &column) in index.columns.iter().enumerate() {
-        if position > 0 {
-            content.push('\n');
+    let tokens = if index.parser == "json_value" {
+        super::json::value_columns(&index.columns, row, cancel)?.unwrap_or_default()
+    } else {
+        let mut content = String::new();
+        for (position, &column) in index.columns.iter().enumerate() {
+            if position > 0 {
+                content.push('\n');
+            }
+            match row.get(column) {
+                Some(Cell::Text(value)) => content.push_str(value),
+                Some(Cell::Null) => return Ok(Vec::new()),
+                _ => return Err(storage("invalid fulltext indexed row")),
+            }
         }
-        match row.get(column) {
-            Some(Cell::Text(value)) => content.push_str(value),
-            Some(Cell::Null) => return Ok(Vec::new()),
-            _ => return Err(storage("invalid fulltext indexed row")),
-        }
-    }
-    Ok(tokenize(&content)
+        tokenize(&content)
+    };
+    Ok(tokens
         .into_iter()
-        .map(|token| {
+        .enumerate()
+        .map(|(ordinal, token)| {
             format!(
-                "{prefix}w/{}/{}/{:08x}",
+                "{prefix}w/{}/{}/{:08x}{}",
                 hex(token.text.as_bytes()),
                 hex(row_id.as_bytes()),
-                token.position as u32
+                token.position as u32,
+                if index.parser == "json_value" {
+                    format!("{ordinal:08x}")
+                } else {
+                    String::new()
+                }
             )
         })
         .collect())
@@ -125,7 +147,7 @@ pub(crate) fn backfill(
     let mut size = 0usize;
     for (key, row) in rows {
         check_cancel(cancel)?;
-        for entry in keys(table, index, key, row)? {
+        for entry in keys(table, index, key, row, cancel)? {
             size = size.saturating_add(entry.len());
             if size > MAX_SCAN {
                 return Err(Error::resource(
@@ -173,7 +195,7 @@ pub(crate) fn prepare(
             check_cancel(cancel)?;
             if let Some(old) = rows.get(key.as_str()).map_err(storage)? {
                 let row: Row = serde_json::from_slice(old.value()).map_err(storage)?;
-                for entry in keys(table, index, key, &row)? {
+                for entry in keys(table, index, key, &row, cancel)? {
                     if entries.get(entry.as_str()).map_err(storage)?.is_none() {
                         return Err(storage("missing fulltext posting"));
                     }
@@ -183,7 +205,7 @@ pub(crate) fn prepare(
             }
             if let Some(value) = value {
                 let row: Row = serde_json::from_slice(value).map_err(storage)?;
-                for entry in keys(table, index, key, &row)? {
+                for entry in keys(table, index, key, &row, cancel)? {
                     size = size.saturating_add(entry.len());
                     insert.push(entry);
                 }
@@ -227,6 +249,88 @@ pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -
     let start = prefix(table, index)?;
     let end = format!("{start}\u{7f}");
     cleanup_range(tx, &start, &end)
+}
+
+// Reconstruct the corpus from the same snapshot as the query. Return false
+// without invoking the callback when this optional path cannot be used.
+pub(super) fn documents(
+    view: &View<'_>,
+    table: &str,
+    index: &Index,
+    cancel: &AtomicBool,
+    mut visit: impl FnMut(&[Token]),
+) -> Result<bool> {
+    if view.format_version()? < VERSION
+        || view.temporary(table)?.is_some()
+        || !eligible(index)
+        || index.id.is_none()
+    {
+        return Ok(false);
+    }
+    fn read(
+        table: &impl ReadableTable<&'static str, u8>,
+        prefix: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<BTreeMap<String, Vec<Token>>>> {
+        if table
+            .get(format!("{prefix}!").as_str())
+            .map_err(storage)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let start = format!("{prefix}w/");
+        let end = format!("{start}\u{7f}");
+        let mut docs: BTreeMap<String, Vec<Token>> = BTreeMap::new();
+        let mut size = 0usize;
+        for item in table.range(start.as_str()..end.as_str()).map_err(storage)? {
+            check_cancel(cancel)?;
+            let (key, _) = item.map_err(storage)?;
+            let mut parts = key
+                .value()
+                .strip_prefix(&start)
+                .ok_or_else(|| storage("invalid fulltext posting"))?
+                .split('/');
+            let word = parts
+                .next()
+                .ok_or_else(|| storage("invalid fulltext word"))?;
+            let row = parts
+                .next()
+                .ok_or_else(|| storage("invalid fulltext row"))?;
+            let position = parts
+                .next()
+                .ok_or_else(|| storage("invalid fulltext position"))?;
+            if parts.next().is_some() {
+                return Err(storage("invalid fulltext posting"));
+            }
+            size = size.saturating_add(key.value().len() + std::mem::size_of::<Token>() + 128);
+            if size > MAX_SCAN {
+                return Ok(None);
+            }
+            if position.len() != 8 && position.len() != 16 {
+                return Err(storage("invalid fulltext position"));
+            }
+            let position = u32::from_str_radix(&position[..8], 16).map_err(storage)? as i32;
+            docs.entry(row.to_owned()).or_default().push(Token {
+                text: unhex(word)?,
+                position,
+            });
+        }
+        Ok(Some(docs))
+    }
+    let prefix = prefix(&view.read_key(table)?, index)?;
+    let docs = match view {
+        View::Read(tx, _, _) => read(&tx.open_table(POSTINGS).map_err(storage)?, &prefix, cancel)?,
+        View::Write(tx, _, _) => read(&tx.open_table(POSTINGS).map_err(storage)?, &prefix, cancel)?,
+    };
+    let Some(docs) = docs else {
+        return Ok(false);
+    };
+    for tokens in docs.values() {
+        check_cancel(cancel)?;
+        visit(tokens);
+    }
+    Ok(true)
 }
 
 pub(crate) fn candidates(
@@ -356,7 +460,7 @@ pub(crate) fn candidates(
             terms.push((first.text.clone(), first.star));
         }
         Mode::Boolean => {
-            let patterns = parse_boolean(search)?;
+            let patterns = parse_boolean(search, index.parser == "json_value")?;
             // The first + or JOIN supplies the base for every emitted score.
             // Otherwise all positive alternatives must be included. NOT never
             // creates a score on its own (pkg/fulltext/sql.go).
