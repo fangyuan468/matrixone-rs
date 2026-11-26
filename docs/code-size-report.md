@@ -38,12 +38,12 @@
 | [crates/kernel/src/datetime.rs](../crates/kernel/src/datetime.rs) | 190 |
 | [crates/kernel/src/decimal.rs](../crates/kernel/src/decimal.rs) | 1685 |
 | [crates/kernel/src/default_expr.rs](../crates/kernel/src/default_expr.rs) | 105 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 3293 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 3332 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 213 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 785 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
 | [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 1098 |
-| [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 346 |
+| [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 368 |
 | [crates/kernel/src/engine/login_control.rs](../crates/kernel/src/engine/login_control.rs) | 529 |
 | [crates/kernel/src/engine/multi_update.rs](../crates/kernel/src/engine/multi_update.rs) | 411 |
 | [crates/kernel/src/engine/password_history.rs](../crates/kernel/src/engine/password_history.rs) | 219 |
@@ -92,7 +92,7 @@
 | [crates/kernel/src/labels.rs](../crates/kernel/src/labels.rs) | 517 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 99 |
 | [crates/kernel/src/like.rs](../crates/kernel/src/like.rs) | 118 |
-| [crates/kernel/src/load.rs](../crates/kernel/src/load.rs) | 1354 |
+| [crates/kernel/src/load.rs](../crates/kernel/src/load.rs) | 1398 |
 | [crates/kernel/src/number_format.rs](../crates/kernel/src/number_format.rs) | 157 |
 | [crates/kernel/src/numeric_cast.rs](../crates/kernel/src/numeric_cast.rs) | 304 |
 | [crates/kernel/src/object_ids.rs](../crates/kernel/src/object_ids.rs) | 223 |
@@ -213,7 +213,7 @@
 | [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 508 |
 | [crates/kernel/tests/limit.rs](../crates/kernel/tests/limit.rs) | 255 |
 | [crates/kernel/tests/load_parquet.rs](../crates/kernel/tests/load_parquet.rs) | 471 |
-| [crates/kernel/tests/load_text.rs](../crates/kernel/tests/load_text.rs) | 1638 |
+| [crates/kernel/tests/load_text.rs](../crates/kernel/tests/load_text.rs) | 1722 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 1173 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
@@ -343,7 +343,7 @@
 | [internal/gateway/insert_select_test.go](../internal/gateway/insert_select_test.go) | 37 |
 | [internal/gateway/integer_32_test.go](../internal/gateway/integer_32_test.go) | 62 |
 | [internal/gateway/json_test.go](../internal/gateway/json_test.go) | 234 |
-| [internal/gateway/local_load_test.go](../internal/gateway/local_load_test.go) | 404 |
+| [internal/gateway/local_load_test.go](../internal/gateway/local_load_test.go) | 416 |
 | [internal/gateway/login_control_test.go](../internal/gateway/login_control_test.go) | 173 |
 | [internal/gateway/long_data_budget_test.go](../internal/gateway/long_data_budget_test.go) | 229 |
 | [internal/gateway/mysqlproto/auth.go](../internal/gateway/mysqlproto/auth.go) | 184 |
@@ -526,6 +526,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 519 个代码文件，202448 行。
+合计 519 个代码文件，202649 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

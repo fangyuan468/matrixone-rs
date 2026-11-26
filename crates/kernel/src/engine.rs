@@ -1317,6 +1317,7 @@ impl Session {
             return Err(error);
         }
         let like_patterns = crate::like::Patterns::default();
+        let load_variables: crate::load::LoadVariables = Default::default();
         let regexp_patterns = crate::regexp::Patterns::default();
         let spill_budget = crate::context::SpillBudget::default();
         let protected_databases_global = self.engine.protected_databases_global(self.tenant);
@@ -1890,8 +1891,14 @@ impl Session {
                             ..context
                         };
                         crate::write::validate_prepare(&command, &view, context)?;
-                        let (command, _) =
-                            insert_select::materialize(self, command, &view, context, true)?;
+                        let (command, _) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            true,
+                            &load_variables,
+                        )?;
                         Ok(command)
                     })?;
                     return Ok(Reply {
@@ -1931,8 +1938,14 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let (command, selected_rows) =
-                            insert_select::materialize(self, command, &view, context, false)?;
+                        let (command, selected_rows) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            false,
+                            &load_variables,
+                        )?;
                         self.temporary
                             .as_ref()
                             .expect("temporary create initializes session storage")
@@ -1997,8 +2010,14 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let (command, selected_rows) =
-                            insert_select::materialize(self, command, &view, context, false)?;
+                        let (command, selected_rows) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            false,
+                            &load_variables,
+                        )?;
                         #[cfg(feature = "rocks-sql")]
                         if let Some(plan) = crate::write::generation_load_candidate(
                             &command,
@@ -2105,8 +2124,14 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
-                    let (command, selected_rows) =
-                        insert_select::materialize(self, command, &view, context, false)?;
+                    let (command, selected_rows) = insert_select::materialize(
+                        self,
+                        command,
+                        &view,
+                        context,
+                        false,
+                        &load_variables,
+                    )?;
                     let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     'persistent_write: {
                         #[cfg(feature = "rocks-sql")]
@@ -2245,6 +2270,20 @@ impl Session {
             result = self.finish_transaction(false).and(result);
         }
         if let Ok(reply) = &mut result {
+            for (name, value) in std::mem::take(
+                &mut *load_variables
+                    .lock()
+                    .map_err(|_| storage("LOAD DATA variables lock poisoned"))?,
+            ) {
+                self.user_variables.insert(
+                    name,
+                    crate::user_variable::UserVariable::new(
+                        value,
+                        crate::types::Kind::Text,
+                        &self.time_zone,
+                    ),
+                );
+            }
             if !prepare {
                 if let Some(name) = dropped_database {
                     restored_databases.push((self.tenant, name));

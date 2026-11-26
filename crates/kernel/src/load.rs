@@ -18,9 +18,9 @@ use sqlparser::{
     tokenizer::{Token, TokenWithSpan, Whitespace},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Read},
-    sync::{Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -55,21 +55,45 @@ pub(crate) struct TextInput {
     pub source: TextSource,
     pub columns: Vec<TextColumn>,
     pub strict: bool,
+    pub variables: LoadVariables,
 }
 
 pub(crate) struct TextColumn {
     kind: Kind,
     ordinary_double: bool,
+    variable: Option<String>,
 }
 
-pub(crate) fn text_columns(schema: &Schema, columns: &[usize]) -> Vec<TextColumn> {
-    columns
+pub(crate) type LoadVariables = Arc<Mutex<BTreeMap<String, Cell>>>;
+
+pub(crate) fn text_columns(
+    schema: &Schema,
+    columns: &[usize],
+    names: &[Ident],
+) -> Result<Vec<TextColumn>> {
+    let mut indices = columns.iter();
+    let mut field = |index: &usize| {
+        let field = &schema.fields[*index];
+        TextColumn {
+            kind: field.kind.clone(),
+            ordinary_double: field.kind == Kind::Float && field.float_display.is_none(),
+            variable: None,
+        }
+    };
+    if names.is_empty() {
+        return Ok(columns.iter().map(field).collect());
+    }
+    names
         .iter()
-        .map(|index| {
-            let field = &schema.fields[*index];
-            TextColumn {
-                kind: field.kind.clone(),
-                ordinary_double: field.kind == Kind::Float && field.float_display.is_none(),
+        .map(|name| {
+            if name.quote_style.is_none() && name.value.starts_with('@') {
+                Ok(TextColumn {
+                    kind: Kind::Text,
+                    ordinary_double: false,
+                    variable: Some(crate::variables::user_variable(name)?),
+                })
+            } else {
+                indices.next().map(&mut field).ok_or_else(invalid_statement)
             }
         })
         .collect()
@@ -257,9 +281,7 @@ impl LoadParser {
         loop {
             let column = self.identifier()?;
             if column.quote_style.is_none() && column.value.starts_with('@') {
-                return Err(unsupported(
-                    "LOAD DATA variable columns are not implemented",
-                ));
+                crate::variables::user_variable(&column)?;
             }
             columns.push(column);
             if self.consume(&Token::RParen) {
@@ -1176,7 +1198,7 @@ fn read_text<R: BufRead>(
     columns: &[TextColumn],
     strict: bool,
     row_limit: Option<usize>,
-    cancel: &AtomicBool,
+    (cancel, variables): (&AtomicBool, &LoadVariables),
     mut sink: impl FnMut(Vec<Row>) -> Result<()>,
 ) -> Result<()> {
     let requested_workers = if source.parallel {
@@ -1243,6 +1265,26 @@ fn read_text<R: BufRead>(
             max_batch_rows = max_batch_rows.max(rows.len());
             let count = rows.len();
             let writing = std::time::Instant::now();
+            let rows = if columns.iter().any(|column| column.variable.is_some()) {
+                let mut vars = variables.lock().map_err(|_| object_failure())?;
+                rows.into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .zip(columns)
+                            .filter_map(|(value, column)| {
+                                if let Some(name) = &column.variable {
+                                    vars.insert(name.clone(), value);
+                                    None
+                                } else {
+                                    Some(value)
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect()
+            } else {
+                rows
+            };
             sink(rows)?;
             write_time += writing.elapsed();
             written_rows += count;
@@ -1285,7 +1327,7 @@ pub(crate) fn stream_text(
         &input.columns,
         input.strict,
         None,
-        cancel,
+        (cancel, &input.variables),
         sink,
     )
 }
@@ -1306,6 +1348,8 @@ pub(crate) fn rows(
     columns: &[usize],
     strict: bool,
     cancel: &AtomicBool,
+    names: &[Ident],
+    variables: &LoadVariables,
 ) -> Result<Vec<Row>> {
     match source {
         LoadSource::Text(source) => {
@@ -1327,14 +1371,14 @@ pub(crate) fn rows(
                 bounded_local_read(&source.path, cancel)?
             };
             let mut rows = Vec::new();
-            let columns = text_columns(schema, columns);
+            let columns = text_columns(schema, columns, names)?;
             read_text(
                 BufReader::new(bytes.as_ref()),
                 source,
                 &columns,
                 strict,
                 Some(MAX_ROWS),
-                cancel,
+                (cancel, variables),
                 |batch| {
                     rows.extend(batch);
                     Ok(())

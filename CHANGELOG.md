@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-26 — LOAD 文本变量列和 LOCAL 字段数
+
+- Added：文本 LOAD 的列清单可混排表列和 `@` 用户变量，按输入字段顺序分发；成功后会话可读取最后一行的变量值，失败不发布变量值，显式事务回滚表写入但不回滚会话变量。LOCAL 与服务器文件共用文本解析。
+- Fixed：LOCAL 文本导入按固定 MO 的 external reader 忽略严格模式字段数检查；服务器文件仍沿用会话严格模式。
+- Validation：redb 真实 mysql 客户端和内核定向测试通过；pristine 官方 `load_data.sql` 同后端由 226 通过/137 失败/2 忽略变为 250 通过/113 失败/2 忽略，指定的十条 LOCAL 语句通过。完整门禁未运行。
+- Limitations：固定 MO 的变量列源码标记为跳过字段，未确认其会话变量赋值；本实现赋值是本轮明确需求，不能声明与 MO 该行为一致。LOAD `SET`、纯变量列及 Parquet 变量列仍拒绝，Rocks 新源码与事务提交阶段取消尚待合流验证，其他 LOAD 兼容差异仍在。
+
 ### 2026-11-26 — 客户端文本 LOAD（部分验收）
 
 - Added：MySQL LOCAL 能力协商与客户端分包接收，使用有界流和已有文本解析、写事务及 generation 暂存；空包完成，断连和取消作为错误。可通过 `--disable-local-infile` 禁用。ABI 增至 14.1。

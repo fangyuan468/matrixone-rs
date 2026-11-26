@@ -241,6 +241,18 @@ func TestLocalLoadRealMysqlAndDisconnect(t *testing.T) {
 	if out, err := run("1", "SELECT id,value FROM local_t ORDER BY id"); err != nil || strings.TrimSpace(out) != "1\tone\n2\ttwo" {
 		t.Fatalf("rollback rows: %v: %s", err, out)
 	}
+	execSQL(t, db, "CREATE TABLE local_vars(id INT PRIMARY KEY, value TEXT)")
+	varsPath := filepath.Join(t.TempDir(), "variables.csv")
+	if err := os.WriteFile(varsPath, []byte("first,7,seven\nlast,8,eight\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, local := range []string{"LOCAL ", ""} {
+		query := fmt.Sprintf("BEGIN; LOAD DATA %sINFILE '%s' INTO TABLE local_vars FIELDS TERMINATED BY ',' (@skip,id,value); SELECT @skip; SELECT id,value FROM local_vars ORDER BY id; ROLLBACK; SELECT count(*) FROM local_vars", local, varsPath)
+		out, err := run("1", query)
+		if err != nil || strings.TrimSpace(out) != "last\n7\tseven\n8\teight\n0" {
+			t.Fatalf("%svariable mapping and rollback: %v: %s", local, err, out)
+		}
+	}
 	if out, err := run("0", statement); err == nil {
 		t.Fatalf("disabled client accepted local file: %s", out)
 	}
