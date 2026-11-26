@@ -94,6 +94,17 @@ impl Rule {
     }
 }
 
+pub(crate) struct NewHistoryPolicy<'a> {
+    pub(crate) policy_key: &'a str,
+    pub(crate) table: &'a str,
+    pub(crate) id: u64,
+    pub(crate) hours: u32,
+    pub(crate) unit: &'a str,
+    pub(crate) if_not_exists: bool,
+    pub(crate) account_name: &'a str,
+    pub(crate) level: &'a str,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Policy {
     table: String,
@@ -200,8 +211,6 @@ impl Pending {
         self.policies.replace(saved.policies.borrow().clone());
         self.rows.replace(saved.rows.borrow().clone());
         self.dropped.replace(saved.dropped.borrow().clone());
-        #[cfg(test)]
-        self.clock.set(saved.clock.get());
     }
 }
 
@@ -994,17 +1003,17 @@ impl WriteTransaction {
         Ok(())
     }
 
-    pub(crate) fn create_history_policy(
-        &self,
-        policy_key: &str,
-        table: &str,
-        id: u64,
-        hours: u32,
-        unit: &str,
-        if_not_exists: bool,
-        account_name: &str,
-        level: &str,
-    ) -> Result<()> {
+    pub(crate) fn create_history_policy(&self, policy: NewHistoryPolicy<'_>) -> Result<()> {
+        let NewHistoryPolicy {
+            policy_key,
+            table,
+            id,
+            hours,
+            unit,
+            if_not_exists,
+            account_name,
+            level,
+        } = policy;
         let policy_key = key(POLICY, policy_key.as_bytes());
         if self
             .tx

@@ -514,16 +514,16 @@ pub(super) fn execute(
                     )
                 }
             };
-            tx.create_history_policy(
-                &crate::storage::tenant_key(session.tenant, name),
-                &physical,
+            tx.create_history_policy(crate::rocks::history::NewHistoryPolicy {
+                policy_key: &crate::storage::tenant_key(session.tenant, name),
+                table: &physical,
                 id,
-                *hours,
+                hours: *hours,
                 unit,
-                *if_not_exists,
-                &publication::account_name(&view, target_tenant)?,
+                if_not_exists: *if_not_exists,
+                account_name: &publication::account_name(&view, target_tenant)?,
                 level,
-            )
+            })
             .map_err(invalid)?;
             check_cancel(&session.cancel)?;
             tx.commit()
