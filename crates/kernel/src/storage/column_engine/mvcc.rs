@@ -210,7 +210,7 @@ impl<'a> Publisher<'a> {
     }
 
     /// Commit through the SQL owner's existing RocksDB transaction. The
-    /// watermark lock serializes version assignment through WAL commit.
+    /// commit gate serializes version assignment through WAL commit.
     /// The callback may use this transaction only, with bounded changes and
     /// all necessary SQL conflict locks held by the caller. Retry uses
     /// the original ID only for a retry of the same logical transaction. If it
@@ -225,48 +225,53 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
-        let prepare = || -> io::Result<(u64, bool)> {
-            let current = read_u64(tx.column_lock(WATERMARK)?)?
-                .ok_or_else(|| invalid("missing column commit watermark"))?;
-            let result_key = txn_key(id);
-            if let Some(existing) = read_u64(tx.column_get(&result_key)?)? {
-                if existing == 0 || existing > current {
-                    return Err(invalid("column transaction result exceeds watermark"));
+        match tx.with_commit_lock(|tx| {
+            let prepare = || -> io::Result<(u64, bool)> {
+                let current = read_u64(tx.column_lock(WATERMARK)?)?
+                    .ok_or_else(|| invalid("missing column commit watermark"))?;
+                let result_key = txn_key(id);
+                if let Some(existing) = read_u64(tx.column_get(&result_key)?)? {
+                    if existing == 0 || existing > current {
+                        return Err(invalid("column transaction result exceeds watermark"));
+                    }
+                    return Ok((existing, false));
                 }
-                return Ok((existing, false));
-            }
-            if let Some(ref generation) = generation {
-                let key = generation_key(generation.scope);
-                let actual = read_u64(tx.column_get(key)?)?.unwrap_or(0);
-                if actual != generation.expected || generation.next <= actual {
-                    return Err(io::Error::other("column layout generation conflict"));
+                if let Some(ref generation) = generation {
+                    let key = generation_key(generation.scope);
+                    let actual = read_u64(tx.column_get(key)?)?.unwrap_or(0);
+                    if actual != generation.expected || generation.next <= actual {
+                        return Err(io::Error::other("column layout generation conflict"));
+                    }
                 }
+                let seq = current
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("column commit sequence exhausted"))?;
+                apply(&tx, seq)?;
+                if let Some(generation) = generation {
+                    tx.column_put(
+                        generation_key(generation.scope),
+                        generation.next.to_be_bytes(),
+                    )?;
+                }
+                if let Some(root) = root {
+                    tx.column_put(ROOT, root.to_be_bytes())?;
+                }
+                tx.column_put(WATERMARK, seq.to_be_bytes())?;
+                tx.column_put(result_key, seq.to_be_bytes())?;
+                Ok((seq, true))
+            };
+            let seq = match prepare() {
+                Ok((seq, false)) => return CommitOutcome::Committed(seq),
+                Ok((seq, true)) => seq,
+                Err(error) => return CommitOutcome::Rejected(error),
+            };
+            match tx.commit_locked() {
+                Ok(()) => CommitOutcome::Committed(seq),
+                Err(error) => CommitOutcome::Unknown(error),
             }
-            let seq = current
-                .checked_add(1)
-                .ok_or_else(|| invalid("column commit sequence exhausted"))?;
-            apply(&tx, seq)?;
-            if let Some(generation) = generation {
-                tx.column_put(
-                    generation_key(generation.scope),
-                    generation.next.to_be_bytes(),
-                )?;
-            }
-            if let Some(root) = root {
-                tx.column_put(ROOT, root.to_be_bytes())?;
-            }
-            tx.column_put(WATERMARK, seq.to_be_bytes())?;
-            tx.column_put(result_key, seq.to_be_bytes())?;
-            Ok((seq, true))
-        };
-        let seq = match prepare() {
-            Ok((seq, false)) => return CommitOutcome::Committed(seq),
-            Ok((seq, true)) => seq,
-            Err(error) => return CommitOutcome::Rejected(error),
-        };
-        match tx.commit() {
-            Ok(()) => CommitOutcome::Committed(seq),
-            Err(error) => CommitOutcome::Unknown(error),
+        }) {
+            Ok(outcome) => outcome,
+            Err(error) => CommitOutcome::Rejected(error),
         }
     }
 }
