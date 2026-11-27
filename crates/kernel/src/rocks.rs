@@ -6,6 +6,7 @@ use rocksdb::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -43,6 +44,15 @@ struct Inner {
     // True after an auxiliary write has an uncertain sync outcome.
     column_aux: Mutex<bool>,
     column_candidate: AtomicBool,
+    column_protection: Mutex<ColumnProtection>,
+    #[cfg(test)]
+    fail_column_gc_sync: AtomicBool,
+}
+
+#[derive(Default)]
+struct ColumnProtection {
+    snapshots: BTreeMap<u64, usize>,
+    seals: BTreeMap<u64, usize>,
 }
 
 #[derive(Default)]
@@ -190,6 +200,9 @@ impl Builder {
             commit: Mutex::new(()),
             column_aux: Mutex::new(false),
             column_candidate: AtomicBool::new(false),
+            column_protection: Mutex::new(ColumnProtection::default()),
+            #[cfg(test)]
+            fail_column_gc_sync: AtomicBool::new(false),
         })))
     }
 }
@@ -250,6 +263,62 @@ fn service_creation_checkpoint(stage: &str) -> Result<()> {
 impl Database {
     pub(crate) fn enable_column_candidate(&self) {
         self.0.column_candidate.store(true, Ordering::Release);
+    }
+    pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
+        let protection = self
+            .0
+            .column_protection
+            .lock()
+            .map_err(|_| io::Error::other("column protection poisoned"))?;
+        if let Some((&oldest, _)) = protection.snapshots.first_key_value() {
+            return Ok(oldest);
+        }
+        let value = self
+            .0
+            .db
+            .get(b"\x05column/\x01\x09\x01")
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("missing column commit watermark"))?;
+        let bytes: [u8; 8] = value
+            .as_slice()
+            .try_into()
+            .map_err(|_| io::Error::other("invalid column commit watermark"))?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+    #[cfg(test)]
+    pub(crate) fn fail_next_column_gc_sync(&self) {
+        self.0.fail_column_gc_sync.store(true, Ordering::Release);
+    }
+    /// Excludes writers and snapshot/lease registration during one GC phase.
+    /// The sole permitted snapshot is the one owned by this exclusive writer.
+    pub(crate) fn column_gc_phase<T>(
+        &self,
+        action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.begin_write()?;
+        let state = self
+            .0
+            .column_protection
+            .lock()
+            .map_err(|_| io::Error::other("column protection poisoned"))?;
+        if state.snapshots.values().sum::<usize>() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "active snapshots prevent column GC",
+            ));
+        }
+        // A previous sync may have returned an unknown outcome while its
+        // changes remained visible. Persist the entire WAL before trusting
+        // the visible catalog as evidence for an irreversible unlink.
+        #[cfg(test)]
+        if self.0.fail_column_gc_sync.swap(false, Ordering::AcqRel) {
+            return Err(io::Error::other("injected column GC WAL sync failure"));
+        }
+        self.0.db.flush_wal(true).map_err(io::Error::other)?;
+        let result = action(&tx, &state.seals)?;
+        drop(state);
+        tx.commit()?;
+        Ok(result)
     }
     pub(crate) fn builder() -> Builder {
         Builder { cache: 8 << 20 }
@@ -375,8 +444,58 @@ pub(crate) struct ReadTransaction {
     snapshot: SnapshotWithThreadMode<'static, TransactionDB>,
     _owner: Arc<Inner>,
     pub(crate) column_access: AtomicBool,
+    column_watermark: u64,
+}
+
+pub(crate) struct PendingSeal {
+    owner: Arc<Inner>,
+    id: u64,
+}
+impl Drop for PendingSeal {
+    fn drop(&mut self) {
+        let mut state = self
+            .owner
+            .column_protection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let count = state.seals.get_mut(&self.id).expect("registered seal");
+        *count -= 1;
+        if *count == 0 {
+            state.seals.remove(&self.id);
+        }
+    }
+}
+
+impl Drop for ReadTransaction {
+    fn drop(&mut self) {
+        let mut state = self
+            ._owner
+            .column_protection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let count = state
+            .snapshots
+            .get_mut(&self.column_watermark)
+            .expect("registered snapshot");
+        *count -= 1;
+        if *count == 0 {
+            state.snapshots.remove(&self.column_watermark);
+        }
+    }
 }
 impl ReadTransaction {
+    pub(crate) fn pending_column_seal(&self, id: u64) -> PendingSeal {
+        let mut state = self
+            ._owner
+            .column_protection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *state.seals.entry(id).or_default() += 1;
+        PendingSeal {
+            owner: self._owner.clone(),
+            id,
+        }
+    }
     pub(crate) fn column_candidate(&self) -> bool {
         self._owner.column_candidate.load(Ordering::Acquire)
     }
@@ -394,7 +513,21 @@ impl ReadTransaction {
         Ok(())
     }
     fn new(owner: Arc<Inner>) -> Self {
+        let mut protection = owner
+            .column_protection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let snapshot = owner.db.snapshot();
+        // Missing, damaged or unreadable metadata conservatively pins sequence zero.
+        let watermark = snapshot
+            .get(b"\x05column/\x01\x09\x01")
+            .ok()
+            .flatten()
+            .and_then(|v| <[u8; 8]>::try_from(v.as_slice()).ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(0);
+        *protection.snapshots.entry(watermark).or_default() += 1;
+        drop(protection);
         // SAFETY: the private snapshot is dropped before _owner and the Arc
         // allocation does not move when the transaction moves between sessions.
         let snapshot = unsafe {
@@ -407,6 +540,7 @@ impl ReadTransaction {
             snapshot,
             _owner: owner,
             column_access: AtomicBool::new(false),
+            column_watermark: watermark,
         }
     }
 }

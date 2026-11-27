@@ -3294,3 +3294,14 @@
 
 - Added the bounded same-database `DATA BRANCH CREATE TABLE dst FROM src` path with independent target and internal protection copies, table-ID edges, and format v81 validation. Explicit transactions, disabled autocommit, prepared statements, non-administrators, advanced syntax, non-primary-key tables and foreign keys are rejected. MO's branch quota and catalog projections, diff, merge, PITR and protection reclamation remain unsupported.
 - Validation: RocksDB targeted SQL and snapshot regression tests, protected-base/version checks, injected failures and process kills at three creation stages, and a private-loopback MySQL client/restart probe passed. `make check` and inventory are blocked by existing dependency cycles; full storage durability and power-loss recovery are not certified. Detailed evidence is in the task RESULT.md.
+
+### 2026-11-27 — 列引擎第十轮对象、格式和保守回收候选
+
+- Added：MOBJ v2 带校验尾目录、物理快照水位登记、封存租约和保守对象回收入口。
+- Changed：新列库格式 85 默认写 MLAY v2/MOBJ v2；已有格式 84 保持 v1 写入和旧 reader 兼容。新库初始化同事务准备高版本 SQL 元数据。
+- Validation：实际执行的测试及退出码以本轮协调目录 RESULT 或 BLOCKED 为准。
+- Limitations：GC 在任何活动快照或持久根存在时暂停；无后台调度、限速或回收账本。目录一次读取但校验与查找随项数增长，真实断电和满盘尚未验证。
+
+第十轮尾目录最终使用引用中的槽号及逐项校验，单列定位和目录读取为常数大小；完整对象检查仍需逐列验证。本条取代前述目录线性读取限制。
+
+GC 判定前在排他保护内同步 RocksDB WAL，避免以先前结果未知但尚未同步的可见目录作为物理删除依据；同步失败会拒绝回收。

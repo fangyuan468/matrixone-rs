@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use super::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
-use crate::kv::WriteTransaction;
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::types::{Cell, Kind, Row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, io};
@@ -373,9 +373,17 @@ pub(crate) fn commit_row(
             row_id.to_be_bytes(),
         )?;
     }
-    // V2 writes require a database format gate so older readers reject the
-    // database at open. Until that gate is coordinated, keep writing v1.
-    tx.column_put(&rk, encode(&hot)?)?;
+    let version = tx
+        .open_table(crate::storage::FORMAT)?
+        .get("version")?
+        .map(|v| v.value());
+    let encoded = match version {
+        Some(catalog::HOT_V2_FORMAT_VERSION) => encode_hot(&hot)?,
+        Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
+        None => encode(&hot)?,
+        _ => return Err(invalid("unsupported hot row database format")),
+    };
+    tx.column_put(&rk, encoded)?;
     tx.column_put(pk, encode(&Position::Hot { key: rk })?)?;
     let next_token = old_token
         .checked_add(1)
@@ -641,6 +649,7 @@ pub(crate) struct SealCandidate {
     rows: Vec<HotRow>,
     meta: catalog::BlockMeta,
     locations: Vec<(u32, Vec<u8>)>,
+    lease: Option<crate::rocks::PendingSeal>,
 }
 
 pub(crate) struct SealBudget {
@@ -849,9 +858,19 @@ pub(crate) fn prepare_seal(
         .iter()
         .map(|(id, bytes)| (block, *id, bytes.as_slice()))
         .collect();
+    let lease = view.snapshot().pending_column_seal(block);
     let objects =
         super::column_objects::ColumnObjects::open(view.snapshot().create_column_object_root()?)?;
-    let ranges = objects.persist(block, &inputs, object_budget)?;
+    let version = view
+        .snapshot()
+        .open_table(crate::storage::FORMAT)?
+        .get("version")?
+        .map(|v| v.value());
+    let ranges = if version == Some(catalog::AUTHORITATIVE_FORMAT_VERSION) {
+        objects.persist_v1(block, &inputs, object_budget)?
+    } else {
+        objects.persist(block, &inputs, object_budget)?
+    };
     if ranges.len() != columns.len() {
         return Err(invalid("object range count mismatch"));
     }
@@ -874,6 +893,7 @@ pub(crate) fn prepare_seal(
                 offset: range.offset,
                 len: range.len,
                 checksum: range.checksum,
+                directory_index: range.directory_index,
             })?,
         ));
     }
@@ -886,6 +906,7 @@ pub(crate) fn prepare_seal(
         rows,
         meta,
         locations,
+        lease: Some(lease),
     })
 }
 
@@ -987,8 +1008,9 @@ pub(crate) fn publish_seal(
     tx: WriteTransaction,
     txn_id: u64,
     scope: u64,
-    candidate: SealCandidate,
+    mut candidate: SealCandidate,
 ) -> mvcc::CommitOutcome {
+    let _lease = candidate.lease.take();
     let expected = candidate.generation();
     let Some(next) = expected.checked_add(1) else {
         return mvcc::CommitOutcome::Rejected(invalid("layout generation exhausted"));
@@ -1195,6 +1217,181 @@ mod tests {
             decode_hot(&encode_hot(&tombstone).unwrap()).unwrap(),
             tombstone
         );
+    }
+
+    #[test]
+    fn rocks_seal_object_version_obeys_database_gate() {
+        for version in [84, 85] {
+            let dir = path("seal-format");
+            {
+                let db = Database::builder().create(&dir).unwrap();
+                let publisher = mvcc::Publisher::open(&db).unwrap();
+                let (_, cat) = schema();
+                committed(publisher.publish(1, None, None, |tx, _| {
+                    tx.open_table(crate::storage::FORMAT)?
+                        .insert("version", version)?;
+                    catalog::create(tx, 1, 2, &cat)
+                }));
+                let seq = put(&db, 2, 1, None, 1, Some(10));
+                let view = publisher.read_view().unwrap();
+                let candidate = prepare_seal(
+                    &view,
+                    1,
+                    2,
+                    10,
+                    &[0],
+                    &[(1, seq)],
+                    SealBudget {
+                        max_rows: 10,
+                        max_bytes: 65536,
+                        max_blocks: 10,
+                    },
+                )
+                .unwrap();
+                let bytes = std::fs::read(
+                    view.snapshot()
+                        .column_object_root()
+                        .unwrap()
+                        .join("000000000000000a.mobj"),
+                )
+                .unwrap();
+                assert_eq!(&bytes[4..6], if version == 84 { &[1, 0] } else { &[2, 0] });
+                drop(candidate);
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn rocks_gc_protects_unbound_snapshot_roots_and_pending_seals() {
+        use crate::kv::ReadableDatabase;
+        let dir = path("gc-protection");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let a = put(&db, 2, 1, None, 1, Some(10));
+            let b = put(&db, 3, 2, None, 2, Some(20));
+            let c = put(&db, 4, 3, None, 3, Some(30));
+            for (id, row, seq, txn) in [(10, 1, a, 5), (20, 2, b, 6)] {
+                let view = publisher.read_view().unwrap();
+                let candidate = prepare_seal(
+                    &view,
+                    1,
+                    2,
+                    id,
+                    &[0],
+                    &[(row, seq)],
+                    SealBudget {
+                        max_rows: 10,
+                        max_bytes: 65536,
+                        max_blocks: 10,
+                    },
+                )
+                .unwrap();
+                drop(view);
+                committed(publish_seal(db.begin_write().unwrap(), txn, 99, candidate));
+            }
+            let unbound = db.begin_read().unwrap();
+            put(&db, 7, 1, Some(a), 1, None);
+            let view = publisher.read_view().unwrap();
+            let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+            let generation = directory.generation;
+            let cat = directory.schema.clone();
+            let mut blocks = directory.block_pages().next_page(10).unwrap();
+            blocks.retain(|block| block.block_id != 10);
+            drop(view);
+            committed(publisher.publish(8, None, None, |tx, _| {
+                catalog::publish(tx, 1, 2, generation, &cat, &blocks)
+            }));
+            let view = publisher.read_view().unwrap();
+            let pending = prepare_seal(
+                &view,
+                1,
+                2,
+                30,
+                &[0],
+                &[(3, c)],
+                SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            let root = view.snapshot().column_object_root().unwrap().to_path_buf();
+            let objects = super::super::column_objects::ColumnObjects::open(&root).unwrap();
+            let orphan = format::encode_column(&Kind::Int, 1, &[Cell::Int(1)])
+                .unwrap()
+                .bytes;
+            objects.persist(40, &[(40, 2, &orphan)], 4096).unwrap();
+            std::fs::write(root.join("other.tmp"), b"keep").unwrap();
+            drop(view);
+            assert_eq!(
+                catalog::reclaim_unreachable_objects(&db)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            let old = mvcc::ReadView::borrow_snapshot(&unbound).unwrap();
+            assert_eq!(rows(&old, &schema().0).len(), 3);
+            drop(old);
+            drop(unbound);
+            let tx = db.begin_write().unwrap();
+            catalog::retain(
+                &tx,
+                1,
+                2,
+                "hold",
+                catalog::RetentionRoot {
+                    kind: catalog::RootKind::NamedSnapshot,
+                    read_seq: 0,
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert_eq!(
+                catalog::reclaim_unreachable_objects(&db)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            let tx = db.begin_write().unwrap();
+            catalog::release(&tx, 1, 2, catalog::RootKind::NamedSnapshot, "hold").unwrap();
+            tx.commit().unwrap();
+            // A damaged object marker must not make a live MREF appear inline.
+            let marker = meta_key(1, 2, 8, &20u64.to_be_bytes());
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(&marker).unwrap();
+            tx.commit().unwrap();
+            assert!(catalog::reclaim_unreachable_objects(&db).is_err());
+            assert!(root.join("0000000000000028.mobj").exists());
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&marker, [1]).unwrap();
+            tx.commit().unwrap();
+            db.fail_next_column_gc_sync();
+            assert!(catalog::reclaim_unreachable_objects(&db).is_err());
+            assert!(root.join("0000000000000028.mobj").exists());
+            assert_eq!(catalog::reclaim_unreachable_objects(&db).unwrap(), 2);
+            assert!(!root.join("000000000000000a.mobj").exists());
+            assert!(!root.join("0000000000000028.mobj").exists());
+            assert!(root.join("0000000000000014.mobj").exists());
+            assert!(root.join("000000000000001e.mobj").exists());
+            assert!(root.join("other.tmp").exists());
+            drop(pending);
+            assert_eq!(catalog::reclaim_unreachable_objects(&db).unwrap(), 1);
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert_eq!(rows(&view, &schema().0).len(), 2);
+            catalog::inspect_table(view.snapshot(), 1, 2, 10, 65536).unwrap();
+            drop(view);
+            put(&db, 9, 4, None, 4, Some(40));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

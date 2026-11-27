@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
 const VERSION: u16 = 1;
+const OBJECT_VERSION: u16 = 2;
+const DIRECTORY_ENTRY: u64 = 40;
+const FOOTER: u64 = 32;
+const MAX_DIRECTORY_ENTRIES: u32 = 65_536;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -18,6 +22,7 @@ pub(crate) struct ObjectRange {
     pub offset: u64,
     pub len: u64,
     pub checksum: u32,
+    pub directory_index: Option<u32>,
 }
 
 pub(crate) struct ColumnObjects {
@@ -83,10 +88,10 @@ fn mcol(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn object_header(id: u64, count: u32, size: u64) -> [u8; 32] {
+fn object_header(id: u64, count: u32, size: u64, version: u16) -> [u8; 32] {
     let mut out = [0u8; 32];
     out[..4].copy_from_slice(b"MOBJ");
-    out[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    out[4..6].copy_from_slice(&version.to_le_bytes());
     out[8..16].copy_from_slice(&id.to_le_bytes());
     out[16..20].copy_from_slice(&count.to_le_bytes());
     out[20..28].copy_from_slice(&size.to_le_bytes());
@@ -103,6 +108,29 @@ fn entry_header(range: &ObjectRange) -> [u8; 32] {
     out[24..28].copy_from_slice(&range.checksum.to_le_bytes());
     let checksum = crc32fast::hash(&out[..28]);
     out[28..32].copy_from_slice(&checksum.to_le_bytes());
+    out
+}
+
+fn directory_entry(range: &ObjectRange) -> [u8; 40] {
+    let mut out = [0u8; 40];
+    out[..8].copy_from_slice(&range.block_id.to_le_bytes());
+    out[8..12].copy_from_slice(&range.column_id.to_le_bytes());
+    out[16..24].copy_from_slice(&range.offset.to_le_bytes());
+    out[24..32].copy_from_slice(&range.len.to_le_bytes());
+    out[32..36].copy_from_slice(&range.checksum.to_le_bytes());
+    let checksum = crc32fast::hash(&out[..36]);
+    out[36..40].copy_from_slice(&checksum.to_le_bytes());
+    out
+}
+
+fn footer(offset: u64, ranges: &[ObjectRange]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[..4].copy_from_slice(b"MEND");
+    out[4..6].copy_from_slice(&OBJECT_VERSION.to_le_bytes());
+    out[8..16].copy_from_slice(&offset.to_le_bytes());
+    out[16..20].copy_from_slice(&(ranges.len() as u32).to_le_bytes());
+    let crc = crc32fast::hash(&out[..28]);
+    out[28..32].copy_from_slice(&crc.to_le_bytes());
     out
 }
 
@@ -155,9 +183,29 @@ impl ColumnObjects {
         columns: &[(u64, u32, &[u8])],
         budget: usize,
     ) -> io::Result<Vec<ObjectRange>> {
+        self.persist_version(object_id, columns, budget, OBJECT_VERSION)
+    }
+
+    /// Format 84 must remain readable by the previous column reader.
+    pub(crate) fn persist_v1(
+        &self,
+        object_id: u64,
+        columns: &[(u64, u32, &[u8])],
+        budget: usize,
+    ) -> io::Result<Vec<ObjectRange>> {
+        self.persist_version(object_id, columns, budget, VERSION)
+    }
+
+    fn persist_version(
+        &self,
+        object_id: u64,
+        columns: &[(u64, u32, &[u8])],
+        budget: usize,
+        version: u16,
+    ) -> io::Result<Vec<ObjectRange>> {
         let count = u32::try_from(columns.len()).map_err(|_| input("too many object columns"))?;
-        if count == 0 {
-            return Err(input("empty object"));
+        if count == 0 || count > MAX_DIRECTORY_ENTRIES {
+            return Err(input("invalid object column count"));
         }
         let range_bytes = columns
             .len()
@@ -168,6 +216,13 @@ impl ColumnObjects {
             size = size
                 .checked_add(ENTRY)
                 .and_then(|n| n.checked_add(bytes.len() as u64))
+                .ok_or_else(|| input("object length overflow"))?;
+        }
+        let directory_offset = size;
+        if version == OBJECT_VERSION {
+            size = size
+                .checked_add(u64::from(count) * DIRECTORY_ENTRY)
+                .and_then(|n| n.checked_add(FOOTER))
                 .ok_or_else(|| input("object length overflow"))?;
         }
         let charged = usize::try_from(size)
@@ -185,7 +240,7 @@ impl ColumnObjects {
             .try_reserve_exact(columns.len())
             .map_err(|_| input("object range allocation failed"))?;
         let mut offset = HEADER;
-        for &(block_id, column_id, bytes) in columns {
+        for (index, &(block_id, column_id, bytes)) in columns.iter().enumerate() {
             offset += ENTRY;
             let len = bytes.len() as u64;
             ranges.push(ObjectRange {
@@ -195,6 +250,7 @@ impl ColumnObjects {
                 offset,
                 len,
                 checksum: crc32fast::hash(bytes),
+                directory_index: (version == OBJECT_VERSION).then_some(index as u32),
             });
             offset += len;
         }
@@ -205,33 +261,41 @@ impl ColumnObjects {
             return Err(input("duplicate block and column"));
         }
         ranges.sort_unstable_by_key(|range| range.offset);
-        let header = object_header(object_id, count, size);
+        let header = object_header(object_id, count, size, version);
         let (temp, mut file) = self.temporary()?;
         file.write_all(&header)?;
         for (range, &(_, _, payload)) in ranges.iter().zip(columns) {
             file.write_all(&entry_header(range))?;
             file.write_all(payload)?;
         }
+        if version == OBJECT_VERSION {
+            for range in &ranges {
+                file.write_all(&directory_entry(range))?;
+            }
+            file.write_all(&footer(directory_offset, &ranges))?;
+        }
         file.flush()?;
         file.seek(SeekFrom::Start(0))?;
-        compare(&mut file, &header, &ranges, columns)?;
+        compare(&mut file, &header, &ranges, columns, directory_offset)?;
         file.sync_all()?;
         match fs::hard_link(&temp.0, self.path(object_id)) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let mut existing = File::open(self.path(object_id))?;
-                compare(&mut existing, &header, &ranges, columns).map_err(|e| {
-                    if e.kind() == io::ErrorKind::InvalidData
-                        || e.kind() == io::ErrorKind::UnexpectedEof
-                    {
-                        io::Error::new(
-                            io::ErrorKind::AlreadyExists,
-                            "object ID already has different or damaged content",
-                        )
-                    } else {
-                        e
-                    }
-                })?;
+                compare(&mut existing, &header, &ranges, columns, directory_offset).map_err(
+                    |e| {
+                        if e.kind() == io::ErrorKind::InvalidData
+                            || e.kind() == io::ErrorKind::UnexpectedEof
+                        {
+                            io::Error::new(
+                                io::ErrorKind::AlreadyExists,
+                                "object ID already has different or damaged content",
+                            )
+                        } else {
+                            e
+                        }
+                    },
+                )?;
             }
             Err(e) => return Err(e),
         }
@@ -261,7 +325,10 @@ impl ColumnObjects {
         let mut header = [0; 32];
         file.read_exact(&mut header)?;
         if &header[..4] != b"MOBJ"
-            || header[4..6] != VERSION.to_le_bytes()
+            || !matches!(
+                u16::from_le_bytes([header[4], header[5]]),
+                VERSION | OBJECT_VERSION
+            )
             || header[6..8] != [0, 0]
             || u64_at(&header, 8) != range.object_id
             || u32_at(&header, 16) == 0
@@ -275,36 +342,85 @@ impl ColumnObjects {
         if count > actual.saturating_sub(HEADER) / ENTRY {
             return Err(invalid("invalid object entry count"));
         }
-        // Walk entry headers only: the reference must name an actual entry,
-        // not a convincing header embedded in another column's payload.
-        let mut position = HEADER;
-        let mut found = false;
-        for _ in 0..count {
-            file.seek(SeekFrom::Start(position))?;
-            let mut entry = [0; 32];
+        if header[4..6] == OBJECT_VERSION.to_le_bytes() {
+            if actual < HEADER + FOOTER {
+                return Err(invalid("truncated object footer"));
+            }
+            file.seek(SeekFrom::End(-(FOOTER as i64)))?;
+            let mut tail = [0u8; 32];
+            file.read_exact(&mut tail)?;
+            let directory = u64_at(&tail, 8);
+            if &tail[..4] != b"MEND"
+                || tail[4..6] != OBJECT_VERSION.to_le_bytes()
+                || tail[6..8] != [0; 2]
+                || tail[20..28] != [0; 8]
+                || u32_at(&tail, 16) as u64 != count
+                || count > u64::from(MAX_DIRECTORY_ENTRIES)
+                || u32_at(&tail, 28) != crc32fast::hash(&tail[..28])
+                || directory < HEADER
+                || directory
+                    .checked_add(count * DIRECTORY_ENTRY)
+                    .and_then(|n| n.checked_add(FOOTER))
+                    != Some(actual)
+            {
+                return Err(invalid("invalid object footer"));
+            }
+            let index = range
+                .directory_index
+                .ok_or_else(|| invalid("missing object directory index"))?;
+            if u64::from(index) >= count {
+                return Err(invalid("object directory index out of bounds"));
+            }
+            let slot = directory
+                .checked_add(u64::from(index) * DIRECTORY_ENTRY)
+                .ok_or_else(|| invalid("object directory index overflow"))?;
+            file.seek(SeekFrom::Start(slot))?;
+            let mut entry = [0u8; 40];
             file.read_exact(&mut entry)?;
-            if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
-                return Err(invalid("invalid object entry header"));
+            if entry != directory_entry(range) || end > directory {
+                return Err(invalid("invalid object directory entry or checksum"));
             }
-            let payload_offset = position
-                .checked_add(ENTRY)
-                .ok_or_else(|| invalid("object entry overflow"))?;
-            let next = payload_offset
-                .checked_add(u64_at(&entry, 16))
-                .ok_or_else(|| invalid("object entry overflow"))?;
-            if next > actual {
-                return Err(invalid("truncated object entry"));
+            file.seek(SeekFrom::Start(entry_offset))?;
+            let mut entry = [0u8; 32];
+            file.read_exact(&mut entry)?;
+            if entry != entry_header(range) {
+                return Err(invalid("object range identity or checksum mismatch"));
             }
-            if position == entry_offset {
-                if entry != entry_header(range) {
-                    return Err(invalid("object range identity or checksum mismatch"));
+        } else {
+            if range.directory_index.is_some() {
+                return Err(invalid("unexpected v1 directory index"));
+            }
+            // Walk entry headers only: the reference must name an actual entry,
+            // not a convincing header embedded in another column's payload.
+            let mut position = HEADER;
+            let mut found = false;
+            for _ in 0..count {
+                file.seek(SeekFrom::Start(position))?;
+                let mut entry = [0; 32];
+                file.read_exact(&mut entry)?;
+                if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
+                    return Err(invalid("invalid object entry header"));
                 }
-                found = true;
+                let payload_offset = position
+                    .checked_add(ENTRY)
+                    .ok_or_else(|| invalid("object entry overflow"))?;
+                let next = payload_offset
+                    .checked_add(u64_at(&entry, 16))
+                    .ok_or_else(|| invalid("object entry overflow"))?;
+                if next > actual {
+                    return Err(invalid("truncated object entry"));
+                }
+                if position == entry_offset {
+                    if entry != entry_header(range) {
+                        return Err(invalid("object range identity or checksum mismatch"));
+                    }
+                    found = true;
+                }
+                position = next;
             }
-            position = next;
-        }
-        if !found || position != actual {
-            return Err(invalid("object range is not an entry"));
+            if !found || position != actual {
+                return Err(invalid("object range is not an entry"));
+            }
         }
         file.seek(SeekFrom::Start(range.offset))?;
         let mut bytes = Vec::new();
@@ -326,6 +442,7 @@ fn compare(
     header: &[u8; 32],
     ranges: &[ObjectRange],
     columns: &[(u64, u32, &[u8])],
+    directory_offset: u64,
 ) -> io::Result<()> {
     fn part(file: &mut File, mut expected: &[u8]) -> io::Result<()> {
         let mut buffer = [0u8; 8192];
@@ -343,6 +460,12 @@ fn compare(
     for (range, &(_, _, payload)) in ranges.iter().zip(columns) {
         part(file, &entry_header(range))?;
         part(file, payload)?;
+    }
+    if header[4..6] == OBJECT_VERSION.to_le_bytes() {
+        for range in ranges {
+            part(file, &directory_entry(range))?;
+        }
+        part(file, &footer(directory_offset, ranges))?;
     }
     let mut extra = [0; 1];
     if file.read(&mut extra)? != 0 {
@@ -382,6 +505,53 @@ mod tests {
     }
     fn columns<'a>(a: &'a [u8], b: &'a [u8]) -> [(u64, u32, &'a [u8]); 3] {
         [(9, 2, a), (9, 3, b), (10, 2, b)]
+    }
+
+    #[test]
+    fn reads_v1_and_rejects_damaged_v2_footer() {
+        let dir = TestDir::new();
+        let objects = ColumnObjects::open(&dir.0).unwrap();
+        let payload = encoded(21);
+        let range = ObjectRange {
+            object_id: 90,
+            block_id: 9,
+            column_id: 2,
+            offset: HEADER + ENTRY,
+            len: payload.len() as u64,
+            checksum: crc32fast::hash(&payload),
+            directory_index: None,
+        };
+        let mut v1 = object_header(90, 1, range.offset + range.len, VERSION).to_vec();
+        v1.extend_from_slice(&entry_header(&range));
+        v1.extend_from_slice(&payload);
+        fs::write(objects.path(90), &v1).unwrap();
+        assert_eq!(objects.read(&range, 4096).unwrap(), payload);
+        let ranges = objects.persist(91, &[(9, 2, &payload)], 4096).unwrap();
+        let path = objects.path(91);
+        let original = fs::read(&path).unwrap();
+        assert_eq!(&original[4..6], &OBJECT_VERSION.to_le_bytes());
+        for pos in [
+            original.len() - 32,
+            original.len() - 24,
+            original.len() - 12,
+            original.len() - 1,
+            original.len() - 72,
+        ] {
+            let mut corrupt = original.clone();
+            corrupt[pos] ^= 1;
+            fs::write(&path, corrupt).unwrap();
+            assert!(
+                objects.read(&ranges[0], 4096).is_err(),
+                "corruption at {pos}"
+            );
+        }
+        for len in [0, 31, original.len() - 33, original.len() - 1] {
+            fs::write(&path, &original[..len]).unwrap();
+            assert!(
+                objects.read(&ranges[0], 4096).is_err(),
+                "truncation at {len}"
+            );
+        }
     }
 
     #[test]
@@ -432,6 +602,11 @@ mod tests {
         assert!(objects.read(&forged, 100).is_err());
         forged = range.clone();
         forged.column_id += 1;
+        assert!(objects.read(&forged, 4096).is_err());
+        forged = range.clone();
+        forged.directory_index = Some(u32::MAX);
+        assert!(objects.read(&forged, 4096).is_err());
+        forged.directory_index = None;
         assert!(objects.read(&forged, 4096).is_err());
         let path = objects.path(1);
         let original = fs::read(&path).unwrap();
@@ -486,6 +661,7 @@ mod tests {
             offset: 0,
             len: nested.len() as u64,
             checksum: crc32fast::hash(&nested),
+            directory_index: Some(0),
         };
         let mut embedded = entry_header(&forged).to_vec();
         embedded.extend_from_slice(&nested);
@@ -522,6 +698,7 @@ mod tests {
             offset: 64,
             len: bytes.len() as u64,
             checksum: crc32fast::hash(&bytes),
+            directory_index: None,
         };
         assert_eq!(
             objects.read(&missing, 4096).unwrap_err().kind(),

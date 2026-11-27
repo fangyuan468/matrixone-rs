@@ -18,6 +18,7 @@ const HEADER: usize = 10;
 /// Version 83 is the highest version understood by the baseline SQL reader.
 /// SQL startup must stay closed to 84 until every route understands this layout.
 pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
+pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -107,7 +108,10 @@ pub(crate) fn table_layout<'a>(
         Some([1]) => {
             let format = snapshot.open_table(crate::storage::FORMAT)?;
             let version = format.get("version")?.map(|v| v.value());
-            if version != Some(AUTHORITATIVE_FORMAT_VERSION) {
+            if !matches!(
+                version,
+                Some(AUTHORITATIVE_FORMAT_VERSION | HOT_V2_FORMAT_VERSION)
+            ) {
                 return Err(invalid("column layout requires supported database format"));
             }
             Ok(TableLayout::Column(catalog_snapshot(
@@ -151,10 +155,17 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
     }
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=AUTHORITATIVE_FORMAT_VERSION).contains(&version) {
+    if !(1..=HOT_V2_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
-    format.insert("version", AUTHORITATIVE_FORMAT_VERSION)?;
+    format.insert(
+        "version",
+        if version == AUTHORITATIVE_FORMAT_VERSION {
+            version
+        } else {
+            HOT_V2_FORMAT_VERSION
+        },
+    )?;
     tx.column_put(marker, [1])
 }
 fn schema_key(tenant: u64, table: u64, version: u64) -> Vec<u8> {
@@ -280,6 +291,8 @@ pub(crate) struct ObjectLocation {
     pub offset: u64,
     pub len: u64,
     pub checksum: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_index: Option<u32>,
 }
 
 const OBJECT_REFERENCE: &[u8; 4] = b"MREF";
@@ -759,6 +772,7 @@ pub(crate) fn read_column(
                 offset: location.offset,
                 len: location.len,
                 checksum: location.checksum,
+                directory_index: location.directory_index,
             };
             check_payload(Some(objects.read(&range, budget)?), reference)
         }
@@ -790,7 +804,10 @@ pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result
         match snapshot.column_get(layout_key(tenant, table))?.as_deref() {
             None => {}
             Some([1]) => {
-                if version != AUTHORITATIVE_FORMAT_VERSION {
+                if !matches!(
+                    version,
+                    AUTHORITATIVE_FORMAT_VERSION | HOT_V2_FORMAT_VERSION
+                ) {
                     return Err(invalid("column layout requires supported database format"));
                 }
                 inspect_table(snapshot, tenant, table, 1, crate::types::MAX_SCAN)?;
@@ -931,6 +948,147 @@ pub(crate) fn retention_snapshot(
         None => Ok(Retention::default()),
     }
 }
+/// List every table owning column metadata, including tables no longer in SQL's
+/// current catalog. Missing heads are damage, never evidence of unreachability.
+fn gc_tables(view: &ReadTransaction) -> Result<BTreeSet<(u64, u64)>> {
+    let prefix = [1, KeyKind::Table as u8];
+    let mut start = prefix.to_vec();
+    let mut tables = BTreeSet::new();
+    loop {
+        let page: Vec<_> = view
+            .column_page(&prefix, &start, 256)?
+            .collect::<Result<_>>()?;
+        if page.is_empty() {
+            break;
+        }
+        for (key, _) in &page {
+            if key.len() < 19 {
+                return Err(invalid("invalid column table metadata key"));
+            }
+            tables.insert((
+                u64::from_be_bytes(key[2..10].try_into().unwrap()),
+                u64::from_be_bytes(key[10..18].try_into().unwrap()),
+            ));
+        }
+        start = page.last().unwrap().0.to_vec();
+        start.push(0);
+    }
+    Ok(tables)
+}
+
+fn gc_watermark(view: &ReadTransaction) -> Result<u64> {
+    Ok(super::column_mvcc::ReadView::borrow_snapshot(view)?.read_seq)
+}
+
+/// Conservatively reclaims only when there are no active readers or durable
+/// roots. Two exclusive phases persist the retention floor before unlinking;
+/// the second phase rechecks everything after the intervening commit.
+pub(crate) fn reclaim_unreachable_objects(db: &crate::kv::Database) -> Result<usize> {
+    db.column_gc_phase(|tx, _| {
+        let view = tx.column_read_snapshot();
+        let watermark = gc_watermark(view)?;
+        for (tenant, table) in gc_tables(view)? {
+            // Validate the head before publishing a new floor.
+            catalog_snapshot(view, tenant, table)?;
+            let mut retention = lock_retention(tx, tenant, table)?;
+            if !retention.roots.is_empty() || retention.floor > watermark {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "durable roots prevent column GC",
+                ));
+            }
+            retention.floor = watermark;
+            tx.column_put(retention_key(tenant, table), encode(&retention)?)?;
+        }
+        Ok(())
+    })?;
+    db.column_gc_phase(|tx, pending| {
+        let view = tx.column_read_snapshot();
+        let watermark = gc_watermark(view)?;
+        let mut reachable = BTreeSet::new();
+        for (tenant, table) in gc_tables(view)? {
+            let retention = retention_snapshot(view, tenant, table)?;
+            if !retention.roots.is_empty() || retention.floor < watermark {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "column retention changed during GC",
+                ));
+            }
+            let catalog = catalog_snapshot(view, tenant, table)?;
+            let mut pages = catalog.block_pages();
+            loop {
+                let blocks = pages.next_page(128)?;
+                if blocks.is_empty() {
+                    break;
+                }
+                for block in blocks {
+                    let marker =
+                        view.column_get(object_block_key(tenant, table, block.block_id))?;
+                    for reference in &block.columns {
+                        let bytes = view
+                            .column_get(column_key(
+                                tenant,
+                                table,
+                                block.block_id,
+                                reference.column_id,
+                            ))?
+                            .ok_or_else(|| invalid("missing published column location"))?;
+                        match resolve_location(
+                            marker.as_deref(),
+                            &bytes,
+                            block.block_id,
+                            reference,
+                        )? {
+                            Some(location) => {
+                                reachable.insert(location.object_id);
+                            }
+                            None => {
+                                check_payload(Some(bytes), reference)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let root = view.column_object_root()?;
+        match std::fs::symlink_metadata(root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+            Ok(meta) if !meta.file_type().is_dir() => return Err(invalid("invalid object root")),
+            Ok(_) => {}
+        }
+        let mut removed = 0;
+        for item in std::fs::read_dir(root)? {
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                continue;
+            }
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(hex) = name.strip_suffix(".mobj") else {
+                continue;
+            };
+            if hex.len() != 16
+                || !hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                continue;
+            }
+            let id =
+                u64::from_str_radix(hex, 16).map_err(|_| invalid("invalid object filename"))?;
+            if !reachable.contains(&id) && !pending.contains_key(&id) {
+                std::fs::remove_file(item.path())?;
+                removed += 1;
+            }
+        }
+        if removed != 0 {
+            std::fs::File::open(root)?.sync_all()?;
+        }
+        Ok(removed)
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Retirement {
     pub task: u64,
@@ -1132,7 +1290,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .value();
-            assert_eq!(version, AUTHORITATIVE_FORMAT_VERSION);
+            assert_eq!(version, HOT_V2_FORMAT_VERSION);
             assert!(version > crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION);
         }
         {
@@ -1315,7 +1473,7 @@ mod tests {
                 assert!(view.snapshot().column_get([1, 5, 42]).unwrap().is_none());
                 assert_eq!(publisher.resolve(91).unwrap(), None);
             } else {
-                assert_eq!(version, AUTHORITATIVE_FORMAT_VERSION);
+                assert_eq!(version, HOT_V2_FORMAT_VERSION);
                 assert!(matches!(
                     table_layout(&view, 1, 2).unwrap(),
                     TableLayout::Column(_)
@@ -1701,6 +1859,7 @@ mod tests {
             offset: 64,
             len: 49,
             checksum: 123,
+            directory_index: None,
         };
         let encoded = encode_object_location(&location).unwrap();
         assert_eq!(
