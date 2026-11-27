@@ -24,6 +24,7 @@ mod accounts;
 mod bootstrap;
 #[cfg(test)]
 mod cancellation_tests;
+mod column_maintenance;
 #[cfg(test)]
 mod column_txn_tests;
 mod derived_query;
@@ -123,7 +124,7 @@ mod cache_config_tests {
 }
 
 pub struct Engine {
-    db: Database,
+    db: Arc<Database>,
     sequences: Sequences,
     default_isolation: TransactionIsolation,
     column_candidate: bool,
@@ -141,8 +142,15 @@ pub struct Engine {
     query_results: Arc<query_result::Store>,
     // Transient generations prevent session aliases surviving DROP/recreate.
     temporary_database_versions: RwLock<BTreeMap<String, u64>>,
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
+    column_maintenance: Option<column_maintenance::Maintenance>,
 }
+impl Drop for Engine {
+    fn drop(&mut self) {
+        drop(self.column_maintenance.take());
+    }
+}
+
 struct Permit {
     engine: Arc<Engine>,
     shared: bool,
@@ -153,6 +161,9 @@ impl Drop for Permit {
     fn drop(&mut self) {
         let advance = self.may_publish;
         if advance {
+            if let Some(maintenance) = &self.engine.column_maintenance {
+                maintenance.wake();
+            }
             let _ = self
                 .engine
                 .write_epoch
@@ -387,6 +398,16 @@ impl Engine {
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
         drop(main);
+        let db = Arc::new(db);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let column_maintenance = if column_candidate {
+            Some(column_maintenance::Maintenance::start(
+                db.clone(),
+                stopped.clone(),
+            )?)
+        } else {
+            None
+        };
         let engine = Arc::new(Self {
             db,
             sequences,
@@ -402,7 +423,8 @@ impl Engine {
             protected_databases_globals: RwLock::new(protected_databases_globals),
             query_results,
             temporary_database_versions: RwLock::new(BTreeMap::new()),
-            stopped: AtomicBool::new(false),
+            stopped,
+            column_maintenance,
         });
         Ok(engine)
     }
@@ -3020,6 +3042,111 @@ fn namespace_checkpoint(stage: &str) -> Result<()> {
 #[cfg(test)]
 mod service_initialization_tests {
     use super::*;
+
+    #[test]
+    fn service_automatic_seal_and_drop_with_writer() {
+        let path =
+            std::env::temp_dir().join(format!("mors-background-service-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().configure_test(
+            2,
+            100,
+            Duration::from_millis(20),
+        );
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO t VALUES (1,10),(2,20),(3,30)", &[], false)
+            .unwrap();
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.t").unwrap();
+        drop(access);
+        drop(snapshot);
+        let root = path.join("column-objects");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshot = engine.db.begin_read().unwrap();
+            let catalog =
+                crate::storage::column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap())
+                    .unwrap();
+            if catalog.block_count > 0 {
+                break;
+            }
+            drop(snapshot);
+            assert!(
+                Instant::now() < deadline,
+                "automatic seal was not published"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let object = loop {
+            let found = std::fs::read_dir(&root).ok().and_then(|mut entries| {
+                entries.find_map(|entry| {
+                    let path = entry.ok()?.path();
+                    (path.extension().is_some_and(|e| e == "mobj")).then_some(path)
+                })
+            });
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "automatic seal did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(&std::fs::read(object).unwrap()[4..6], &[2, 0]);
+        assert_eq!(
+            session
+                .execute("SELECT id,v FROM t ORDER BY id", &[], false)
+                .unwrap()
+                .rows
+                .len(),
+            3
+        );
+        session
+            .execute("UPDATE t SET v=11 WHERE id=1", &[], false)
+            .unwrap();
+        session
+            .execute("DELETE FROM t WHERE id=2", &[], false)
+            .unwrap();
+        let expected = vec![
+            vec![Cell::Int(1), Cell::Int(11)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ];
+        assert_eq!(
+            session
+                .execute("SELECT id,v FROM t ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            expected
+        );
+        drop(session);
+        drop(engine);
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert_eq!(
+            engine
+                .session()
+                .execute("SELECT id,v FROM t ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            expected
+        );
+        let reader = engine.db.begin_read().unwrap();
+        let writer = engine.db.begin_write().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(engine);
+            send.send(()).unwrap();
+        });
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Engine::drop blocked on writer");
+        drop(writer);
+        drop(reader);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn try_auto_seal_skips_busy_writer_and_publishes_service_rows() {
