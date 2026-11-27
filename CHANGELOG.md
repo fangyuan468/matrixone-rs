@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-27 — 非阻塞列维护基础接口、列式自增与主键更新（第十二轮合流）
+
+- Added：新增 `Database::try_begin_write`、`try_column_gc_phase`、`try_reclaim_unreachable_objects`，以及 `select_hot_candidates` 有界热行分页选择与 `try_auto_seal_table` 单表非阻塞封存入口（保留既有快照、持久根、未决封存租约与 WAL 同步保护）。
+- Added/Fixed：候选列式表支持 `AUTO_INCREMENT` 自增主键（含 `LOAD`、显式插值推进、`TRUNCATE` 重建序列与溢出边界）与主键 `UPDATE`（含单/复合主键、封存冷块、链式挪位、交换、`1062` 原子回滚及跨溢写片段）；列式 `ALTER TABLE` / `CREATE INDEX` / `DROP INDEX` 明确返回 1235，`DROP TABLE`/`DROP DATABASE` 跳过旧 `ROWS`/索引范围。
+- Validation：合流后通过完整 `make check`（Python、格式、严格 Clippy、Rust 全量测试、release 构建、Go race/vet 与版本检查）及 `make inventory`（无模块依赖环）。
+- Limitations：后台维护线程、列块合并与崩溃恢复留待第十三轮接入；单表封存旧表位置扫描目前单轮上限 16,384 条；列式二级索引、外键、并发写及真实断电/满盘尚未完成。
+
 ### 2026-11-27 — MOBJ v2 尾目录、格式 84/85 热行 v2 门禁、安全物理 GC 与私有片段下沉（第十轮合流）
 
 - Added：`.mobj` v2 尾部目录索引（按目录槽号 O(1) 定位并校验单列，保留 v1 兼容读）；`ReadTransaction` 物理快照水位登记、未决封存 RAII 租约及两阶段排他安全对象回收（WAL 同步后再判定并删除不可达已退役/孤儿 `.mobj`）。
