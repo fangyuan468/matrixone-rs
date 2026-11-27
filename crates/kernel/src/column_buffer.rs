@@ -1,5 +1,5 @@
 //! Bounded transaction-private column mutations.
-use std::mem::size_of;
+use std::{io, mem::size_of};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BufferError {
@@ -170,6 +170,234 @@ impl WriteBuffer {
         sink(&self.rows)?;
         self.rows.clear();
         self.bytes = self.rows.capacity() * size_of::<StagedRow>();
+        Ok(())
+    }
+}
+
+/// Identifies one immutable v1 private-key record. The upper bound may be
+/// reduced by rollback without rewriting the record or reusing its identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FragmentRef {
+    pub(crate) tenant: u64,
+    pub(crate) table: u64,
+    pub(crate) owner: u64,
+    pub(crate) generation: u64,
+    pub(crate) piece: u32,
+    pub(crate) bytes: usize,
+    pub(crate) checksum: u32,
+    pub(crate) first_sequence: u64,
+    pub(crate) end_sequence: u64,
+}
+
+pub(crate) fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(crate) const FRAGMENT_HEADER: usize = 14;
+const FRAGMENT_ROW: usize = 32;
+
+pub(crate) fn encode_fragment(rows: &[StagedRow], max_bytes: usize) -> io::Result<Vec<u8>> {
+    let count = u32::try_from(rows.len()).map_err(|_| invalid("too many fragment rows"))?;
+    let mut len = FRAGMENT_HEADER;
+    for row in rows {
+        let key_len = u32::try_from(row.mutation.sort_key.len())
+            .map_err(|_| invalid("fragment sort key too long"))?;
+        let value_len = row.mutation.value.as_ref().map_or(0, |value| value.len());
+        if value_len >= u32::MAX as usize {
+            return Err(invalid("fragment value too long"));
+        }
+        len = len
+            .checked_add(FRAGMENT_ROW)
+            .and_then(|n| n.checked_add(key_len as usize))
+            .and_then(|n| n.checked_add(value_len))
+            .ok_or_else(|| invalid("fragment size overflow"))?;
+    }
+    if len > max_bytes {
+        return Err(io::Error::other("fragment exceeds encoding budget"));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| io::Error::other("fragment allocation failed"))?;
+    out.extend_from_slice(b"MWRT");
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    for row in rows {
+        out.extend_from_slice(&row.sequence.to_le_bytes());
+        out.extend_from_slice(&row.mutation.row_id.to_le_bytes());
+        out.extend_from_slice(&row.expected.unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&(row.mutation.sort_key.len() as u32).to_le_bytes());
+        let value_len = row
+            .mutation
+            .value
+            .as_ref()
+            .map_or(u32::MAX, |v| v.len() as u32);
+        out.extend_from_slice(&value_len.to_le_bytes());
+        out.extend_from_slice(&row.mutation.sort_key);
+        if let Some(value) = &row.mutation.value {
+            out.extend_from_slice(value);
+        }
+    }
+    let checksum = crc32fast::hash(&out[FRAGMENT_HEADER..]);
+    out[10..14].copy_from_slice(&checksum.to_le_bytes());
+    Ok(out)
+}
+
+pub(crate) fn visit_fragment(
+    bytes: &[u8],
+    reference: &FragmentRef,
+    mut visit: impl FnMut(StagedRow),
+) -> io::Result<()> {
+    if bytes.len() != reference.bytes
+        || crc32fast::hash(bytes) != reference.checksum
+        || bytes.len() < FRAGMENT_HEADER
+        || &bytes[..4] != b"MWRT"
+        || u16::from_le_bytes(bytes[4..6].try_into().unwrap()) != 2
+        || crc32fast::hash(&bytes[FRAGMENT_HEADER..])
+            != u32::from_le_bytes(bytes[10..14].try_into().unwrap())
+    {
+        return Err(invalid(
+            "invalid private fragment header, length or checksum",
+        ));
+    }
+    let count = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+    if count > (bytes.len() - FRAGMENT_HEADER) / FRAGMENT_ROW {
+        return Err(invalid("invalid private fragment row count"));
+    }
+    let mut offset = FRAGMENT_HEADER;
+    for _ in 0..count {
+        let end = offset
+            .checked_add(FRAGMENT_ROW)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| invalid("truncated private fragment row"))?;
+        let row = &bytes[offset..end];
+        let sequence = u64::from_le_bytes(row[..8].try_into().unwrap());
+        let row_id = u64::from_le_bytes(row[8..16].try_into().unwrap());
+        let expected = u64::from_le_bytes(row[16..24].try_into().unwrap());
+        let expected = (expected != 0).then_some(expected);
+        let key_len = u32::from_le_bytes(row[24..28].try_into().unwrap()) as usize;
+        let value_len = u32::from_le_bytes(row[28..32].try_into().unwrap());
+        let key_end = end
+            .checked_add(key_len)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| invalid("truncated private fragment key"))?;
+        let value_end = key_end
+            .checked_add(if value_len == u32::MAX {
+                0
+            } else {
+                value_len as usize
+            })
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| invalid("truncated private fragment value"))?;
+        if sequence < reference.first_sequence {
+            return Err(invalid("private fragment sequence below reference"));
+        }
+        if sequence < reference.end_sequence {
+            visit(StagedRow {
+                sequence,
+                expected,
+                mutation: Mutation {
+                    row_id,
+                    sort_key: bytes[end..key_end].into(),
+                    value: (value_len != u32::MAX).then(|| bytes[key_end..value_end].into()),
+                },
+            });
+        }
+        offset = value_end;
+    }
+    if offset != bytes.len() {
+        return Err(invalid("trailing private fragment data"));
+    }
+    Ok(())
+}
+
+/// One table in one transaction. The owner must atomically maintain its other
+/// row/index/DDL domains at the same savepoint. Fragment IDs never repeat.
+pub(crate) struct PrivateWrites {
+    pub(crate) buffer: WriteBuffer,
+    pub(crate) fragments: Vec<FragmentRef>,
+    pub(crate) tenant: u64,
+    pub(crate) table: u64,
+    pub(crate) owner: u64,
+    pub(crate) generation: u64,
+    pub(crate) next_piece: u32,
+    pub(crate) fragment_limit: usize,
+    pub(crate) fragment_bytes: usize,
+    pub(crate) pending: bool,
+}
+
+#[allow(dead_code)] // The storage adapter is not yet wired into SQL transactions.
+impl PrivateWrites {
+    #[allow(clippy::too_many_arguments)] // Independent identity and budget fields are explicit.
+    pub(crate) fn new(
+        tenant: u64,
+        table: u64,
+        owner: u64,
+        generation: u64,
+        has_primary_key: bool,
+        row_limit: usize,
+        byte_limit: usize,
+        fragment_limit: usize,
+        fragment_bytes: usize,
+    ) -> io::Result<Self> {
+        if fragment_limit == 0 || fragment_bytes < FRAGMENT_HEADER {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid fragment budget",
+            ));
+        }
+        let buffer = WriteBuffer::new(has_primary_key, row_limit, byte_limit).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid write buffer budget")
+        })?;
+        let mut fragments = Vec::new();
+        fragments
+            .try_reserve_exact(fragment_limit)
+            .map_err(|_| io::Error::other("fragment reference allocation failed"))?;
+        Ok(Self {
+            buffer,
+            fragments,
+            tenant,
+            table,
+            owner,
+            generation,
+            next_piece: 0,
+            fragment_limit,
+            fragment_bytes,
+            pending: false,
+        })
+    }
+    pub(crate) fn push(&mut self, mutation: Mutation) -> Result<u64, (BufferError, Mutation)> {
+        if self.pending {
+            return Err((BufferError::StagePending, mutation));
+        }
+        self.buffer.push(mutation)
+    }
+    /// expected must identify the original committed row, never an intermediate private write.
+    pub(crate) fn push_with_expected(
+        &mut self,
+        mutation: Mutation,
+        expected: Option<u64>,
+    ) -> Result<u64, (BufferError, Mutation)> {
+        if self.pending {
+            return Err((BufferError::StagePending, mutation));
+        }
+        self.buffer.push_with_expected(mutation, expected)
+    }
+    pub(crate) fn savepoint(&self) -> u64 {
+        self.buffer.savepoint()
+    }
+    pub(crate) fn fragments(&self) -> &[FragmentRef] {
+        &self.fragments
+    }
+    pub(crate) fn rollback(&mut self, savepoint: u64) -> Result<(), BufferError> {
+        if self.pending {
+            return Err(BufferError::StagePending);
+        }
+        self.buffer.rollback(savepoint)?;
+        self.fragments.retain_mut(|fragment| {
+            fragment.end_sequence = fragment.end_sequence.min(savepoint);
+            fragment.first_sequence < fragment.end_sequence
+        });
         Ok(())
     }
 }
