@@ -27,6 +27,7 @@ use std::{
 #[cfg(test)]
 thread_local! {
     pub(crate) static ROW_DECODE_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static COLUMN_BATCH_TRACE: std::cell::RefCell<Option<column_engine_read::ReadTrace>> = const { std::cell::RefCell::new(None) };
 }
 
 fn decode_row(
@@ -506,6 +507,17 @@ pub(crate) enum View<'a> {
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
 
+fn column_point_value(schema: &Schema, value: i64) -> Cell {
+    if schema
+        .single_primary()
+        .is_some_and(|i| schema.fields[i].kind == Kind::Uint64)
+    {
+        Cell::UInt((value as u64) ^ (1 << 63))
+    } else {
+        Cell::Int(value)
+    }
+}
+
 pub(crate) struct ColumnAccess<'a> {
     flag: &'a AtomicBool,
     previous: bool,
@@ -628,7 +640,7 @@ impl View<'_> {
         tenant: u64,
         schema: &Schema,
         cancel: &AtomicBool,
-        point: Option<&Cell>,
+        point: Option<&[Cell]>,
         projection: Option<&[bool]>,
         mut prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut RowVisitor<'_>,
@@ -644,9 +656,9 @@ impl View<'_> {
         let index = schema
             .primary_id
             .ok_or_else(|| storage("missing primary index identity"))?;
-        let primary = schema
-            .single_primary()
-            .ok_or_else(|| storage("invalid column primary key"))?;
+        if schema.primary.is_empty() {
+            return Err(storage("invalid column primary key"));
+        }
         let pending = match self {
             Self::Write(tx, _, _) => tx.column_rows().map_err(storage)?,
             Self::Read(..) => Vec::new(),
@@ -664,7 +676,9 @@ impl View<'_> {
                         .is_some_and(|p| p.projection.get(i).copied().unwrap_or(true))
             })
             .collect::<Vec<_>>();
-        scan_projection[primary] = true;
+        for &primary in &schema.primary {
+            scan_projection[primary] = true;
+        }
         let mut visit = |mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
             let key = primary_row_key(&table_key, schema, &row)?;
@@ -682,8 +696,13 @@ impl View<'_> {
             }
             emit((key, row))
         };
-        if let Some(value) = point {
-            let key = column_format::sort_key_field(&schema.fields[primary].kind, value)?;
+        if let Some(values) = point {
+            let kinds = schema
+                .primary
+                .iter()
+                .map(|&i| schema.fields[i].kind.clone())
+                .collect::<Vec<_>>();
+            let key = column_format::sort_key(&kinds, values)?;
             if let Some(row) = pending
                 .iter()
                 .find(|row| row.sort_key == key && row.row.is_some())
@@ -1213,7 +1232,9 @@ impl View<'_> {
                 tenant,
                 &schema,
                 cancel,
-                point.map(Cell::Int).as_ref(),
+                point
+                    .map(|value| vec![column_point_value(&schema, value)])
+                    .as_deref(),
                 None,
                 None,
                 &mut |row| {
@@ -1304,6 +1325,7 @@ impl View<'_> {
     }
 
     /// Decode a persistent range directly into typed columns in the same view.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_each_batch(
         &self,
         name: &str,
@@ -1311,12 +1333,80 @@ impl View<'_> {
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
         may_match: &column_blocks::MayMatch<'_>,
+        column_prune: Option<&(usize, column_engine_read::PruneOp)>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
-        if self.column_table(name)?.is_some() {
-            return Err(Error::unsupported(
-                "column aggregate batch scans are not implemented",
-            ));
+        if let Some((tenant, stored_schema)) = self.column_table(name)? {
+            let snapshot = match self {
+                Self::Read(tx, _, _) => *tx,
+                Self::Write(tx, _, _) => tx.column_read_snapshot(),
+            };
+            let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+            let table = stored_schema
+                .id
+                .ok_or_else(|| storage("missing column table identity"))?;
+            let inputs = column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN)
+                .map_err(storage)?;
+            let catalog =
+                column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+            let prune = column_prune.and_then(|(index, op)| {
+                let column = catalog.schema.columns.get(*index)?;
+                let field = schema.fields.get(*index)?;
+                if column.field.name != field.name || column.field.kind != field.kind {
+                    return None;
+                }
+                Some(column_engine_read::PrunePredicate {
+                    column_id: column.id,
+                    kind: field.kind.clone(),
+                    op: op.clone(),
+                })
+            });
+            let private = match self {
+                Self::Write(tx, _, _) => tx.column_rows().map_err(storage)?,
+                Self::Read(..) => Vec::new(),
+            }
+            .into_iter()
+            .filter_map(|(t, relation, _, row)| {
+                (t == tenant && relation == table).then_some(column_engine_read::PrivateRow {
+                    row_id: row.row_id,
+                    begin_seq: row.expected,
+                    row: row.row,
+                })
+            })
+            .collect::<Vec<_>>();
+            let projection = (0..schema.fields.len())
+                .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
+                .collect::<Vec<_>>();
+            let predicate_columns = vec![false; schema.fields.len()];
+            let trace = column_engine_read::scan_rows(
+                &view,
+                tenant,
+                table,
+                column_engine_read::ScanRowsRequest {
+                    scan: column_engine_read::ScanRequest {
+                        schema,
+                        projection: &projection,
+                        predicate_columns: &predicate_columns,
+                        inputs: &inputs,
+                        budget: MAX_SCAN,
+                        cancel,
+                    },
+                    private: &private,
+                    target: None,
+                },
+                |block| {
+                    Ok(prune
+                        .as_ref()
+                        .is_none_or(|p| p.may_match_block(block, &catalog.schema)))
+                },
+                |_| Ok(true),
+                |batch, _| emit(batch),
+            )?;
+            #[cfg(test)]
+            COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
+            #[cfg(not(test))]
+            let _ = trace;
+            return Ok(());
         }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -1484,7 +1574,10 @@ impl View<'_> {
                 tenant,
                 &schema,
                 cancel,
-                options.point.map(Cell::Int).as_ref(),
+                options
+                    .point
+                    .map(|value| vec![column_point_value(&schema, value)])
+                    .as_deref(),
                 options.projection,
                 prefilter,
                 emit,
@@ -1677,17 +1770,52 @@ impl View<'_> {
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
     ) -> Result<()> {
         if let Some((tenant, schema)) = self.column_table(name)? {
-            if values.len() != 1 {
-                return Err(Error::unsupported(
-                    "column primary prefix scan is not implemented",
-                ));
+            if values.is_empty() || values.len() > schema.primary.len() {
+                return Err(bad("invalid primary key prefix"));
+            }
+            if values.len() < schema.primary.len() {
+                let kinds = schema
+                    .primary
+                    .iter()
+                    .take(values.len())
+                    .map(|&i| schema.fields[i].kind.clone())
+                    .collect::<Vec<_>>();
+                let prefix = column_format::sort_key(&kinds, values)?;
+                return self.column_scan(
+                    name,
+                    tenant,
+                    &schema,
+                    cancel,
+                    None,
+                    None,
+                    None,
+                    &mut |(key, mut row)| {
+                        let fields = schema
+                            .primary
+                            .iter()
+                            .take(values.len())
+                            .map(|&i| row[i].clone())
+                            .collect::<Vec<_>>();
+                        if column_format::sort_key(&kinds, &fields)? != prefix {
+                            return Ok(true);
+                        }
+                        if let Some(projection) = projection {
+                            for (i, cell) in row.iter_mut().enumerate() {
+                                if !projection.get(i).copied().unwrap_or(true) {
+                                    *cell = Cell::Null;
+                                }
+                            }
+                        }
+                        emit((key, row))
+                    },
+                );
             }
             return self.column_scan(
                 name,
                 tenant,
                 &schema,
                 cancel,
-                values.first(),
+                Some(values),
                 projection,
                 None,
                 emit,

@@ -320,6 +320,7 @@ pub(crate) struct DeltaRow {
 /// Callers may construct numeric comparisons only when the binder has proved
 /// that SQL comparison and the column's sort/equality encoding agree (no
 /// coercion). Unsupported expressions must not be represented here.
+#[derive(Clone)]
 #[allow(dead_code)]
 pub(crate) enum PruneOp {
     Eq(crate::types::Cell),
@@ -491,6 +492,8 @@ fn charge_batch<'a>(
 pub(crate) struct ReadTrace {
     pub(crate) blocks: Vec<u64>,
     pub(crate) columns: Vec<(u64, u32)>,
+    #[allow(dead_code)]
+    pub(crate) column_bytes: usize,
 }
 
 pub(crate) struct ScanRequest<'a> {
@@ -654,6 +657,7 @@ pub(crate) fn scan_rows(
                 remaining,
             )
             .map_err(storage)?;
+            trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
             // Decoder checks its peak expansion against the remaining budget. Charge
             // its conservative estimate while the decoded vectors remain live.
             if bytes.len() < 32 {

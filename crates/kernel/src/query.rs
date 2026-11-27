@@ -486,9 +486,7 @@ where
                     )
                     .is_none() =>
             {
-                view.temporary(name)?.is_none()
-                    && view.virtual_system_table(name)?.is_none()
-                    && view.column_table(name)?.is_none()
+                view.temporary(name)?.is_none() && view.virtual_system_table(name)?.is_none()
             }
             _ => false,
         };
@@ -757,6 +755,9 @@ where
                         let mut input_batches = 0usize;
                         let mut input_rows = 0usize;
                         let mut selected_rows = 0usize;
+                        let column_prune = batch_selection
+                            .as_ref()
+                            .and_then(|filter| filter.column_prune(schema_ref));
                         if plan.has_groups() {
                             let result = plan.execute_group_batches(
                                 |input| {
@@ -772,6 +773,7 @@ where
                                                 )
                                             })
                                         },
+                                        column_prune.as_ref(),
                                         &mut |batch| {
                                             let selected = if let Some(selection) = &batch_selection
                                             {
@@ -833,6 +835,7 @@ where
                                                 )
                                             })
                                         },
+                                        column_prune.as_ref(),
                                         &mut |batch| {
                                             input_batches += 1;
                                             input_rows += batch.rows();

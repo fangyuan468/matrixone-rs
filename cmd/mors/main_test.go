@@ -163,7 +163,10 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v TEXT)"); err == nil {
+	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE supported(id INT PRIMARY KEY, v TEXT)"); err != nil {
+		t.Fatalf("column table with text: %v", err)
+	}
+	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err == nil {
 		t.Fatal("empty symlink target opened with legacy layout")
 	}
 	_ = linkedSession.Close()
@@ -226,7 +229,7 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{"CREATE TABLE old(id INT PRIMARY KEY, v TEXT)", "INSERT INTO old VALUES(1, 'legacy')"} {
+	for _, statement := range []string{"CREATE TABLE old(id INT PRIMARY KEY, v TEXT)", "INSERT INTO old VALUES(1, 'legacy')", "CREATE TABLE legacy_probe(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"} {
 		if _, err := session.Execute(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -285,7 +288,10 @@ func TestServiceRetryWithReadOnlyParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if _, err := session.Execute(context.Background(), "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)"); err == nil {
+			if _, err := session.Execute(context.Background(), "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)"); err != nil {
+				t.Fatalf("column table with text: %v", err)
+			}
+			if _, err := session.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err == nil {
 				t.Fatal("retried new database selected legacy layout")
 			}
 		}

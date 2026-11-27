@@ -2112,7 +2112,7 @@ struct ReferentialRoot {
     changes: Vec<(String, Option<Vec<u8>>)>,
     operation: ReferentialOperation,
     lineage: HashMap<String, String>,
-    column_original: HashMap<String, Cell>,
+    column_original: HashMap<String, Vec<Cell>>,
 }
 
 struct ReferentialTable {
@@ -2525,9 +2525,14 @@ fn apply_referential_writes(
         let index = schema
             .primary_id
             .ok_or_else(|| storage("missing primary index identity"))?;
-        let primary = schema
-            .single_primary()
-            .ok_or_else(|| storage("invalid column primary key"))?;
+        if schema.primary.is_empty() {
+            return Err(storage("invalid column primary key"));
+        }
+        let primary_kinds = schema
+            .primary
+            .iter()
+            .map(|&i| schema.fields[i].kind.clone())
+            .collect::<Vec<_>>();
         let snapshot = tx.column_read_snapshot();
         let read =
             crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
@@ -2547,10 +2552,7 @@ fn apply_referential_writes(
                     .column_original
                     .get(key)
                     .ok_or_else(|| storage("column write source disappeared"))?;
-                let sort_key = crate::storage::column_format::sort_key_field(
-                    &schema.fields[primary].kind,
-                    old,
-                )?;
+                let sort_key = crate::storage::column_format::sort_key(&primary_kinds, old)?;
                 let pending = private.iter().find(|(t, relation, _, row)| {
                     *t == tenant
                         && *relation == table
@@ -2595,10 +2597,12 @@ fn apply_referential_writes(
             check_cancel(cancel)?;
             let row: Row =
                 serde_json::from_slice(value.as_ref().expect("checked above")).map_err(storage)?;
-            let key = crate::storage::column_format::sort_key_field(
-                &schema.fields[primary].kind,
-                &row[primary],
-            )?;
+            let primary_values = schema
+                .primary
+                .iter()
+                .map(|&i| row[i].clone())
+                .collect::<Vec<_>>();
+            let key = crate::storage::column_format::sort_key(&primary_kinds, &primary_values)?;
             let mut pending = private
                 .iter()
                 .filter(|(t, relation, _, pending)| {
@@ -3400,19 +3404,21 @@ fn execute_with_columns(
                 }
             }
             if tx.column_candidate() && !create.temporary {
-                if schema.primary.len() != 1
+                if schema.primary.is_empty()
                     || !schema.indexes.is_empty()
                     || !schema.foreign_keys.is_empty()
                     || schema.sequence.is_some()
                     || create.query.is_some()
                     || create.clone.is_some()
-                    || schema
-                        .fields
-                        .iter()
-                        .any(|field| !matches!(field.kind, Kind::Int | Kind::Int32))
+                    || schema.primary.iter().any(|&i| {
+                        matches!(
+                            schema.fields[i].kind,
+                            Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+                        )
+                    })
                 {
                     return Err(Error::unsupported(
-                        "column candidate requires an integer single-primary-key table without secondary constraints",
+                        "column candidate requires a supported primary key without secondary constraints",
                     ));
                 }
                 let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
@@ -4322,7 +4328,7 @@ fn execute_with_columns(
                             if view.column_table(&name)?.is_some() {
                                 column_original.insert(
                                     key.clone(),
-                                    row[schema.single_primary().unwrap()].clone(),
+                                    schema.primary.iter().map(|&i| row[i].clone()).collect(),
                                 );
                             }
                             requires_variable_vectors |= has_variable_vector(&new, &schema);
@@ -4389,7 +4395,7 @@ fn execute_with_columns(
                             if view.column_table(&name)?.is_some() {
                                 column_original.insert(
                                     key.clone(),
-                                    row[schema.single_primary().unwrap()].clone(),
+                                    schema.primary.iter().map(|&i| row[i].clone()).collect(),
                                 );
                             }
                             changes.push((key, None));

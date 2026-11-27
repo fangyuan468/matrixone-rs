@@ -429,6 +429,47 @@ enum CompiledFilterKind {
 }
 
 impl CompiledFilter {
+    /// Only a leading exact integer comparison can be evaluated from the
+    /// column-engine statistics without changing SQL error or coercion order.
+    pub(crate) fn column_prune(
+        &self,
+        schema: &Schema,
+    ) -> Option<(usize, crate::storage::column_engine_read::PruneOp)> {
+        use crate::storage::column_engine_read::PruneOp;
+        let (left, right, op) = match &self.kind {
+            CompiledFilterKind::And(parts) => return parts.first()?.column_prune(schema),
+            CompiledFilterKind::Comparison { left, right, op } => (left, right, op),
+            _ => return None,
+        };
+        let (column, value, reversed) = match (left, right) {
+            (CompiledExpr::Column(column), CompiledExpr::Constant { value, .. }) => {
+                (*column, value, false)
+            }
+            (CompiledExpr::Constant { value, .. }, CompiledExpr::Column(column)) => {
+                (*column, value, true)
+            }
+            _ => return None,
+        };
+        match (&schema.fields.get(column)?.kind, value) {
+            (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_)) => {}
+            (Kind::Int32, Cell::Int(v)) if i32::try_from(*v).is_ok() => {}
+            _ => return None,
+        }
+        let op = match (op, reversed) {
+            (BinaryOperator::Eq, _) => PruneOp::Eq(value.clone()),
+            (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => PruneOp::Lt(value.clone()),
+            (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => {
+                PruneOp::Le(value.clone())
+            }
+            (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => PruneOp::Gt(value.clone()),
+            (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => {
+                PruneOp::Ge(value.clone())
+            }
+            _ => return None,
+        };
+        Some((column, op))
+    }
+
     /// Only the leading conjunct may prune before subsequent SQL expressions run.
     pub(crate) fn may_match_block(
         &self,
