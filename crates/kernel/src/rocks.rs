@@ -562,9 +562,35 @@ pub(crate) struct WriteTransaction {
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
     pub(crate) column_access: AtomicBool,
-    column_pending: RefCell<Option<crate::column_buffer::WriteBuffer>>,
+    column_pending: RefCell<Option<SqlColumnPending>>,
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
     column_snapshot: ReadTransaction,
+}
+struct SqlColumnPending {
+    writes: crate::column_buffer::PrivateWrites,
+    owner: Arc<Inner>,
+    bounds: Vec<ColumnFragmentBounds>,
+}
+struct ColumnFragmentBounds {
+    min_key: Box<[u8]>,
+    max_key: Box<[u8]>,
+    min_row: u64,
+    max_row: u64,
+}
+#[cfg(test)]
+thread_local! {
+    static SQL_COLUMN_SPILL_ROWS: Cell<usize> = const { Cell::new(4) };
+}
+impl Drop for SqlColumnPending {
+    fn drop(&mut self) {
+        let _ = column_space::cleanup_private_on_drop(
+            &self.owner,
+            self.writes
+                .fragments
+                .iter()
+                .chain(&self.writes.retired_fragments),
+        );
+    }
 }
 pub(crate) struct Savepoint(ReadTransaction);
 struct SqlSavepoint {
@@ -581,6 +607,28 @@ struct StatementCheckpoint {
     column: u64,
 }
 impl WriteTransaction {
+    #[cfg(test)]
+    pub(crate) fn set_sql_spill_rows_for_test(rows: usize) {
+        SQL_COLUMN_SPILL_ROWS.with(|limit| limit.set(rows));
+    }
+    #[cfg(test)]
+    pub(crate) fn sql_private_fragment_count_for_test(&self) -> usize {
+        self.column_pending
+            .borrow()
+            .as_ref()
+            .map_or(0, |pending| pending.writes.fragments.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_sql_private_for_test(&self) -> Result<()> {
+        let pending = self.column_pending.borrow();
+        let reference = pending
+            .as_ref()
+            .and_then(|pending| pending.writes.fragments.first())
+            .ok_or_else(|| io::Error::other("no private fragment"))?;
+        self.corrupt_private_for_test(&reference.key(), b"corrupt")
+    }
+
     pub(crate) fn column_read_snapshot(&self) -> &ReadTransaction {
         &self.column_snapshot
     }
@@ -592,13 +640,33 @@ impl WriteTransaction {
         index: u64,
         row: ColumnRowMutation,
     ) -> Result<()> {
+        use crate::column_buffer::{BufferError, Mutation, PrivateWrites};
+        #[cfg(test)]
+        let rows = SQL_COLUMN_SPILL_ROWS.with(Cell::get);
+        #[cfg(not(test))]
+        let rows = 4096;
+        const BYTES: usize = 8 * 1024 * 1024;
+        const FRAGMENT_BYTES: usize = 16 * 1024 * 1024;
+        const FRAGMENTS: usize = 65_536;
         let mut pending = self.column_pending.borrow_mut();
         if pending.is_none() {
-            *pending = Some(
-                crate::column_buffer::WriteBuffer::new(true, 65_536, crate::types::MAX_SCAN)
-                    .map_err(|e| io::Error::other(format!("column write budget: {e:?}")))?,
-            );
+            *pending = Some(SqlColumnPending {
+                writes: PrivateWrites::new(
+                    0,
+                    0,
+                    0,
+                    0,
+                    true,
+                    rows,
+                    BYTES,
+                    FRAGMENTS,
+                    FRAGMENT_BYTES,
+                )?,
+                owner: self.lease.0.clone(),
+                bounds: Vec::new(),
+            });
         }
+        let pending = pending.as_mut().unwrap();
         let mut key = Vec::with_capacity(24 + row.sort_key.len());
         key.extend_from_slice(&tenant.to_be_bytes());
         key.extend_from_slice(&table.to_be_bytes());
@@ -609,79 +677,297 @@ impl WriteTransaction {
             .map(|row| serde_json::to_vec(&row))
             .transpose()
             .map_err(io::Error::other)?;
-        pending
-            .as_mut()
-            .unwrap()
-            .push_with_expected(
-                crate::column_buffer::Mutation {
-                    row_id: row.row_id,
-                    sort_key: key.into_boxed_slice(),
-                    value: value.map(Vec::into_boxed_slice),
-                },
-                row.expected,
-            )
-            .map_err(|(e, _)| io::Error::other(format!("column write budget: {e:?}")))?;
+        let mut mutation = Mutation {
+            row_id: row.row_id,
+            sort_key: key.into_boxed_slice(),
+            value: value.map(Vec::into_boxed_slice),
+        };
+        loop {
+            match pending.writes.push_with_expected(mutation, row.expected) {
+                Ok(_) => break,
+                Err((BufferError::Full, returned)) if pending.writes.buffer.len() != 0 => {
+                    self.flush_column_pending(pending)?;
+                    mutation = returned;
+                }
+                Err((error, _)) => {
+                    return Err(io::Error::other(format!("column write budget: {error:?}")));
+                }
+            }
+        }
+        if pending.writes.buffer.len() == pending.writes.buffer.row_limit {
+            self.flush_column_pending(pending)?;
+        }
         Ok(())
     }
 
-    pub(crate) fn column_rows(&self) -> Result<Vec<(u64, u64, u64, ColumnRowMutation)>> {
+    fn flush_column_pending(&self, pending: &mut SqlColumnPending) -> Result<()> {
+        let writes = &mut pending.writes;
+        pending
+            .bounds
+            .try_reserve(1)
+            .map_err(|_| io::Error::other("fragment bounds allocation failed"))?;
+        let rows = &writes.buffer.rows;
+        fn prefix(row: &crate::column_buffer::StagedRow) -> &[u8] {
+            &row.mutation.sort_key[..row.mutation.sort_key.len().min(32)]
+        }
+        let min_key = rows
+            .iter()
+            .map(prefix)
+            .min()
+            .ok_or_else(|| io::Error::other("empty column fragment"))?
+            .into();
+        let max_key = rows.iter().map(prefix).max().unwrap().into();
+        let min_row = rows.iter().map(|row| row.mutation.row_id).min().unwrap();
+        let max_row = rows.iter().map(|row| row.mutation.row_id).max().unwrap();
+        if writes.owner == 0 {
+            writes.owner = *self.column_reserve_ids(2, 1)?.start();
+        }
+        writes.stage_in(self)?;
+        pending.bounds.push(ColumnFragmentBounds {
+            min_key,
+            max_key,
+            min_row,
+            max_row,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn has_column_pending(&self) -> bool {
+        self.column_pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.writes.buffer.len() != 0 || !pending.writes.fragments.is_empty()
+            })
+    }
+
+    /// Find one row without materializing the transaction's full write set.
+    pub(crate) fn column_row_by_id(
+        &self,
+        row_id: u64,
+    ) -> Result<Option<(u64, u64, u64, ColumnRowMutation)>> {
         let pending = self.column_pending.borrow();
-        let Some(buffer) = pending.as_ref() else {
-            return Ok(Vec::new());
+        let Some(pending) = pending.as_ref() else {
+            return Ok(None);
         };
-        let mut rows = buffer.rows.clone();
-        rows.sort_unstable_by_key(|row| (row.mutation.row_id, row.sequence));
-        for pair in rows.windows(2) {
-            if pair[0].mutation.row_id == pair[1].mutation.row_id
-                && pair[0].expected != pair[1].expected
-            {
-                return Err(io::Error::other("inconsistent original row version"));
+        let writes = &pending.writes;
+        if writes.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before read",
+            ));
+        }
+        let mut latest: Option<crate::column_buffer::StagedRow> = None;
+        let mut consider = |row: crate::column_buffer::StagedRow| -> Result<()> {
+            if row.mutation.row_id != row_id {
+                return Ok(());
+            }
+            if let Some(old) = &latest {
+                if old.expected != row.expected {
+                    return Err(io::Error::other("inconsistent original row version"));
+                }
+                if old.sequence >= row.sequence {
+                    return Ok(());
+                }
+            }
+            latest = Some(row);
+            Ok(())
+        };
+        for reference in &writes.fragments {
+            let bounds = &pending.bounds[reference.piece as usize];
+            if row_id < bounds.min_row || row_id > bounds.max_row {
+                continue;
+            }
+            for row in self.column_read_private(reference, writes.fragment_bytes)? {
+                consider(row)?;
             }
         }
-        rows.dedup_by(|later, first| {
-            if later.mutation.row_id == first.mutation.row_id {
-                std::mem::swap(later, first);
-                true
-            } else {
-                false
+        for row in &writes.buffer.rows {
+            if row.mutation.row_id == row_id {
+                consider(row.clone())?;
             }
-        });
-        rows.into_iter()
-            .map(|staged| {
-                let key = &staged.mutation.sort_key;
+        }
+        latest.map(Self::decode_column_row).transpose()
+    }
+
+    pub(crate) fn column_row_by_key(
+        &self,
+        tenant: u64,
+        table: u64,
+        index: u64,
+        sort_key: &[u8],
+    ) -> Result<Option<ColumnRowMutation>> {
+        let pending = self.column_pending.borrow();
+        let Some(pending) = pending.as_ref() else {
+            return Ok(None);
+        };
+        let writes = &pending.writes;
+        if writes.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before read",
+            ));
+        }
+        let mut deleted = None;
+        let mut search = Vec::with_capacity(32);
+        search.extend_from_slice(&tenant.to_be_bytes());
+        search.extend_from_slice(&table.to_be_bytes());
+        search.extend_from_slice(&index.to_be_bytes());
+        search.extend_from_slice(&sort_key[..sort_key.len().min(8)]);
+        let mut consider =
+            |row: &crate::column_buffer::StagedRow| -> Result<Option<ColumnRowMutation>> {
+                let key = &row.mutation.sort_key;
                 if key.len() < 24 {
                     return Err(io::Error::other("invalid pending column key"));
                 }
-                let n = |start| u64::from_be_bytes(key[start..start + 8].try_into().unwrap());
-                let row = staged
-                    .mutation
-                    .value
-                    .map(|v| serde_json::from_slice(&v))
-                    .transpose()
-                    .map_err(io::Error::other)?;
-                Ok((
-                    n(0),
-                    n(8),
-                    n(16),
-                    ColumnRowMutation {
-                        row_id: staged.mutation.row_id,
-                        expected: staged.expected,
-                        sort_key: key[24..].to_vec(),
-                        row,
-                    },
-                ))
-            })
-            .collect()
+                if key[..8] != tenant.to_be_bytes()
+                    || key[8..16] != table.to_be_bytes()
+                    || key[16..24] != index.to_be_bytes()
+                    || &key[24..] != sort_key
+                {
+                    return Ok(None);
+                }
+                if let Some((t, relation, _, latest)) =
+                    self.column_row_by_id(row.mutation.row_id)?
+                    && t == tenant
+                    && relation == table
+                    && latest.sort_key == sort_key
+                {
+                    if latest.row.is_some() {
+                        return Ok(Some(latest));
+                    }
+                    deleted = Some(latest);
+                }
+                Ok(None)
+            };
+        for reference in &writes.fragments {
+            let bounds = &pending.bounds[reference.piece as usize];
+            if search.as_slice() < bounds.min_key.as_ref()
+                || search.as_slice() > bounds.max_key.as_ref()
+            {
+                continue;
+            }
+            for row in self.column_read_private(reference, writes.fragment_bytes)? {
+                if let Some(found) = consider(&row)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        for row in &writes.buffer.rows {
+            if let Some(found) = consider(row)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(deleted)
     }
+
+    fn decode_column_row(
+        staged: crate::column_buffer::StagedRow,
+    ) -> Result<(u64, u64, u64, ColumnRowMutation)> {
+        let key = &staged.mutation.sort_key;
+        if key.len() < 24 {
+            return Err(io::Error::other("invalid pending column key"));
+        }
+        let n = |start| u64::from_be_bytes(key[start..start + 8].try_into().unwrap());
+        let row = staged
+            .mutation
+            .value
+            .map(|v| serde_json::from_slice(&v))
+            .transpose()
+            .map_err(io::Error::other)?;
+        Ok((
+            n(0),
+            n(8),
+            n(16),
+            ColumnRowMutation {
+                row_id: staged.mutation.row_id,
+                expected: staged.expected,
+                sort_key: key[24..].to_vec(),
+                row,
+            },
+        ))
+    }
+
+    /// Visit final rows using one bounded candidate batch and one decoded
+    /// fragment at a time. Each input batch is checked against all others so
+    /// the same row is emitted only at its latest visible sequence.
+    pub(crate) fn for_each_column_row(
+        &self,
+        mut visit: impl FnMut(u64, u64, u64, ColumnRowMutation) -> Result<()>,
+    ) -> Result<()> {
+        use crate::column_buffer::StagedRow;
+        use std::collections::BTreeMap;
+        let pending = self.column_pending.borrow();
+        let Some(pending) = pending.as_ref() else {
+            return Ok(());
+        };
+        let writes = &pending.writes;
+        if writes.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before read",
+            ));
+        }
+        let chunk = |i: usize| -> Result<Vec<StagedRow>> {
+            if i == writes.fragments.len() {
+                Ok(writes.buffer.rows.clone())
+            } else {
+                self.column_read_private(&writes.fragments[i], writes.fragment_bytes)
+            }
+        };
+        for i in 0..=writes.fragments.len() {
+            let rows = chunk(i)?;
+            let mut candidates = BTreeMap::<u64, (StagedRow, bool)>::new();
+            for row in rows {
+                let id = row.mutation.row_id;
+                match candidates.get_mut(&id) {
+                    Some((old, _)) => {
+                        if old.expected != row.expected {
+                            return Err(io::Error::other("inconsistent original row version"));
+                        }
+                        if old.sequence < row.sequence {
+                            *old = row;
+                        }
+                    }
+                    None => {
+                        candidates.insert(id, (row, true));
+                    }
+                }
+            }
+            for j in 0..=writes.fragments.len() {
+                if i == j {
+                    continue;
+                }
+                for row in chunk(j)? {
+                    if let Some((latest, belongs)) = candidates.get_mut(&row.mutation.row_id) {
+                        if latest.expected != row.expected {
+                            return Err(io::Error::other("inconsistent original row version"));
+                        }
+                        if latest.sequence < row.sequence {
+                            *latest = row;
+                            *belongs = false;
+                        }
+                    }
+                }
+            }
+            for (_, (staged, belongs)) in candidates {
+                if !belongs {
+                    continue;
+                }
+                let (tenant, table, index, row) = Self::decode_column_row(staged)?;
+                visit(tenant, table, index, row)?;
+            }
+        }
+        Ok(())
+    }
+
     fn column_checkpoint(&self) -> u64 {
         self.column_pending
             .borrow()
             .as_ref()
-            .map_or(0, |buffer| buffer.savepoint())
+            .map_or(0, |pending| pending.writes.savepoint())
     }
     fn rollback_column(&self, point: u64) -> Result<()> {
-        if let Some(buffer) = self.column_pending.borrow_mut().as_mut() {
-            buffer
+        if let Some(pending) = self.column_pending.borrow_mut().as_mut() {
+            pending
+                .writes
                 .rollback(point)
                 .map_err(|e| io::Error::other(format!("column rollback: {e:?}")))?;
         }

@@ -81,6 +81,47 @@ impl ReadTransaction {
 }
 
 impl WriteTransaction {
+    /// Read a private record from the current database state rather than the
+    /// transaction's older SQL snapshot. Only an explicit reference grants
+    /// access; the record is validated before its rows are returned.
+    pub(crate) fn column_read_private(
+        &self,
+        reference: &crate::column_buffer::FragmentRef,
+        max_bytes: usize,
+    ) -> Result<Vec<crate::column_buffer::StagedRow>> {
+        if reference.bytes > max_bytes {
+            return Err(io::Error::other("private fragment exceeds read budget"));
+        }
+        let key = physical_key(&reference.key())?;
+        let value = self
+            .lease
+            .0
+            .db
+            .get_pinned(key)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| crate::column_buffer::invalid("missing private fragment"))?;
+        if value.len() > max_bytes {
+            return Err(crate::column_buffer::invalid(
+                "private fragment exceeds read budget",
+            ));
+        }
+        let mut rows = Vec::new();
+        crate::column_buffer::visit_fragment(&value, reference, |row| rows.push(row))?;
+        Ok(rows)
+    }
+
+    /// Synchronously delete a caller-owned set of fragment identities. An
+    /// uncertain result blocks all further auxiliary writes until reopen.
+    #[cfg(test)]
+    pub(crate) fn column_delete_private(
+        &self,
+        references: &[crate::column_buffer::FragmentRef],
+    ) -> Result<()> {
+        delete_private(&self.lease.0, references.iter(), |batch| {
+            self.column_sync(batch)
+        })
+    }
+
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
         self.tx
             .get(physical_key(key.as_ref())?)
@@ -115,6 +156,51 @@ fn reject_private(key: &[u8]) -> Result<()> {
             io::ErrorKind::InvalidInput,
             "private fragments require the synchronous owner",
         ));
+    }
+    Ok(())
+}
+
+/// Best-effort cleanup for a dropped SQL writer. The auxiliary gate remains
+/// poisoned on any uncertain synchronous outcome.
+pub(super) fn cleanup_private_on_drop<'a>(
+    owner: &super::Inner,
+    references: impl Iterator<Item = &'a crate::column_buffer::FragmentRef>,
+) -> Result<()> {
+    delete_private(owner, references, |batch| {
+        let mut options = WriteOptions::default();
+        options.set_sync(true);
+        owner
+            .db
+            .write_opt(batch, &options)
+            .map_err(io::Error::other)
+    })
+}
+
+fn delete_private<'a>(
+    owner: &super::Inner,
+    references: impl Iterator<Item = &'a crate::column_buffer::FragmentRef>,
+    sync: impl FnOnce(WriteBatchWithTransaction<true>) -> Result<()>,
+) -> Result<()> {
+    let mut keys = references.peekable();
+    if keys.peek().is_none() {
+        return Ok(());
+    }
+    let mut uncertain = owner
+        .column_aux
+        .lock()
+        .map_err(|_| io::Error::other("column auxiliary gate poisoned"))?;
+    if *uncertain {
+        return Err(io::Error::other(
+            "column sync outcome unknown; reopen required",
+        ));
+    }
+    let mut batch = WriteBatchWithTransaction::<true>::default();
+    for reference in keys {
+        batch.delete(physical_key(&reference.key())?);
+    }
+    if let Err(error) = sync(batch) {
+        *uncertain = true;
+        return Err(error);
     }
     Ok(())
 }
@@ -291,5 +377,83 @@ impl WriteTransaction {
             return Err(error);
         }
         Ok((previous + 1)..=last)
+    }
+}
+
+impl crate::column_buffer::PrivateWrites {
+    /// Stage through an existing lease. A failed synchronous write has an
+    /// uncertain outcome: retain the buffer and reopen before retrying its ID.
+    pub(crate) fn stage_in(&mut self, tx: &WriteTransaction) -> io::Result<()> {
+        if self.pending {
+            return Err(io::Error::other(
+                "fragment commit outcome must be resolved before publish",
+            ));
+        }
+        if self.buffer.len() == 0 {
+            return Ok(());
+        }
+        if self.fragments.len() + self.retired_fragments.len() >= self.fragment_limit {
+            return Err(io::Error::other("fragment reference budget exhausted"));
+        }
+        self.fragments
+            .try_reserve(1)
+            .map_err(|_| io::Error::other("fragment reference allocation failed"))?;
+        let next_piece = self
+            .next_piece
+            .checked_add(1)
+            .ok_or_else(|| crate::column_buffer::invalid("fragment IDs exhausted"))?;
+        let (tenant, table, owner, generation, piece) = (
+            self.tenant,
+            self.table,
+            self.owner,
+            self.generation,
+            self.next_piece,
+        );
+        let max_bytes = self.fragment_bytes;
+        let mut staged = None;
+        let mut attempted_commit = false;
+        let result = self.buffer.flush(|rows| {
+            let bytes = crate::column_buffer::encode_fragment(rows, max_bytes)?;
+            let first_sequence = rows
+                .iter()
+                .map(|row| row.sequence)
+                .min()
+                .ok_or_else(|| crate::column_buffer::invalid("empty fragment"))?;
+            let end_sequence = rows
+                .iter()
+                .map(|row| row.sequence)
+                .max()
+                .and_then(|v| v.checked_add(1))
+                .ok_or_else(|| crate::column_buffer::invalid("invalid fragment sequence"))?;
+            let reference = crate::column_buffer::FragmentRef {
+                tenant,
+                table,
+                owner,
+                generation,
+                piece,
+                bytes: bytes.len(),
+                checksum: crc32fast::hash(&bytes),
+                first_sequence,
+                end_sequence,
+            };
+            match tx.column_stage_private(&reference.key(), &bytes) {
+                Ok(()) => {}
+                Err(error) => {
+                    attempted_commit = error.kind() == io::ErrorKind::Other;
+                    return Err(error);
+                }
+            }
+            staged = Some(reference);
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.pending |= attempted_commit;
+            return Err(error);
+        }
+        self.fragments
+            .push(staged.expect("nonempty fragment staged"));
+        self.next_piece = next_piece;
+        self.pending = false;
+        Ok(())
     }
 }

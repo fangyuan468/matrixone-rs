@@ -189,6 +189,20 @@ pub(crate) struct FragmentRef {
     pub(crate) end_sequence: u64,
 }
 
+impl FragmentRef {
+    /// The v1 column logical key; all integer components are big endian.
+    pub(crate) fn key(&self) -> Vec<u8> {
+        let mut key = Vec::with_capacity(38);
+        key.extend_from_slice(&[1, 8]);
+        key.extend_from_slice(&self.tenant.to_be_bytes());
+        key.extend_from_slice(&self.table.to_be_bytes());
+        key.extend_from_slice(&self.owner.to_be_bytes());
+        key.extend_from_slice(&self.generation.to_be_bytes());
+        key.extend_from_slice(&self.piece.to_be_bytes());
+        key
+    }
+}
+
 pub(crate) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -316,6 +330,8 @@ pub(crate) fn visit_fragment(
 pub(crate) struct PrivateWrites {
     pub(crate) buffer: WriteBuffer,
     pub(crate) fragments: Vec<FragmentRef>,
+    /// Fragments made completely invisible by rollback still need cleanup.
+    pub(crate) retired_fragments: Vec<FragmentRef>,
     pub(crate) tenant: u64,
     pub(crate) table: u64,
     pub(crate) owner: u64,
@@ -349,13 +365,10 @@ impl PrivateWrites {
         let buffer = WriteBuffer::new(has_primary_key, row_limit, byte_limit).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid write buffer budget")
         })?;
-        let mut fragments = Vec::new();
-        fragments
-            .try_reserve_exact(fragment_limit)
-            .map_err(|_| io::Error::other("fragment reference allocation failed"))?;
         Ok(Self {
             buffer,
-            fragments,
+            fragments: Vec::new(),
+            retired_fragments: Vec::new(),
             tenant,
             table,
             owner,
@@ -396,7 +409,12 @@ impl PrivateWrites {
         self.buffer.rollback(savepoint)?;
         self.fragments.retain_mut(|fragment| {
             fragment.end_sequence = fragment.end_sequence.min(savepoint);
-            fragment.first_sequence < fragment.end_sequence
+            if fragment.first_sequence < fragment.end_sequence {
+                true
+            } else {
+                self.retired_fragments.push(fragment.clone());
+                false
+            }
         });
         Ok(())
     }

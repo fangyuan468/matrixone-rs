@@ -660,13 +660,9 @@ impl View<'_> {
             return Err(storage("invalid column primary key"));
         }
         let pending = match self {
-            Self::Write(tx, _, _) => tx.column_rows().map_err(storage)?,
-            Self::Read(..) => Vec::new(),
+            Self::Write(tx, _, _) if tx.has_column_pending() => Some(*tx),
+            _ => None,
         };
-        let pending = pending
-            .into_iter()
-            .filter_map(|(t, relation, _, row)| (t == tenant && relation == table).then_some(row))
-            .collect::<Vec<_>>();
         let table_key = self.read_key(name)?;
         let mut scan_projection = (0..schema.fields.len())
             .map(|i| {
@@ -704,12 +700,13 @@ impl View<'_> {
                 .collect::<Vec<_>>();
             let key = column_format::sort_key(&kinds, values)?;
             if let Some(row) = pending
-                .iter()
-                .find(|row| row.sort_key == key && row.row.is_some())
-                .or_else(|| pending.iter().find(|row| row.sort_key == key))
+                .map(|tx| tx.column_row_by_key(tenant, table, index, &key))
+                .transpose()
+                .map_err(storage)?
+                .flatten()
             {
-                if let Some(row) = &row.row {
-                    visit(row.clone())?;
+                if let Some(row) = row.row {
+                    visit(row)?;
                 }
                 return Ok(());
             }
@@ -734,14 +731,7 @@ impl View<'_> {
         let inputs =
             column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
         let predicates = vec![false; schema.fields.len()];
-        let private = pending
-            .into_iter()
-            .map(|row| column_engine_read::PrivateRow {
-                row_id: row.row_id,
-                begin_seq: row.expected,
-                row: row.row,
-            })
-            .collect::<Vec<_>>();
+        let mut stopped = false;
         column_engine_read::scan_rows(
             &view,
             tenant,
@@ -755,13 +745,31 @@ impl View<'_> {
                     budget: MAX_SCAN,
                     cancel,
                 },
-                private: &private,
+                private: &[],
                 target: None,
             },
             |_| Ok(true),
             |_| Ok(true),
-            |batch, _| {
-                for i in 0..batch.rows() {
+            |batch, identities| {
+                for (i, identity) in identities.iter().enumerate() {
+                    if let Some(tx) = pending
+                        && let Some((t, relation, _, private)) =
+                            tx.column_row_by_id(identity.row_id).map_err(storage)?
+                    {
+                        if t != tenant
+                            || relation != table
+                            || private.expected != identity.begin_seq
+                        {
+                            return Err(storage("private row base identity mismatch"));
+                        }
+                        if let Some(row) = private.row
+                            && !visit(row)?
+                        {
+                            stopped = true;
+                            return Ok(false);
+                        }
+                        continue;
+                    }
                     let row = (0..schema.fields.len())
                         .map(|column| {
                             if scan_projection[column] {
@@ -772,12 +780,35 @@ impl View<'_> {
                         })
                         .collect::<Result<Row>>()?;
                     if !visit(row)? {
+                        stopped = true;
                         return Ok(false);
                     }
                 }
                 Ok(true)
             },
         )?;
+        if !stopped && let Some(tx) = pending {
+            let mut failure = None;
+            let result = tx.for_each_column_row(|t, relation, _, private| {
+                if stopped || t != tenant || relation != table || private.expected.is_some() {
+                    return Ok(());
+                }
+                if let Some(row) = private.row {
+                    match visit(row) {
+                        Ok(keep_going) => stopped = !keep_going,
+                        Err(error) => {
+                            failure = Some(error);
+                            return Err(std::io::Error::other("column scan visitor failed"));
+                        }
+                    }
+                }
+                Ok(())
+            });
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            result.map_err(storage)?;
+        }
         Ok(())
     }
     pub(crate) fn format_version(&self) -> Result<u64> {
@@ -1337,6 +1368,47 @@ impl View<'_> {
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
+            if let Self::Write(tx, _, _) = self
+                && tx.has_column_pending()
+            {
+                let mut batch = crate::batch::DataBatch::new(schema, projection)?;
+                let mut bytes = 0usize;
+                let mut accepting = true;
+                self.column_scan(
+                    name,
+                    tenant,
+                    schema,
+                    cancel,
+                    None,
+                    projection,
+                    None,
+                    &mut |(_, row)| {
+                        bytes =
+                            bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+                        for (i, value) in row.iter().enumerate() {
+                            if projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)) {
+                                batch.push_projected_value(i, value)?;
+                            }
+                        }
+                        batch.finish_projected_row();
+                        if batch.rows() >= crate::batch::BATCH_ROWS
+                            || bytes >= crate::batch::BATCH_BYTES
+                        {
+                            let full = std::mem::replace(
+                                &mut batch,
+                                crate::batch::DataBatch::new(schema, projection)?,
+                            );
+                            bytes = 0;
+                            accepting = emit(full)?;
+                        }
+                        Ok(accepting)
+                    },
+                )?;
+                if accepting && batch.rows() != 0 {
+                    emit(batch)?;
+                }
+                return Ok(());
+            }
             let snapshot = match self {
                 Self::Read(tx, _, _) => *tx,
                 Self::Write(tx, _, _) => tx.column_read_snapshot(),
@@ -1361,19 +1433,6 @@ impl View<'_> {
                     op: op.clone(),
                 })
             });
-            let private = match self {
-                Self::Write(tx, _, _) => tx.column_rows().map_err(storage)?,
-                Self::Read(..) => Vec::new(),
-            }
-            .into_iter()
-            .filter_map(|(t, relation, _, row)| {
-                (t == tenant && relation == table).then_some(column_engine_read::PrivateRow {
-                    row_id: row.row_id,
-                    begin_seq: row.expected,
-                    row: row.row,
-                })
-            })
-            .collect::<Vec<_>>();
             let projection = (0..schema.fields.len())
                 .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
                 .collect::<Vec<_>>();
@@ -1391,7 +1450,7 @@ impl View<'_> {
                         budget: MAX_SCAN,
                         cancel,
                     },
-                    private: &private,
+                    private: &[],
                     target: None,
                 },
                 |block| {
