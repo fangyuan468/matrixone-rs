@@ -208,7 +208,11 @@ impl<'a> Publisher<'a> {
     /// watermark lock serializes version assignment through WAL commit.
     /// The callback may use this transaction only, with bounded changes and
     /// all necessary SQL conflict locks held by the caller. Retry uses
-    /// the original ID. If it already committed, discard this attempt.
+    /// the original ID only for a retry of the same logical transaction. If it
+    /// already committed, the entire supplied transaction is discarded, including
+    /// all writes staged before this call; the callback is not run. Never reuse an
+    /// ID for different business writes. SQL allocates fresh transaction IDs from
+    /// the durable monotonic column identity reservation before publication.
     pub(crate) fn publish_in(
         tx: WriteTransaction,
         id: u64,

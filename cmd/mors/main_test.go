@@ -168,6 +168,10 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	}
 	_ = linkedSession.Close()
 	_ = linked.Close()
+	if legacy, err := kernel.Open(link); err == nil {
+		_ = legacy.Close()
+		t.Fatal("legacy engine accepted a newly initialized service store")
+	}
 
 	path := filepath.Join(t.TempDir(), "data")
 	if _, err := openService(path, "REPEATABLE-READ", strings.Repeat("a", 16385), "synthetic"); err == nil {

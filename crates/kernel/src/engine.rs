@@ -285,18 +285,24 @@ impl Engine {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let stored_version = format.get("version").map_err(storage)?.map(|v| v.value());
             version = stored_version.unwrap_or(1);
+            let marker = format
+                .get("column_service")
+                .map_err(storage)?
+                .map(|v| v.value());
+            if marker.is_some_and(|v| v != 1) {
+                return Err(storage("invalid column service marker"));
+            }
+            if marker == Some(1) && !service && !column_candidate {
+                return Err(Error::unsupported(
+                    "unsupported column service storage format",
+                ));
+            }
             if service {
-                let marker = format
-                    .get("column_service")
-                    .map_err(storage)?
-                    .map(|v| v.value());
-                if marker.is_some_and(|v| v != 1) {
-                    return Err(storage("invalid column service marker"));
-                }
                 if column_candidate && (stored_version.is_some() || marker.is_some()) {
                     return Err(storage("new service database is not empty"));
                 }
                 if stored_version.is_none() && marker.is_none() {
+                    validate_unformatted_service(&tx)?;
                     column_candidate = true;
                 }
                 if column_candidate {
@@ -317,6 +323,7 @@ impl Engine {
             format.insert("version", version).map_err(storage)?;
         }
         if column_candidate {
+            crate::storage::column_catalog::inspect_sql_catalog(&tx, version).map_err(storage)?;
             db.enable_column_candidate();
         }
         crate::account_privileges::validate_options_version(&tx, version)?;
@@ -903,6 +910,56 @@ fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
     }
     if count == 0 && version < 9 {
         return Err(storage("missing tenant namespace marker"));
+    }
+    Ok(())
+}
+
+// No format metadata is only recoverable if no user or column data exists.
+fn validate_unformatted_service(tx: &WriteTransaction) -> Result<()> {
+    for table in [CATALOG, ROWS] {
+        if tx
+            .open_table(table)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
+            .next()
+            .transpose()
+            .map_err(storage)?
+            .is_some()
+        {
+            return Err(storage(
+                "missing storage format metadata in nonempty database",
+            ));
+        }
+    }
+    for entry in tx
+        .open_table(DATABASES)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (key, value) = entry.map_err(storage)?;
+        if key.value() != "default" || value.value() != 1 {
+            return Err(storage(
+                "missing storage format metadata in nonempty database",
+            ));
+        }
+    }
+    let snapshot = tx.column_read_snapshot();
+    for kind in 1..=9 {
+        let prefix = [1, kind];
+        if snapshot
+            .column_page(&prefix, &prefix, 1)
+            .map_err(storage)?
+            .next()
+            .transpose()
+            .map_err(storage)?
+            .is_some()
+        {
+            return Err(storage(
+                "missing storage format metadata in nonempty database",
+            ));
+        }
     }
     Ok(())
 }
@@ -2838,6 +2895,7 @@ mod service_initialization_tests {
         }
         for stage in [
             "service_rocks_before_create",
+            "service_rocks_during_sync",
             "service_rocks_before_publish",
             "service_rocks_after_publish",
         ] {
@@ -2926,6 +2984,274 @@ mod service_initialization_tests {
         assert!(engine.column_candidate);
         engine.initialize_bootstrap("fixture", [1; 20]).unwrap();
         drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn service_marker_routes_and_rejects_invalid_markers() {
+        let path = std::env::temp_dir().join(format!("mors-service-marker-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        drop(engine);
+        assert_eq!(Engine::open(&path).err().unwrap().code, 1235);
+        assert_eq!(
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+                .err()
+                .unwrap()
+                .code,
+            1235
+        );
+        drop(Engine::open_column_candidate(&path).unwrap());
+        drop(Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap());
+        let db = Database::builder()
+            .create(path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("column_service", 2)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        for error in [
+            Engine::open(&path).err().unwrap(),
+            Engine::open_column_candidate(&path).err().unwrap(),
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+                .err()
+                .unwrap(),
+        ] {
+            assert_eq!(error.code, 1105);
+            assert!(error.message.contains("invalid column service marker"));
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn explicit_candidate_upgrades_legacy_and_service_reopens_format_84() {
+        let path =
+            std::env::temp_dir().join(format!("mors-candidate-upgrade-{}", std::process::id()));
+        drop(Engine::open(&path).unwrap());
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine
+            .session()
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        drop(engine);
+        assert!(Engine::open(&path).is_err());
+        let service = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert!(service.column_candidate);
+        service
+            .session()
+            .execute("INSERT INTO t VALUES(1)", &[], false)
+            .unwrap();
+        drop(service);
+        drop(Engine::open_column_candidate(&path).unwrap());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn service_rejects_unformatted_existing_data_without_writing_marker() {
+        for kind in ["catalog", "rows", "databases", "column"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-unformatted-data-{}-{kind}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            let store = path.join(crate::storage::DATABASE_FILE);
+            let db = Database::builder().create(&store).unwrap();
+            let tx = db.begin_write().unwrap();
+            match kind {
+                "catalog" => {
+                    tx.open_table(CATALOG)
+                        .unwrap()
+                        .insert("default.t", b"fixture".as_slice())
+                        .unwrap();
+                }
+                "rows" => {
+                    tx.open_table(ROWS)
+                        .unwrap()
+                        .insert("default.t/1", b"fixture".as_slice())
+                        .unwrap();
+                }
+                "databases" => {
+                    tx.open_table(DATABASES)
+                        .unwrap()
+                        .insert("other", 1)
+                        .unwrap();
+                }
+                _ => tx.column_put([1, 1, 9], [1]).unwrap(),
+            }
+            tx.commit().unwrap();
+            drop(db);
+            let error = Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+                .err()
+                .unwrap();
+            assert_eq!(error.code, 1105, "{kind}");
+            assert!(
+                error.message.contains("missing storage format metadata"),
+                "{kind}: {}",
+                error.message
+            );
+            let db = Database::builder().create(&store).unwrap();
+            let tx = db.begin_write().unwrap();
+            assert!(
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .get("column_service")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .get("version")
+                    .unwrap()
+                    .is_none()
+            );
+            drop(tx);
+            drop(db);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn service_checks_sealed_objects_and_layout_on_restart() {
+        use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+        use crate::storage::{
+            column_format, column_layout,
+            column_mvcc::{CommitOutcome, ReadView},
+        };
+        let path = std::env::temp_dir().join(format!("mors-service-sealed-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+            "INSERT INTO t VALUES(1,10)",
+        ] {
+            session.execute(statement, &[], false).unwrap();
+        }
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.t").unwrap();
+        let table = schema.id.unwrap();
+        let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+        let key = column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(1)).unwrap();
+        let row = column_layout::lookup(
+            &read,
+            0,
+            table,
+            schema.primary_id.unwrap(),
+            &key,
+            100,
+            65536,
+        )
+        .unwrap()
+        .unwrap();
+        let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+        let block = reserve(ColumnIdKind::Block);
+        let scope = reserve(ColumnIdKind::Generation);
+        let id = reserve(ColumnIdKind::Transaction);
+        let candidate = column_layout::prepare_seal(
+            &read,
+            0,
+            table,
+            block,
+            &schema.primary,
+            &[row],
+            column_layout::SealBudget {
+                max_rows: 10,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            column_layout::publish_seal(engine.db.begin_write().unwrap(), id, scope, candidate),
+            CommitOutcome::Committed(_)
+        ));
+        drop(read);
+        drop(access);
+        drop(snapshot);
+        drop(session);
+        drop(engine);
+        for candidate in [false, true] {
+            let engine = if candidate {
+                Engine::open_column_candidate(&path)
+            } else {
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+            }
+            .unwrap();
+            assert_eq!(
+                engine
+                    .session()
+                    .execute("SELECT v FROM t", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::Int(10)]]
+            );
+        }
+        let object = path
+            .join(crate::storage::DATABASE_FILE)
+            .join("column-objects")
+            .join(format!("{block:016x}.mobj"));
+        let bytes = std::fs::read(&object).unwrap();
+        for damage in ["missing", "truncated", "corrupt"] {
+            match damage {
+                "missing" => std::fs::remove_file(&object).unwrap(),
+                "truncated" => std::fs::write(&object, &bytes[..bytes.len() / 2]).unwrap(),
+                _ => {
+                    let mut altered = bytes.clone();
+                    let last = altered.len() - 1;
+                    altered[last] ^= 1;
+                    std::fs::write(&object, altered).unwrap();
+                }
+            }
+            assert!(
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err(),
+                "{damage}"
+            );
+            assert!(Engine::open_column_candidate(&path).is_err(), "{damage}");
+            std::fs::write(&object, &bytes).unwrap();
+        }
+        let db = Database::builder()
+            .create(path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.column_put(crate::storage::column_catalog::layout_key(0, table), [2])
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
+        assert!(Engine::open_column_candidate(&path).is_err());
+        let db = Database::builder()
+            .create(path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.column_put(crate::storage::column_catalog::layout_key(0, table), [1])
+            .unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 83)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
+        assert!(Engine::open_column_candidate(&path).is_err());
+        let db = Database::builder()
+            .create(path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("version", 84)
+            .unwrap();
+        let mut head = column_format::table_prefix(column_format::KeyKind::Table, 0, table);
+        head.push(0);
+        tx.column_delete(head).unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        assert!(Engine::open_service(&path, TransactionIsolation::Snapshot, false).is_err());
+        assert!(Engine::open_column_candidate(&path).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
 

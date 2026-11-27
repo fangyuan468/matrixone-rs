@@ -63,6 +63,26 @@ pub(crate) mod backends {
         }
     }
 }
+// Sync files before their containing directories, before publishing the tree.
+fn sync_service_tree(path: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            sync_service_tree(&entry.path())?;
+        } else if kind.is_file() {
+            #[cfg(test)]
+            service_creation_checkpoint("service_rocks_during_sync")?;
+            std::fs::File::open(entry.path())?.sync_all()?;
+        } else {
+            return Err(io::Error::other(
+                "unexpected entry in service store staging directory",
+            ));
+        }
+    }
+    std::fs::File::open(path)?.sync_all()
+}
+
 impl Builder {
     pub(crate) fn set_cache_size(&mut self, bytes: usize) -> &mut Self {
         self.cache = bytes;
@@ -105,7 +125,7 @@ impl Builder {
             #[cfg(test)]
             service_creation_checkpoint("service_rocks_before_create")?;
             drop(self.build(&stage, true, None)?);
-            std::fs::File::open(&stage)?.sync_all()?;
+            sync_service_tree(&stage)?;
             #[cfg(test)]
             service_creation_checkpoint("service_rocks_before_publish")?;
             install_new_store(&stage, path)?;

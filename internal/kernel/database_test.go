@@ -76,6 +76,28 @@ func TestSessionLifetimeConcurrencyAndRollback(t *testing.T) {
 	}
 }
 
+func TestServiceMarkerRejectsLegacyOpenBeforeFirstTable(t *testing.T) {
+	path := t.TempDir()
+	engine, err := OpenService(path, "READ-COMMITTED", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := Open(path); err == nil {
+		legacy.Close()
+		t.Fatal("legacy open accepted a column service store")
+	}
+	engine, err = OpenService(path, "READ-COMMITTED", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestServiceEngineCloseWithConcurrentSessions(t *testing.T) {
 	engine, err := OpenService(t.TempDir(), "READ-COMMITTED", true)
 	if err != nil {

@@ -762,6 +762,42 @@ pub(crate) fn read_column(
     }
 }
 
+/// Validate every persistent SQL relation against the same pre-start snapshot.
+/// One block and at most 16 MiB of column data are held at a time.
+pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let snapshot = tx.column_read_snapshot();
+    let sql = tx.open_table(crate::storage::CATALOG)?;
+    for entry in sql.iter()? {
+        let (key, value) = entry?;
+        let schema: crate::types::Schema = serde_json::from_slice(value.value())
+            .map_err(|error| invalid(format!("invalid SQL catalog: {error}")))?;
+        let Some(table) = schema.id else { continue };
+        let name = key.value();
+        let tenant = if let Some(rest) = name.strip_prefix('\u{1}') {
+            let (id, _) = rest
+                .split_once('/')
+                .ok_or_else(|| invalid("invalid catalog tenant key"))?;
+            if id.len() != 16 {
+                return Err(invalid("invalid catalog tenant key"));
+            }
+            u64::from_str_radix(id, 16).map_err(|_| invalid("invalid catalog tenant key"))?
+        } else {
+            0
+        };
+        match snapshot.column_get(layout_key(tenant, table))?.as_deref() {
+            None => {}
+            Some([1]) => {
+                if version != AUTHORITATIVE_FORMAT_VERSION {
+                    return Err(invalid("column layout requires supported database format"));
+                }
+                inspect_table(snapshot, tenant, table, 1, crate::types::MAX_SCAN)?;
+            }
+            Some(_) => return Err(invalid("unknown or damaged table layout marker")),
+        }
+    }
+    Ok(())
+}
+
 /// Validate the published directory on one snapshot, with bounded pages and
 /// column reads. This is an explicit per-table startup/inspection primitive;
 /// the SQL owner must enumerate tables and call it before enabling the layout.
