@@ -24,6 +24,8 @@ mod accounts;
 mod bootstrap;
 #[cfg(test)]
 mod cancellation_tests;
+#[cfg(test)]
+mod column_concurrency_tests;
 mod column_maintenance;
 #[cfg(test)]
 mod column_txn_tests;

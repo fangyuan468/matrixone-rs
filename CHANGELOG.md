@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-27 — 列布局 RC 并发点写与全路径多类型冷块裁剪（第十四轮合流）
+
+- Changed：符合行锁及索引约束的列式表 RC 点写可共享执行，封存块上的修改保留行头版本校验，自增主键显式非零插入由既有序列 owner 同步；普通列扫描、聚合批扫描与 JOIN 批探测全面接入多类型（各宽度整型、`DATE`/`DATETIME`/`TIMESTAMP`/`TIME`/`DECIMAL`/有限浮点/文本及 `IS NULL`/`IS NOT NULL`）与多合取 `AND`/`BETWEEN` 冷块 ZoneMap+Bloom 裁剪，复合主键前缀接入冷块排序键范围裁剪。
+- Fixed：列发布在读取水位前进入提交互斥区并持续至 WAL 同步提交，共享事务取得列与索引快照期间排除并发提交；更新旧 `column_sql_row_lock_candidate_*` 断言以验证安全点写共享与不安全形状排他。
+- Validation：合流后通过完整 `make check`（Python 24 项、格式、严格 Clippy、Rust 全量测试含 7 项列并发与多类型裁剪测试、release 构建、Go `-race`/`vet` 与服务版本检查）及 `make inventory`（零模块依赖环）；另附真实 MySQL 多连接冷块并发写及 `SIGKILL` 重开验证（见本轮协调目录）。
+- Limitations：不支持安全证明以外的写入形状共享；若 `AND` 链中任一合取项无法证明无运行时错误则整链保守不裁剪；真实断电、满盘与 MO 同配置性能基准待后续对比阶段验收。
+
 ### 2026-11-27 — 列后台封存与块合并候选（第十三轮）
 
 - Added：持久列候选 Engine 启动可唤醒维护线程，按活跃 SQL 表自动封存、合并小块并尝试非阻塞安全 GC；停机通知并等待线程退出。

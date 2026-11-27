@@ -166,19 +166,13 @@ pub(super) fn candidate(
         {
             return Ok(None);
         }
-        // Column writes have not established the conflict and publication
-        // guarantees needed by shared row-lock admission. Keep them under the
-        // exclusive statement lock explicitly, independent of schema binding.
-        let layout = {
-            let _access = view.column_access();
-            view.column_table(&name)
-        };
-        match layout {
-            Ok(Some(_)) => return Ok(None),
-            Ok(None) => {}
+        // Schema binding and unique-key estimation must see column rows.
+        let _access = view.column_access();
+        let column = match view.column_table(&name) {
+            Ok(value) => value.is_some(),
             Err(error) if error.code == 1146 => return Ok(None),
             Err(error) => return Err(error),
-        }
+        };
         // A concurrent DDL may create or replace the table. If the current
         // snapshot cannot bind it, serialize and let the normal writer bind.
         let Ok(schema) = view.schema(&name) else {
@@ -284,14 +278,17 @@ pub(super) fn candidate(
         let shared_write = write
             && start == end
             && !schema.fields.iter().any(|field| {
-                field.auto_increment
+                (field.auto_increment && !column)
                     || field.on_update.is_some()
                     || matches!(
                         field.kind,
                         crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
                     )
             })
-            && !view.table_has_column_blocks(&name)?;
+            && (!column || self_.engine.db.column_ids_initialized().map_err(storage)?)
+            && (column || !view.table_has_column_blocks(&name)?)
+            // Zero may request an auto-generated key depending on SQL mode.
+            && !(insert.is_some() && schema.fields[primary].auto_increment && start == 0);
         if write && !schema.indexes.is_empty() && !shared_write {
             return Ok(None);
         }

@@ -345,7 +345,7 @@ fn column_sql_spills_more_than_65536_rows() {
 }
 
 #[test]
-fn column_sql_row_lock_candidate_is_explicitly_exclusive() {
+fn column_sql_row_lock_candidate_admits_point_dml_and_excludes_unsafe_shapes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r7/sql-test-dbs")
         .join(format!(
@@ -363,6 +363,19 @@ fn column_sql_row_lock_candidate_is_explicitly_exclusive() {
         "UPDATE t SET v=2 WHERE id=1",
         "DELETE FROM t WHERE id=1",
         "INSERT INTO t VALUES(1,2)",
+    ] {
+        let command = crate::sql::compile(statement, &[], false).unwrap();
+        let candidate = row_lock_sql::candidate(&session, &command).unwrap();
+        assert!(
+            candidate.as_ref().is_some_and(|c| c.shared_write),
+            "{statement}"
+        );
+    }
+    for statement in [
+        "UPDATE t SET id=2 WHERE id=1",
+        "UPDATE t SET v=2 WHERE v=1",
+        "INSERT INTO t VALUES(1,2),(3,4)",
+        "DELETE FROM t",
     ] {
         let command = crate::sql::compile(statement, &[], false).unwrap();
         assert!(

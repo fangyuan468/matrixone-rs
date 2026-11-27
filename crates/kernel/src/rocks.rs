@@ -371,6 +371,22 @@ impl Inner {
 }
 
 impl Database {
+    // A shared writer cannot bootstrap these counters. Existing column tables
+    // created through SQL have already reserved an ID under exclusive admission.
+    pub(crate) fn column_ids_initialized(&self) -> Result<bool> {
+        for key in [
+            b"\x01format\0column_last_row_id".as_slice(),
+            b"\x01format\0column_last_block_id",
+            b"\x01format\0column_last_transaction_id",
+            b"\x01format\0column_last_generation_id",
+        ] {
+            if self.0.db.get(key).map_err(io::Error::other)?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn begin_write(&self) -> Result<WriteTransaction> {
         self.begin_write_mode(false)
     }
@@ -1158,9 +1174,18 @@ impl WriteTransaction {
     }
 
     pub(crate) fn refresh_statement_snapshot(&mut self) {
-        self.column_snapshot = ReadTransaction::new(self.lease.0.clone());
+        // Index reads and column reads use separate RocksDB snapshots. Prevent
+        // a commit between them so they describe the same committed state.
+        let owner = self.lease.0.clone();
+        let _commit = self.lease.1.then(|| {
+            owner
+                .commit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        });
+        self.column_snapshot = ReadTransaction::new(owner.clone());
         if self.lease.1 {
-            self.statement_snapshot = Some(ReadTransaction::new(self.lease.0.clone()));
+            self.statement_snapshot = Some(ReadTransaction::new(owner.clone()));
         }
     }
 
@@ -1184,22 +1209,28 @@ impl WriteTransaction {
         Ok(true)
     }
 
-    pub(crate) fn commit(self) -> Result<()> {
+    // Hold the same gate for publication preparation and the durable commit.
+    pub(crate) fn with_commit_lock<T>(self, f: impl FnOnce(Self) -> T) -> Result<T> {
+        let owner = self.lease.0.clone();
+        let _commit = owner
+            .commit
+            .lock()
+            .map_err(|_| io::Error::other("commit gate poisoned"))?;
+        Ok(f(self))
+    }
+
+    pub(crate) fn commit_locked(self) -> Result<()> {
         if self.poisoned.get() {
             return Err(io::Error::other(
                 "transaction cannot commit after failed statement rollback",
             ));
         }
-        // PITR's clock and old values must be published in the same order as
-        // the corresponding durable RocksDB commits.
-        let _commit = self
-            .lease
-            .0
-            .commit
-            .lock()
-            .map_err(|_| io::Error::other("commit gate poisoned"))?;
         self.finish_history()?;
         self.tx.commit().map_err(io::Error::other)
+    }
+
+    pub(crate) fn commit(self) -> Result<()> {
+        self.with_commit_lock(Self::commit_locked)?
     }
     pub(crate) fn abort(self) -> Result<()> {
         self.tx.rollback().map_err(io::Error::other)
