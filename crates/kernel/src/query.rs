@@ -17,6 +17,79 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+// Only exact integer literals are used here; other SQL coercions retain the
+// normal scan until their equality semantics have a proven index encoding.
+pub(crate) fn secondary_integer_lookup(
+    selection: Option<&Expr>,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Option<(Index, Vec<Cell>)> {
+    fn conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => {
+                conjuncts(left, out);
+                conjuncts(right, out);
+            }
+            expr => out.push(expr),
+        }
+    }
+    fn integer_literal(expr: &Expr) -> bool {
+        match crate::bind::unparenthesized(expr) {
+            Expr::Value(Value::Number(number, _)) => number.parse::<i128>().is_ok(),
+            Expr::UnaryOp {
+                op: UnaryOperator::Minus,
+                expr,
+            } => integer_literal(expr),
+            _ => false,
+        }
+    }
+    let mut predicates = Vec::new();
+    conjuncts(selection?, &mut predicates);
+    for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+        let mut values = Vec::new();
+        for &column in &index.columns {
+            let field = &schema.fields[column];
+            if !field.kind.is_integer() {
+                break;
+            }
+            let value = predicates.iter().find_map(|predicate| {
+                let Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } = predicate
+                else {
+                    return None;
+                };
+                [(left, right), (right, left)]
+                    .into_iter()
+                    .find_map(|(column, expression)| {
+                        let Expr::Identifier(name) = crate::bind::unparenthesized(column) else {
+                            return None;
+                        };
+                        if !crate::schema::name_eq(&name.value, &field.name)
+                            || !integer_literal(expression)
+                        {
+                            return None;
+                        }
+                        let value = eval(expression, None, &[], context).ok()?;
+                        crate::schema::coerce(value, field).ok()
+                    })
+            });
+            let Some(value) = value else { break };
+            values.push(value);
+        }
+        if values.len() == index.columns.len() && !values.is_empty() {
+            return Some((index.clone(), values));
+        }
+    }
+    None
+}
+
 // SQL classification limits this to a projection over a single table or the
 // empty row input. Bind without evaluation; other operators need plan support.
 pub(crate) fn explain_scalar(
@@ -457,12 +530,23 @@ where
         } else {
             false
         };
+    let secondary = if !prepare && ivfflat.is_none() && fulltext_candidates.is_none() {
+        match (&name, &schema) {
+            (Some(name), Some(schema)) if view.column_table(name)?.is_some() => {
+                secondary_integer_lookup(select.selection.as_ref(), schema, context)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let batch_projection = scan_projection.clone();
     let batch_name = name.clone();
     let batch_storage = crate::aggregate::needed(query)
         && match (&name, &schema) {
             (Some(name), Some(schema))
                 if !prepare
+                    && secondary.is_none()
                     && ivfflat.is_none()
                     && fulltext_candidates.is_none()
                     && !materialize_nested_read
@@ -542,6 +626,23 @@ where
                             Ok(true)
                         },
                     )?;
+                    batches(rows)
+                }
+                None if secondary.is_some() => {
+                    let (index, values) = secondary.as_ref().unwrap();
+                    let keys = crate::storage::lookup(
+                        view,
+                        name,
+                        input_schema.as_ref().unwrap(),
+                        index,
+                        values,
+                        cancel,
+                    )?;
+                    let mut rows = Vec::new();
+                    view.for_each_row_by_key(name, keys, cancel, &mut |row| {
+                        rows.push(row);
+                        Ok(true)
+                    })?;
                     batches(rows)
                 }
                 None => match ivfflat {
