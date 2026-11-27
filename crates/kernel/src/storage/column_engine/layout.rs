@@ -40,6 +40,18 @@ fn token_key(tenant: u64, table: u64) -> Vec<u8> {
 fn head_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
     meta_key(tenant, table, format::TABLE_ROW_HEAD, &row.to_be_bytes())
 }
+fn hot_index_key(tenant: u64, table: u64, row: u64) -> Vec<u8> {
+    meta_key(tenant, table, format::TABLE_HOT_INDEX, &row.to_be_bytes())
+}
+fn hot_index_enabled(marker: Option<Vec<u8>>, current_token: u64) -> Result<bool> {
+    match marker.as_deref() {
+        None => Ok(false),
+        Some(bytes) if bytes.len() == 8 => {
+            Ok(u64::from_be_bytes(bytes.try_into().unwrap()) == current_token)
+        }
+        _ => Err(invalid("invalid hot index marker")),
+    }
+}
 fn token(bytes: Option<Vec<u8>>) -> Result<u64> {
     bytes
         .map(|v| {
@@ -57,6 +69,206 @@ pub(crate) struct HotRow {
     pub begin_seq: u64,
     pub sort_key: Vec<u8>,
     pub row: Option<Row>,
+}
+
+fn encode_hot(row: &HotRow) -> Result<Vec<u8>> {
+    fn bytes(out: &mut Vec<u8>, value: &[u8]) -> Result<()> {
+        let len = u32::try_from(value.len()).map_err(|_| invalid("hot value too large"))?;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(value);
+        Ok(())
+    }
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&row.row_id.to_le_bytes());
+    payload.extend_from_slice(&row.begin_seq.to_le_bytes());
+    bytes(&mut payload, &row.sort_key)?;
+    match &row.row {
+        None => payload.push(0),
+        Some(cells) => {
+            payload.push(1);
+            payload.extend_from_slice(
+                &u32::try_from(cells.len())
+                    .map_err(|_| invalid("too many cells"))?
+                    .to_le_bytes(),
+            );
+            for cell in cells {
+                match cell {
+                    Cell::Null => payload.push(0),
+                    Cell::Int(v) | Cell::Time(v) => {
+                        payload.push(if matches!(cell, Cell::Int(_)) { 1 } else { 8 });
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                    Cell::UInt(v) => {
+                        payload.push(2);
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                    Cell::Float(v) => {
+                        payload.push(3);
+                        payload.extend_from_slice(&v.to_le_bytes());
+                    }
+                    Cell::Decimal(v)
+                    | Cell::Date(v)
+                    | Cell::DateTime(v)
+                    | Cell::Timestamp(v)
+                    | Cell::Json(v)
+                    | Cell::Text(v) => {
+                        payload.push(match cell {
+                            Cell::Decimal(_) => 4,
+                            Cell::Date(_) => 5,
+                            Cell::DateTime(_) => 6,
+                            Cell::Timestamp(_) => 7,
+                            Cell::Json(_) => 9,
+                            _ => 10,
+                        });
+                        bytes(&mut payload, v.as_bytes())?;
+                    }
+                    Cell::Binary(v) => {
+                        payload.push(11);
+                        bytes(&mut payload, v)?;
+                    }
+                    Cell::Vector(v) => {
+                        payload.push(12);
+                        payload.extend_from_slice(
+                            &u32::try_from(v.len())
+                                .map_err(|_| invalid("vector too large"))?
+                                .to_le_bytes(),
+                        );
+                        for n in v {
+                            payload.extend_from_slice(&n.to_le_bytes());
+                        }
+                    }
+                    Cell::Vector64(v) => {
+                        payload.push(13);
+                        payload.extend_from_slice(
+                            &u32::try_from(v.len())
+                                .map_err(|_| invalid("vector too large"))?
+                                .to_le_bytes(),
+                        );
+                        for n in v {
+                            payload.extend_from_slice(&n.to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = b"MLAY\x02\x00".to_vec();
+    out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+fn decode_hot(data: &[u8]) -> Result<HotRow> {
+    if data.starts_with(b"MLAY\x01\x00") {
+        return decode(data);
+    }
+    if data.len() < 10
+        || &data[..6] != b"MLAY\x02\x00"
+        || crc32fast::hash(&data[10..]) != u32::from_le_bytes(data[6..10].try_into().unwrap())
+    {
+        return Err(invalid("invalid hot row version or checksum"));
+    }
+    struct Reader<'a>(&'a [u8]);
+    impl<'a> Reader<'a> {
+        fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+            if n > self.0.len() {
+                return Err(invalid("truncated hot row"));
+            }
+            let (head, tail) = self.0.split_at(n);
+            self.0 = tail;
+            Ok(head)
+        }
+        fn u8(&mut self) -> Result<u8> {
+            Ok(self.take(1)?[0])
+        }
+        fn u32(&mut self) -> Result<u32> {
+            Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        }
+        fn u64(&mut self) -> Result<u64> {
+            Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        }
+        fn bytes(&mut self) -> Result<&'a [u8]> {
+            let n = self.u32()? as usize;
+            self.take(n)
+        }
+    }
+    let mut r = Reader(&data[10..]);
+    let row_id = r.u64()?;
+    let begin_seq = r.u64()?;
+    let sort_key = r.bytes()?.to_vec();
+    let row = match r.u8()? {
+        0 => None,
+        1 => {
+            let count = r.u32()? as usize;
+            if count > r.0.len() {
+                return Err(invalid("invalid hot cell count"));
+            }
+            let mut cells = Vec::new();
+            cells
+                .try_reserve_exact(count)
+                .map_err(|_| invalid("hot row allocation failed"))?;
+            for _ in 0..count {
+                let tag = r.u8()?;
+                let cell = match tag {
+                    0 => Cell::Null,
+                    1 => Cell::Int(r.u64()? as i64),
+                    2 => Cell::UInt(r.u64()?),
+                    3 => Cell::Float(f64::from_bits(r.u64()?)),
+                    8 => Cell::Time(r.u64()? as i64),
+                    4..=7 | 9 | 10 => {
+                        let s = std::str::from_utf8(r.bytes()?)
+                            .map_err(|_| invalid("invalid hot string"))?
+                            .to_owned();
+                        match tag {
+                            4 => Cell::Decimal(s),
+                            5 => Cell::Date(s),
+                            6 => Cell::DateTime(s),
+                            7 => Cell::Timestamp(s),
+                            9 => Cell::Json(s),
+                            _ => Cell::Text(s),
+                        }
+                    }
+                    11 => Cell::Binary(r.bytes()?.to_vec()),
+                    12 | 13 => {
+                        let count = r.u32()? as usize;
+                        let width = if tag == 12 { 4 } else { 8 };
+                        let size = count
+                            .checked_mul(width)
+                            .ok_or_else(|| invalid("hot vector overflow"))?;
+                        let bytes = r.take(size)?;
+                        if tag == 12 {
+                            Cell::Vector(
+                                bytes
+                                    .chunks_exact(4)
+                                    .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                                    .collect(),
+                            )
+                        } else {
+                            Cell::Vector64(
+                                bytes
+                                    .chunks_exact(8)
+                                    .map(|v| f64::from_le_bytes(v.try_into().unwrap()))
+                                    .collect(),
+                            )
+                        }
+                    }
+                    _ => return Err(invalid("unknown hot cell type")),
+                };
+                cells.push(cell);
+            }
+            Some(cells)
+        }
+        _ => return Err(invalid("invalid hot row presence")),
+    };
+    if !r.0.is_empty() {
+        return Err(invalid("trailing hot row data"));
+    }
+    Ok(HotRow {
+        row_id,
+        begin_seq,
+        sort_key,
+        row,
+    })
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Position {
@@ -161,8 +373,18 @@ pub(crate) fn commit_row(
             row_id.to_be_bytes(),
         )?;
     }
+    // V2 writes require a database format gate so older readers reject the
+    // database at open. Until that gate is coordinated, keep writing v1.
     tx.column_put(&rk, encode(&hot)?)?;
     tx.column_put(pk, encode(&Position::Hot { key: rk })?)?;
+    let next_token = old_token
+        .checked_add(1)
+        .ok_or_else(|| invalid("layout token exhausted"))?;
+    let marker_key = meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]);
+    if hot_index_enabled(tx.column_get(&marker_key)?, old_token)? {
+        tx.column_put(hot_index_key(tenant, table, row_id), seq.to_be_bytes())?;
+        tx.column_put(marker_key, next_token.to_be_bytes())?;
+    }
     tx.column_put(
         hk,
         encode(&Head {
@@ -172,13 +394,7 @@ pub(crate) fn commit_row(
             blocks,
         })?,
     )?;
-    tx.column_put(
-        tk,
-        old_token
-            .checked_add(1)
-            .ok_or_else(|| invalid("layout token exhausted"))?
-            .to_be_bytes(),
-    )
+    tx.column_put(tk, next_token.to_be_bytes())
 }
 
 fn page_all(
@@ -313,7 +529,7 @@ fn read_hot_key(
             }
         })?
         .ok_or_else(|| invalid("missing hot row"))?;
-    let hot: HotRow = decode(&bytes)?;
+    let hot = decode_hot(&bytes)?;
     if hot.row_id != row
         || hot.begin_seq != seq
         || key != format::row_key(tenant, table, &hot.sort_key, row, seq)
@@ -334,11 +550,36 @@ pub(crate) fn scan_inputs(
     max_bytes: usize,
 ) -> Result<super::column_engine_read::ScanInputs> {
     use super::column_engine_read::{Coverage, DeltaRow, ScanInputs};
-    let prefix = format::table_prefix(format::KeyKind::RowPosition, tenant, table);
+    let indexed = hot_index_enabled(
+        view.snapshot()
+            .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
+        token(view.snapshot().column_get(token_key(tenant, table))?)?,
+    )?;
+    let prefix = if indexed {
+        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
+    } else {
+        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
+    };
     let positions = page_all(view, &prefix, max_items, max_bytes)?;
     let mut latest = BTreeMap::<u64, (u64, Position)>::new();
     for (key, bytes) in positions {
         let suffix = &key[prefix.len()..];
+        if indexed {
+            if suffix.len() != 8 || bytes.len() != 8 {
+                return Err(invalid("invalid hot index record"));
+            }
+            let id = u64::from_be_bytes(suffix.try_into().unwrap());
+            let seq = u64::from_be_bytes(bytes.as_slice().try_into().unwrap());
+            if seq == 0 || seq > view.read_seq {
+                return Err(invalid("invalid hot index sequence"));
+            }
+            let pos = position(view, tenant, table, id, seq)?;
+            if !matches!(pos, Position::Hot { .. }) {
+                return Err(invalid("hot index points to sealed version"));
+            }
+            latest.insert(id, (seq, pos));
+            continue;
+        }
         if suffix.len() != 16 {
             return Err(invalid("invalid row position key"));
         }
@@ -395,7 +636,6 @@ pub(crate) struct SealCandidate {
     tenant: u64,
     table: u64,
     generation: u64,
-    token: u64,
     schema: catalog::SchemaVersion,
     blocks: Vec<catalog::BlockMeta>,
     rows: Vec<HotRow>,
@@ -641,7 +881,6 @@ pub(crate) fn prepare_seal(
         tenant,
         table,
         generation: catalog.generation,
-        token: token(view.snapshot().column_get(token_key(tenant, table))?)?,
         schema: catalog.schema,
         blocks,
         rows,
@@ -652,12 +891,8 @@ pub(crate) fn prepare_seal(
 
 impl SealCandidate {
     /// Apply inside publish_in with a matching `Generation` guard. Revalidate
-    /// every selected version and the table token in the final transaction.
+    /// every selected version in the final transaction.
     fn apply(self, tx: &WriteTransaction) -> Result<()> {
-        let tk = token_key(self.tenant, self.table);
-        if token(tx.column_lock(&tk)?)? != self.token {
-            return Err(invalid("seal input changed"));
-        }
         for row in &self.rows {
             let head: Head = decode(
                 &tx.column_lock(head_key(self.tenant, self.table, row.row_id))?
@@ -714,6 +949,21 @@ impl SealCandidate {
                     offset,
                 })?,
             )?;
+            if hot_index_enabled(
+                tx.column_get(meta_key(
+                    self.tenant,
+                    self.table,
+                    format::TABLE_HOT_INDEX_MARKER,
+                    &[],
+                ))?,
+                token(tx.column_get(token_key(self.tenant, self.table))?)?,
+            )? {
+                let key = hot_index_key(self.tenant, self.table, row.row_id);
+                if tx.column_get(&key)?.as_deref() != Some(row.begin_seq.to_be_bytes().as_slice()) {
+                    return Err(invalid("seal hot index mismatch"));
+                }
+                tx.column_delete(key)?;
+            }
         }
         let mut blocks = self.blocks;
         blocks.push(self.meta);
@@ -724,13 +974,6 @@ impl SealCandidate {
             self.generation,
             &self.schema,
             &blocks,
-        )?;
-        tx.column_put(
-            tk,
-            self.token
-                .checked_add(1)
-                .ok_or_else(|| invalid("layout token exhausted"))?
-                .to_be_bytes(),
         )
     }
     pub(crate) fn generation(&self) -> u64 {
@@ -910,6 +1153,251 @@ mod tests {
     use crate::kv::Database;
     use crate::types::{Field, Schema};
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn hot_binary_all_cells_legacy_and_corruption() {
+        let row = HotRow {
+            row_id: 12,
+            begin_seq: 42,
+            sort_key: vec![0, 255],
+            row: Some(vec![
+                Cell::Null,
+                Cell::Int(-7),
+                Cell::UInt(u64::MAX),
+                Cell::Float(-1.25),
+                Cell::Decimal("-12.30".into()),
+                Cell::Date("2026-11-27".into()),
+                Cell::DateTime("2026-11-27 12:34:56".into()),
+                Cell::Timestamp("2026-11-27 12:34:56".into()),
+                Cell::Time(-5),
+                Cell::Json("{}".into()),
+                Cell::Text("你好".into()),
+                Cell::Binary(vec![0, 255]),
+                Cell::Vector(vec![1.0, -2.0]),
+                Cell::Vector64(vec![3.0, -4.0]),
+            ]),
+        };
+        let bytes = encode_hot(&row).unwrap();
+        assert_eq!(decode_hot(&bytes).unwrap(), row);
+        assert_eq!(decode_hot(&encode(&row).unwrap()).unwrap(), row);
+        let mut tampered = bytes.clone();
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(decode_hot(&tampered).is_err());
+        let mut bad_header = bytes.clone();
+        bad_header[4] = 3;
+        assert!(decode_hot(&bad_header).is_err());
+        let mut truncated = bytes[..bytes.len() - 1].to_vec();
+        let crc = crc32fast::hash(&truncated[10..]);
+        truncated[6..10].copy_from_slice(&crc.to_le_bytes());
+        assert!(decode_hot(&truncated).is_err());
+        let tombstone = HotRow { row: None, ..row };
+        assert_eq!(
+            decode_hot(&encode_hot(&tombstone).unwrap()).unwrap(),
+            tombstone
+        );
+    }
+
+    #[test]
+    fn rocks_legacy_table_without_hot_marker_remains_readable_after_reopen() {
+        let dir = path("legacy-hot-index");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| {
+                catalog::create(tx, 1, 2, &cat)?;
+                tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
+            }));
+            put(&db, 2, 1, None, 1, Some(10));
+            let view = publisher.read_view().unwrap();
+            assert_eq!(
+                rows(&view, &schema().0),
+                vec![vec![Cell::Int(1), Cell::Int(10)]]
+            );
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let view = publisher.read_view().unwrap();
+            assert_eq!(
+                rows(&view, &schema().0),
+                vec![vec![Cell::Int(1), Cell::Int(10)]]
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_old_writer_invalidates_hot_index_and_scans_history() {
+        let dir = path("old-writer-index");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            put(&db, 2, 1, None, 1, Some(10));
+            let marker = meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]);
+            committed(publisher.publish(3, None, None, |tx, seq| {
+                let old_marker = tx.column_get(&marker)?.unwrap();
+                commit_row(
+                    tx,
+                    1,
+                    2,
+                    Some(7),
+                    seq,
+                    RowMutation {
+                        row_id: 2,
+                        expected: None,
+                        sort_key: key(2),
+                        row: Some(vec![Cell::Int(2), Cell::Int(20)]),
+                    },
+                )?;
+                tx.column_delete(hot_index_key(1, 2, 2))?;
+                tx.column_put(&marker, old_marker)
+            }));
+            put(&db, 4, 3, None, 3, Some(30));
+            let view = publisher.read_view().unwrap();
+            assert_eq!(rows(&view, &schema().0).len(), 3);
+            assert_eq!(scan_inputs(&view, 1, 2, 10, 65536).unwrap().deltas.len(), 3);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_object_root_selects_new_and_existing_legacy_on_reopen() {
+        for legacy in [false, true] {
+            let dir = path(if legacy { "root-legacy" } else { "root-new" });
+            std::fs::create_dir_all(&dir).unwrap();
+            let db_path = dir.join("mors.rocks");
+            {
+                let db = Database::builder().create(&db_path).unwrap();
+                if legacy {
+                    std::fs::create_dir(db_path.join("column-objects")).unwrap();
+                }
+                drop(db);
+            }
+            let expected = if legacy {
+                db_path.join("column-objects")
+            } else {
+                dir.join("column-objects")
+            };
+            for _ in 0..2 {
+                let db = Database::builder().open(&db_path).unwrap();
+                let view = mvcc::Publisher::open(&db).unwrap().read_view().unwrap();
+                assert_eq!(
+                    view.snapshot().create_column_object_root().unwrap(),
+                    expected
+                );
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn rocks_cold_positions_do_not_consume_hot_scan_budget() {
+        let dir = path("cold-budget");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = committed(publisher.publish(2, None, None, |tx, seq| {
+                for id in 1..=512 {
+                    commit_row(
+                        tx,
+                        1,
+                        2,
+                        Some(7),
+                        seq,
+                        RowMutation {
+                            row_id: id,
+                            expected: None,
+                            sort_key: key(id as i64),
+                            row: Some(vec![Cell::Int(id as i64), Cell::Int(100)]),
+                        },
+                    )?;
+                }
+                Ok(())
+            }));
+            let old = publisher.read_view().unwrap();
+            for block in 0..8 {
+                let ids: Vec<_> = (1 + block * 64..=64 + block * 64)
+                    .map(|id| (id, seq))
+                    .collect();
+                let current = publisher.read_view().unwrap();
+                let candidate = prepare_seal(
+                    &current,
+                    1,
+                    2,
+                    10 + block,
+                    &[0],
+                    &ids,
+                    SealBudget {
+                        max_rows: 64,
+                        max_bytes: 8_000_000,
+                        max_blocks: 10,
+                    },
+                )
+                .unwrap();
+                committed(publish_seal(
+                    db.begin_write().unwrap(),
+                    3 + block,
+                    99,
+                    candidate,
+                ));
+            }
+            let view = publisher.read_view().unwrap();
+            assert!(scan_inputs(&old, 1, 2, 1, 10000).is_err());
+            assert!(
+                scan_inputs(&view, 1, 2, 1, 10000)
+                    .unwrap()
+                    .deltas
+                    .is_empty()
+            );
+            let prefix = format::table_prefix(format::KeyKind::RowPosition, 1, 2);
+            assert_eq!(page_all(&view, &prefix, 600, 1_000_000).unwrap().len(), 512);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_seal_rejects_selected_row_deleted_after_preparation() {
+        let dir = path("seal-delete-conflict");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seq = put(&db, 2, 1, None, 1, Some(10));
+            let old = publisher.read_view().unwrap();
+            let candidate = prepare_seal(
+                &old,
+                1,
+                2,
+                10,
+                &[0],
+                &[(1, seq)],
+                SealBudget {
+                    max_rows: 1,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            put(&db, 3, 1, Some(seq), 1, None);
+            assert!(matches!(
+                publish_seal(db.begin_write().unwrap(), 4, 99, candidate),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            let current = publisher.read_view().unwrap();
+            assert!(rows(&current, &schema().0).is_empty());
+            assert_eq!(
+                rows(&old, &schema().0),
+                vec![vec![Cell::Int(1), Cell::Int(10)]]
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn key(n: i64) -> Vec<u8> {
         format::sort_key(&[Kind::Int], &[Cell::Int(n)]).unwrap()
@@ -1414,7 +1902,85 @@ mod tests {
                 None
             );
             assert!(publisher.resolve(6).unwrap().is_none());
-            assert!(scan_inputs(&current, 1, 2, 1, 10000).is_err());
+            assert!(scan_inputs(&current, 1, 2, 1, 1).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_seal_ignores_unrelated_writes_and_tracks_only_hot_heads() {
+        let dir = path("hot-index");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (sql_schema, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let first = put(&db, 2, 1, None, 1, Some(10));
+            let second = put(&db, 3, 2, None, 2, Some(20));
+            let old = publisher.read_view().unwrap();
+            let candidate = prepare_seal(
+                &old,
+                1,
+                2,
+                10,
+                &[0],
+                &[(1, first), (2, second)],
+                SealBudget {
+                    max_rows: 5,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            let third = put(&db, 4, 3, None, 3, Some(30));
+            committed(publish_seal(db.begin_write().unwrap(), 5, 99, candidate));
+            assert_eq!(
+                rows(&old, &sql_schema),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(10)],
+                    vec![Cell::Int(2), Cell::Int(20)]
+                ]
+            );
+            let current = publisher.read_view().unwrap();
+            let inputs = scan_inputs(&current, 1, 2, 1, 65536).unwrap();
+            assert_eq!(inputs.deltas.len(), 1);
+            assert_eq!(
+                (inputs.deltas[0].row_id, inputs.deltas[0].begin_seq),
+                (3, third)
+            );
+            assert_eq!(rows(&current, &sql_schema).len(), 3);
+            drop(current);
+            let updated = put(&db, 6, 1, Some(first), 1, Some(11));
+            let deleted = put(&db, 7, 2, Some(second), 2, None);
+            let current = publisher.read_view().unwrap();
+            assert_eq!(
+                scan_inputs(&current, 1, 2, 10, 65536).unwrap().deltas.len(),
+                3
+            );
+            assert_eq!(
+                rows(&current, &sql_schema),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(11)],
+                    vec![Cell::Int(3), Cell::Int(30)]
+                ]
+            );
+            assert_eq!(
+                lookup(&current, 1, 2, 7, &key(1), 20, 65536).unwrap(),
+                Some((1, updated))
+            );
+            assert_eq!(lookup(&current, 1, 2, 7, &key(2), 20, 65536).unwrap(), None);
+            assert_eq!(hot_row(&current, 1, 2, 2, deleted).unwrap().row, None);
+        }
+        {
+            let db = Database::builder().open(&dir).unwrap();
+            let view = mvcc::Publisher::open(&db).unwrap().read_view().unwrap();
+            assert_eq!(
+                rows(&view, &schema().0),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(11)],
+                    vec![Cell::Int(3), Cell::Int(30)]
+                ]
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

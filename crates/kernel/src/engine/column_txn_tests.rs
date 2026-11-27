@@ -1670,7 +1670,9 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
 
 #[test]
 fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
-    use crate::storage::column_format::row_position_key;
+    use crate::storage::column_format::{
+        KeyKind, TABLE_HOT_INDEX_MARKER, row_position_key, table_prefix,
+    };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r7/sql-test-dbs")
         .join(format!("budget-{}", std::process::id()));
@@ -1696,6 +1698,19 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
         tx.column_put(row_position_key(0, id, row, 1), &value)
             .unwrap();
     }
+    tx.commit().unwrap();
+    // Active hot index decouples new-table scans from cold RowPosition history.
+    assert_eq!(
+        sql(&mut s, "SELECT id, v FROM t").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    // Without the hot-index marker (legacy table fallback), scanning all
+    // RowPosition history exceeds the 100,000-item budget without stopping the
+    // engine or blocking point UPDATE/DELETE.
+    let tx = engine.db.begin_write().unwrap();
+    let mut marker = table_prefix(KeyKind::Table, 0, id);
+    marker.push(TABLE_HOT_INDEX_MARKER);
+    tx.column_delete(marker).unwrap();
     tx.commit().unwrap();
     let error = s.execute("SELECT * FROM t", &[], false).unwrap_err();
     assert_eq!(error.code, 1037);

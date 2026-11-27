@@ -3322,7 +3322,6 @@ mod service_initialization_tests {
             );
         }
         let object = path
-            .join(crate::storage::DATABASE_FILE)
             .join("column-objects")
             .join(format!("{block:016x}.mobj"));
         let bytes = std::fs::read(&object).unwrap();
