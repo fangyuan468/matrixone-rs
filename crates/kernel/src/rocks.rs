@@ -527,6 +527,11 @@ impl WriteTransaction {
         if self.statement.borrow().is_some() {
             return Err(io::Error::other("active statement checkpoint"));
         }
+        let mut points = self.sql_savepoints.borrow_mut();
+        if let Some(index) = points.iter().position(|point| point.name == name) {
+            self.release_native_savepoint(points[index].native)?;
+            points.truncate(index);
+        }
         if self.native_savepoint_depth.get() >= 1024 {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
@@ -534,8 +539,6 @@ impl WriteTransaction {
             ));
         }
         let native = self.native_savepoint()?;
-        let mut points = self.sql_savepoints.borrow_mut();
-        points.retain(|point| point.name != name);
         points.push(SqlSavepoint {
             name,
             native,
@@ -565,9 +568,8 @@ impl WriteTransaction {
         let Some(index) = points.iter().rposition(|point| point.name == name) else {
             return Ok(false);
         };
-        // Native savepoints are stacked; retaining a released older point as an
-        // internal checkpoint leaves later named savepoints valid.
-        points.remove(index);
+        self.release_native_savepoint(points[index].native)?;
+        points.truncate(index);
         Ok(true)
     }
     pub(crate) fn column_candidate(&self) -> bool {

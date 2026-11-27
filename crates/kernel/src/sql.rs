@@ -1768,6 +1768,27 @@ fn parse_details_with_dialect(
     } else {
         tokenize(sql, legacy)?
     };
+    // sqlparser's MySQL dialect accepts EXPLAIN t but not EXPLAIN TABLE t.
+    // Normalize only the leading keyword and verify the parsed statement below
+    // so a query cannot be accepted in place of a table name.
+    let mut explain_table = false;
+    if !legacy {
+        let positions = tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, token)| {
+                (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(i)
+            })
+            .take(2)
+            .collect::<Vec<_>>();
+        if let [first, second] = positions.as_slice()
+            && matches!(&tokens[*first].token, Token::Word(w) if w.quote_style.is_none() && w.keyword == Keyword::EXPLAIN)
+            && matches!(&tokens[*second].token, Token::Word(w) if w.quote_style.is_none() && w.keyword == Keyword::TABLE)
+        {
+            tokens.remove(*second);
+            explain_table = true;
+        }
+    }
     let mut extracted_index_options = Vec::new();
     let mut wide_auto_increment_start = None;
     let mut duplicate_key_ignore = false;
@@ -1837,6 +1858,9 @@ fn parse_details_with_dialect(
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     let mut statement = statements.remove(0);
+    if explain_table && !matches!(statement, Statement::ExplainTable { .. }) {
+        return Err(bad("EXPLAIN TABLE requires a table name"));
+    }
     struct RejectLimitBy;
     impl Visitor for RejectLimitBy {
         type Break = Error;
@@ -4973,6 +4997,18 @@ fn classify_with_index_options(
                 ) {
                     return Err(Error::unsupported("EXPLAIN APPLY requires SELECT"));
                 }
+            } else if select.from.len() == 1 {
+                if contains_dual(&select.from[0]) {
+                    return Err(Error::unsupported("EXPLAIN DUAL is not implemented"));
+                }
+                supported(
+                    inner,
+                    format!(
+                        "SELECT {} FROM {}",
+                        join(&select.projection),
+                        select.from[0]
+                    ),
+                )?;
             } else {
                 supported(inner, format!("SELECT {}", join(&select.projection)))?;
             }

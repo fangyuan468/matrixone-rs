@@ -17,9 +17,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-// SQL classification limits this to a projection over the existing single
-// empty row input. Bind through the real SELECT path without evaluating any
-// expression; other operators must acquire their own explain support first.
+// SQL classification limits this to a projection over a single table or the
+// empty row input. Bind without evaluation; other operators need plan support.
 pub(crate) fn explain_scalar(
     query: &Query,
     view: &View<'_>,
@@ -27,16 +26,27 @@ pub(crate) fn explain_scalar(
     cancel: &AtomicBool,
     prepare: bool,
 ) -> Result<Reply> {
+    let source = crate::sql::sources(query)?;
+    let scan = if let [source] = source.as_slice()
+        && let Ok(name) = crate::sql::relation(source)
+    {
+        let name = table_name(name, context.database)?;
+        if view.column_table(&name)?.is_none() {
+            return Err(Error::unsupported(
+                "EXPLAIN table scan is only supported for column tables",
+            ));
+        }
+        format!("  ->  Table Scan on {name}")
+    } else {
+        "  ->  Values Scan \"*VALUES*\" ".into()
+    };
     select(query, view, context, cancel, true, |_| Ok(None))?;
     Ok(Reply {
         columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
         rows: if prepare {
             vec![]
         } else {
-            vec![
-                vec![Cell::Text("Project".into())],
-                vec![Cell::Text("  ->  Values Scan \"*VALUES*\" ".into())],
-            ]
+            vec![vec![Cell::Text("Project".into())], vec![Cell::Text(scan)]]
         },
         ..Default::default()
     })
@@ -476,7 +486,9 @@ where
                     )
                     .is_none() =>
             {
-                view.temporary(name)?.is_none() && view.virtual_system_table(name)?.is_none()
+                view.temporary(name)?.is_none()
+                    && view.virtual_system_table(name)?.is_none()
+                    && view.column_table(name)?.is_none()
             }
             _ => false,
         };
@@ -563,6 +575,7 @@ where
                                 has_candidate_in(selection, candidate.query)
                             })
                             && view.temporary(name)?.is_none()
+                            && view.column_table(name)?.is_none()
                             && let Some(&primary) = schema.primary.first()
                         {
                             let mut stopped = false;
