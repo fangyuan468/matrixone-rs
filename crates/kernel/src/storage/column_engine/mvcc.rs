@@ -8,6 +8,11 @@
 use crate::kv::{Database, ReadTransaction, ReadableDatabase, WriteTransaction};
 use std::io;
 
+/// Conservative active physical snapshot watermark, including unbound SQL snapshots.
+pub(crate) fn safe_reclamation_watermark(db: &Database) -> io::Result<u64> {
+    db.column_safe_watermark()
+}
+
 const INITIALIZED: &[u8] = &[1, 9, 0];
 const WATERMARK: &[u8] = &[1, 9, 1];
 const ROOT: &[u8] = &[1, 9, 2];
@@ -286,6 +291,26 @@ mod tests {
             CommitOutcome::Committed(seq) => seq,
             CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error) => panic!("{error}"),
         }
+    }
+
+    #[test]
+    fn unbound_physical_snapshot_pins_watermark() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let publisher = Publisher::open(&db).unwrap();
+        assert_eq!(safe_reclamation_watermark(&db).unwrap(), 0);
+        let unbound = db.begin_read().unwrap();
+        assert!(matches!(
+            publisher.publish(1, None, None, |_, _| Ok(())),
+            CommitOutcome::Committed(1)
+        ));
+        assert_eq!(safe_reclamation_watermark(&db).unwrap(), 0);
+        let bound = ReadView::borrow_snapshot(&unbound).unwrap();
+        assert_eq!(bound.read_seq, 0);
+        drop(bound);
+        drop(unbound);
+        assert_eq!(safe_reclamation_watermark(&db).unwrap(), 1);
     }
 
     #[test]

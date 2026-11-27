@@ -2484,3 +2484,7 @@ JSON 或文本 JSON 列支持 `WITH PARSER json_value` 候选；叶值作为完�
 
 
 续接验证：macOS 本树 `rocks-sql` 的 FULLTEXT 集中测试 20/20 通过（包含损坏未命中基础行、移除完成标记后扫描失败的双 parser 路径反证）（部分 redb 专项按 feature 排除）；真实 mysql CLI 经单个临时 loopback 服务验证默认 parser 和 json_value 的 TF-IDF/BM25、事务回滚、提交后进程强杀与重开。固定 MO 的未修改官方文件使用 pristine tester `309a0ca` 和本树 redb debug 构件逐文件回放：`jsonvalue.sql` 37 通过、1 失败（第 78 行多列短语仍拒绝）；`fulltext_membership.sql` 22/22、`fulltext_pushdown.sql` 14/14；`fulltext.sql` 132 通过 / 78 失败 / 1 abnormal，`fulltext_bm25.sql` 132 / 62 / 1 abnormal，`fulltext1.sql` 49 / 16，`fulltext2.sql` 199 / 22 / 3 忽略。主文件及 BM25 大表写入发生 6 秒客户端超时且清理报写事务活跃，之后存在级联错误，不能把这些结果归结为评分通过或完整失败。其余差异包括错误文本、旧 json parser、EXPLAIN 和其他 SQL 能力；未对性能作比较。`json_value` 的多列短语和自然语言仍拒绝：MO `fulltext_tokenize.go:238-263` 跨列位置使用输入的原始二进制 JSON 字节长度，Rust `fulltext/json.rs:26-44` 使用文本长度，不能直接放宽。排名精确一致性、普通写取消后继续提交的全文索引原子性、跨模块合流和完整 `make check` 未验收；详见本轮 fulltext RESULT 与原始回执。
+
+**第十轮内部候选（2026-11-27）：** 新列库使用格式 85、MLAY v2 热行及 MOBJ v2 尾目录；格式 84 继续读写 v1 热行及对象，新 reader 可读既有 v1 对象。旧 reader 启动时拒绝 85。物理对象 GC 在没有活动快照和持久根时执行，封存候选由进程内租约保护；有任一活动快照或持久根时保守拒绝回收。目录定位的文件读取次数恒定，目录校验与查找的工作量仍随目录大小增长。真实断电、满盘与完整产品兼容未据此声明通过。
+
+第十轮 MOBJ v2 最终布局：位置引用携带目录槽号，单列按槽号读取并校验单个带 CRC 的目录项和 footer，读取量与目录项数无关；完整对象逐列检查仍随列数增长。此前同节关于单列目录线性读取的说明已被本段取代。

@@ -285,7 +285,11 @@ impl Engine {
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let stored_version = format.get("version").map_err(storage)?.map(|v| v.value());
-            version = stored_version.unwrap_or(1);
+            version = stored_version.unwrap_or(if column_candidate || service {
+                crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+            } else {
+                1
+            });
             let marker = format
                 .get("column_service")
                 .map_err(storage)?
@@ -310,16 +314,24 @@ impl Engine {
                     format.insert("column_service", 1).map_err(storage)?;
                 } else {
                     column_candidate = marker == Some(1)
-                        || version == crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION;
+                        || matches!(
+                            version,
+                            crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
+                                | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                        );
                 }
             }
             let maximum = if column_candidate {
-                crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
+                crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
             };
             if !(1..=maximum).contains(&version) {
                 return Err(Error::unsupported("unsupported storage format"));
+            }
+            if stored_version.is_none() && column_candidate {
+                validate_unformatted_service(&tx)?;
+                initialize_format(&tx, crate::storage::FormatFeature::BranchMetadata)?;
             }
             format.insert("version", version).map_err(storage)?;
         }
@@ -3012,6 +3024,83 @@ mod service_initialization_tests {
     use super::*;
 
     #[test]
+    fn hot_row_format_gate_and_unmarked_legacy_reopen() {
+        use crate::storage::{column_catalog, column_format};
+        for legacy in [false, true] {
+            let path = std::env::temp_dir()
+                .join(format!("mors-hot-format-{}-{legacy}", std::process::id()));
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+            engine
+                .session()
+                .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                .unwrap();
+            drop(engine);
+            if legacy {
+                let db = Database::builder()
+                    .open(path.join(crate::storage::DATABASE_FILE))
+                    .unwrap();
+                let tx = db.begin_write().unwrap();
+                let mut format = tx.open_table(FORMAT).unwrap();
+                format
+                    .insert("version", column_catalog::AUTHORITATIVE_FORMAT_VERSION)
+                    .unwrap();
+                format.remove("column_service").unwrap();
+                drop(format);
+                tx.commit().unwrap();
+            }
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+            assert!(engine.column_candidate);
+            engine
+                .session()
+                .execute("INSERT INTO t VALUES (1)", &[], false)
+                .unwrap();
+            let snapshot = engine.db.begin_read().unwrap();
+            let version = snapshot
+                .open_table(FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value();
+            assert_eq!(version, if legacy { 84 } else { 85 });
+            // This is the previous column reader's startup range check.
+            assert_eq!((1..=84).contains(&version), legacy);
+            let prefix = [1, column_format::KeyKind::Row as u8];
+            let entries: Vec<_> = snapshot
+                .column_page(&prefix, &prefix, 10)
+                .unwrap()
+                .collect::<std::io::Result<_>>()
+                .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                &entries[0].1[..6],
+                if legacy {
+                    b"MLAY\x01\x00"
+                } else {
+                    b"MLAY\x02\x00"
+                }
+            );
+            drop(snapshot);
+            drop(engine);
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            assert_eq!(
+                engine
+                    .session()
+                    .execute("SELECT * FROM t", &[], false)
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+            drop(engine);
+            drop(Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap());
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
     fn service_store_creation_survives_failure_and_crash() {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
@@ -3304,6 +3393,13 @@ mod service_initialization_tests {
         drop(access);
         drop(snapshot);
         drop(session);
+        let orphan = path.join("column-objects/ffffffffffffffff.mobj");
+        std::fs::write(&orphan, b"unpublished orphan").unwrap();
+        assert_eq!(
+            crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap(),
+            1
+        );
+        assert!(!orphan.exists());
         drop(engine);
         for candidate in [false, true] {
             let engine = if candidate {
