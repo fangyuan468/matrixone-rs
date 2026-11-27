@@ -656,6 +656,15 @@ impl View<'_> {
             .filter_map(|(t, relation, _, row)| (t == tenant && relation == table).then_some(row))
             .collect::<Vec<_>>();
         let table_key = self.read_key(name)?;
+        let mut scan_projection = (0..schema.fields.len())
+            .map(|i| {
+                projection.is_none_or(|p| p.get(i).copied().unwrap_or(true))
+                    || prefilter
+                        .as_ref()
+                        .is_some_and(|p| p.projection.get(i).copied().unwrap_or(true))
+            })
+            .collect::<Vec<_>>();
+        scan_projection[primary] = true;
         let mut visit = |mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
             let key = primary_row_key(&table_key, schema, &row)?;
@@ -688,9 +697,16 @@ impl View<'_> {
             if let Some((id, seq)) =
                 column_layout::lookup(&view, tenant, table, index, &key, 100_000, MAX_SCAN)
                     .map_err(storage)?
-                && let Some(row) =
-                    column_layout::read_version(&view, tenant, table, id, seq, MAX_SCAN)
-                        .map_err(storage)?
+                && let Some(row) = column_layout::read_version_projected(
+                    &view,
+                    tenant,
+                    table,
+                    id,
+                    seq,
+                    MAX_SCAN,
+                    Some(&scan_projection),
+                )
+                .map_err(storage)?
             {
                 visit(row)?;
             }
@@ -698,7 +714,6 @@ impl View<'_> {
         }
         let inputs =
             column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
-        let projection = vec![true; schema.fields.len()];
         let predicates = vec![false; schema.fields.len()];
         let private = pending
             .into_iter()
@@ -715,7 +730,7 @@ impl View<'_> {
             column_engine_read::ScanRowsRequest {
                 scan: column_engine_read::ScanRequest {
                     schema,
-                    projection: &projection,
+                    projection: &scan_projection,
                     predicate_columns: &predicates,
                     inputs: &inputs,
                     budget: MAX_SCAN,
@@ -729,7 +744,13 @@ impl View<'_> {
             |batch, _| {
                 for i in 0..batch.rows() {
                     let row = (0..schema.fields.len())
-                        .map(|column| batch.row(i).value(column).map(|value| value.into_cell()))
+                        .map(|column| {
+                            if scan_projection[column] {
+                                batch.row(i).value(column).map(|value| value.into_cell())
+                            } else {
+                                Ok(Cell::Null)
+                            }
+                        })
                         .collect::<Result<Row>>()?;
                     if !visit(row)? {
                         return Ok(false);
@@ -1056,10 +1077,31 @@ impl View<'_> {
         cancel: &AtomicBool,
         row_limit: usize,
     ) -> Result<ScanStats> {
-        if self.column_table(name)?.is_some() {
-            return Err(Error::unsupported(
-                "column scan statistics are not implemented",
-            ));
+        if let Some((tenant, schema)) = self.column_table(name)? {
+            let mut stats = ScanStats {
+                rows: 0,
+                bytes: 0,
+                complete: true,
+            };
+            self.column_scan(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                None,
+                None,
+                None,
+                &mut |(key, row)| {
+                    stats.rows = stats.rows.saturating_add(1);
+                    stats.bytes = stats
+                        .bytes
+                        .saturating_add(key.len() as u64)
+                        .saturating_add(serde_json::to_vec(&row).map_err(storage)?.len() as u64);
+                    Ok(stats.rows <= row_limit as u64)
+                },
+            )?;
+            stats.complete = stats.rows <= row_limit as u64;
+            return Ok(stats);
         }
         if let Some(temporary) = self.temporary(name)? {
             return temporary.scan_stats(name, cancel, row_limit);

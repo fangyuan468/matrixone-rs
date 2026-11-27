@@ -209,6 +209,7 @@ pub struct Session {
     pub(crate) database: String,
     transaction: Option<Transaction>,
     transaction_read_only: bool,
+    logical_savepoints: Vec<String>,
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<(u64, String)>,
     permit: Option<Permit>,
@@ -419,6 +420,7 @@ impl Engine {
             database: "default".into(),
             transaction: None,
             transaction_read_only: false,
+            logical_savepoints: Vec::new(),
             temporary: None,
             dropped_databases: Vec::new(),
             permit: None,
@@ -1020,6 +1022,7 @@ fn execute_persistent_write(
 #[cfg(test)]
 thread_local! {
     static FAIL_COLUMN_SQL_BEFORE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_COLUMN_SQL_AFTER_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
@@ -1035,33 +1038,59 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
         1,
     )?
     .start();
-    match crate::storage::column_mvcc::Publisher::publish_in(tx, id, None, None, |tx, seq| {
-        for (tenant, table, index, row) in rows {
-            if row.expected.is_none() && row.row.is_none() {
-                continue;
+    let outcome =
+        crate::storage::column_mvcc::Publisher::publish_in(tx, id, None, None, |tx, seq| {
+            for (tenant, table, index, row) in rows {
+                if row.expected.is_none() && row.row.is_none() {
+                    continue;
+                }
+                crate::storage::column_layout::commit_row(
+                    tx,
+                    tenant,
+                    table,
+                    Some(index),
+                    seq,
+                    row,
+                )?;
             }
-            crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)?;
-        }
-        #[cfg(test)]
-        if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
-            return Err(std::io::Error::other(
-                "injected column SQL publication failure",
-            ));
-        }
-        #[cfg(test)]
-        if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH") {
-            std::fs::write(path, b"ready")?;
-            loop {
-                std::thread::park();
+            #[cfg(test)]
+            if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
+                return Err(std::io::Error::other(
+                    "injected column SQL publication failure",
+                ));
             }
+            #[cfg(test)]
+            if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH") {
+                std::fs::write(path, b"ready")?;
+                loop {
+                    std::thread::park();
+                }
+            }
+            Ok(())
+        });
+    #[cfg(test)]
+    let outcome = if FAIL_COLUMN_SQL_AFTER_COMMIT.with(|armed| armed.replace(false)) {
+        match outcome {
+            crate::storage::column_mvcc::CommitOutcome::Committed(_) => {
+                crate::storage::column_mvcc::CommitOutcome::Unknown(std::io::Error::other(
+                    "injected lost commit acknowledgement",
+                ))
+            }
+            outcome => outcome,
         }
-        Ok(())
-    }) {
+    } else {
+        outcome
+    };
+    match outcome {
         crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
-        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(storage(error)),
-        crate::storage::column_mvcc::CommitOutcome::Unknown(error) => {
-            Err(storage(format!("commit outcome unknown: {error}")))
-        }
+        crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(Error::new(
+            1105,
+            "HY000",
+            format!("commit rejected: {error}"),
+        )),
+        crate::storage::column_mvcc::CommitOutcome::Unknown(error) => Err(storage(format!(
+            "commit outcome unknown txn_id={id}: {error}"
+        ))),
     }
 }
 
@@ -1258,7 +1287,8 @@ impl Session {
             && matches!(&command, crate::sql::Command::Create(create, ..) if create.temporary)
             && self.temporary.is_none()
         {
-            if matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
+            if !self.logical_savepoints.is_empty()
+                || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
             {
                 return Err(Error::unsupported(
                     "temporary tables are not supported while column savepoints are active",
@@ -1280,6 +1310,54 @@ impl Session {
             return Err(Error::unsupported(
                 "column table creation in an explicit transaction is not implemented",
             ));
+        }
+        if !prepare
+            && self.engine.column_candidate
+            && self.transaction.is_some()
+            && matches!(
+                &command,
+                crate::sql::Command::Drop(..)
+                    | crate::sql::Command::DropMany(..)
+                    | crate::sql::Command::DropDatabase(..)
+                    | crate::sql::Command::Truncate(..)
+            )
+        {
+            let has_column = self.with_view(|view| {
+                let _access = view.column_access();
+                let is_column = |name: &str| match view.column_table(name) {
+                    Ok(table) => Ok(table.is_some()),
+                    Err(error) if error.code == 1146 => Ok(false),
+                    Err(error) => Err(error),
+                };
+                match &command {
+                    crate::sql::Command::Drop(object, _)
+                    | crate::sql::Command::Truncate(object) => {
+                        is_column(&crate::schema::table_name(object, &self.database)?)
+                    }
+                    crate::sql::Command::DropMany(objects, _) => {
+                        for object in objects {
+                            if is_column(&crate::schema::table_name(object, &self.database)?)? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    crate::sql::Command::DropDatabase(name, _) => {
+                        for table in view.tables(name)? {
+                            if is_column(&format!("{name}.{table}"))? {
+                                return Ok(true);
+                            }
+                        }
+                        Ok(false)
+                    }
+                    _ => unreachable!(),
+                }
+            })?;
+            if has_column {
+                return Err(Error::unsupported(
+                    "column lifecycle DDL requires autocommit",
+                ));
+            }
         }
         let write_temporary = if matches!(
             &command,
@@ -1307,9 +1385,12 @@ impl Session {
                 | crate::sql::Command::Update(..)
                 | crate::sql::Command::Delete(..)
         ) {
-            let temporary =
-                self.with_view(|view| temporary::target(&command, &view, &self.database))?;
-            if matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
+            let temporary = self.with_view(|view| {
+                let _access = view.column_access();
+                temporary::target(&command, &view, &self.database)
+            })?;
+            if (!self.logical_savepoints.is_empty()
+                || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints()))
                 && (temporary
                     || !matches!(
                         command,
@@ -1481,18 +1562,28 @@ impl Session {
                             "column savepoints do not support temporary tables or database drops",
                         ));
                     }
-                    self.ensure_write_transaction(false)?;
-                    let Some(Transaction::Write(tx)) = &self.transaction else {
-                        unreachable!()
-                    };
-                    tx.end_statement(false).map_err(storage)?;
-                    tx.sql_savepoint(name).map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::OutOfMemory {
-                            Error::resource("savepoint limit exceeded")
-                        } else {
-                            storage(error)
+                    if let Some(Transaction::Write(tx)) = &self.transaction {
+                        tx.end_statement(false).map_err(storage)?;
+                        tx.sql_savepoint(name).map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::OutOfMemory {
+                                Error::resource("savepoint limit exceeded")
+                            } else {
+                                storage(error)
+                            }
+                        })?;
+                    } else {
+                        if let Some(index) = self
+                            .logical_savepoints
+                            .iter()
+                            .position(|point| point == &name)
+                        {
+                            self.logical_savepoints.truncate(index);
                         }
-                    })?;
+                        if self.logical_savepoints.len() >= 1024 {
+                            return Err(Error::resource("savepoint limit exceeded"));
+                        }
+                        self.logical_savepoints.push(name);
+                    }
                 }
                 Ok(Reply::default())
             }
@@ -1512,15 +1603,28 @@ impl Session {
                     }
                     Ok(Reply::default())
                 } else {
-                    let Some(Transaction::Write(tx)) = &self.transaction else {
-                        return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
-                    };
-                    let found = if rollback {
-                        tx.sql_rollback_to(name)
+                    let found = if let Some(Transaction::Write(tx)) = &self.transaction {
+                        if rollback {
+                            tx.sql_rollback_to(name)
+                        } else {
+                            tx.sql_release(name)
+                        }
+                        .map_err(storage)?
+                    } else if self.transaction.is_some() {
+                        if let Some(index) = self
+                            .logical_savepoints
+                            .iter()
+                            .rposition(|point| point == name)
+                        {
+                            self.logical_savepoints
+                                .truncate(index + usize::from(rollback));
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        tx.sql_release(name)
-                    }
-                    .map_err(storage)?;
+                        false
+                    };
                     if !found {
                         return Err(Error::new(1305, "42000", "SAVEPOINT does not exist"));
                     }
@@ -1608,6 +1712,7 @@ impl Session {
                 crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
             crate::sql::Command::ExplainSelect(query, parameters) => self.with_view(|view| {
+                let _column_access = view.column_access();
                 let apply = crate::series::is_apply(&query);
                 if apply || crate::sql::is_multi(&query) {
                     for source in crate::sql::sources(&query)? {
@@ -1690,6 +1795,7 @@ impl Session {
                     ));
                 }
                 self.with_view(|view| {
+                    let _column_access = view.column_access();
                     if self.principal.is_some()
                         && view
                             .temporary(&crate::schema::table_name(&name, &self.database)?)?
@@ -1701,6 +1807,7 @@ impl Session {
                 })
             }
             crate::sql::Command::Describe(name, full) => self.with_view(|view| {
+                let _column_access = view.column_access();
                 if self.principal.is_some()
                     && view
                         .temporary(&crate::schema::table_name(&name, &self.database)?)?
@@ -1711,6 +1818,7 @@ impl Session {
                 crate::catalog_query::describe(&view, &name, &self.database, full, prepare)
             }),
             crate::sql::Command::ShowCreate(name) => self.with_view(|view| {
+                let _column_access = view.column_access();
                 if self.principal.is_some()
                     && view
                         .temporary(&crate::schema::table_name(&name, &self.database)?)?
@@ -1721,6 +1829,7 @@ impl Session {
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::ShowIndex(name) => self.with_view(|view| {
+                let _column_access = view.column_access();
                 if self.principal.is_some()
                     && view
                         .virtual_system_table(&crate::schema::table_name(&name, &self.database)?)?
@@ -1951,9 +2060,15 @@ impl Session {
                     }
                     let command = crate::relation_bind::write(command)?;
                     let command = self.with_view(|view| {
-                        let _load_access = matches!(command, crate::sql::Command::Load(..))
-                            .then(|| view.column_access())
-                            .flatten();
+                        let _load_access = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::Load(..)
+                        )
+                        .then(|| view.column_access())
+                        .flatten();
                         if matches!(command, crate::sql::Command::CreateView(..)) {
                             self.check_ctes(
                                 &cte_checks,
@@ -2189,6 +2304,15 @@ impl Session {
                         .map(temporary::Temporary::read)
                         .transpose()?;
                     let view = View::Write(&tx, self.tenant, temporary.as_ref());
+                    let _ddl_access = matches!(
+                        command,
+                        crate::sql::Command::Drop(..)
+                            | crate::sql::Command::DropMany(..)
+                            | crate::sql::Command::DropDatabase(..)
+                            | crate::sql::Command::Truncate(..)
+                    )
+                    .then(|| view.column_access())
+                    .flatten();
                     view.check_tenant()?;
                     if matches!(command, crate::sql::Command::CreateView(..)) {
                         self.check_ctes(&cte_checks, &view.without_temporary(), context, false)?;
@@ -2254,6 +2378,7 @@ impl Session {
                         drop(_load_access);
                         if let Some(plan) = generation_plan {
                             drop(subqueries);
+                            drop(_ddl_access);
                             let reply = crate::write::execute_generation_load(
                                 plan,
                                 command,
@@ -2347,6 +2472,7 @@ impl Session {
                                 .map_err(|_| storage("temporary database versions lock poisoned"))
                         })
                         .transpose()?;
+                        drop(_ddl_access);
                         commit_sql_write(tx)?;
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {
@@ -2766,6 +2892,10 @@ impl Session {
             return Err(Error::new(20619, "HY000", "w-w conflict"));
         }
         View::Write(&tx, self.tenant, None).check_tenant()?;
+        for name in &self.logical_savepoints {
+            tx.sql_savepoint(name.clone()).map_err(storage)?;
+        }
+        self.logical_savepoints.clear();
         self.transaction = Some(Transaction::Write(Box::new(tx)));
         if let Some(Transaction::Write(tx)) = &self.transaction {
             tx.begin_statement().map_err(storage)?;
@@ -2835,6 +2965,7 @@ impl Session {
                 Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
         self.dropped_databases.clear();
+        self.logical_savepoints.clear();
         self.transaction_read_only = false;
         if !commit
             && result.is_ok()

@@ -2112,6 +2112,7 @@ struct ReferentialRoot {
     changes: Vec<(String, Option<Vec<u8>>)>,
     operation: ReferentialOperation,
     lineage: HashMap<String, String>,
+    column_original: HashMap<String, Cell>,
 }
 
 struct ReferentialTable {
@@ -2540,16 +2541,15 @@ fn apply_referential_writes(
                     "column primary key updates are not implemented",
                 ));
             }
-            let existing: HashMap<_, _> =
-                view.rows(&root.name, cancel, None)?.into_iter().collect();
             for (key, value) in &root.changes {
                 check_cancel(cancel)?;
-                let old = existing
+                let old = root
+                    .column_original
                     .get(key)
                     .ok_or_else(|| storage("column write source disappeared"))?;
                 let sort_key = crate::storage::column_format::sort_key_field(
                     &schema.fields[primary].kind,
-                    &old[primary],
+                    old,
                 )?;
                 let pending = private.iter().find(|(t, relation, _, row)| {
                     *t == tenant
@@ -2771,6 +2771,7 @@ pub(crate) fn apply_branch_delta(
             changes,
             operation: ReferentialOperation::Insert,
             lineage: HashMap::new(),
+            column_original: HashMap::new(),
         }],
         cancel,
         None,
@@ -2913,6 +2914,7 @@ fn execute_multi_update(
             changes: replacements.into_iter().collect(),
             operation: ReferentialOperation::Update,
             lineage,
+            column_original: HashMap::new(),
         });
     }
 
@@ -3078,8 +3080,17 @@ fn execute_with_columns(
             // every relation before deleting any rows, indexes or catalog.
             for table in &tables {
                 check_cancel(cancel)?;
-                view.without_temporary()
-                    .schema(&format!("{name}.{table}"))?;
+                let table_name = format!("{name}.{table}");
+                view.without_temporary().schema(&table_name)?;
+                if view.column_table(&table_name)?.is_some()
+                    && tx
+                        .history_registered(&view.key(&table_name))
+                        .map_err(storage)?
+                {
+                    return Err(Error::unsupported(
+                        "DROP DATABASE containing a history-protected column table is not implemented",
+                    ));
+                }
             }
             tx.history_check_database_drop(
                 context.tenant,
@@ -3848,6 +3859,13 @@ fn execute_with_columns(
                 crate::foreign_keys::reject_drop(&view, &name)?;
                 tx.history_check_drop(&view.key(&name))
                     .map_err(history_drop_error)?;
+                if view.column_table(&name)?.is_some()
+                    && tx.history_registered(&view.key(&name)).map_err(storage)?
+                {
+                    return Err(Error::unsupported(
+                        "DROP of a history-protected column table is not implemented",
+                    ));
+                }
                 let start = format!("{}/", view.key(&name));
                 let end = format!("{}0", view.key(&name));
                 if tx.history_registered(&view.key(&name)).map_err(storage)? {
@@ -3977,6 +3995,39 @@ fn execute_with_columns(
                 ));
             }
             crate::foreign_keys::reject_drop(&view, &name)?;
+            if view.column_table(&name)?.is_some() {
+                tx.history_check_drop(&view.key(&name))
+                    .map_err(history_drop_error)?;
+                if tx.history_registered(&view.key(&name)).map_err(storage)? {
+                    return Err(Error::unsupported(
+                        "TRUNCATE of a history-protected column table is not implemented",
+                    ));
+                }
+                schema.id = None;
+                schema.primary_id = None;
+                let database = name
+                    .split_once('.')
+                    .ok_or_else(|| storage("invalid relation name"))?
+                    .0;
+                crate::object_ids::initialize_schema(tx, &view.key(database), &mut schema)?;
+                let column_schema = crate::storage::column_catalog::SchemaVersion::new(
+                    1,
+                    schema.fields.clone(),
+                    schema.indexes.clone(),
+                )
+                .map_err(storage)?;
+                let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
+                crate::storage::column_catalog::create(tx, context.tenant, id, &column_schema)
+                    .map_err(storage)?;
+                crate::storage::column_catalog::activate_new_table(tx, context.tenant, id)
+                    .map_err(storage)?;
+                let data = serde_json::to_vec(&schema).map_err(storage)?;
+                tx.open_table(CATALOG)
+                    .map_err(storage)?
+                    .insert(view.key(&name).as_str(), data.as_slice())
+                    .map_err(storage)?;
+                return Ok(Reply::default());
+            }
             let start = format!("{}/", view.key(&name));
             let end = format!("{}0", view.key(&name));
             check_cancel(cancel)?;
@@ -4015,6 +4066,7 @@ fn execute_with_columns(
                 crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
             }
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+            let mut column_original = HashMap::new();
             let mut update_lineage = HashMap::new();
             let mut changed_bytes = 0;
             let mut insert_id = 0;
@@ -4267,6 +4319,12 @@ fn execute_with_columns(
                             )?;
                         }
                         if new != row {
+                            if view.column_table(&name)?.is_some() {
+                                column_original.insert(
+                                    key.clone(),
+                                    row[schema.single_primary().unwrap()].clone(),
+                                );
+                            }
                             requires_variable_vectors |= has_variable_vector(&new, &schema);
                             let bytes = serde_json::to_vec(&new).map_err(storage)?;
                             changed_bytes += bytes.len();
@@ -4328,6 +4386,12 @@ fn execute_with_columns(
                             {
                                 continue;
                             }
+                            if view.column_table(&name)?.is_some() {
+                                column_original.insert(
+                                    key.clone(),
+                                    row[schema.single_primary().unwrap()].clone(),
+                                );
+                            }
                             changes.push((key, None));
                             if changes.len() as u64 == limit {
                                 break;
@@ -4365,6 +4429,7 @@ fn execute_with_columns(
                     changes,
                     operation,
                     lineage: update_lineage,
+                    column_original,
                 }],
                 cancel,
                 pending,

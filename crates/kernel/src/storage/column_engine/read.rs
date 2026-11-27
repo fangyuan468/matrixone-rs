@@ -398,7 +398,8 @@ impl PrunePredicate {
                 if !matches!(
                     (&self.kind, value),
                     (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_))
-                ) {
+                ) && !matches!((&self.kind, value), (Kind::Int32, Cell::Int(v)) if i32::try_from(*v).is_ok())
+                {
                     return true;
                 }
                 let Ok(key) = format::sort_key_field(&self.kind, value) else {
@@ -882,6 +883,33 @@ mod rocks_scan_tests {
     use crate::storage::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
     use crate::types::{Cell, Field, Kind, Schema};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn int32_statistics_keep_out_of_range_and_handle_null_and_boundaries() {
+        use PruneOp::*;
+        let values = [
+            Cell::Int(i32::MIN.into()),
+            Cell::Null,
+            Cell::Int(i32::MAX.into()),
+        ];
+        let encoded = format::encode_column(&Kind::Int32, 1, &values).unwrap();
+        let stats = format::encode_stats(&encoded.stats).unwrap();
+        let check = |op| {
+            PrunePredicate {
+                column_id: 2,
+                kind: Kind::Int32,
+                op,
+            }
+            .may_match(3, Some(&stats))
+        };
+        assert!(check(IsNull));
+        assert!(check(Eq(Cell::Int(i32::MIN.into()))));
+        assert!(check(Eq(Cell::Int(i32::MAX.into()))));
+        assert!(!check(Lt(Cell::Int(i32::MIN.into()))));
+        assert!(!check(Gt(Cell::Int(i32::MAX.into()))));
+        assert!(check(Eq(Cell::Int(i64::MAX))));
+        assert!(check(Eq(Cell::Int(i64::MIN))));
+    }
 
     #[test]
     fn bound_statistics_are_conservative_and_use_null_range_and_bloom() {

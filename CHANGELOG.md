@@ -7,6 +7,11 @@
 - Validation：服务初始化定向 7 项、列引擎定向 94 项、Go race、严格 Clippy 和完整 `make check` 通过；完整日志与忽略项见本轮 service-guard 交付记录。
 - Limitations：启动校验逐列读取且单列上限 16 MiB，启动 IO 随发布数据量增长；未声明真实断电或满盘恢复已验证。
 
+### 2026-11-27 — 列式 SQL、事务与读取修复候选
+
+- Changed/Fixed：列式读取预算和确定的提交拒绝不再使引擎停机；未知提交保留事务 ID 并停机。点更新和删除复用已匹配行，聚合、JOIN、预处理写入及只读元数据接入列路径；自动提交的 DROP 和 TRUNCATE 保留旧身份数据供活动快照使用。逻辑保存点不再提前抢占写锁，嵌套释放回收原生保存点。投影读取和 Int32 统计裁剪按需执行。
+- Validation：RocksDB SQL 会话覆盖预算、提交拒绝及未知提交、2000 次保存点、聚合、JOIN、预处理、DDL、快照与重开；最终 `make check`（Rust 1,302 通过、Go race、严格 Clippy、Python、inventory）通过，详见本轮 txn-sql 交付记录及合流验证。
+- Limitations：历史注册列式表的生命周期 DDL 与显式事务内列式生命周期 DDL 仍拒绝；旧列目录及对象不回收。单表 `EXPLAIN SELECT` 限无过滤及其他子句的列式投影，聚合等计划仍拒绝；尚不声明完整 SQL 兼容或持久恢复完成。
 
 ### 2026-11-27 — 主工作树与开发工作树流程
 

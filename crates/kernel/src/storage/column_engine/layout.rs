@@ -206,9 +206,15 @@ fn page_all(
             bytes = bytes
                 .checked_add(k.len())
                 .and_then(|b| b.checked_add(v.len()))
-                .ok_or_else(|| invalid("layout read budget overflow"))?;
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "layout read budget overflow",
+                    ))
+                })?;
             if out.len() == max_items || bytes > max_bytes {
-                return Err(invalid("layout read budget exceeded"));
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "layout read budget exceeded",
+                )));
             }
             start = k.to_vec();
             start.push(0);
@@ -294,7 +300,18 @@ fn read_hot_key(
 ) -> Result<(HotRow, usize)> {
     let bytes = view
         .snapshot()
-        .column_get_bounded(&key, budget)?
+        .column_get_bounded(&key, budget)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string() == "column engine value exceeds read bound"
+            {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "hot row read budget exceeded",
+                ))
+            } else {
+                error
+            }
+        })?
         .ok_or_else(|| invalid("missing hot row"))?;
     let hot: HotRow = decode(&bytes)?;
     if hot.row_id != row
@@ -335,13 +352,17 @@ pub(crate) fn scan_inputs(
     let mut hot_bytes = 0usize;
     for (id, (seq, pos)) in latest {
         if let Position::Hot { key } = pos {
-            let remaining = max_bytes
-                .checked_sub(hot_bytes)
-                .ok_or_else(|| invalid("hot row budget exceeded"))?;
+            let remaining = max_bytes.checked_sub(hot_bytes).ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "hot row budget exceeded",
+                ))
+            })?;
             let (row, size) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
-            hot_bytes = hot_bytes
-                .checked_add(size)
-                .ok_or_else(|| invalid("hot row budget overflow"))?;
+            hot_bytes = hot_bytes.checked_add(size).ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "hot row budget overflow",
+                ))
+            })?;
             inputs.deltas.push(DeltaRow {
                 row_id: id,
                 begin_seq: seq,
@@ -785,6 +806,18 @@ pub(crate) fn read_version(
     seq: u64,
     budget: usize,
 ) -> Result<Option<Row>> {
+    read_version_projected(view, tenant, table, row_id, seq, budget, None)
+}
+
+pub(crate) fn read_version_projected(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    seq: u64,
+    budget: usize,
+    projection: Option<&[bool]>,
+) -> Result<Option<Row>> {
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
@@ -814,21 +847,38 @@ pub(crate) fn read_version(
                     .iter()
                     .find(|r| r.column_id == id)
                     .ok_or_else(|| invalid("missing row column"))?;
-                let remaining = budget
-                    .checked_sub(consumed)
-                    .ok_or_else(|| invalid("row read budget exceeded"))?;
+                let remaining = budget.checked_sub(consumed).ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "row read budget exceeded",
+                    ))
+                })?;
+                if r.bytes > remaining as u64 {
+                    return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "row read budget exceeded",
+                    )));
+                }
                 let bytes =
                     catalog::read_column(view.snapshot(), tenant, table, block, r, remaining)?;
-                consumed = consumed
-                    .checked_add(bytes.len())
-                    .ok_or_else(|| invalid("row read budget overflow"))?;
+                consumed = consumed.checked_add(bytes.len()).ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "row read budget overflow",
+                    ))
+                })?;
                 let values = format::decode_column_bounded(
                     kind,
                     meta.schema_version,
                     &bytes,
                     budget.saturating_sub(consumed),
                 )
-                .map_err(|e| invalid(e.message))?;
+                .map_err(|e| {
+                    if e.code == 1037 {
+                        io::Error::other(crate::types::GenerationBudgetExceeded(
+                            "row decode budget exceeded",
+                        ))
+                    } else {
+                        invalid(e.message)
+                    }
+                })?;
                 if values.len() != meta.rows as usize {
                     return Err(invalid("row block length mismatch"));
                 }
@@ -840,8 +890,14 @@ pub(crate) fn read_version(
                 return Err(invalid("row block identity mismatch"));
             }
             let mut result = Vec::new();
-            for col in &cat.schema.columns {
-                result.push(load(col.id, &col.field.kind)?);
+            for (i, col) in cat.schema.columns.iter().enumerate() {
+                result.push(
+                    if projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)) {
+                        load(col.id, &col.field.kind)?
+                    } else {
+                        Cell::Null
+                    },
+                );
             }
             Ok(Some(result))
         }
@@ -1042,6 +1098,9 @@ mod tests {
                     ));
                 } else {
                     assert!(stored.unwrap().starts_with(b"MREF"));
+                    let error = read_version_projected(&view, 1, 2, 11, 2, 1, Some(&[true, false]))
+                        .unwrap_err();
+                    assert_eq!(crate::types::storage(error).code, 1037);
                     assert!(matches!(
                         position(&view, 1, 2, 11, 2).unwrap(),
                         Position::Block { .. }
@@ -1061,6 +1120,19 @@ mod tests {
                     tx.commit().unwrap();
                     let damaged_view = publisher.read_view().unwrap();
                     assert!(read_version(&damaged_view, 1, 2, 11, 2, 65536).is_err());
+                    assert_eq!(
+                        read_version_projected(
+                            &damaged_view,
+                            1,
+                            2,
+                            11,
+                            2,
+                            65536,
+                            Some(&[false, true])
+                        )
+                        .unwrap(),
+                        Some(vec![Cell::Null, Cell::Int(90)])
+                    );
                     assert!(read_version(&view, 1, 2, 11, 2, 65536).is_ok());
                     let object = root.join("db/column-objects/000000000000001f.mobj");
                     let mut damaged = std::fs::read(&object).unwrap();

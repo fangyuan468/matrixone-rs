@@ -3648,6 +3648,7 @@ fn execute_node(
         // through the existing row/external path before producing results.
         if batch_emit.is_some()
             && full_primary
+            && view.column_table(target_name)?.is_none()
             && matches!(mode, Mode::Inner)
             && !cache_candidate_scans
             && context.outer.is_none()
@@ -3895,41 +3896,52 @@ fn execute_node(
                     if full_primary {
                         last_lookup = Some((values.clone(), None));
                     }
-                    let reader = match &mut reader {
-                        Some(reader) => reader,
-                        slot @ None => slot.insert(view.primary_prefix_reader(target_name)?),
-                    };
-                    reader.visit(
-                        &target_schema,
-                        &values,
-                        cancel,
-                        target_storage_projection.as_deref(),
-                        &mut |(_, target)| {
-                            let target = if let Some(columns) = target_columns {
-                                columns
-                                    .iter()
-                                    .map(|&column| target[column].clone())
-                                    .collect()
-                            } else {
-                                target
-                            };
-                            // Adjacent probes often repeat a full primary key.
-                            // Retain one bounded projected row to avoid a seek.
-                            if full_primary {
-                                if row_size(&target).saturating_add(row_size(&values)) <= MAX_RESULT
+                    let mut visit = |(_, target): (String, Row)| {
+                        let target = if let Some(columns) = target_columns {
+                            columns
+                                .iter()
+                                .map(|&column| target[column].clone())
+                                .collect()
+                        } else {
+                            target
+                        };
+                        // Adjacent probes often repeat a full primary key.
+                        // Retain one bounded projected row to avoid a seek.
+                        if full_primary {
+                            if row_size(&target).saturating_add(row_size(&values)) <= MAX_RESULT {
+                                if let Some((key, cached)) = &mut last_lookup
+                                    && key == &values
                                 {
-                                    if let Some((key, cached)) = &mut last_lookup
-                                        && key == &values
-                                    {
-                                        *cached = Some(target.clone());
-                                    }
-                                } else {
-                                    last_lookup = None;
+                                    *cached = Some(target.clone());
                                 }
+                            } else {
+                                last_lookup = None;
                             }
-                            visit_target(target)
-                        },
-                    )?;
+                        }
+                        visit_target(target)
+                    };
+                    if view.column_table(target_name)?.is_some() {
+                        view.for_each_primary_prefix(
+                            target_name,
+                            &target_schema,
+                            &values,
+                            cancel,
+                            target_storage_projection.as_deref(),
+                            &mut visit,
+                        )?;
+                    } else {
+                        let reader = match &mut reader {
+                            Some(reader) => reader,
+                            slot @ None => slot.insert(view.primary_prefix_reader(target_name)?),
+                        };
+                        reader.visit(
+                            &target_schema,
+                            &values,
+                            cancel,
+                            target_storage_projection.as_deref(),
+                            &mut visit,
+                        )?;
+                    }
                     if let (Some(key), Some((_, target))) = (cache_key, &last_lookup)
                         && !lookup_cache.contains_key(&key)
                     {
