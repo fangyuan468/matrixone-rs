@@ -11,6 +11,39 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_sql_row_lock_candidate_is_explicitly_exclusive() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "column-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    for statement in [
+        "UPDATE t SET v=2 WHERE id=1",
+        "DELETE FROM t WHERE id=1",
+        "INSERT INTO t VALUES(1,2)",
+    ] {
+        let command = crate::sql::compile(statement, &[], false).unwrap();
+        assert!(
+            row_lock_sql::candidate(&session, &command)
+                .unwrap()
+                .is_none(),
+            "{statement}"
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_local_load_transaction_atomicity() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -587,6 +620,20 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
     drop(_access);
     drop(read);
     drop(snapshot);
+    crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    assert_eq!(
+        sql(&mut session, "SELECT SUM(v) FROM t").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    crate::storage::COLUMN_BATCH_TRACE.with(|trace| {
+        let trace = trace.borrow();
+        let trace = trace
+            .as_ref()
+            .expect("aggregate must use the column batch scanner");
+        assert_eq!(trace.blocks, vec![block]);
+        assert_eq!(trace.columns.len(), 3); // row identity, begin version and v
+        assert!(!trace.columns.contains(&(block, 2))); // id was not projected
+    });
     let expected = vec![
         vec![Cell::Int(1), Cell::Int(10)],
         vec![Cell::Int(2), Cell::Int(20)],
@@ -615,6 +662,10 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
     sql(&mut session, "UPDATE t SET v=15 WHERE id=1");
     sql(&mut session, "DELETE FROM t WHERE id=2");
     assert_eq!(
+        sql(&mut session, "SELECT SUM(v) FROM t").rows,
+        vec![vec![Cell::Int(15)]]
+    );
+    assert_eq!(
         sql(&mut session, "SELECT id,v FROM t").rows,
         vec![vec![Cell::Int(1), Cell::Int(15)]]
     );
@@ -635,6 +686,693 @@ fn column_sql_reads_sealed_sql_rows_after_reopen() {
         sql(&mut session, "SELECT v FROM t WHERE id=1").rows,
         vec![vec![Cell::Int(15)]]
     );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_batch_prunes_sealed_blocks_but_keeps_hot_and_private_rows() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "batch-prune-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,10),(2,20),(3,100),(4,200)",
+    );
+    let mut blocks = Vec::new();
+    let scope = *reserve_column_ids(&engine.db, ColumnIdKind::Generation, 1)
+        .unwrap()
+        .start();
+    for ids in [[1, 2], [3, 4]] {
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let schema = view.schema("default.t").unwrap();
+        let table = schema.id.unwrap();
+        let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+        let versions = ids.map(|id| {
+            let key =
+                column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(id)).unwrap();
+            column_layout::lookup(
+                &read,
+                0,
+                table,
+                schema.primary_id.unwrap(),
+                &key,
+                100,
+                65536,
+            )
+            .unwrap()
+            .unwrap()
+        });
+        let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+        let block = reserve(ColumnIdKind::Block);
+        let txn = reserve(ColumnIdKind::Transaction);
+        let candidate = column_layout::prepare_seal(
+            &read,
+            0,
+            table,
+            block,
+            &schema.primary,
+            &versions,
+            column_layout::SealBudget {
+                max_rows: 10,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+            CommitOutcome::Committed(_)
+        ));
+        blocks.push(block);
+    }
+    sql(&mut session, "UPDATE t SET v=150 WHERE id=1");
+    assert_eq!(
+        sql(&mut session, "SELECT SUM(v), SUM(id) FROM t").rows,
+        vec![vec![Cell::Int(470), Cell::Int(10)]]
+    );
+    let baseline_bytes = crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let trace = trace.as_ref().expect("baseline must use column batches");
+        assert_eq!(trace.blocks, blocks);
+        trace.column_bytes
+    });
+    crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    assert_eq!(
+        sql(&mut session, "SELECT SUM(v) FROM t WHERE v >= 100").rows,
+        vec![vec![Cell::Int(450)]]
+    );
+    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let trace = trace.as_ref().expect("aggregate must use column batches");
+        assert_eq!(trace.blocks, vec![blocks[1]]);
+        assert_eq!(trace.columns.len(), 3);
+        assert!(!trace.columns.contains(&(blocks[1], 2)));
+        assert!(trace.column_bytes < baseline_bytes);
+        println!("column batch evidence: baseline_blocks=2 baseline_column_bytes={baseline_bytes} filtered_blocks=1 filtered_column_bytes={}", trace.column_bytes);
+    });
+    assert_eq!(
+        sql(&mut session, "SELECT SUM(v) FROM t WHERE v = 200").rows,
+        vec![vec![Cell::Int(200)]]
+    );
+    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        assert_eq!(trace.as_ref().unwrap().blocks, vec![blocks[1]]);
+    });
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE v >= 100 ORDER BY v").rows,
+        vec![
+            vec![Cell::Int(100)],
+            vec![Cell::Int(150)],
+            vec![Cell::Int(200)]
+        ]
+    );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE t SET v=5 WHERE id=3");
+    sql(&mut session, "DELETE FROM t WHERE id=4");
+    assert_eq!(
+        sql(&mut session, "SELECT SUM(v) FROM t WHERE v >= 100").rows,
+        vec![vec![Cell::Int(150)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_typed_values_survive_seal_updates_load_and_reopen() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "batch-types-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, name VARCHAR(30), amount DECIMAL(12,2), d DATE, dt DATETIME, ts TIMESTAMP, f FLOAT, u BIGINT UNSIGNED)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES (1,'alpha',-12.34,'2020-02-29','2020-02-29 12:34:56','2020-02-29 12:34:56',-1.5,18446744073709551615),(2,NULL,NULL,NULL,NULL,NULL,NULL,NULL)",
+    );
+    let query = "SELECT id,name,amount,d,dt,ts,f,u FROM t ORDER BY id";
+    let before = sql(&mut session, query).rows;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0][1], Cell::Text("alpha".into()));
+    assert_eq!(before[0][2], Cell::Decimal("-12.34".into()));
+    assert_eq!(before[0][7], Cell::UInt(u64::MAX));
+    assert_eq!(
+        before[1][1..],
+        [
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+            Cell::Null
+        ]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema("default.t").unwrap();
+    let table = schema.id.unwrap();
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    let versions = [1, 2].map(|id| {
+        let key = column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(id)).unwrap();
+        column_layout::lookup(
+            &read,
+            0,
+            table,
+            schema.primary_id.unwrap(),
+            &key,
+            100,
+            65536,
+        )
+        .unwrap()
+        .unwrap()
+    });
+    let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+    let block = reserve(ColumnIdKind::Block);
+    let scope = reserve(ColumnIdKind::Generation);
+    let txn = reserve(ColumnIdKind::Transaction);
+    let candidate = column_layout::prepare_seal(
+        &read,
+        0,
+        table,
+        block,
+        &schema.primary,
+        &versions,
+        column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+        CommitOutcome::Committed(_)
+    ));
+    drop(_access);
+    drop(read);
+    drop(snapshot);
+    assert_eq!(sql(&mut session, query).rows, before);
+    sql(
+        &mut session,
+        "UPDATE t SET amount=23.45,name='updated' WHERE id=1",
+    );
+    sql(&mut session, "DELETE FROM t WHERE id=2");
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    session
+        .execute_local(
+            load,
+            Box::new(std::io::Cursor::new(
+                b"3,load,1.25,2021-01-02,2021-01-02 03:04:05,2021-01-02 03:04:05,2.5,42\n",
+            )),
+        )
+        .unwrap();
+    let expected = sql(&mut session, query).rows;
+    assert_eq!(expected.len(), 2);
+    assert_eq!(expected[0][1], Cell::Text("updated".into()));
+    assert_eq!(expected[0][2], Cell::Decimal("23.45".into()));
+    assert_eq!(expected[1][1], Cell::Text("load".into()));
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(sql(&mut session, query).rows, expected);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_composite_primary_lookup_mutations_and_reopen() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "column-composite-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(a VARCHAR(20), b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES('x',-1,10),('x',2,20),('y',1,30)",
+    );
+    assert_eq!(
+        session
+            .execute("INSERT INTO t VALUES('x',-1,99)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE a='x' AND b=-1").rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT b,v FROM t WHERE a='x' ORDER BY b").rows,
+        vec![
+            vec![Cell::Int(-1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema("default.t").unwrap();
+    let table = schema.id.unwrap();
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    let kinds = schema
+        .primary
+        .iter()
+        .map(|&i| schema.fields[i].kind.clone())
+        .collect::<Vec<_>>();
+    let versions = [("x", -1), ("x", 2), ("y", 1)].map(|(a, b)| {
+        let key = column_format::sort_key(&kinds, &[Cell::Text(a.into()), Cell::Int(b)]).unwrap();
+        column_layout::lookup(
+            &read,
+            0,
+            table,
+            schema.primary_id.unwrap(),
+            &key,
+            100,
+            65536,
+        )
+        .unwrap()
+        .unwrap()
+    });
+    let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+    let block = reserve(ColumnIdKind::Block);
+    let scope = reserve(ColumnIdKind::Generation);
+    let txn = reserve(ColumnIdKind::Transaction);
+    let candidate = column_layout::prepare_seal(
+        &read,
+        0,
+        table,
+        block,
+        &schema.primary,
+        &versions,
+        column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+        CommitOutcome::Committed(_)
+    ));
+    drop(_access);
+    drop(read);
+    drop(snapshot);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE t SET v=11 WHERE a='x' AND b=-1");
+    sql(&mut session, "DELETE FROM t WHERE a='x' AND b=2");
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE a='x'").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+    sql(&mut session, "COMMIT");
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT a,b,v FROM t ORDER BY a,b").rows,
+        vec![
+            vec![Cell::Text("x".into()), Cell::Int(-1), Cell::Int(11)],
+            vec![Cell::Text("y".into()), Cell::Int(1), Cell::Int(30)]
+        ]
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE u(id BIGINT UNSIGNED PRIMARY KEY, v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO u VALUES(18446744073709551615,7),(0,8)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT v FROM u WHERE id=18446744073709551615"
+        )
+        .rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    sql(
+        &mut session,
+        "UPDATE u SET v=9 WHERE id=18446744073709551615",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT v FROM u WHERE id=18446744073709551615"
+        )
+        .rows,
+        vec![vec![Cell::Int(9)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_join_uses_batch_probe() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!(
+            "column-join-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE p(id INT PRIMARY KEY, k INT, payload INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE b(id INT PRIMARY KEY, k INT, flag INT)",
+    );
+    let rows = (0..100)
+        .map(|i| format!("({i},{i},{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut session, &format!("INSERT INTO p VALUES {rows}"));
+    sql(&mut session, "INSERT INTO b VALUES(1,2,1),(2,90,0)");
+    let scope = *reserve_column_ids(&engine.db, ColumnIdKind::Generation, 1)
+        .unwrap()
+        .start();
+    let mut blocks = Vec::new();
+    for start in [0, 50] {
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let schema = view.schema("default.p").unwrap();
+        let table = schema.id.unwrap();
+        let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+        let versions = (start..start + 50)
+            .map(|id| {
+                let key =
+                    column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(id)).unwrap();
+                column_layout::lookup(
+                    &read,
+                    0,
+                    table,
+                    schema.primary_id.unwrap(),
+                    &key,
+                    100,
+                    65536,
+                )
+                .unwrap()
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+        let block = reserve(ColumnIdKind::Block);
+        let txn = reserve(ColumnIdKind::Transaction);
+        let candidate = column_layout::prepare_seal(
+            &read,
+            0,
+            table,
+            block,
+            &schema.primary,
+            &versions,
+            column_layout::SealBudget {
+                max_rows: 100,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+            CommitOutcome::Committed(_)
+        ));
+        blocks.push(block);
+    }
+    crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT p.k FROM p JOIN b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(crate::join::BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    let baseline_bytes = crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let trace = trace.as_ref().expect("join must use column batches");
+        assert_eq!(trace.blocks, blocks);
+        trace.column_bytes
+    });
+    sql(&mut session, "INSERT INTO b VALUES(3,90,1)");
+    sql(&mut session, "UPDATE p SET payload=99 WHERE id=2");
+    crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+    let mut result = sql(
+        &mut session,
+        "SELECT p.k FROM p JOIN b ON p.k=b.k AND p.payload>b.flag WHERE b.flag=1 AND p.payload>=50",
+    )
+    .rows;
+    result.sort_by_key(|row| match row[0] {
+        Cell::Int(value) => value,
+        _ => unreachable!(),
+    });
+    assert_eq!(result, vec![vec![Cell::Int(2)], vec![Cell::Int(90)]]);
+    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let trace = trace.as_ref().expect("join must use column batches");
+        assert_eq!(trace.blocks, vec![blocks[1]]);
+        assert!(trace.column_bytes < baseline_bytes);
+        println!("join batch evidence: baseline_blocks=2 baseline_column_bytes={baseline_bytes} filtered_blocks=1 filtered_column_bytes={}", trace.column_bytes);
+    });
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_join_mixed_unsigned_key_representations() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!("column-join-unsigned-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE a(id INT PRIMARY KEY, u INT UNSIGNED)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE b(id BIGINT UNSIGNED PRIMARY KEY, v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO a VALUES(1,2),(2,4294967295),(3,NULL)",
+    );
+    let mut rows = (0..100)
+        .map(|i| format!("({i},{i})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    rows.push_str(",(4294967295,1),(18446744073709551615,2)");
+    sql(&mut session, &format!("INSERT INTO b VALUES {rows}"));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.u FROM a JOIN b ON a.u=b.id ORDER BY a.u"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(4294967295)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.v FROM b RIGHT JOIN a ON b.id=a.u ORDER BY a.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null]
+        ]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_scalar_primary_types_mutate_and_reopen() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r7/sql-test-dbs")
+        .join(format!("column-primary-types-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    let cases = [
+        ("decimal_key", "DECIMAL(12,2)", "-12.34", "23.45"),
+        ("date_key", "DATE", "'2020-02-29'", "'2021-01-02'"),
+        (
+            "datetime_key",
+            "DATETIME",
+            "'2020-02-29 12:34:56'",
+            "'2021-01-02 03:04:05'",
+        ),
+        (
+            "timestamp_key",
+            "TIMESTAMP",
+            "'2020-02-29 12:34:56'",
+            "'2021-01-02 03:04:05'",
+        ),
+        ("float_key", "FLOAT", "-1.5", "2.5"),
+        ("text_key", "VARCHAR(30)", "'alpha'", "'beta'"),
+    ];
+    for (name, kind, first, second) in cases {
+        sql(
+            &mut session,
+            &format!("CREATE TABLE {name}(id {kind} PRIMARY KEY, v INT)"),
+        );
+        sql(
+            &mut session,
+            &format!("INSERT INTO {name} VALUES({first},10),({second},20)"),
+        );
+        let keys = sql(&mut session, &format!("SELECT id FROM {name}")).rows;
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let schema = view.schema(&format!("default.{name}")).unwrap();
+        let table = schema.id.unwrap();
+        let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+        let versions = keys
+            .iter()
+            .map(|row| {
+                let key = column_format::sort_key_field(&schema.fields[0].kind, &row[0]).unwrap();
+                column_layout::lookup(
+                    &read,
+                    0,
+                    table,
+                    schema.primary_id.unwrap(),
+                    &key,
+                    100,
+                    65536,
+                )
+                .unwrap()
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+        let block = reserve(ColumnIdKind::Block);
+        let scope = reserve(ColumnIdKind::Generation);
+        let txn = reserve(ColumnIdKind::Transaction);
+        let candidate = column_layout::prepare_seal(
+            &read,
+            0,
+            table,
+            block,
+            &schema.primary,
+            &versions,
+            column_layout::SealBudget {
+                max_rows: 10,
+                max_bytes: 65536,
+                max_blocks: 10,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            column_layout::publish_seal(engine.db.begin_write().unwrap(), txn, scope, candidate),
+            CommitOutcome::Committed(_)
+        ));
+        drop(_access);
+        drop(read);
+        drop(snapshot);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT v FROM {name} WHERE id={first}")
+            )
+            .rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        sql(
+            &mut session,
+            &format!("UPDATE {name} SET v=11 WHERE id={first}"),
+        );
+        sql(
+            &mut session,
+            &format!("DELETE FROM {name} WHERE id={second}"),
+        );
+        assert_eq!(
+            sql(&mut session, &format!("SELECT v FROM {name}")).rows,
+            vec![vec![Cell::Int(11)]]
+        );
+    }
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    for (name, _, first, _) in cases {
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT v FROM {name} WHERE id={first}")
+            )
+            .rows,
+            vec![vec![Cell::Int(11)]]
+        );
+    }
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

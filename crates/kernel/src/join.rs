@@ -30,7 +30,7 @@ thread_local! {
     // DROP operators, IN operators, unfiltered hash operators, rows reaching probe.
     static RUNTIME_FILTER_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0, 0)) };
     // Input batches, input rows, rows materialized after the hash lookup.
-    static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
+    pub(crate) static BATCH_PROBE_TRACE: std::cell::RefCell<(usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0)) };
     static BATCH_LEAF_FILTER_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BATCH_INTERMEDIATE_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
     static BATCH_BUILD_TRACE: std::cell::RefCell<(usize, usize)> = const { std::cell::RefCell::new((0, 0)) };
@@ -1621,6 +1621,13 @@ fn hash_kind(kind: &Kind) -> Option<HashKind> {
 }
 
 pub(crate) fn hash_compatible(left: &Kind, right: &Kind) -> bool {
+    // BIGINT UNSIGNED is represented as UInt, while narrower unsigned
+    // integers use Int. Their typed hash and primary keys are not identical.
+    if (matches!(left, Kind::Uint64) && right.is_integer() && !matches!(right, Kind::Uint64))
+        || (matches!(right, Kind::Uint64) && left.is_integer() && !matches!(left, Kind::Uint64))
+    {
+        return false;
+    }
     let (Some(left_family), Some(right_family)) = (hash_kind(left), hash_kind(right)) else {
         return false;
     };
@@ -3362,6 +3369,7 @@ fn execute_node(
                         cancel,
                         projection,
                         &|zones, _| prefilter.date_may_match(zones),
+                        None,
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -4313,6 +4321,9 @@ fn execute_node(
                 let batch_predicate = predicate.as_deref().and_then(|predicate| {
                     batch_leaf_filter(predicate, columns.as_deref(), &stored, context)
                 });
+                let column_prune = batch_predicate
+                    .as_ref()
+                    .and_then(|(filter, schema)| filter.column_prune(schema));
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4343,6 +4354,7 @@ fn execute_node(
                     cancel,
                     projection,
                     &|zones, _| !matches!(mode, Mode::Inner) || prefilter.date_may_match(zones),
+                    column_prune.as_ref(),
                     &mut |batch| {
                         check_cancel(cancel)?;
                         // The scanner bounds batches to BATCH_ROWS. Keeping the

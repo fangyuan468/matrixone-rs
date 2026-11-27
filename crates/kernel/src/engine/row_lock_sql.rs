@@ -166,6 +166,19 @@ pub(super) fn candidate(
         {
             return Ok(None);
         }
+        // Column writes have not established the conflict and publication
+        // guarantees needed by shared row-lock admission. Keep them under the
+        // exclusive statement lock explicitly, independent of schema binding.
+        let layout = {
+            let _access = view.column_access();
+            view.column_table(&name)
+        };
+        match layout {
+            Ok(Some(_)) => return Ok(None),
+            Ok(None) => {}
+            Err(error) if error.code == 1146 => return Ok(None),
+            Err(error) => return Err(error),
+        }
         // A concurrent DDL may create or replace the table. If the current
         // snapshot cannot bind it, serialize and let the normal writer bind.
         let Ok(schema) = view.schema(&name) else {
