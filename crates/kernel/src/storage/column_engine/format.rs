@@ -62,6 +62,8 @@ pub(crate) const FIRST_USER_COLUMN: u32 = 2;
 pub(crate) const TABLE_LAYOUT_MARKER: u8 = 0x05;
 pub(crate) const TABLE_ROW_HEAD: u8 = 0x06;
 pub(crate) const TABLE_CHANGE_TOKEN: u8 = 0x07;
+pub(crate) const TABLE_HOT_INDEX_MARKER: u8 = 0x09;
+pub(crate) const TABLE_HOT_INDEX: u8 = 0x0a;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

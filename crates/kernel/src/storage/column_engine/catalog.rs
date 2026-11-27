@@ -584,6 +584,9 @@ pub(crate) fn create(
     if tx.column_lock(&key)?.is_some() {
         return Err(invalid("column catalog already exists"));
     }
+    let mut hot_marker = table_prefix(KeyKind::Table, tenant, table);
+    hot_marker.push(super::column_format::TABLE_HOT_INDEX_MARKER);
+    tx.column_put(hot_marker, 0u64.to_be_bytes())?;
     tx.column_put(schema_key(tenant, table, schema.version), encode(schema)?)?;
     tx.column_put(
         key,

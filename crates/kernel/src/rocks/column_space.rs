@@ -101,7 +101,6 @@ impl WriteTransaction {
             .map_err(io::Error::other)
     }
 
-    #[cfg(test)]
     pub(crate) fn column_delete(&self, key: impl AsRef<[u8]>) -> Result<()> {
         reject_private(key.as_ref())?;
         self.tx

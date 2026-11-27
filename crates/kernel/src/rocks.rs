@@ -162,7 +162,20 @@ impl Builder {
         opts.set_max_open_files(128);
         let persistent = env.is_none();
         let column_object_root = if persistent {
-            Some(path.join("column-objects"))
+            let legacy = path.join("column-objects");
+            let root = if path.file_name().is_some_and(|name| name == "mors.rocks") {
+                match std::fs::symlink_metadata(&legacy) {
+                    Ok(_) => legacy,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => path
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join("column-objects"),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                legacy
+            };
+            Some(root)
         } else {
             None
         };
