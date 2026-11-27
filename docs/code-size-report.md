@@ -10,7 +10,7 @@
 | [api/native/mors.h](../api/native/mors.h) | 64 |
 | [cmd/mors-compare/main.go](../cmd/mors-compare/main.go) | 83 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 127 |
-| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 325 |
+| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 331 |
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 809 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
@@ -574,6 +574,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 16 |
 
-合计 567 个代码文件，235589 行。
+合计 567 个代码文件，235595 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
