@@ -166,7 +166,10 @@ func TestServiceInitializationAndLegacyRouting(t *testing.T) {
 	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE supported(id INT PRIMARY KEY, v TEXT)"); err != nil {
 		t.Fatalf("column table with text: %v", err)
 	}
-	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err == nil {
+	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE indexed(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err != nil {
+		t.Fatalf("column table with index: %v", err)
+	}
+	if _, err := linkedSession.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, FOREIGN KEY(v) REFERENCES supported(id))"); err == nil {
 		t.Fatal("empty symlink target opened with legacy layout")
 	}
 	_ = linkedSession.Close()
@@ -291,7 +294,10 @@ func TestServiceRetryWithReadOnlyParent(t *testing.T) {
 			if _, err := session.Execute(context.Background(), "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)"); err != nil {
 				t.Fatalf("column table with text: %v", err)
 			}
-			if _, err := session.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err == nil {
+			if _, err := session.Execute(context.Background(), "CREATE TABLE indexed(id INT PRIMARY KEY, v INT, INDEX idx_v(v))"); err != nil {
+				t.Fatalf("column table with index: %v", err)
+			}
+			if _, err := session.Execute(context.Background(), "CREATE TABLE noncandidate(id INT PRIMARY KEY, v INT, FOREIGN KEY(v) REFERENCES t(id))"); err == nil {
 				t.Fatal("retried new database selected legacy layout")
 			}
 		}

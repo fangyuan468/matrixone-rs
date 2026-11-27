@@ -3154,6 +3154,7 @@ mod service_initialization_tests {
         let path =
             std::env::temp_dir().join(format!("mors-auto-seal-one-table-{}", std::process::id()));
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
         let mut session = engine.session();
         session
             .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
@@ -3209,6 +3210,7 @@ mod service_initialization_tests {
 
         let path = std::env::temp_dir().join(format!("mors-try-column-gc-{}", std::process::id()));
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
         engine
             .session()
             .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
@@ -3565,6 +3567,7 @@ mod service_initialization_tests {
         };
         let path = std::env::temp_dir().join(format!("mors-service-sealed-{}", std::process::id()));
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
         let mut session = engine.session();
         for statement in [
             "CREATE TABLE t(id INT PRIMARY KEY, v INT)",

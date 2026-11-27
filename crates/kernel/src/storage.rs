@@ -210,6 +210,48 @@ fn decode_candidate(
     Ok(Some(decode_row(bytes, projection).map_err(storage)?))
 }
 
+pub(crate) const SECONDARY_ENTRIES: TableDefinition<&str, u8> =
+    TableDefinition::new("secondary_indexes_v1");
+
+pub(crate) fn secondary_key_values(
+    table: &str,
+    index: &Index,
+    schema: &Schema,
+    row: &[Cell],
+) -> Result<(String, Vec<Cell>)> {
+    if row.len() != schema.fields.len() {
+        return Err(storage("invalid indexed row"));
+    }
+    let values = index
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, &i)| {
+            let value = row.get(i).ok_or_else(|| storage("invalid index column"))?;
+            match index.prefix_lengths.get(position).copied().flatten() {
+                Some(length) => match value {
+                    Cell::Text(value) => {
+                        Ok(Cell::Text(value.chars().take(length as usize).collect()))
+                    }
+                    Cell::Binary(value) => Ok(Cell::Binary(
+                        value.iter().take(length as usize).copied().collect(),
+                    )),
+                    Cell::Null => Ok(Cell::Null),
+                    _ => Err(storage("invalid index prefix value")),
+                },
+                None => Ok(value.clone()),
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = serde_json::to_vec(&values).map_err(storage)?;
+    let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
+    }
+    let prefix = format!("{table}/{}/{encoded}/", index.name);
+    Ok((prefix, values))
+}
+
 pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
 pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
 
@@ -1206,10 +1248,91 @@ impl View<'_> {
         cancel: &AtomicBool,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
-        if self.column_table(name)?.is_some() {
-            return Err(Error::unsupported(
-                "column secondary index probes are not implemented",
-            ));
+        if let Some((tenant, schema)) = self.column_table(name)? {
+            let mut bytes = 0usize;
+            let mut count = 0usize;
+            let mut guarded_emit = |row: (String, Row)| {
+                count = count.saturating_add(1);
+                bytes = bytes
+                    .saturating_add(row.0.len())
+                    .saturating_add(serde_json::to_vec(&row.1).map_err(storage)?.len());
+                if count > 100_000 || bytes > MAX_SCAN {
+                    return Err(Error::resource(
+                        "secondary index candidate scan exceeds local-alpha budget",
+                    ));
+                }
+                emit(row)
+            };
+            if !schema.extended_primary_format()
+                && let Some(primary) = schema.single_primary()
+                && matches!(
+                    schema.fields[primary].kind,
+                    Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int16 | Kind::Int8
+                )
+            {
+                let table = self.read_key(name)?;
+                let prefix = format!("{table}/");
+                for key in keys {
+                    check_cancel(cancel)?;
+                    let encoded = key
+                        .strip_prefix(&prefix)
+                        .filter(|suffix| suffix.len() == 16)
+                        .ok_or_else(|| storage("invalid secondary index row identity"))?;
+                    let id =
+                        (u64::from_str_radix(encoded, 16).map_err(storage)? ^ (1 << 63)) as i64;
+                    let mut found = false;
+                    let mut stopped = false;
+                    self.column_scan(
+                        name,
+                        tenant,
+                        &schema,
+                        cancel,
+                        Some(&[Cell::Int(id)]),
+                        None,
+                        None,
+                        &mut |row| {
+                            if row.0 != key || found {
+                                return Err(storage("invalid secondary index candidate row"));
+                            }
+                            found = true;
+                            stopped = !guarded_emit(row)?;
+                            Ok(!stopped)
+                        },
+                    )?;
+                    if !found {
+                        return Err(storage("secondary index candidate row is missing"));
+                    }
+                    if stopped {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+            let mut remaining = keys.into_iter().collect::<std::collections::HashSet<_>>();
+            if remaining.is_empty() {
+                return Ok(());
+            }
+            let mut stopped = false;
+            self.column_scan(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                None,
+                None,
+                None,
+                &mut |(key, row)| {
+                    if remaining.remove(&key) && !guarded_emit((key, row))? {
+                        stopped = true;
+                        return Ok(false);
+                    }
+                    Ok(true)
+                },
+            )?;
+            if !stopped && !remaining.is_empty() {
+                return Err(storage("secondary index candidate row is missing"));
+            }
+            return Ok(());
         }
         if self.temporary(name)?.is_some() {
             return Err(storage("IVFFLAT candidate source is temporary"));
@@ -2131,6 +2254,73 @@ pub(crate) fn clone_rows(
         start = format!("{last}\0");
     }
     Ok(())
+}
+
+/// Resolve a complete regular index key in the same snapshot as the row view.
+pub(crate) fn lookup(
+    view: &View<'_>,
+    name: &str,
+    schema: &Schema,
+    index: &Index,
+    values: &[Cell],
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    let table = view.read_key(name)?;
+    if values.len() != index.columns.len() {
+        return Err(storage("invalid secondary index lookup"));
+    }
+    let mut row = vec![Cell::Null; schema.fields.len()];
+    for (&column, value) in index.columns.iter().zip(values) {
+        row[column] = value.clone();
+    }
+    let (prefix, _) = secondary_key_values(&table, index, schema, &row)?;
+    let end = format!("{prefix}\x7f");
+    fn scan(
+        entries: &impl ReadableTable<&'static str, u8>,
+        table: &str,
+        prefix: &str,
+        end: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        let mut bytes = 0usize;
+        for entry in entries.range(prefix..end).map_err(storage)? {
+            check_cancel(cancel)?;
+            let (key, _) = entry.map_err(storage)?;
+            let suffix = key
+                .value()
+                .strip_prefix(prefix)
+                .ok_or_else(|| storage("invalid secondary index range"))?;
+            if suffix.is_empty() || suffix.contains('/') {
+                return Err(storage("invalid secondary index row identity"));
+            }
+            let key = format!("{table}/{suffix}");
+            bytes = bytes.saturating_add(key.len());
+            if bytes > MAX_SCAN || keys.len() >= 100_000 {
+                return Err(Error::resource(
+                    "secondary index lookup exceeds local-alpha budget",
+                ));
+            }
+            keys.push(key);
+        }
+        Ok(keys)
+    }
+    match view {
+        View::Read(tx, _, _) => scan(
+            &tx.open_table(SECONDARY_ENTRIES).map_err(storage)?,
+            &table,
+            &prefix,
+            &end,
+            cancel,
+        ),
+        View::Write(tx, _, _) => scan(
+            &tx.open_table(SECONDARY_ENTRIES).map_err(storage)?,
+            &table,
+            &prefix,
+            &end,
+            cancel,
+        ),
+    }
 }
 
 pub(crate) fn row_key(table: &str, key: i64) -> String {

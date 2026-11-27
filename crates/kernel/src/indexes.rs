@@ -1,14 +1,13 @@
 //! Transactional secondary index entries for supported CREATE TABLE definitions.
-use crate::kv::{ReadableTable, TableDefinition, WriteTransaction};
+use crate::kv::{ReadableTable, WriteTransaction};
 use crate::storage::{FORMAT, ROWS};
 use crate::types::*;
 use std::{
     collections::HashSet,
-    fmt::Write,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const ENTRIES: TableDefinition<&str, u8> = TableDefinition::new("secondary_indexes_v1");
+use crate::storage::SECONDARY_ENTRIES as ENTRIES;
 const VERSION: u64 = 58;
 const MAX_WRITE_ENTRIES: usize = 100_000;
 // At most two deltas per row and index: one MO block's worth of entries.
@@ -69,36 +68,7 @@ fn key_parts(
     schema: &Schema,
     row: &[Cell],
 ) -> Result<(String, bool, String)> {
-    if row.len() != schema.fields.len() {
-        return Err(storage("invalid indexed row"));
-    }
-    let values = index
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(position, &i)| {
-            let value = row.get(i).ok_or_else(|| storage("invalid index column"))?;
-            match index.prefix_lengths.get(position).copied().flatten() {
-                Some(length) => match value {
-                    Cell::Text(value) => {
-                        Ok(Cell::Text(value.chars().take(length as usize).collect()))
-                    }
-                    Cell::Binary(value) => Ok(Cell::Binary(
-                        value.iter().take(length as usize).copied().collect(),
-                    )),
-                    Cell::Null => Ok(Cell::Null),
-                    _ => Err(storage("invalid index prefix value")),
-                },
-                None => Ok(value.clone()),
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let bytes = serde_json::to_vec(&values).map_err(storage)?;
-    let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
-    }
-    let prefix = format!("{table}/{}/{encoded}/", index.name);
+    let (prefix, values) = crate::storage::secondary_key_values(table, index, schema, row)?;
     let unique = index.unique && values.iter().all(|v| !matches!(v, Cell::Null));
     let display = |value: &Cell, field: &Field| -> Result<String> {
         Ok(match (value, &field.kind) {
@@ -381,6 +351,85 @@ pub(crate) fn prepare_backfill(
     Ok(Some(Changes {
         remove: HashSet::new(),
         insert,
+        ivfflat: None,
+    }))
+}
+
+/// Prepare a column-table statement using the owner's visible rows, including
+/// private fragments. The native transaction owns both these entries and the
+/// column publication, and its savepoints roll back both sides.
+pub(crate) fn prepare_column(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if schema.indexes.is_empty() || changes.is_empty() {
+        return Ok(None);
+    }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let mut remove = HashSet::new();
+    let mut add = Vec::new();
+    let mut size = 0usize;
+    for (key, row) in old_rows {
+        for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, schema, key, row)?;
+            size = size.saturating_add(entry.key.len());
+            if entries.get(entry.key.as_str()).map_err(storage)?.is_none()
+                || !remove.insert(entry.key)
+            {
+                return Err(storage("missing or duplicate secondary index entry"));
+            }
+        }
+    }
+    for (key, value) in changes {
+        let Some(value) = value else { continue };
+        let row: Row = serde_json::from_slice(value).map_err(storage)?;
+        for index in schema.indexes.iter().filter(|index| index.is_regular()) {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, schema, key, &row)?;
+            size = size.saturating_add(entry.key.len());
+            add.push(entry);
+        }
+    }
+    if size > MAX_SCAN || add.len().saturating_add(remove.len()) > MAX_WRITE_ENTRIES {
+        return Err(Error::resource(
+            "secondary index write exceeds local-alpha budget",
+        ));
+    }
+    let mut keys = HashSet::new();
+    let mut unique = HashSet::new();
+    for entry in &add {
+        check_cancel(cancel)?;
+        if !keys.insert(entry.key.clone()) {
+            return Err(storage("duplicate secondary index entry"));
+        }
+        if entry.unique {
+            if !unique.insert(entry.prefix.clone()) {
+                return Err(Error::new(1062, "23000", &entry.duplicate));
+            }
+            let end = format!("{}\x7f", entry.prefix);
+            for found in entries
+                .range(entry.prefix.as_str()..end.as_str())
+                .map_err(storage)?
+            {
+                let (key, _) = found.map_err(storage)?;
+                if !remove.contains(key.value()) {
+                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                }
+            }
+        } else if entries.get(entry.key.as_str()).map_err(storage)?.is_some()
+            && !remove.contains(&entry.key)
+        {
+            return Err(storage("unexpected secondary index entry"));
+        }
+    }
+    Ok(Some(Changes {
+        remove,
+        insert: add.into_iter().map(|entry| entry.key).collect(),
         ivfflat: None,
     }))
 }

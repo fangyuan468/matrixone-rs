@@ -34,7 +34,7 @@ struct Shared {
 }
 pub(super) struct Maintenance {
     shared: Arc<Shared>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 impl Maintenance {
     pub(super) fn start(db: Arc<Database>, stopped: Arc<AtomicBool>) -> Result<Self> {
@@ -53,7 +53,7 @@ impl Maintenance {
             .map_err(storage)?;
         Ok(Self {
             shared,
-            worker: Some(worker),
+            worker: Mutex::new(Some(worker)),
         })
     }
     pub(super) fn wake(&self) {
@@ -73,17 +73,25 @@ impl Maintenance {
         state.wake = true;
         self.shared.changed.notify_one();
     }
-}
-impl Drop for Maintenance {
-    fn drop(&mut self) {
+    #[cfg(test)]
+    pub(super) fn stop_for_test(&self) {
+        self.stop_and_join();
+    }
+    fn stop_and_join(&self) {
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             state.stop = true;
             self.shared.changed.notify_all();
         }
-        if let Some(worker) = self.worker.take() {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
             let _ = worker.join();
         }
+    }
+}
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        self.stop_and_join();
     }
 }
 fn interrupted(shared: &Shared, stopped: &AtomicBool) -> bool {
