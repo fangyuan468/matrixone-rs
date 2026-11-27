@@ -1078,6 +1078,7 @@ fn reclaim_unreachable_objects_mode(db: &crate::kv::Database, nonblocking: bool)
             Ok(_) => {}
         }
         let mut removed = 0;
+        let objects = super::column_objects::ColumnObjects::open(root)?;
         for item in std::fs::read_dir(root)? {
             let item = item?;
             if !item.file_type()?.is_file() {
@@ -1099,6 +1100,7 @@ fn reclaim_unreachable_objects_mode(db: &crate::kv::Database, nonblocking: bool)
                 u64::from_str_radix(hex, 16).map_err(|_| invalid("invalid object filename"))?;
             if !reachable.contains(&id) && !pending.contains_key(&id) {
                 std::fs::remove_file(item.path())?;
+                objects.evict(id);
                 removed += 1;
             }
         }

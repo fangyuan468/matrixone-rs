@@ -957,70 +957,202 @@ pub(crate) fn decode_column_bounded(
             out.push(Cell::Null);
             continue;
         }
-        let value = match code {
-            1 => Cell::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
-            2 => Cell::Int(i64::from_le_bytes(raw.try_into().unwrap())),
-            3 => {
-                let f = f64::from_le_bytes(raw.try_into().unwrap());
-                if !f.is_finite() {
-                    return Err(storage("non-finite column float"));
-                }
-                Cell::Float(f)
-            }
-            4 => {
-                let Kind::Decimal(_, scale) = kind else {
-                    unreachable!()
-                };
-                let value = FixedDecimal {
-                    coefficient: i128::from_le_bytes(raw.try_into().unwrap()),
-                    scale: *scale,
-                }
-                .into_cell();
-                decimal_coefficient(kind, &value).map_err(|_| storage("invalid column DECIMAL"))?;
-                value
-            }
-            8 => Cell::Time(i64::from_le_bytes(raw.try_into().unwrap())),
-            10 => Cell::Binary(raw.to_vec()),
-            11 => wide_decimal_value(kind, raw)?,
-            13 => {
-                let values: Vec<f32> = raw
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                    .collect();
-                if values.iter().any(|n| !n.is_finite()) {
-                    return Err(storage("invalid vector"));
-                }
-                Cell::Vector(values)
-            }
-            14 => {
-                let values: Vec<f64> = raw
-                    .chunks_exact(8)
-                    .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
-                    .collect();
-                if values.iter().any(|n| !n.is_finite()) {
-                    return Err(storage("invalid vector"));
-                }
-                Cell::Vector64(values)
-            }
-            _ => {
-                let text = std::str::from_utf8(raw).map_err(storage)?.to_owned();
-                match code {
-                    5 => Cell::Date(text),
-                    6 => Cell::DateTime(text),
-                    7 => Cell::Timestamp(text),
-                    9 => Cell::Text(text),
-                    12 => {
-                        serde_json::from_str::<serde_json::Value>(&text).map_err(storage)?;
-                        Cell::Json(text)
-                    }
-                    _ => return Err(storage("unknown column type")),
-                }
-            }
-        };
-        validate_numeric(kind, &value).map_err(|_| storage("invalid numeric column value"))?;
+        let value = decode_cell_value(kind, code, raw)?;
         out.push(value);
     }
     Ok(out)
+}
+
+fn decode_cell_value(kind: &Kind, code: u16, raw: &[u8]) -> Result<Cell> {
+    let value = match code {
+        1 => Cell::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
+        2 => Cell::Int(i64::from_le_bytes(raw.try_into().unwrap())),
+        3 => {
+            let f = f64::from_le_bytes(raw.try_into().unwrap());
+            if !f.is_finite() {
+                return Err(storage("non-finite column float"));
+            }
+            Cell::Float(f)
+        }
+        4 => {
+            let Kind::Decimal(_, scale) = kind else {
+                unreachable!()
+            };
+            let value = FixedDecimal {
+                coefficient: i128::from_le_bytes(raw.try_into().unwrap()),
+                scale: *scale,
+            }
+            .into_cell();
+            decimal_coefficient(kind, &value).map_err(|_| storage("invalid column DECIMAL"))?;
+            value
+        }
+        8 => Cell::Time(i64::from_le_bytes(raw.try_into().unwrap())),
+        10 => Cell::Binary(raw.to_vec()),
+        11 => wide_decimal_value(kind, raw)?,
+        13 => {
+            let values: Vec<f32> = raw
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .collect();
+            if values.iter().any(|n| !n.is_finite()) {
+                return Err(storage("invalid vector"));
+            }
+            Cell::Vector(values)
+        }
+        14 => {
+            let values: Vec<f64> = raw
+                .chunks_exact(8)
+                .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+                .collect();
+            if values.iter().any(|n| !n.is_finite()) {
+                return Err(storage("invalid vector"));
+            }
+            Cell::Vector64(values)
+        }
+        _ => {
+            let text = std::str::from_utf8(raw).map_err(storage)?.to_owned();
+            match code {
+                5 => Cell::Date(text),
+                6 => Cell::DateTime(text),
+                7 => Cell::Timestamp(text),
+                9 => Cell::Text(text),
+                12 => {
+                    serde_json::from_str::<serde_json::Value>(&text).map_err(storage)?;
+                    Cell::Json(text)
+                }
+                _ => return Err(storage("unknown column type")),
+            }
+        }
+    };
+    validate_numeric(kind, &value).map_err(|_| storage("invalid numeric column value"))?;
+    Ok(value)
+}
+
+/// Decode one slot without allocating a vector of the other cells. The CRC and
+/// all layout boundaries are checked before interpreting the selected value.
+pub(crate) fn decode_column_cell_at(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    expected_rows: u32,
+    offset: u32,
+    budget: usize,
+) -> Result<Cell> {
+    let (code, encoding, width) = type_code(kind)?;
+    if bytes.len() < 32 || &bytes[..4] != b"MCOL" {
+        return Err(storage("invalid column header"));
+    }
+    let u16_at = |at| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    let u32_at = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let u64_at = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    if u16_at(4) != FORMAT_V1
+        || u16_at(6) != code
+        || bytes[8] != encoding
+        || bytes[9] > 1
+        || bytes[10..12] != [0, 0]
+        || u64_at(12) != schema_version
+        || u32_at(20) != expected_rows
+        || offset >= expected_rows
+    {
+        return Err(storage("unknown or mismatched column format or row offset"));
+    }
+    let rows = expected_rows as usize;
+    let length = u32_at(24) as usize;
+    if bytes[9] == 0 && bytes.len() - 32 != length {
+        return Err(storage("invalid column length"));
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[..28]);
+    hasher.update(&bytes[32..]);
+    if hasher.finalize() != u32_at(28) {
+        return Err(storage("column checksum mismatch"));
+    }
+    let mut decompressed = Vec::new();
+    let payload = if bytes[9] == 0 {
+        &bytes[32..]
+    } else {
+        if length > budget || !bytes[32..].len().is_multiple_of(2) {
+            return Err(Error::resource(
+                "compressed column exceeds decode budget or is invalid",
+            ));
+        }
+        decompressed
+            .try_reserve_exact(length)
+            .map_err(|_| Error::resource("column allocation failed"))?;
+        for pair in bytes[32..].chunks_exact(2) {
+            let count = pair[0] as usize;
+            if count == 0
+                || decompressed
+                    .len()
+                    .checked_add(count)
+                    .is_none_or(|n| n > length)
+            {
+                return Err(storage("invalid RLE column length"));
+            }
+            decompressed.resize(decompressed.len() + count, pair[1]);
+        }
+        if decompressed.len() != length {
+            return Err(storage("invalid RLE column length"));
+        }
+        &decompressed
+    };
+    let bitmap_len = rows.div_ceil(8);
+    if bitmap_len > payload.len() {
+        return Err(storage("invalid validity bitmap"));
+    }
+    let validity = &payload[..bitmap_len];
+    if !rows.is_multiple_of(8) && validity.last().is_some_and(|last| *last >> (rows % 8) != 0) {
+        return Err(storage("invalid validity padding"));
+    }
+    let rest = &payload[bitmap_len..];
+    let row = offset as usize;
+    let raw = if encoding == 0 {
+        if rows.checked_mul(width) != Some(rest.len()) {
+            return Err(storage("invalid fixed column length"));
+        }
+        for (i, raw) in rest.chunks_exact(width).enumerate() {
+            if validity[i / 8] & (1 << (i % 8)) == 0 && raw.iter().any(|b| *b != 0) {
+                return Err(storage("noncanonical NULL column value"));
+            }
+        }
+        &rest[row * width..(row + 1) * width]
+    } else {
+        let offset_bytes = rows
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| storage("column offset overflow"))?;
+        if rest.len() < offset_bytes {
+            return Err(storage("invalid column offsets"));
+        }
+        let offsets = &rest[..offset_bytes];
+        let data = &rest[offset_bytes..];
+        let at =
+            |i: usize| u32::from_le_bytes(offsets[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+        if at(0) != 0 || at(rows) != data.len() {
+            return Err(storage("invalid column offsets"));
+        }
+        for i in 0..rows {
+            let (start, end) = (at(i), at(i + 1));
+            if start > end || end > data.len() {
+                return Err(storage("invalid column offsets"));
+            }
+            if validity[i / 8] & (1 << (i % 8)) == 0 && start != end {
+                return Err(storage("noncanonical NULL column value"));
+            }
+        }
+        &data[at(row)..at(row + 1)]
+    };
+    let allocation = std::mem::size_of::<Cell>()
+        .checked_add(raw.len().saturating_mul(2))
+        .and_then(|n| n.checked_add(decompressed.len()))
+        .ok_or_else(|| Error::resource("column decode budget overflow"))?;
+    if allocation > budget {
+        return Err(Error::resource("column exceeds decode budget"));
+    }
+    if validity[row / 8] & (1 << (row % 8)) == 0 {
+        return Ok(Cell::Null);
+    }
+    decode_cell_value(kind, code, raw)
 }
 
 #[cfg(test)]
@@ -1196,6 +1328,71 @@ mod tests {
         assert_eq!(prefix_end(&[255, 255]), None);
     }
     #[test]
+    fn point_decode_all_scalar_types_and_large_fixed_column() {
+        let mut cases = vec![
+            (Kind::Uint64, Cell::UInt(u64::MAX)),
+            (Kind::Bool, Cell::Int(1)),
+            (Kind::Float32, Cell::Float(1.25)),
+            (Kind::Date, Cell::Date("2026-01-02".into())),
+            (
+                Kind::DateTime(0),
+                Cell::DateTime("2026-01-02 03:04:05".into()),
+            ),
+            (
+                Kind::Timestamp(0),
+                Cell::Timestamp("2026-01-02 03:04:05".into()),
+            ),
+            (Kind::Time(0), Cell::Time(-1234)),
+        ];
+        for kind in [
+            Kind::Int,
+            Kind::Int32,
+            Kind::Int24,
+            Kind::Int16,
+            Kind::Int8,
+            Kind::Uint32,
+            Kind::Uint24,
+            Kind::Uint16,
+            Kind::Uint8,
+        ] {
+            cases.push((kind, Cell::Int(7)));
+        }
+        for kind in [Kind::Text, Kind::Char(12), Kind::Varchar(12)] {
+            cases.push((kind, Cell::Text("a\0b".into())));
+        }
+        for kind in [
+            Kind::Binary,
+            Kind::Blob,
+            Kind::FixedBinary(4),
+            Kind::Varbinary(4),
+        ] {
+            cases.push((kind, Cell::Binary(vec![0, 255])));
+        }
+        for (kind, cell) in cases {
+            let values = vec![cell.clone(), Cell::Null, cell];
+            let encoded = encode_column(&kind, 3, &values).unwrap();
+            for (i, expected) in decode_column(&kind, 3, &encoded.bytes)
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    decode_column_cell_at(&kind, 3, &encoded.bytes, 3, i as u32, 1024).unwrap(),
+                    *expected,
+                    "{kind:?} {i}"
+                );
+            }
+        }
+        let values = (0..4096).map(Cell::Int).collect::<Vec<_>>();
+        let encoded = encode_column(&Kind::Int, 4, &values).unwrap();
+        assert!(decode_column_bounded(&Kind::Int, 4, &encoded.bytes, 256).is_err());
+        assert_eq!(
+            decode_column_cell_at(&Kind::Int, 4, &encoded.bytes, 4096, 4095, 256).unwrap(),
+            Cell::Int(4095)
+        );
+    }
+
+    #[test]
     fn round_trip_and_pruning() {
         for (kind, values) in [
             (Kind::Int, vec![Cell::Null, Cell::Int(-3), Cell::Int(5)]),
@@ -1256,6 +1453,47 @@ mod tests {
             assert_eq!(decode_column(&kind, 9, &col.bytes).unwrap(), values);
             let compressed = encode_column_rle(&kind, 9, &values).unwrap();
             assert_eq!(decode_column(&kind, 9, &compressed.bytes).unwrap(), values);
+            for bytes in [&col.bytes, &compressed.bytes] {
+                for (offset, value) in values.iter().enumerate() {
+                    assert_eq!(
+                        decode_column_cell_at(
+                            &kind,
+                            9,
+                            bytes,
+                            values.len() as u32,
+                            offset as u32,
+                            65536
+                        )
+                        .unwrap(),
+                        *value
+                    );
+                }
+                assert!(
+                    decode_column_cell_at(
+                        &kind,
+                        9,
+                        bytes,
+                        values.len() as u32,
+                        values.len() as u32,
+                        65536
+                    )
+                    .is_err()
+                );
+                assert!(
+                    decode_column_cell_at(&kind, 9, bytes, values.len() as u32 + 1, 0, 65536)
+                        .is_err()
+                );
+                assert!(decode_column_cell_at(&kind, 9, bytes, values.len() as u32, 0, 0).is_err());
+                for i in 0..bytes.len() {
+                    let mut damaged = bytes.clone();
+                    damaged[i] ^= 1;
+                    assert!(
+                        decode_column_cell_at(&kind, 9, &damaged, values.len() as u32, 0, 65536)
+                            .is_err(),
+                        "byte {i}"
+                    );
+                }
+            }
             assert!(decode_column_bounded(&kind, 9, &compressed.bytes, 0).is_err());
             let stored = encode_stats(&col.stats).unwrap();
             let stats = decode_stats(&stored, values.len() as u32).unwrap();
@@ -1419,11 +1657,13 @@ mod tests {
         invalid_offsets[33..37].copy_from_slice(&1u32.to_le_bytes());
         fix_crc(&mut invalid_offsets);
         assert!(decode_column(&Kind::Text, 3, &invalid_offsets).is_err());
+        assert!(decode_column_cell_at(&Kind::Text, 3, &invalid_offsets, 2, 0, 65536).is_err());
         let mut invalid_rle = encode_column_rle(&Kind::Text, 3, &[Cell::Text("abc".into())])
             .unwrap()
             .bytes;
         invalid_rle[32] = 0;
         fix_crc(&mut invalid_rle);
         assert!(decode_column(&Kind::Text, 3, &invalid_rle).is_err());
+        assert!(decode_column_cell_at(&Kind::Text, 3, &invalid_rle, 1, 0, 65536).is_err());
     }
 }

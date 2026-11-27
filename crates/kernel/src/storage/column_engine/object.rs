@@ -1,9 +1,12 @@
 //! Immutable local objects for independently addressable MCOL column blocks.
 //! The catalog publishes references only after `persist` succeeds.
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const HEADER: u64 = 32;
 const ENTRY: u64 = 32;
@@ -13,6 +16,167 @@ const DIRECTORY_ENTRY: u64 = 40;
 const FOOTER: u64 = 32;
 const MAX_DIRECTORY_ENTRIES: u32 = 65_536;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const CACHE_HANDLES: usize = 128;
+const CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileIdentity {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            len: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+struct CachedObject {
+    file: File,
+    identity: FileIdentity,
+    version: u16,
+    count: u64,
+    directory_offset: u64,
+    directory: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ObjectCache {
+    entries: VecDeque<(PathBuf, Arc<CachedObject>)>,
+    bytes: usize,
+}
+
+impl ObjectCache {
+    fn remove(&mut self, path: &Path) {
+        if let Some(index) = self.entries.iter().position(|(key, _)| key == path) {
+            let (_, entry) = self.entries.remove(index).unwrap();
+            self.bytes -= entry.directory.len();
+        }
+    }
+    fn insert(&mut self, path: PathBuf, entry: Arc<CachedObject>) {
+        self.remove(&path);
+        while self.entries.len() >= CACHE_HANDLES
+            || self.bytes + entry.directory.len() > CACHE_BYTES
+        {
+            let Some((_, old)) = self.entries.pop_front() else {
+                return;
+            };
+            self.bytes -= old.directory.len();
+        }
+        self.bytes += entry.directory.len();
+        self.entries.push_back((path, entry));
+    }
+}
+
+fn cache() -> &'static Mutex<ObjectCache> {
+    static CACHE: OnceLock<Mutex<ObjectCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ObjectCache::default()))
+}
+
+fn cached_object(path: &Path, id: u64) -> io::Result<Arc<CachedObject>> {
+    // Check the path on every read: catalog GC unlinks objects independently of
+    // this owner. An in-flight Arc remains valid only until that read finishes.
+    let identity = match fs::metadata(path) {
+        Ok(meta) => FileIdentity::from_metadata(&meta),
+        Err(error) => {
+            cache().lock().unwrap().remove(path);
+            return Err(error);
+        }
+    };
+    {
+        let mut cache = cache().lock().unwrap();
+        if let Some(index) = cache
+            .entries
+            .iter()
+            .position(|(key, entry)| key == path && entry.identity == identity)
+        {
+            let item = cache.entries.remove(index).unwrap();
+            let result = Arc::clone(&item.1);
+            cache.entries.push_back(item);
+            return Ok(result);
+        }
+        cache.remove(path);
+    }
+    let file = File::open(path)?;
+    let opened = FileIdentity::from_metadata(&file.metadata()?);
+    if opened != identity {
+        return Err(invalid("object changed during open"));
+    }
+    let actual = identity.len;
+    let mut header = [0; 32];
+    file.read_exact_at(&mut header, 0)?;
+    let version = u16::from_le_bytes([header[4], header[5]]);
+    if &header[..4] != b"MOBJ"
+        || !matches!(version, VERSION | OBJECT_VERSION)
+        || header[6..8] != [0, 0]
+        || u64_at(&header, 8) != id
+        || u32_at(&header, 16) == 0
+        || u64_at(&header, 20) != actual
+        || u32_at(&header, 28) != crc32fast::hash(&header[..28])
+    {
+        return Err(invalid("invalid object header or size"));
+    }
+    let count = u64::from(u32_at(&header, 16));
+    if count > actual.saturating_sub(HEADER) / ENTRY {
+        return Err(invalid("invalid object entry count"));
+    }
+    let mut directory = Vec::new();
+    let mut directory_offset = actual;
+    if version == OBJECT_VERSION {
+        if actual < HEADER + FOOTER {
+            return Err(invalid("truncated object footer"));
+        }
+        let mut tail = [0; 32];
+        file.read_exact_at(&mut tail, actual - FOOTER)?;
+        directory_offset = u64_at(&tail, 8);
+        if &tail[..4] != b"MEND"
+            || tail[4..6] != OBJECT_VERSION.to_le_bytes()
+            || tail[6..8] != [0; 2]
+            || tail[20..28] != [0; 8]
+            || u64::from(u32_at(&tail, 16)) != count
+            || count > u64::from(MAX_DIRECTORY_ENTRIES)
+            || u32_at(&tail, 28) != crc32fast::hash(&tail[..28])
+            || directory_offset < HEADER
+            || directory_offset
+                .checked_add(count * DIRECTORY_ENTRY)
+                .and_then(|n| n.checked_add(FOOTER))
+                != Some(actual)
+        {
+            return Err(invalid("invalid object footer"));
+        }
+        let size = (count * DIRECTORY_ENTRY) as usize;
+        directory
+            .try_reserve_exact(size)
+            .map_err(|_| input("object directory allocation failed"))?;
+        directory.resize(size, 0);
+        file.read_exact_at(&mut directory, directory_offset)?;
+    }
+    let entry = Arc::new(CachedObject {
+        file,
+        identity,
+        version,
+        count,
+        directory_offset,
+        directory,
+    });
+    let mut cache = cache().lock().unwrap();
+    // Serialize installation with GC eviction and recheck the path after the
+    // potentially slow directory read, so an unlink cannot repopulate the LRU.
+    if FileIdentity::from_metadata(&fs::metadata(path)?) != identity {
+        return Err(invalid("object changed during open"));
+    }
+    cache.insert(path.to_owned(), Arc::clone(&entry));
+    Ok(entry)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ObjectRange {
@@ -154,6 +318,10 @@ impl ColumnObjects {
 
     fn path(&self, id: u64) -> PathBuf {
         self.root.join(format!("{id:016x}.mobj"))
+    }
+
+    pub(crate) fn evict(&self, object_id: u64) {
+        cache().lock().unwrap().remove(&self.path(object_id));
     }
 
     fn temporary(&self) -> io::Result<(TempFile, File)> {
@@ -320,69 +488,25 @@ impl ColumnObjects {
         if entry_offset < HEADER {
             return Err(invalid("range before object data"));
         }
-        let mut file = File::open(self.path(range.object_id))?;
-        let actual = file.metadata()?.len();
-        let mut header = [0; 32];
-        file.read_exact(&mut header)?;
-        if &header[..4] != b"MOBJ"
-            || !matches!(
-                u16::from_le_bytes([header[4], header[5]]),
-                VERSION | OBJECT_VERSION
-            )
-            || header[6..8] != [0, 0]
-            || u64_at(&header, 8) != range.object_id
-            || u32_at(&header, 16) == 0
-            || u64_at(&header, 20) != actual
-            || u32_at(&header, 28) != crc32fast::hash(&header[..28])
-            || end > actual
-        {
-            return Err(invalid("invalid object header, size or range"));
+        let object = cached_object(&self.path(range.object_id), range.object_id)?;
+        if end > object.identity.len {
+            return Err(invalid("invalid object range"));
         }
-        let count = u32_at(&header, 16) as u64;
-        if count > actual.saturating_sub(HEADER) / ENTRY {
-            return Err(invalid("invalid object entry count"));
-        }
-        if header[4..6] == OBJECT_VERSION.to_le_bytes() {
-            if actual < HEADER + FOOTER {
-                return Err(invalid("truncated object footer"));
-            }
-            file.seek(SeekFrom::End(-(FOOTER as i64)))?;
-            let mut tail = [0u8; 32];
-            file.read_exact(&mut tail)?;
-            let directory = u64_at(&tail, 8);
-            if &tail[..4] != b"MEND"
-                || tail[4..6] != OBJECT_VERSION.to_le_bytes()
-                || tail[6..8] != [0; 2]
-                || tail[20..28] != [0; 8]
-                || u32_at(&tail, 16) as u64 != count
-                || count > u64::from(MAX_DIRECTORY_ENTRIES)
-                || u32_at(&tail, 28) != crc32fast::hash(&tail[..28])
-                || directory < HEADER
-                || directory
-                    .checked_add(count * DIRECTORY_ENTRY)
-                    .and_then(|n| n.checked_add(FOOTER))
-                    != Some(actual)
-            {
-                return Err(invalid("invalid object footer"));
-            }
+        if object.version == OBJECT_VERSION {
             let index = range
                 .directory_index
                 .ok_or_else(|| invalid("missing object directory index"))?;
-            if u64::from(index) >= count {
+            if u64::from(index) >= object.count {
                 return Err(invalid("object directory index out of bounds"));
             }
-            let slot = directory
-                .checked_add(u64::from(index) * DIRECTORY_ENTRY)
-                .ok_or_else(|| invalid("object directory index overflow"))?;
-            file.seek(SeekFrom::Start(slot))?;
-            let mut entry = [0u8; 40];
-            file.read_exact(&mut entry)?;
-            if entry != directory_entry(range) || end > directory {
+            let slot = index as usize * DIRECTORY_ENTRY as usize;
+            if object.directory[slot..slot + DIRECTORY_ENTRY as usize] != directory_entry(range)
+                || end > object.directory_offset
+            {
                 return Err(invalid("invalid object directory entry or checksum"));
             }
-            file.seek(SeekFrom::Start(entry_offset))?;
-            let mut entry = [0u8; 32];
-            file.read_exact(&mut entry)?;
+            let mut entry = [0; 32];
+            object.file.read_exact_at(&mut entry, entry_offset)?;
             if entry != entry_header(range) {
                 return Err(invalid("object range identity or checksum mismatch"));
             }
@@ -390,14 +514,11 @@ impl ColumnObjects {
             if range.directory_index.is_some() {
                 return Err(invalid("unexpected v1 directory index"));
             }
-            // Walk entry headers only: the reference must name an actual entry,
-            // not a convincing header embedded in another column's payload.
             let mut position = HEADER;
             let mut found = false;
-            for _ in 0..count {
-                file.seek(SeekFrom::Start(position))?;
+            for _ in 0..object.count {
                 let mut entry = [0; 32];
-                file.read_exact(&mut entry)?;
+                object.file.read_exact_at(&mut entry, position)?;
                 if entry[12..16] != [0; 4] || u32_at(&entry, 28) != crc32fast::hash(&entry[..28]) {
                     return Err(invalid("invalid object entry header"));
                 }
@@ -407,7 +528,7 @@ impl ColumnObjects {
                 let next = payload_offset
                     .checked_add(u64_at(&entry, 16))
                     .ok_or_else(|| invalid("object entry overflow"))?;
-                if next > actual {
+                if next > object.identity.len {
                     return Err(invalid("truncated object entry"));
                 }
                 if position == entry_offset {
@@ -418,17 +539,16 @@ impl ColumnObjects {
                 }
                 position = next;
             }
-            if !found || position != actual {
+            if !found || position != object.identity.len {
                 return Err(invalid("object range is not an entry"));
             }
         }
-        file.seek(SeekFrom::Start(range.offset))?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(len)
             .map_err(|_| input("column allocation failed"))?;
         bytes.resize(len, 0);
-        file.read_exact(&mut bytes)?;
+        object.file.read_exact_at(&mut bytes, range.offset)?;
         if crc32fast::hash(&bytes) != range.checksum {
             return Err(invalid("column checksum mismatch"));
         }
@@ -704,6 +824,109 @@ mod tests {
             objects.read(&missing, 4096).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn cache_reuses_evicts_and_detects_unlink_with_concurrent_pread() {
+        let dir = TestDir::new();
+        let objects = Arc::new(ColumnObjects::open(&dir.0).unwrap());
+        let payload = encoded(42);
+        let range = objects
+            .persist(1, &[(1, 2, &payload)], 4096)
+            .unwrap()
+            .remove(0);
+        let first = cached_object(&objects.path(1), 1).unwrap();
+        let second = cached_object(&objects.path(1), 1).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let objects = Arc::clone(&objects);
+                let range = range.clone();
+                let payload = payload.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..30 {
+                        assert_eq!(objects.read(&range, 4096).unwrap(), payload);
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        for id in 2..=(CACHE_HANDLES as u64 + 2) {
+            let range = objects
+                .persist(id, &[(1, 2, &payload)], 4096)
+                .unwrap()
+                .remove(0);
+            objects.read(&range, 4096).unwrap();
+        }
+        {
+            let cache = cache().lock().unwrap();
+            assert!(cache.entries.len() <= CACHE_HANDLES);
+            assert!(cache.bytes <= CACHE_BYTES);
+            assert!(
+                !cache
+                    .entries
+                    .iter()
+                    .any(|(path, _)| *path == objects.path(1))
+            );
+        }
+        objects.read(&range, 4096).unwrap();
+        fs::remove_file(objects.path(1)).unwrap();
+        assert_eq!(
+            objects.read(&range, 4096).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(
+            !cache()
+                .lock()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|(path, _)| *path == objects.path(1))
+        );
+    }
+
+    #[test]
+    fn gc_unlink_immediately_evicts_cached_object() {
+        use crate::kv::{Database, ReadableDatabase};
+        use crate::storage::column_catalog::reclaim_unreachable_objects;
+        let dir = TestDir::new();
+        let db = Database::builder().create(dir.0.join("db")).unwrap();
+        crate::storage::column_mvcc::Publisher::open(&db).unwrap();
+        let snapshot = db.begin_read().unwrap();
+        let root = snapshot.create_column_object_root().unwrap().to_path_buf();
+        let objects = ColumnObjects::open(&root).unwrap();
+        let payload = encoded(42);
+        let range = objects
+            .persist(777, &[(1, 2, &payload)], 4096)
+            .unwrap()
+            .remove(0);
+        assert_eq!(objects.read(&range, 4096).unwrap(), payload);
+        let held = cached_object(&objects.path(777), 777).unwrap();
+        assert!(
+            cache()
+                .lock()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|(path, _)| *path == objects.path(777))
+        );
+        drop(snapshot);
+        assert_eq!(reclaim_unreachable_objects(&db).unwrap(), 1);
+        assert!(!objects.path(777).exists());
+        assert!(
+            !cache()
+                .lock()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|(path, _)| *path == objects.path(777))
+        );
+        // A concurrent reader may retain its own Arc until its read completes.
+        assert_eq!(Arc::strong_count(&held), 1);
+        drop(held);
+        drop(db);
     }
 
     #[test]
