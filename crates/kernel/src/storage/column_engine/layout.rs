@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, io};
 
 type Result<T> = io::Result<T>;
+
+/// A failed durable identity reservation may need reconciliation after reopen.
+#[derive(Debug)]
+pub(crate) struct ReservationFailure(String);
+impl std::fmt::Display for ReservationFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ReservationFailure {}
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
@@ -832,7 +842,7 @@ pub(crate) fn try_auto_seal_table(
     let reserve = |kind| {
         crate::object_ids::reserve_column_ids_in(&reservation, kind, 1)
             .map(|ids| *ids.start())
-            .map_err(|error| io::Error::other(error.message))
+            .map_err(|error| io::Error::other(ReservationFailure(error.message)))
     };
     let block = reserve(crate::object_ids::ColumnIdKind::Block)?;
     let transaction = reserve(crate::object_ids::ColumnIdKind::Transaction)?;
@@ -883,7 +893,9 @@ pub(crate) fn prepare_seal(
             break;
         }
         if blocks.len() == max_blocks {
-            return Err(invalid("seal directory budget exceeded"));
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal directory budget exceeded",
+            )));
         }
         blocks.extend(p);
     }
@@ -913,9 +925,11 @@ pub(crate) fn prepare_seal(
         let Position::Hot { key } = decode(&position_bytes)? else {
             return Err(invalid("row version is not hot"));
         };
-        let remaining = max_bytes
-            .checked_sub(input_bytes)
-            .ok_or_else(|| invalid("seal input byte budget exceeded"))?;
+        let remaining = max_bytes.checked_sub(input_bytes).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal input byte budget exceeded",
+            ))
+        })?;
         let (row, row_bytes) = read_hot_key(view, tenant, table, id, seq, key, remaining)?;
         let values = row
             .row
@@ -945,14 +959,48 @@ pub(crate) fn prepare_seal(
         if row.sort_key != expected {
             return Err(invalid("row sort key mismatch"));
         }
-        input_bytes = input_bytes
-            .checked_add(row_bytes)
-            .ok_or_else(|| invalid("seal input size overflow"))?;
+        input_bytes = input_bytes.checked_add(row_bytes).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal input size overflow",
+            ))
+        })?;
         if input_bytes > max_bytes {
-            return Err(invalid("seal input byte budget exceeded"));
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal input byte budget exceeded",
+            )));
         }
         rows.push(row);
     }
+    let (meta, locations, lease) =
+        encode_sealed_rows(view, block, &catalog.schema, &mut rows, max_bytes)?;
+    Ok(SealCandidate {
+        tenant,
+        table,
+        generation: catalog.generation,
+        schema: catalog.schema,
+        blocks,
+        rows,
+        meta,
+        locations,
+        lease: Some(lease),
+    })
+}
+
+type EncodedSeal = (
+    catalog::BlockMeta,
+    Vec<(u32, Vec<u8>)>,
+    crate::rocks::PendingSeal,
+);
+type ObservedRows = BTreeMap<u64, (Vec<u8>, Vec<(u64, Vec<u8>)>)>;
+
+/// Encode and persist one nonempty immutable block under a pending-object lease.
+fn encode_sealed_rows(
+    view: &mvcc::ReadView<'_>,
+    block: u64,
+    schema: &catalog::SchemaVersion,
+    rows: &mut [HotRow],
+    max_bytes: usize,
+) -> Result<EncodedSeal> {
     rows.sort_unstable_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.row_id.cmp(&b.row_id)));
     let mut columns = Vec::new();
     let mut references = Vec::new();
@@ -972,7 +1020,7 @@ pub(crate) fn prepare_seal(
             .map(|r| Cell::UInt(r.begin_seq))
             .collect::<Vec<_>>(),
     )))
-    .chain(catalog.schema.columns.iter().enumerate().map(|(i, c)| {
+    .chain(schema.columns.iter().enumerate().map(|(i, c)| {
         (
             c.id,
             c.field.kind.clone(),
@@ -982,34 +1030,34 @@ pub(crate) fn prepare_seal(
         )
     })) {
         if id >= format::FIRST_USER_COLUMN {
-            let field = &catalog
-                .schema
-                .columns
-                .iter()
-                .find(|c| c.id == id)
-                .unwrap()
-                .field;
+            let field = &schema.columns.iter().find(|c| c.id == id).unwrap().field;
             if !field.nullable && values.iter().any(|v| matches!(v, Cell::Null)) {
                 return Err(invalid("NULL in non-nullable column"));
             }
         }
-        let encoded = format::encode_column(&kind, catalog.schema.version, &values)
+        let encoded = format::encode_column(&kind, schema.version, &values)
             .map_err(|e| invalid(e.message))?;
         let stats = format::encode_stats(&encoded.stats).map_err(|e| invalid(e.message))?;
-        total = total
-            .checked_add(stats.len())
-            .ok_or_else(|| invalid("seal output size overflow"))?;
+        total = total.checked_add(stats.len()).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal output size overflow",
+            ))
+        })?;
         column_statistics.push(catalog::ColumnStatistics {
             column_id: id,
-            schema_version: catalog.schema.version,
+            schema_version: schema.version,
             payload: stats,
         });
         let bytes = encoded.bytes;
-        total = total
-            .checked_add(bytes.len())
-            .ok_or_else(|| invalid("seal output size overflow"))?;
+        total = total.checked_add(bytes.len()).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal output size overflow",
+            ))
+        })?;
         if total > max_bytes {
-            return Err(invalid("seal output byte budget exceeded"));
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal output byte budget exceeded",
+            )));
         }
         references.push(catalog::ColumnRef {
             column_id: id,
@@ -1020,7 +1068,7 @@ pub(crate) fn prepare_seal(
     }
     let meta = catalog::BlockMeta {
         block_id: block,
-        schema_version: catalog.schema.version,
+        schema_version: schema.version,
         rows: rows.len() as u32,
         encoded_bytes: references.iter().map(|r| r.bytes).sum(),
         min_sort_key: Some(rows.first().unwrap().sort_key.clone()),
@@ -1034,13 +1082,18 @@ pub(crate) fn prepare_seal(
     // Persist outside the publication transaction. A failed or stale candidate
     // may leave an orphan; it must not be removed without a GC protection proof.
     let payload_bytes = columns.iter().try_fold(0usize, |sum, (_, bytes)| {
-        sum.checked_add(bytes.len())
-            .ok_or_else(|| invalid("seal output size overflow"))
+        sum.checked_add(bytes.len()).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "seal output size overflow",
+            ))
+        })
     })?;
     let statistics_bytes = total - payload_bytes;
-    let object_budget = max_bytes
-        .checked_sub(statistics_bytes)
-        .ok_or_else(|| invalid("seal object budget exceeded"))?;
+    let object_budget = max_bytes.checked_sub(statistics_bytes).ok_or_else(|| {
+        io::Error::other(crate::types::GenerationBudgetExceeded(
+            "seal object budget exceeded",
+        ))
+    })?;
     let inputs: Vec<_> = columns
         .iter()
         .map(|(id, bytes)| (block, *id, bytes.as_slice()))
@@ -1084,17 +1137,7 @@ pub(crate) fn prepare_seal(
             })?,
         ));
     }
-    Ok(SealCandidate {
-        tenant,
-        table,
-        generation: catalog.generation,
-        schema: catalog.schema,
-        blocks,
-        rows,
-        meta,
-        locations,
-        lease: Some(lease),
-    })
+    Ok((meta, locations, lease))
 }
 
 impl SealCandidate {
@@ -1213,6 +1256,417 @@ pub(crate) fn publish_seal(
         None,
         |tx, _| candidate.apply(tx),
     )
+}
+
+/// A compact candidate owns the pending output lease until publication or discard.
+pub(crate) struct CompactCandidate {
+    tenant: u64,
+    table: u64,
+    generation: u64,
+    schema: catalog::SchemaVersion,
+    blocks: Vec<catalog::BlockMeta>,
+    selected: std::collections::BTreeSet<u64>,
+    observed: ObservedRows,
+    rows: Vec<HotRow>,
+    output: Option<EncodedSeal>,
+}
+
+/// Select small blocks and build their replacement from one physical snapshot.
+pub(crate) fn prepare_compact(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    block: u64,
+    min_blocks: usize,
+    budget: SealBudget,
+) -> Result<Option<CompactCandidate>> {
+    if block == 0
+        || min_blocks < 2
+        || budget.max_rows == 0
+        || budget.max_bytes == 0
+        || budget.max_blocks < min_blocks
+    {
+        return Err(invalid("invalid compact budget"));
+    }
+    let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+    let mut pages = cat.block_pages();
+    let mut blocks = Vec::new();
+    loop {
+        let page = pages.next_page(1)?;
+        if page.is_empty() {
+            break;
+        }
+        if blocks.len() == budget.max_blocks {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "compact directory budget exceeded",
+            )));
+        }
+        blocks.extend(page);
+    }
+    if blocks.iter().any(|b| b.block_id == block) {
+        return Err(invalid("block ID reused"));
+    }
+    let mut selected = std::collections::BTreeSet::new();
+    let (mut row_count, mut bytes) = (0usize, 0usize);
+    for b in &blocks {
+        let Some(next_rows) = row_count.checked_add(b.rows as usize) else {
+            break;
+        };
+        let Some(next_bytes) =
+            bytes.checked_add(usize::try_from(b.encoded_bytes).unwrap_or(usize::MAX))
+        else {
+            break;
+        };
+        if b.schema_version == cat.schema.version
+            && next_rows <= budget.max_rows
+            && next_bytes <= budget.max_bytes / 2
+        {
+            selected.insert(b.block_id);
+            row_count = next_rows;
+            bytes = next_bytes;
+        }
+    }
+    if selected.len() < min_blocks {
+        return Ok(None);
+    }
+    let mut observed = ObservedRows::new();
+    let mut rows = Vec::new();
+    let mut used = 0usize;
+    for b in blocks.iter().filter(|b| selected.contains(&b.block_id)) {
+        let mut columns = Vec::new();
+        for (id, kind) in std::iter::once((format::ROW_ID_COLUMN, Kind::Uint64))
+            .chain(std::iter::once((format::BEGIN_SEQ_COLUMN, Kind::Uint64)))
+            .chain(
+                cat.schema
+                    .columns
+                    .iter()
+                    .map(|c| (c.id, c.field.kind.clone())),
+            )
+        {
+            let reference = b
+                .columns
+                .iter()
+                .find(|c| c.column_id == id)
+                .ok_or_else(|| invalid("missing compact column"))?;
+            let remaining = budget.max_bytes.checked_sub(used).ok_or_else(|| {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "compact input budget exceeded",
+                ))
+            })?;
+            if reference.bytes > remaining as u64 {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "compact input budget exceeded",
+                )));
+            }
+            let encoded = catalog::read_column(
+                view.snapshot(),
+                tenant,
+                table,
+                b.block_id,
+                reference,
+                remaining,
+            )?;
+            if encoded.len() < 32 {
+                return Err(invalid("invalid compact column header"));
+            }
+            let uncompressed = u32::from_le_bytes(encoded[24..28].try_into().unwrap()) as usize;
+            let cost = (b.rows as usize)
+                .checked_mul(std::mem::size_of::<Cell>())
+                .and_then(|n| uncompressed.checked_mul(2).and_then(|v| n.checked_add(v)))
+                .and_then(|n| n.checked_add(encoded.len()))
+                .ok_or_else(|| {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "compact input budget overflow",
+                    ))
+                })?;
+            if cost > remaining {
+                return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "compact input budget exceeded",
+                )));
+            }
+            let values = format::decode_column_bounded(
+                &kind,
+                b.schema_version,
+                &encoded,
+                remaining - encoded.len(),
+            )
+            .map_err(|e| {
+                if e.code == 1037 {
+                    io::Error::other(crate::types::GenerationBudgetExceeded(
+                        "compact decode budget exceeded",
+                    ))
+                } else {
+                    invalid(e.message)
+                }
+            })?;
+            if values.len() != b.rows as usize {
+                return Err(invalid("compact row count mismatch"));
+            }
+            used += cost;
+            columns.push(values);
+        }
+        for offset in 0..b.rows as usize {
+            let (Cell::UInt(id), Cell::UInt(seq)) = (&columns[0][offset], &columns[1][offset])
+            else {
+                return Err(invalid("invalid compact row identity"));
+            };
+            let (id, seq) = (*id, *seq);
+            let budget_error = || {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "compact row metadata budget exceeded",
+                ))
+            };
+            let remaining = budget
+                .max_bytes
+                .checked_sub(used)
+                .ok_or_else(budget_error)?;
+            let bounded = |key| {
+                view.snapshot()
+                    .column_get_bounded(key, remaining)
+                    .map_err(|error| {
+                        if error.kind() == io::ErrorKind::InvalidData
+                            && error.to_string() == "column engine value exceeds read bound"
+                        {
+                            budget_error()
+                        } else {
+                            error
+                        }
+                    })
+            };
+            let head_bytes = bounded(head_key(tenant, table, id))?
+                .ok_or_else(|| invalid("missing compact row head"))?;
+            let head: Head = decode(&head_bytes)?;
+            let pos_bytes = bounded(format::row_position_key(tenant, table, id, seq))?
+                .ok_or_else(|| invalid("missing compact row position"))?;
+            let metadata_cost = head_bytes
+                .len()
+                .checked_add(pos_bytes.len())
+                .and_then(|n| n.checked_mul(3))
+                .and_then(|n| n.checked_add(128))
+                .ok_or_else(budget_error)?;
+            used = used
+                .checked_add(metadata_cost)
+                .filter(|n| *n <= budget.max_bytes)
+                .ok_or_else(budget_error)?;
+            let pos: Position = decode(&pos_bytes)?;
+            let entry = observed
+                .entry(id)
+                .or_insert_with(|| (head_bytes.clone(), Vec::new()));
+            if entry.0 != head_bytes || entry.1.iter().any(|(old, _)| *old == seq) {
+                return Err(invalid("duplicate compact row version"));
+            }
+            entry.1.push((seq, pos_bytes));
+            if !head.deleted
+                && head.begin_seq == seq
+                && pos
+                    == (Position::Block {
+                        block: b.block_id,
+                        offset: offset as u32,
+                    })
+            {
+                rows.push(HotRow {
+                    row_id: id,
+                    begin_seq: seq,
+                    sort_key: head.sort_key,
+                    row: Some(columns[2..].iter().map(|c| c[offset].clone()).collect()),
+                });
+            }
+        }
+    }
+    let output = if rows.is_empty() {
+        None
+    } else {
+        Some(encode_sealed_rows(
+            view,
+            block,
+            &cat.schema,
+            &mut rows,
+            budget.max_bytes,
+        )?)
+    };
+    Ok(Some(CompactCandidate {
+        tenant,
+        table,
+        generation: cat.generation,
+        schema: cat.schema,
+        blocks,
+        selected,
+        observed,
+        rows,
+        output,
+    }))
+}
+
+pub(crate) fn publish_compact(
+    tx: WriteTransaction,
+    txn_id: u64,
+    mut candidate: CompactCandidate,
+) -> mvcc::CommitOutcome {
+    let Some(next) = candidate.generation.checked_add(1) else {
+        return mvcc::CommitOutcome::Rejected(invalid("layout generation exhausted"));
+    };
+    let generation = mvcc::Generation {
+        scope: candidate.table,
+        expected: candidate.generation,
+        next,
+    };
+    mvcc::Publisher::publish_in(tx, txn_id, Some(generation), None, |tx, _| {
+        for (&id, (head, positions)) in &candidate.observed {
+            if tx
+                .column_lock(head_key(candidate.tenant, candidate.table, id))?
+                .as_ref()
+                != Some(head)
+            {
+                return Err(invalid("compact row changed"));
+            }
+            for (seq, position) in positions {
+                if tx
+                    .column_get(format::row_position_key(
+                        candidate.tenant,
+                        candidate.table,
+                        id,
+                        *seq,
+                    ))?
+                    .as_ref()
+                    != Some(position)
+                {
+                    return Err(invalid("compact position changed"));
+                }
+            }
+        }
+        if let Some((meta, locations, _)) = &candidate.output {
+            catalog::mark_object_block(tx, candidate.tenant, candidate.table, meta.block_id)?;
+            for (id, location) in locations {
+                let key = format::column_key(candidate.tenant, candidate.table, meta.block_id, *id);
+                if tx.column_lock(&key)?.is_some() {
+                    return Err(invalid("block payload ID reused"));
+                }
+                tx.column_put(key, location)?;
+            }
+        }
+        for (&id, (head, _)) in &candidate.observed {
+            let mut head: Head = decode(head)?;
+            head.blocks
+                .retain(|p| !candidate.selected.contains(&p.block));
+            tx.column_put(
+                head_key(candidate.tenant, candidate.table, id),
+                encode(&head)?,
+            )?;
+        }
+        if let Some((meta, _, _)) = &candidate.output {
+            for (offset, row) in candidate.rows.iter().enumerate() {
+                let key = head_key(candidate.tenant, candidate.table, row.row_id);
+                let mut head: Head = decode(
+                    &tx.column_get(&key)?
+                        .ok_or_else(|| invalid("missing compact row head"))?,
+                )?;
+                let offset = u32::try_from(offset).map_err(|e| invalid(e.to_string()))?;
+                head.blocks.push(BlockPosition {
+                    block: meta.block_id,
+                    offset,
+                    begin_seq: row.begin_seq,
+                });
+                tx.column_put(key, encode(&head)?)?;
+                tx.column_put(
+                    format::row_position_key(
+                        candidate.tenant,
+                        candidate.table,
+                        row.row_id,
+                        row.begin_seq,
+                    ),
+                    encode(&Position::Block {
+                        block: meta.block_id,
+                        offset,
+                    })?,
+                )?;
+            }
+        }
+        candidate
+            .blocks
+            .retain(|b| !candidate.selected.contains(&b.block_id));
+        if let Some((meta, _, _)) = candidate.output.take() {
+            candidate.blocks.push(meta);
+        }
+        catalog::publish(
+            tx,
+            candidate.tenant,
+            candidate.table,
+            candidate.generation,
+            &candidate.schema,
+            &candidate.blocks,
+        )
+    })
+}
+
+pub(crate) fn try_compact_table(
+    db: &crate::kv::Database,
+    tenant: u64,
+    table: u64,
+    min_blocks: usize,
+    budget: SealBudget,
+) -> Result<Option<mvcc::CommitOutcome>> {
+    let view = mvcc::ReadView::from_snapshot(db.begin_read()?)?;
+    let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+    if min_blocks < 2
+        || budget.max_rows == 0
+        || budget.max_bytes == 0
+        || budget.max_blocks < min_blocks
+    {
+        return Err(invalid("invalid compact budget"));
+    }
+    if cat.block_count < min_blocks as u64 || cat.block_count > budget.max_blocks as u64 {
+        return Ok(None);
+    }
+    // Avoid durably reserving identities on every poll when no bounded group fits.
+    let mut pages = cat.block_pages();
+    let (mut count, mut rows, mut bytes) = (0usize, 0usize, 0usize);
+    loop {
+        let page = pages.next_page(1)?;
+        let Some(meta) = page.into_iter().next() else {
+            break;
+        };
+        let Some(next_rows) = rows.checked_add(meta.rows as usize) else {
+            break;
+        };
+        let Some(next_bytes) =
+            bytes.checked_add(usize::try_from(meta.encoded_bytes).unwrap_or(usize::MAX))
+        else {
+            break;
+        };
+        if meta.schema_version == cat.schema.version
+            && next_rows <= budget.max_rows
+            && next_bytes <= budget.max_bytes / 2
+        {
+            count += 1;
+            rows = next_rows;
+            bytes = next_bytes;
+            if count >= min_blocks {
+                break;
+            }
+        }
+    }
+    if count < min_blocks {
+        return Ok(None);
+    }
+    let Some(reservation) = db.try_begin_write()? else {
+        return Ok(None);
+    };
+    let reserve = |kind| {
+        crate::object_ids::reserve_column_ids_in(&reservation, kind, 1)
+            .map(|ids| *ids.start())
+            .map_err(|e| io::Error::other(ReservationFailure(e.message)))
+    };
+    let block = reserve(crate::object_ids::ColumnIdKind::Block)?;
+    let txn = reserve(crate::object_ids::ColumnIdKind::Transaction)?;
+    drop(reservation);
+    let Some(candidate) = prepare_compact(&view, tenant, table, block, min_blocks, budget)? else {
+        return Ok(None);
+    };
+    drop(view);
+    let Some(tx) = db.try_begin_write()? else {
+        return Ok(None);
+    };
+    Ok(Some(publish_compact(tx, txn, candidate)))
 }
 
 /// Locate the newest version visible in this snapshot, including tombstones.
@@ -1821,6 +2275,154 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn compact_budget() -> SealBudget {
+        SealBudget {
+            max_rows: 100,
+            max_bytes: 1024 * 1024,
+            max_blocks: 100,
+        }
+    }
+    fn make_small_blocks(db: &Database, publisher: &mvcc::Publisher<'_>) -> Vec<u64> {
+        let mut seqs = Vec::new();
+        for id in 1..=3 {
+            let seq = put(db, 10 + id, id, None, id as i64, Some(id as i64 * 10));
+            seqs.push(seq);
+            let view = publisher.read_view().unwrap();
+            let candidate =
+                prepare_seal(&view, 1, 2, 20 + id, &[0], &[(id, seq)], compact_budget()).unwrap();
+            drop(view);
+            committed(publish_seal(
+                db.begin_write().unwrap(),
+                20 + id,
+                2,
+                candidate,
+            ));
+        }
+        seqs
+    }
+    #[test]
+    fn rocks_compact_conflict_snapshot_gc_and_reopen() {
+        let dir = path("compact-snapshot");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (mut sql_schema, cat) = schema();
+            sql_schema.id = Some(2);
+            committed(publisher.publish(1, None, None, |tx, _| {
+                catalog::create(tx, 1, 2, &cat)?;
+                tx.column_put(catalog::layout_key(1, 2), [1])?;
+                tx.open_table(crate::storage::FORMAT)?
+                    .insert("version", 85)?;
+                let schema_json = serde_json::to_vec(&sql_schema).map_err(io::Error::other)?;
+                tx.open_table(crate::storage::CATALOG)?
+                    .insert("\u{1}0000000000000001/default.t", schema_json.as_slice())?;
+                Ok(())
+            }));
+            let seqs = make_small_blocks(&db, &publisher);
+            let view = publisher.read_view().unwrap();
+            let stale = prepare_compact(&view, 1, 2, 40, 3, compact_budget())
+                .unwrap()
+                .unwrap();
+            drop(view);
+            put(&db, 50, 1, Some(seqs[0]), 1, Some(11));
+            assert!(matches!(
+                publish_compact(db.begin_write().unwrap(), 51, stale),
+                mvcc::CommitOutcome::Rejected(_)
+            ));
+            put(&db, 52, 2, Some(seqs[1]), 2, None);
+            let old = publisher.read_view().unwrap();
+            let before = rows(&old, &schema().0);
+            let object_root = old.snapshot().column_object_root().unwrap().to_path_buf();
+            let candidate = prepare_compact(&old, 1, 2, 41, 3, compact_budget())
+                .unwrap()
+                .unwrap();
+            assert_eq!(candidate.rows.len(), 1);
+            committed(publish_compact(db.begin_write().unwrap(), 53, candidate));
+            let current = publisher.read_view().unwrap();
+            assert_eq!(
+                catalog::catalog_snapshot(current.snapshot(), 1, 2)
+                    .unwrap()
+                    .block_count,
+                1
+            );
+            assert_eq!(rows(&current, &schema().0), before);
+            assert_eq!(rows(&old, &schema().0), before);
+            drop(current);
+            assert_eq!(
+                catalog::try_reclaim_unreachable_objects(&db)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            for id in 21..=23 {
+                assert!(object_root.join(format!("{id:016x}.mobj")).exists());
+            }
+            drop(old);
+            assert!(catalog::try_reclaim_unreachable_objects(&db).unwrap() >= 3);
+            for id in 21..=23 {
+                assert!(!object_root.join(format!("{id:016x}.mobj")).exists());
+            }
+        }
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            assert_eq!(
+                rows(&publisher.read_view().unwrap(), &schema().0),
+                vec![
+                    vec![Cell::Int(1), Cell::Int(11)],
+                    vec![Cell::Int(3), Cell::Int(30)]
+                ]
+            );
+            let tx = db.begin_write().unwrap();
+            catalog::inspect_sql_catalog(&tx, 85).unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn rocks_compact_all_dead_unlinks_without_new_object() {
+        let dir = path("compact-empty");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seqs = make_small_blocks(&db, &publisher);
+            for id in 1..=3 {
+                put(
+                    &db,
+                    30 + id,
+                    id,
+                    Some(seqs[(id - 1) as usize]),
+                    id as i64,
+                    None,
+                );
+            }
+            let view = publisher.read_view().unwrap();
+            let root = view.snapshot().column_object_root().unwrap().to_path_buf();
+            let candidate = prepare_compact(&view, 1, 2, 41, 3, compact_budget())
+                .unwrap()
+                .unwrap();
+            assert!(candidate.output.is_none());
+            assert!(!root.join("0000000000000029.mobj").exists());
+            drop(view);
+            committed(publish_compact(db.begin_write().unwrap(), 42, candidate));
+            let current = publisher.read_view().unwrap();
+            assert_eq!(
+                catalog::catalog_snapshot(current.snapshot(), 1, 2)
+                    .unwrap()
+                    .block_count,
+                0
+            );
+            assert!(rows(&current, &schema().0).is_empty());
+            drop(current);
+            assert_eq!(catalog::try_reclaim_unreachable_objects(&db).unwrap(), 3);
+            for id in 21..=23 {
+                assert!(!root.join(format!("{id:016x}.mobj")).exists());
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn key(n: i64) -> Vec<u8> {
         format::sort_key(&[Kind::Int], &[Cell::Int(n)]).unwrap()
     }
@@ -1920,6 +2522,75 @@ mod tests {
             _ => panic!(),
         });
         result
+    }
+
+    #[test]
+    fn compact_publication_process_kill_and_reopen() {
+        const CHILD: &str = "MORS_COMPACT_KILL_CHILD";
+        const ROOT: &str = "MORS_COMPACT_KILL_ROOT";
+        if let Ok(mode) = std::env::var(CHILD) {
+            let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let db = Database::builder().create(root.join("db")).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            make_small_blocks(&db, &publisher);
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_compact(&view, 1, 2, 41, 3, compact_budget())
+                .unwrap()
+                .unwrap();
+            drop(view);
+            if mode == "after" {
+                committed(publish_compact(db.begin_write().unwrap(), 50, candidate));
+            }
+            std::fs::write(root.join("ready"), b"ready").unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        for mode in ["before", "after"] {
+            let root = path("compact-kill");
+            std::fs::create_dir(&root).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("storage::column_layout::tests::compact_publication_process_kill_and_reopen")
+                .env(CHILD, mode)
+                .env(ROOT, &root)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !root.join("ready").exists() && std::time::Instant::now() < deadline {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("child exited before fault point: {status}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let reached = root.join("ready").exists();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(reached, "child did not reach fault point");
+            {
+                let db = Database::builder().open(root.join("db")).unwrap();
+                let publisher = mvcc::Publisher::open(&db).unwrap();
+                let view = publisher.read_view().unwrap();
+                assert_eq!(
+                    rows(&view, &schema().0),
+                    vec![
+                        vec![Cell::Int(1), Cell::Int(10)],
+                        vec![Cell::Int(2), Cell::Int(20)],
+                        vec![Cell::Int(3), Cell::Int(30)]
+                    ]
+                );
+                assert_eq!(
+                    catalog::catalog_snapshot(view.snapshot(), 1, 2)
+                        .unwrap()
+                        .block_count,
+                    if mode == "after" { 1 } else { 3 }
+                );
+                assert_eq!(publisher.resolve(50).unwrap().is_some(), mode == "after");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

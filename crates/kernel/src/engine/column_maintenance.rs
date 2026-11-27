@@ -1,0 +1,254 @@
+//! Background column layout maintenance. The worker owns no Engine reference.
+use super::*;
+use crate::storage::{column_catalog, column_layout, column_mvcc::CommitOutcome};
+use std::{
+    io,
+    thread::{self, JoinHandle},
+};
+
+#[derive(Clone, Copy)]
+struct Config {
+    min_rows: usize,
+    min_bytes: usize,
+    min_blocks: usize,
+    period: Duration,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            min_rows: 4096,
+            min_bytes: 4 * 1024 * 1024,
+            min_blocks: 4,
+            period: Duration::from_secs(5),
+        }
+    }
+}
+struct State {
+    stop: bool,
+    wake: bool,
+    config: Config,
+}
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+pub(super) struct Maintenance {
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+impl Maintenance {
+    pub(super) fn start(db: Arc<Database>, stopped: Arc<AtomicBool>) -> Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                stop: false,
+                wake: true,
+                config: Config::default(),
+            }),
+            changed: Condvar::new(),
+        });
+        let state = shared.clone();
+        let worker = thread::Builder::new()
+            .name("column-maintenance".into())
+            .spawn(move || run(db, stopped, state))
+            .map_err(storage)?;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+        })
+    }
+    pub(super) fn wake(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.wake = true;
+        self.shared.changed.notify_one();
+    }
+    #[cfg(test)]
+    pub(super) fn configure_test(&self, rows: usize, blocks: usize, period: Duration) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.config = Config {
+            min_rows: rows,
+            min_bytes: 4 * 1024 * 1024,
+            min_blocks: blocks,
+            period,
+        };
+        state.wake = true;
+        self.shared.changed.notify_one();
+    }
+}
+impl Drop for Maintenance {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.stop = true;
+            self.shared.changed.notify_all();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+fn interrupted(shared: &Shared, stopped: &AtomicBool) -> bool {
+    stopped.load(Ordering::Acquire) || shared.state.lock().unwrap_or_else(|e| e.into_inner()).stop
+}
+fn budget() -> column_layout::SealBudget {
+    column_layout::SealBudget {
+        max_rows: 16384,
+        max_bytes: 16 * 1024 * 1024,
+        max_blocks: 16384,
+    }
+}
+fn tables(db: &Database) -> io::Result<Vec<(u64, u64, Vec<usize>)>> {
+    let snapshot = db.begin_read()?;
+    let sql = snapshot.open_table(CATALOG)?;
+    let mut tables = Vec::new();
+    for entry in sql.iter()? {
+        let (key, value) = entry?;
+        let schema: crate::types::Schema =
+            serde_json::from_slice(value.value()).map_err(io::Error::other)?;
+        let Some(table) = schema.id else { continue };
+        let name = key.value();
+        let tenant = if let Some(rest) = name.strip_prefix('\u{1}') {
+            let (id, _) = rest
+                .split_once('/')
+                .ok_or_else(|| io::Error::other("invalid catalog tenant key"))?;
+            if id.len() != 16 {
+                return Err(io::Error::other("invalid catalog tenant key"));
+            }
+            u64::from_str_radix(id, 16).map_err(io::Error::other)?
+        } else {
+            0
+        };
+        match snapshot
+            .column_get(column_catalog::layout_key(tenant, table))?
+            .as_deref()
+        {
+            None => {}
+            Some([1]) => tables.push((tenant, table, schema.primary)),
+            Some(_) => return Err(io::Error::other("invalid column layout marker")),
+        }
+    }
+    Ok(tables)
+}
+fn outcome(result: io::Result<Option<CommitOutcome>>, stopped: &AtomicBool) -> bool {
+    match result {
+        Ok(Some(CommitOutcome::Unknown(error))) => {
+            eprintln!("column maintenance commit outcome unknown: {error}");
+            stopped.store(true, Ordering::Release);
+            false
+        }
+        Ok(Some(CommitOutcome::Rejected(_))) | Ok(Some(CommitOutcome::Committed(_))) | Ok(None) => {
+            true
+        }
+        Err(error)
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<crate::types::GenerationBudgetExceeded>()) =>
+        {
+            true
+        }
+        Err(error) => {
+            eprintln!("column maintenance stopped: {error}");
+            // Only a failed durable reservation may have an unknown write outcome.
+            if error
+                .get_ref()
+                .is_some_and(|cause| cause.is::<column_layout::ReservationFailure>())
+            {
+                stopped.store(true, Ordering::Release);
+            }
+            false
+        }
+    }
+}
+fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
+    loop {
+        let config = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            while !state.stop && !state.wake {
+                let period = state.config.period;
+                let (next, timeout) = shared
+                    .changed
+                    .wait_timeout(state, period)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            if state.stop || stopped.load(Ordering::Acquire) {
+                return;
+            }
+            state.wake = false;
+            state.config
+        };
+        let tables = match tables(&db) {
+            Ok(tables) => tables,
+            Err(error) => {
+                eprintln!("column maintenance catalog failed: {error}");
+                stopped.store(true, Ordering::Release);
+                return;
+            }
+        };
+        for (tenant, table, primary) in &tables {
+            if interrupted(&shared, &stopped) {
+                return;
+            }
+            if !outcome(
+                column_layout::try_auto_seal_table(
+                    &db,
+                    *tenant,
+                    *table,
+                    primary,
+                    config.min_rows,
+                    config.min_bytes,
+                    budget(),
+                ),
+                &stopped,
+            ) {
+                return;
+            }
+            if interrupted(&shared, &stopped) {
+                return;
+            }
+            if !outcome(
+                column_layout::try_compact_table(&db, *tenant, *table, config.min_blocks, budget()),
+                &stopped,
+            ) {
+                return;
+            }
+        }
+        if !tables.is_empty() && !interrupted(&shared, &stopped) {
+            match column_catalog::try_reclaim_unreachable_objects(&db) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    eprintln!("column maintenance GC failed: {e}");
+                    stopped.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn budget_exhaustion_skips_maintenance_without_stopping_engine() {
+        let stopped = AtomicBool::new(false);
+        let error = io::Error::other(crate::types::GenerationBudgetExceeded("test budget"));
+        assert!(outcome(Err(error), &stopped));
+        assert!(!stopped.load(Ordering::Acquire));
+        assert!(!outcome(
+            Err(io::Error::new(io::ErrorKind::InvalidData, "bad metadata")),
+            &stopped
+        ));
+        assert!(!stopped.load(Ordering::Acquire));
+        assert!(!outcome(
+            Ok(Some(CommitOutcome::Unknown(io::Error::other(
+                "test unknown"
+            )))),
+            &stopped
+        ));
+        assert!(stopped.load(Ordering::Acquire));
+    }
+}
