@@ -296,6 +296,22 @@ impl Database {
         action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
     ) -> Result<T> {
         let tx = self.begin_write()?;
+        self.column_gc_phase_with(tx, action)
+    }
+    pub(crate) fn try_column_gc_phase<T>(
+        &self,
+        action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.try_begin_write()?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "writer prevents column GC")
+        })?;
+        self.column_gc_phase_with(tx, action)
+    }
+    fn column_gc_phase_with<T>(
+        &self,
+        tx: WriteTransaction,
+        action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
+    ) -> Result<T> {
         let state = self
             .0
             .column_protection
@@ -359,6 +375,22 @@ impl Database {
         self.begin_write_mode(false)
     }
 
+    pub(crate) fn try_begin_write(&self) -> Result<Option<WriteTransaction>> {
+        let mut guard = match self.0.writing.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(io::Error::other("writer gate poisoned"));
+            }
+        };
+        if guard.exclusive || guard.shared != 0 {
+            return Ok(None);
+        }
+        guard.exclusive = true;
+        drop(guard);
+        Ok(Some(self.write_with_lease(false)))
+    }
+
     // The caller must hold logical locks that exclude every conflicting row,
     // metadata, index and generation change for the lifetime of this lease.
     pub(crate) fn begin_shared_write(&self) -> Result<WriteTransaction> {
@@ -383,6 +415,10 @@ impl Database {
             guard.exclusive = true;
         }
         drop(guard);
+        Ok(self.write_with_lease(shared))
+    }
+
+    fn write_with_lease(&self, shared: bool) -> WriteTransaction {
         let lease = WriterLease(self.0.clone(), shared);
         let mut options = WriteOptions::default();
         options.set_sync(true);
@@ -417,7 +453,7 @@ impl Database {
             column_fail_sync: Cell::new(0),
         };
         write.refresh_statement_snapshot();
-        Ok(write)
+        write
     }
 }
 pub(crate) trait ReadableDatabase {

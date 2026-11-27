@@ -3022,6 +3022,104 @@ mod service_initialization_tests {
     use super::*;
 
     #[test]
+    fn try_auto_seal_skips_busy_writer_and_publishes_service_rows() {
+        use crate::storage::{column_layout, column_mvcc::CommitOutcome};
+        let path =
+            std::env::temp_dir().join(format!("mors-auto-seal-one-table-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+            .unwrap();
+        session
+            .execute("INSERT INTO t VALUES (1,10),(2,20)", &[], false)
+            .unwrap();
+        let snapshot = engine.db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.t").unwrap();
+        drop(access);
+        drop(snapshot);
+        let seal = || {
+            column_layout::try_auto_seal_table(
+                &engine.db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                2,
+                65536,
+                column_layout::SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+        };
+        let writer = engine.db.begin_write().unwrap();
+        assert!(seal().unwrap().is_none());
+        drop(writer);
+        assert!(matches!(seal().unwrap(), Some(CommitOutcome::Committed(_))));
+        assert_eq!(
+            session
+                .execute("SELECT id, v FROM t ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10)],
+                vec![Cell::Int(2), Cell::Int(20)]
+            ]
+        );
+        drop(session);
+        drop(engine);
+        drop(Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn try_column_gc_respects_writers_snapshots_and_wal_barrier() {
+        use crate::storage::column_catalog::try_reclaim_unreachable_objects;
+        use std::io::ErrorKind;
+
+        let path = std::env::temp_dir().join(format!("mors-try-column-gc-{}", std::process::id()));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine
+            .session()
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        engine
+            .session()
+            .execute("INSERT INTO t VALUES (1)", &[], false)
+            .unwrap();
+
+        let writer = engine.db.begin_write().unwrap();
+        assert!(engine.db.try_begin_write().unwrap().is_none());
+        assert_eq!(
+            try_reclaim_unreachable_objects(&engine.db)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(writer);
+        let shared = engine.db.begin_shared_write().unwrap();
+        assert!(engine.db.try_begin_write().unwrap().is_none());
+        drop(shared);
+        let snapshot = engine.db.begin_read().unwrap();
+        assert_eq!(
+            try_reclaim_unreachable_objects(&engine.db)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(snapshot);
+        engine.db.fail_next_column_gc_sync();
+        assert!(try_reclaim_unreachable_objects(&engine.db).is_err());
+        assert_eq!(try_reclaim_unreachable_objects(&engine.db).unwrap(), 0);
+        assert!(engine.db.try_begin_write().unwrap().is_some());
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn hot_row_format_gate_and_unmarked_legacy_reopen() {
         use crate::storage::{column_catalog, column_format};
         for legacy in [false, true] {

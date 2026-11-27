@@ -984,7 +984,27 @@ fn gc_watermark(view: &ReadTransaction) -> Result<u64> {
 /// roots. Two exclusive phases persist the retention floor before unlinking;
 /// the second phase rechecks everything after the intervening commit.
 pub(crate) fn reclaim_unreachable_objects(db: &crate::kv::Database) -> Result<usize> {
-    db.column_gc_phase(|tx, _| {
+    reclaim_unreachable_objects_mode(db, false)
+}
+
+pub(crate) fn try_reclaim_unreachable_objects(db: &crate::kv::Database) -> Result<usize> {
+    reclaim_unreachable_objects_mode(db, true)
+}
+
+fn gc_phase<T>(
+    db: &crate::kv::Database,
+    nonblocking: bool,
+    action: impl FnOnce(&WriteTransaction, &BTreeMap<u64, usize>) -> Result<T>,
+) -> Result<T> {
+    if nonblocking {
+        db.try_column_gc_phase(action)
+    } else {
+        db.column_gc_phase(action)
+    }
+}
+
+fn reclaim_unreachable_objects_mode(db: &crate::kv::Database, nonblocking: bool) -> Result<usize> {
+    gc_phase(db, nonblocking, |tx, _| {
         let view = tx.column_read_snapshot();
         let watermark = gc_watermark(view)?;
         for (tenant, table) in gc_tables(view)? {
@@ -1002,7 +1022,7 @@ pub(crate) fn reclaim_unreachable_objects(db: &crate::kv::Database) -> Result<us
         }
         Ok(())
     })?;
-    db.column_gc_phase(|tx, pending| {
+    gc_phase(db, nonblocking, |tx, pending| {
         let view = tx.column_read_snapshot();
         let watermark = gc_watermark(view)?;
         let mut reachable = BTreeSet::new();

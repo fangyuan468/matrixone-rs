@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use super::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
-use crate::kv::{ReadableTable, WriteTransaction};
+use crate::kv::{ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::types::{Cell, Kind, Row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, io};
@@ -656,6 +656,193 @@ pub(crate) struct SealBudget {
     pub(crate) max_rows: usize,
     pub(crate) max_bytes: usize,
     pub(crate) max_blocks: usize,
+}
+
+/// A bounded page of current live hot versions. The cursor is exclusive and
+/// belongs to this snapshot and table; callers must restart it on a new view.
+pub(crate) struct HotCandidates {
+    pub(crate) rows: Vec<(u64, u64)>,
+    pub(crate) bytes: usize,
+    pub(crate) next: Option<Vec<u8>>,
+}
+
+pub(crate) fn select_hot_candidates(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    after: Option<&[u8]>,
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<HotCandidates> {
+    if max_items == 0 || max_bytes == 0 {
+        return Err(invalid("invalid hot candidate budget"));
+    }
+    let indexed = hot_index_enabled(
+        view.snapshot()
+            .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
+        token(view.snapshot().column_get(token_key(tenant, table))?)?,
+    )?;
+    let prefix = if indexed {
+        meta_key(tenant, table, format::TABLE_HOT_INDEX, &[])
+    } else {
+        format::table_prefix(format::KeyKind::RowPosition, tenant, table)
+    };
+    let mut start = match after {
+        Some(key) if key.starts_with(&prefix) => {
+            let mut start = key.to_vec();
+            start.push(0);
+            start
+        }
+        Some(_) => return Err(invalid("hot candidate cursor mismatch")),
+        None => prefix.clone(),
+    };
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    let mut last = None;
+    let mut examined = 0;
+    while examined < max_items {
+        let count = (max_items - examined).min(256);
+        let page: Vec<_> = view
+            .snapshot()
+            .column_page(&prefix, &start, count)?
+            .collect::<Result<_>>()?;
+        if page.is_empty() {
+            return Ok(HotCandidates {
+                rows,
+                bytes,
+                next: None,
+            });
+        }
+        let page_len = page.len();
+        for (key, value) in page {
+            let suffix = key
+                .strip_prefix(prefix.as_slice())
+                .ok_or_else(|| invalid("invalid candidate key"))?;
+            let (id, seq, pos) = if indexed {
+                if suffix.len() != 8 || value.len() != 8 {
+                    return Err(invalid("invalid hot index record"));
+                }
+                let id = u64::from_be_bytes(suffix.try_into().unwrap());
+                let seq = u64::from_be_bytes((&*value).try_into().unwrap());
+                if seq == 0 || seq > view.read_seq {
+                    return Err(invalid("invalid hot index sequence"));
+                }
+                (id, seq, position(view, tenant, table, id, seq)?)
+            } else {
+                if suffix.len() != 16 {
+                    return Err(invalid("invalid row position key"));
+                }
+                let id = u64::from_be_bytes(suffix[..8].try_into().unwrap());
+                let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
+                (id, seq, decode(&value)?)
+            };
+            examined += 1;
+            let head: Head = decode(
+                &view
+                    .snapshot()
+                    .column_get_bounded(head_key(tenant, table, id), max_bytes)?
+                    .ok_or_else(|| invalid("missing row head"))?,
+            )?;
+            if head.begin_seq == seq && !head.deleted {
+                if let Position::Hot { key: hot_key } = pos {
+                    let (row, size) =
+                        read_hot_key(view, tenant, table, id, seq, hot_key, max_bytes)?;
+                    if row.row.is_none() {
+                        return Err(invalid("live head references tombstone"));
+                    }
+                    if bytes.checked_add(size).is_none_or(|n| n > max_bytes) {
+                        return Ok(HotCandidates {
+                            rows,
+                            bytes,
+                            next: last,
+                        });
+                    }
+                    bytes += size;
+                    rows.push((id, seq));
+                } else if indexed {
+                    return Err(invalid("hot index points to sealed version"));
+                }
+            }
+            start = key.to_vec();
+            start.push(0);
+            last = Some(key.to_vec());
+        }
+        if page_len < count {
+            return Ok(HotCandidates {
+                rows,
+                bytes,
+                next: None,
+            });
+        }
+    }
+    Ok(HotCandidates {
+        rows,
+        bytes,
+        next: last,
+    })
+}
+
+/// Prepare outside the writer lease and publish only if exclusive admission is
+/// immediately available. An error reserving durable identities is treated as
+/// fatal by the caller: the allocator may require a reopen after failed sync.
+pub(crate) fn try_auto_seal_table(
+    db: &crate::kv::Database,
+    tenant: u64,
+    table: u64,
+    primary: &[usize],
+    min_rows: usize,
+    min_bytes: usize,
+    budget: SealBudget,
+) -> Result<Option<mvcc::CommitOutcome>> {
+    if min_rows == 0 || min_bytes == 0 || min_rows > budget.max_rows || min_bytes > budget.max_bytes
+    {
+        return Err(invalid("invalid auto seal threshold"));
+    }
+    let view = mvcc::ReadView::from_snapshot(db.begin_read()?)?;
+    let mut rows = Vec::new();
+    let mut size = 0usize;
+    let mut cursor = None;
+    // Bound the number of index records examined, including old versions on
+    // legacy tables, independently of the number of live candidates.
+    for _ in 0..64 {
+        let page = select_hot_candidates(
+            &view,
+            tenant,
+            table,
+            cursor.as_deref(),
+            (budget.max_rows - rows.len()).min(256),
+            budget.max_bytes - size,
+        )?;
+        size += page.bytes;
+        rows.extend(page.rows);
+        if rows.len() >= min_rows || size >= min_bytes || rows.len() == budget.max_rows {
+            break;
+        }
+        if page.next.is_none() || page.next == cursor {
+            break;
+        }
+        cursor = page.next;
+    }
+    if rows.len() < min_rows && size < min_bytes {
+        return Ok(None);
+    }
+    let Some(reservation) = db.try_begin_write()? else {
+        return Ok(None);
+    };
+    let reserve = |kind| {
+        crate::object_ids::reserve_column_ids_in(&reservation, kind, 1)
+            .map(|ids| *ids.start())
+            .map_err(|error| io::Error::other(error.message))
+    };
+    let block = reserve(crate::object_ids::ColumnIdKind::Block)?;
+    let transaction = reserve(crate::object_ids::ColumnIdKind::Transaction)?;
+    drop(reservation);
+    let candidate = prepare_seal(&view, tenant, table, block, primary, &rows, budget)?;
+    drop(view);
+    let Some(tx) = db.try_begin_write()? else {
+        return Ok(None);
+    };
+    Ok(Some(publish_seal(tx, transaction, table, candidate)))
 }
 
 /// Capture current live hot versions from one view and sort by canonical key,
@@ -1329,7 +1516,7 @@ mod tests {
             std::fs::write(root.join("other.tmp"), b"keep").unwrap();
             drop(view);
             assert_eq!(
-                catalog::reclaim_unreachable_objects(&db)
+                catalog::try_reclaim_unreachable_objects(&db)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::WouldBlock
@@ -1352,7 +1539,7 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
             assert_eq!(
-                catalog::reclaim_unreachable_objects(&db)
+                catalog::try_reclaim_unreachable_objects(&db)
                     .unwrap_err()
                     .kind(),
                 io::ErrorKind::WouldBlock
@@ -1365,22 +1552,22 @@ mod tests {
             let tx = db.begin_write().unwrap();
             tx.column_delete(&marker).unwrap();
             tx.commit().unwrap();
-            assert!(catalog::reclaim_unreachable_objects(&db).is_err());
+            assert!(catalog::try_reclaim_unreachable_objects(&db).is_err());
             assert!(root.join("0000000000000028.mobj").exists());
             let tx = db.begin_write().unwrap();
             tx.column_put(&marker, [1]).unwrap();
             tx.commit().unwrap();
             db.fail_next_column_gc_sync();
-            assert!(catalog::reclaim_unreachable_objects(&db).is_err());
+            assert!(catalog::try_reclaim_unreachable_objects(&db).is_err());
             assert!(root.join("0000000000000028.mobj").exists());
-            assert_eq!(catalog::reclaim_unreachable_objects(&db).unwrap(), 2);
+            assert_eq!(catalog::try_reclaim_unreachable_objects(&db).unwrap(), 2);
             assert!(!root.join("000000000000000a.mobj").exists());
             assert!(!root.join("0000000000000028.mobj").exists());
             assert!(root.join("0000000000000014.mobj").exists());
             assert!(root.join("000000000000001e.mobj").exists());
             assert!(root.join("other.tmp").exists());
             drop(pending);
-            assert_eq!(catalog::reclaim_unreachable_objects(&db).unwrap(), 1);
+            assert_eq!(catalog::try_reclaim_unreachable_objects(&db).unwrap(), 1);
         }
         {
             let db = Database::builder().open(&dir).unwrap();
@@ -1592,6 +1779,44 @@ mod tests {
                 rows(&old, &schema().0),
                 vec![vec![Cell::Int(1), Cell::Int(10)]]
             );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rocks_hot_candidate_pages_exclude_deleted_and_historical_versions() {
+        let dir = path("hot-candidate-pages");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let first = put(&db, 2, 1, None, 1, Some(10));
+            let deleted = put(&db, 3, 2, None, 2, Some(20));
+            let last = put(&db, 4, 3, None, 3, Some(30));
+            let updated = put(&db, 5, 1, Some(first), 1, Some(11));
+            put(&db, 6, 2, Some(deleted), 2, None);
+            for legacy in [false, true] {
+                if legacy {
+                    let tx = db.begin_write().unwrap();
+                    tx.column_delete(meta_key(1, 2, format::TABLE_HOT_INDEX_MARKER, &[]))
+                        .unwrap();
+                    tx.commit().unwrap();
+                }
+                let view = publisher.read_view().unwrap();
+                let mut cursor = None;
+                let mut found = Vec::new();
+                loop {
+                    let page =
+                        select_hot_candidates(&view, 1, 2, cursor.as_deref(), 1, 65536).unwrap();
+                    found.extend(page.rows);
+                    cursor = page.next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(found, vec![(1, updated), (3, last)]);
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
