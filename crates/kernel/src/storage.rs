@@ -90,6 +90,28 @@ fn decode_row(
     Ok(row)
 }
 
+fn bind_column_prune(
+    predicates: &[(usize, column_engine_read::PruneOp)],
+    schema: &Schema,
+    catalog: &column_catalog::SchemaVersion,
+) -> Vec<column_engine_read::PrunePredicate> {
+    predicates
+        .iter()
+        .filter_map(|(index, op)| {
+            let column = catalog.columns.get(*index)?;
+            let field = schema.fields.get(*index)?;
+            if column.field.name != field.name || column.field.kind != field.kind {
+                return None;
+            }
+            Some(column_engine_read::PrunePredicate {
+                column_id: column.id,
+                kind: field.kind.clone(),
+                op: op.clone(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) struct ScanPrefilter<'a> {
     pub(crate) projection: &'a [bool],
     pub(crate) filter: &'a mut dyn FnMut(&[Cell]) -> Result<bool>,
@@ -101,6 +123,7 @@ pub(crate) struct RowScan<'a> {
     pub(crate) ascending: Option<bool>,
     pub(crate) projection: Option<&'a [bool]>,
     pub(crate) reuse: Option<ScanReuse<'a>>,
+    pub(crate) column_prune: &'a [(usize, column_engine_read::PruneOp)],
 }
 
 #[derive(Clone, Copy)]
@@ -684,7 +707,35 @@ impl View<'_> {
         cancel: &AtomicBool,
         point: Option<&[Cell]>,
         projection: Option<&[bool]>,
+        prefilter: Option<ScanPrefilter<'_>>,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        self.column_scan_pruned(
+            name,
+            tenant,
+            schema,
+            cancel,
+            point,
+            projection,
+            prefilter,
+            &[],
+            None,
+            emit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn column_scan_pruned(
+        &self,
+        name: &str,
+        tenant: u64,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        point: Option<&[Cell]>,
+        projection: Option<&[bool]>,
         mut prefilter: Option<ScanPrefilter<'_>>,
+        column_prune: &[(usize, column_engine_read::PruneOp)],
+        prefix: Option<&[u8]>,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
         let snapshot = match self {
@@ -773,8 +824,22 @@ impl View<'_> {
         let inputs =
             column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
         let predicates = vec![false; schema.fields.len()];
+        let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+        let prune = bind_column_prune(column_prune, schema, &catalog.schema);
+        // Insertions have no old block identity and are emitted independently.
+        // Updates/deletes still require visiting their base identities below.
+        let mut private_base_rows = false;
+        if (!prune.is_empty() || prefix.is_some())
+            && let Some(tx) = pending
+        {
+            tx.for_each_column_row(|t, relation, _, private| {
+                private_base_rows |= t == tenant && relation == table && private.expected.is_some();
+                Ok(())
+            })
+            .map_err(storage)?;
+        }
         let mut stopped = false;
-        column_engine_read::scan_rows(
+        let trace = column_engine_read::scan_rows(
             &view,
             tenant,
             table,
@@ -790,7 +855,25 @@ impl View<'_> {
                 private: &[],
                 target: None,
             },
-            |_| Ok(true),
+            |block| {
+                if private_base_rows {
+                    return Ok(true);
+                }
+                let prefix_matches = prefix.is_none_or(|prefix| {
+                    !block
+                        .max_sort_key
+                        .as_deref()
+                        .is_some_and(|max| max < prefix)
+                        && !block
+                            .min_sort_key
+                            .as_deref()
+                            .is_some_and(|min| min > prefix && !min.starts_with(prefix))
+                });
+                Ok(prefix_matches
+                    && prune
+                        .iter()
+                        .all(|p| p.may_match_block(block, &catalog.schema)))
+            },
             |_| Ok(true),
             |batch, identities| {
                 for (i, identity) in identities.iter().enumerate() {
@@ -829,6 +912,10 @@ impl View<'_> {
                 Ok(true)
             },
         )?;
+        #[cfg(test)]
+        COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
+        #[cfg(not(test))]
+        let _ = trace;
         if !stopped && let Some(tx) = pending {
             let mut failure = None;
             let result = tx.for_each_column_row(|t, relation, _, private| {
@@ -1487,7 +1574,7 @@ impl View<'_> {
         cancel: &AtomicBool,
         projection: Option<&[bool]>,
         may_match: &column_blocks::MayMatch<'_>,
-        column_prune: Option<&(usize, column_engine_read::PruneOp)>,
+        column_prune: &[(usize, column_engine_read::PruneOp)],
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
@@ -1497,13 +1584,15 @@ impl View<'_> {
                 let mut batch = crate::batch::DataBatch::new(schema, projection)?;
                 let mut bytes = 0usize;
                 let mut accepting = true;
-                self.column_scan(
+                self.column_scan_pruned(
                     name,
                     tenant,
                     schema,
                     cancel,
                     None,
                     projection,
+                    None,
+                    column_prune,
                     None,
                     &mut |(_, row)| {
                         bytes =
@@ -1544,18 +1633,7 @@ impl View<'_> {
                 .map_err(storage)?;
             let catalog =
                 column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
-            let prune = column_prune.and_then(|(index, op)| {
-                let column = catalog.schema.columns.get(*index)?;
-                let field = schema.fields.get(*index)?;
-                if column.field.name != field.name || column.field.kind != field.kind {
-                    return None;
-                }
-                Some(column_engine_read::PrunePredicate {
-                    column_id: column.id,
-                    kind: field.kind.clone(),
-                    op: op.clone(),
-                })
-            });
+            let prune = bind_column_prune(column_prune, schema, &catalog.schema);
             let projection = (0..schema.fields.len())
                 .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
                 .collect::<Vec<_>>();
@@ -1578,8 +1656,8 @@ impl View<'_> {
                 },
                 |block| {
                     Ok(prune
-                        .as_ref()
-                        .is_none_or(|p| p.may_match_block(block, &catalog.schema)))
+                        .iter()
+                        .all(|p| p.may_match_block(block, &catalog.schema)))
                 },
                 |_| Ok(true),
                 |batch, _| emit(batch),
@@ -1732,6 +1810,7 @@ impl View<'_> {
                 ascending,
                 projection,
                 reuse: None,
+                column_prune: &[],
             },
             None,
             emit,
@@ -1751,7 +1830,7 @@ impl View<'_> {
             return temporary.scan_rows(name, cancel, options, prefilter, emit);
         }
         if let Some((tenant, schema)) = self.column_table(name)? {
-            return self.column_scan(
+            return self.column_scan_pruned(
                 name,
                 tenant,
                 &schema,
@@ -1762,6 +1841,8 @@ impl View<'_> {
                     .as_deref(),
                 options.projection,
                 prefilter,
+                options.column_prune,
+                None,
                 emit,
             );
         }
@@ -1774,6 +1855,7 @@ impl View<'_> {
                 ascending,
                 projection,
                 reuse,
+                column_prune: _,
             }: RowScan<'_>,
             mut prefilter: Option<ScanPrefilter<'_>>,
             emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
@@ -1963,7 +2045,7 @@ impl View<'_> {
                     .map(|&i| schema.fields[i].kind.clone())
                     .collect::<Vec<_>>();
                 let prefix = column_format::sort_key(&kinds, values)?;
-                return self.column_scan(
+                return self.column_scan_pruned(
                     name,
                     tenant,
                     &schema,
@@ -1971,6 +2053,8 @@ impl View<'_> {
                     None,
                     None,
                     None,
+                    &[],
+                    Some(&prefix),
                     &mut |(key, mut row)| {
                         let fields = schema
                             .primary

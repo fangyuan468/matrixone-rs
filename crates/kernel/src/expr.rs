@@ -390,6 +390,7 @@ impl CompiledDateComparison {
 }
 
 pub(crate) struct CompiledFilter {
+    source: Option<Expr>,
     kind: CompiledFilterKind,
 }
 
@@ -429,45 +430,152 @@ enum CompiledFilterKind {
 }
 
 impl CompiledFilter {
-    /// Only a leading exact integer comparison can be evaluated from the
-    /// column-engine statistics without changing SQL error or coercion order.
     pub(crate) fn column_prune(
         &self,
         schema: &Schema,
-    ) -> Option<(usize, crate::storage::column_engine_read::PruneOp)> {
-        use crate::storage::column_engine_read::PruneOp;
-        let (left, right, op) = match &self.kind {
-            CompiledFilterKind::And(parts) => return parts.first()?.column_prune(schema),
-            CompiledFilterKind::Comparison { left, right, op } => (left, right, op),
-            _ => return None,
-        };
-        let (column, value, reversed) = match (left, right) {
-            (CompiledExpr::Column(column), CompiledExpr::Constant { value, .. }) => {
-                (*column, value, false)
+        context: EvalContext<'_>,
+    ) -> Vec<(usize, crate::storage::column_engine_read::PruneOp)> {
+        self.source.as_ref().map_or_else(Vec::new, |expr| {
+            Self::column_prune_expr(expr, schema, context)
+        })
+    }
+
+    /// The interpreter evaluates every AND operand, including after false or
+    /// NULL. Do not prune any part if another part could raise an error.
+    pub(crate) fn column_prune_expr(
+        expr: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+    ) -> Vec<(usize, crate::storage::column_engine_read::PruneOp)> {
+        use crate::storage::column_engine_read::{PruneOp, PrunePredicate};
+        fn column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<usize> {
+            match crate::bind::unparenthesized(expr) {
+                Expr::Identifier(name) => field_index(schema, &name.value).ok(),
+                Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => resolve_scope(
+                    Some(schema),
+                    context.scope_columns,
+                    &parts[parts.len() - 2].value,
+                    &parts[parts.len() - 1].value,
+                )
+                .ok()?
+                .map(|column| column.index()),
+                _ => None,
             }
-            (CompiledExpr::Constant { value, .. }, CompiledExpr::Column(column)) => {
-                (*column, value, true)
-            }
-            _ => return None,
-        };
-        match (&schema.fields.get(column)?.kind, value) {
-            (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_)) => {}
-            (Kind::Int32, Cell::Int(v)) if i32::try_from(*v).is_ok() => {}
-            _ => return None,
         }
-        let op = match (op, reversed) {
-            (BinaryOperator::Eq, _) => PruneOp::Eq(value.clone()),
-            (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => PruneOp::Lt(value.clone()),
-            (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => {
-                PruneOp::Le(value.clone())
+        fn literal(expr: &Expr, kind: &Kind, context: EvalContext<'_>) -> Option<Cell> {
+            let expr = crate::bind::unparenthesized(expr);
+            fn simple(expr: &Expr) -> bool {
+                match crate::bind::unparenthesized(expr) {
+                    Expr::Value(_) | Expr::TypedString { .. } => true,
+                    Expr::UnaryOp {
+                        op: UnaryOperator::Plus | UnaryOperator::Minus,
+                        expr,
+                    } => simple(expr),
+                    _ => false,
+                }
             }
-            (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => PruneOp::Gt(value.clone()),
-            (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => {
-                PruneOp::Ge(value.clone())
+            if !simple(expr) {
+                return None;
             }
-            _ => return None,
-        };
-        Some((column, op))
+            let value = if matches!(kind, Kind::Decimal(..)) {
+                match crate::decimal::comparison_literal(expr).ok()? {
+                    Some(value) => Cell::Decimal(value),
+                    None => match expr {
+                        Expr::Value(
+                            Value::SingleQuotedString(v) | Value::DoubleQuotedString(v),
+                        ) => Cell::Decimal(v.clone()),
+                        _ => return None,
+                    },
+                }
+            } else {
+                let value = eval(expr, None, &[], context).ok()?;
+                match kind {
+                    Kind::Date => crate::date::comparison(value).ok()?,
+                    Kind::DateTime(scale) => crate::datetime::comparison(value, *scale).ok()?,
+                    Kind::Timestamp(scale) => {
+                        crate::timestamp::comparison(value, *scale, context.time_zone).ok()?
+                    }
+                    Kind::Time(scale) if matches!(value, Cell::Text(_)) => {
+                        crate::time::comparison(value, *scale).ok()?
+                    }
+                    _ => value,
+                }
+            };
+            PrunePredicate::supports(kind, &value).then_some(value)
+        }
+        fn visit(
+            expr: &Expr,
+            schema: &Schema,
+            context: EvalContext<'_>,
+            out: &mut Vec<(usize, PruneOp)>,
+        ) -> Option<()> {
+            match crate::bind::unparenthesized(expr) {
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::And,
+                    right,
+                } => {
+                    visit(left, schema, context, out)?;
+                    visit(right, schema, context, out)
+                }
+                Expr::BinaryOp { left, op, right } => {
+                    let (index, value, reverse) = if let Some(index) = column(left, schema, context)
+                    {
+                        (index, right.as_ref(), false)
+                    } else {
+                        (column(right, schema, context)?, left.as_ref(), true)
+                    };
+                    let kind = &schema.fields.get(index)?.kind;
+                    let value = literal(value, kind, context)?;
+                    let op = match (op, reverse) {
+                        (BinaryOperator::Eq, _) => PruneOp::Eq(value),
+                        (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => {
+                            PruneOp::Lt(value)
+                        }
+                        (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => {
+                            PruneOp::Le(value)
+                        }
+                        (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => {
+                            PruneOp::Gt(value)
+                        }
+                        (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => {
+                            PruneOp::Ge(value)
+                        }
+                        _ => return None,
+                    };
+                    out.push((index, op));
+                    Some(())
+                }
+                Expr::Between {
+                    expr,
+                    low,
+                    high,
+                    negated: false,
+                } => {
+                    let index = column(expr, schema, context)?;
+                    let kind = &schema.fields.get(index)?.kind;
+                    let low = literal(low, kind, context)?;
+                    let high = literal(high, kind, context)?;
+                    out.push((index, PruneOp::Ge(low)));
+                    out.push((index, PruneOp::Le(high)));
+                    Some(())
+                }
+                Expr::IsNull(inner) => {
+                    out.push((column(inner, schema, context)?, PruneOp::IsNull));
+                    Some(())
+                }
+                Expr::IsNotNull(inner) => {
+                    out.push((column(inner, schema, context)?, PruneOp::IsNotNull));
+                    Some(())
+                }
+                _ => None,
+            }
+        }
+        let mut out = Vec::new();
+        if visit(expr, schema, context, &mut out).is_none() {
+            out.clear();
+        }
+        out
     }
 
     /// Only the leading conjunct may prune before subsequent SQL expressions run.
@@ -693,6 +801,12 @@ impl CompiledFilter {
     }
 
     pub(crate) fn compile(expr: &Expr, schema: Option<&Schema>, context: EvalContext<'_>) -> Self {
+        let mut result = Self::compile_inner(expr, schema, context);
+        result.source = Some(expr.clone());
+        result
+    }
+
+    fn compile_inner(expr: &Expr, schema: Option<&Schema>, context: EvalContext<'_>) -> Self {
         let expr = crate::bind::unparenthesized(expr);
         if let Expr::BinaryOp { left, op, right } = expr
             && matches!(op, BinaryOperator::And | BinaryOperator::Or)
@@ -705,6 +819,7 @@ impl CompiledFilter {
                 .map(|operand| Self::compile(operand, schema, context))
                 .collect();
             return Self {
+                source: None,
                 kind: if *op == BinaryOperator::And {
                     CompiledFilterKind::And(operands)
                 } else {
@@ -714,6 +829,7 @@ impl CompiledFilter {
         }
         if let Some(date) = CompiledDateComparison::compile(expr, schema, context) {
             return Self {
+                source: None,
                 kind: CompiledFilterKind::Date(Box::new(date)),
             };
         }
@@ -730,6 +846,7 @@ impl CompiledFilter {
             )
         {
             return Self {
+                source: None,
                 kind: CompiledFilterKind::Comparison {
                     left,
                     right,
@@ -757,6 +874,7 @@ impl CompiledFilter {
             )
         {
             return Self {
+                source: None,
                 kind: CompiledFilterKind::Between {
                     value,
                     low,
@@ -781,6 +899,7 @@ impl CompiledFilter {
         } = expr
         {
             return Self {
+                source: None,
                 kind: CompiledFilterKind::InSubquery {
                     expr: expr.clone(),
                     subquery: subquery.clone(),
@@ -816,6 +935,7 @@ impl CompiledFilter {
             };
         }
         Self {
+            source: None,
             kind: CompiledFilterKind::Other(expr.clone()),
         }
     }
@@ -871,6 +991,7 @@ impl CompiledFilter {
             compiled.push(CompiledExpr::compile(item, schema, context)?);
         }
         Some(Self {
+            source: None,
             kind: CompiledFilterKind::InList {
                 value,
                 list: compiled,

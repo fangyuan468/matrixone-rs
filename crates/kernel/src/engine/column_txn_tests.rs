@@ -3652,3 +3652,332 @@ fn round13_prefix_load_and_statement_rollback() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+// Seal explicitly selected SQL primary keys so every assertion observes real
+// published RocksDB catalog metadata and immutable column objects.
+fn round14_seal(engine: &Engine, name: &str, keys: &[Vec<Cell>], generation: u64) -> u64 {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema(name).unwrap();
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    let kinds = schema
+        .primary
+        .iter()
+        .map(|&i| schema.fields[i].kind.clone())
+        .collect::<Vec<_>>();
+    let versions = keys
+        .iter()
+        .map(|values| {
+            let key = column_format::sort_key(&kinds, values).unwrap();
+            column_layout::lookup(
+                &read,
+                0,
+                schema.id.unwrap(),
+                schema.primary_id.unwrap(),
+                &key,
+                100,
+                65536,
+            )
+            .unwrap()
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+    let block = reserve(ColumnIdKind::Block);
+    let candidate = column_layout::prepare_seal(
+        &read,
+        0,
+        schema.id.unwrap(),
+        block,
+        &schema.primary,
+        &versions,
+        column_layout::SealBudget {
+            max_rows: 100,
+            max_bytes: 65536,
+            max_blocks: 10,
+        },
+    )
+    .unwrap();
+    let transaction = reserve(ColumnIdKind::Transaction);
+    assert!(matches!(
+        column_layout::publish_seal(
+            engine.db.begin_write().unwrap(),
+            transaction,
+            generation,
+            candidate
+        ),
+        CommitOutcome::Committed(_)
+    ));
+    block
+}
+
+fn round14_trace() -> (Vec<u64>, usize) {
+    crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let trace = trace.as_ref().expect("column scan trace");
+        (trace.blocks.clone(), trace.column_bytes)
+    })
+}
+
+#[test]
+fn column_round14_sql_pruning_and_error_semantics() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-r14-prune-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, d DATE, k INT, v INT, s VARCHAR(20), n INT, x DECIMAL(10,2))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES (1,'2024-01-01',10,1,'alpha',NULL,-10.50),(2,'2024-02-01',10,2,'zulu',NULL,-2.10),(3,'2025-06-01',20,3,'target',7,1.00),(4,'2025-07-01',30,4,'target',8,1.00),(5,'2025-08-01',80,5,'zzzz',9,2.00),(6,'2025-09-01',90,6,'zzzz',10,3.00)",
+    );
+    let generation = *crate::object_ids::reserve_column_ids(
+        &engine.db,
+        crate::object_ids::ColumnIdKind::Generation,
+        1,
+    )
+    .unwrap()
+    .start();
+    let blocks = [[1, 2], [3, 4], [5, 6]].map(|ids| {
+        round14_seal(
+            &engine,
+            "default.t",
+            &ids.map(|id| vec![Cell::Int(id)]),
+            generation,
+        )
+    });
+    sql(&mut session, "SELECT id,s FROM t");
+    let (all, baseline) = round14_trace();
+    assert_eq!(all, blocks);
+    let rows = sql(
+        &mut session,
+        "SELECT id,s FROM t WHERE d >= '2025-01-01' AND d < '2026-01-01' AND k < 50",
+    )
+    .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![Cell::Int(3), Cell::Text("target".into())],
+            vec![Cell::Int(4), Cell::Text("target".into())]
+        ]
+    );
+    let (selected, bytes) = round14_trace();
+    assert_eq!(selected, vec![blocks[1]]);
+    assert!(bytes < baseline);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE d = DATE '2025-06-01'").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM t WHERE d BETWEEN '2025-01-01' AND '2025-12-31' AND k < 50"
+        )
+        .rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE s='middle'").rows,
+        Vec::<Vec<Cell>>::new()
+    );
+    assert!(
+        round14_trace().0.is_empty(),
+        "Bloom must reject a gap within alpha..zulu"
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE n IS NULL")
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(round14_trace().0, vec![blocks[0]]);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE n IS NOT NULL")
+            .rows
+            .len(),
+        4
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1], blocks[2]]);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE x = 1.0")
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM t WHERE x >= -2.1 AND x <= 1.00"
+        )
+        .rows
+        .len(),
+        3
+    );
+    sql(
+        &mut session,
+        "UPDATE t SET d='2025-05-01', k=10, n=1 WHERE id=1",
+    );
+    sql(&mut session, "UPDATE t SET n=NULL WHERE id=3");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM t WHERE d >= '2025-01-01' AND d < '2026-01-01' AND k < 50"
+        )
+        .rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE n IS NULL")
+            .rows
+            .len(),
+        2
+    );
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES (7,'2025-10-01',25,7,'target',NULL,1.00)",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM t WHERE k >= 20 AND k < 50"
+        )
+        .rows,
+        vec![vec![Cell::Int(14)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM t WHERE d >= '2025-01-01' AND d < '2026-01-01' AND k < 50"
+        )
+        .rows,
+        vec![vec![Cell::Int(15)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    sql(&mut session, "UPDATE t SET k=1 WHERE id=5");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(v) FROM t WHERE d >= '2025-01-01' AND d < '2026-01-01' AND k < 50"
+        )
+        .rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    // Use an operation that always errors in this engine, independently of sql_mode.
+    assert!(
+        session
+            .execute("SELECT id FROM t WHERE d='bad' AND k=999", &[], false)
+            .is_err()
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_round14_composite_prefix_prunes_blocks_and_keeps_hot_rows() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-r14-prefix-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(a VARCHAR(20), b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES ('a',1,10),('m',1,20),('z',1,30)",
+    );
+    let generation = *crate::object_ids::reserve_column_ids(
+        &engine.db,
+        crate::object_ids::ColumnIdKind::Generation,
+        1,
+    )
+    .unwrap()
+    .start();
+    let blocks = ["a", "m", "z"].map(|a| {
+        round14_seal(
+            &engine,
+            "default.t",
+            &[vec![Cell::Text(a.into()), Cell::Int(1)]],
+            generation,
+        )
+    });
+    assert_eq!(
+        sql(&mut session, "SELECT b,v FROM t WHERE a='m'").rows,
+        vec![vec![Cell::Int(1), Cell::Int(20)]]
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    sql(&mut session, "UPDATE t SET v=21 WHERE a='m' AND b=1");
+    sql(&mut session, "INSERT INTO t VALUES ('m',2,22)");
+    assert_eq!(
+        sql(&mut session, "SELECT b,v FROM t WHERE a='m'")
+            .rows
+            .len(),
+        2
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES ('m',3,23)");
+    assert_eq!(
+        sql(&mut session, "SELECT b,v FROM t WHERE a='m'")
+            .rows
+            .len(),
+        3
+    );
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    sql(&mut session, "ROLLBACK");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_round14_temporal_and_narrow_integer_pruning() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-r14-temporal-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, dt DATETIME, ts TIMESTAMP, tm TIME, k TINYINT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES (1,'2024-01-01 00:00:00','2024-01-01 00:00:00','10:00:00',1),(2,'2025-06-01 00:00:00','2025-06-01 00:00:00','12:00:00',2),(3,'2027-01-01 00:00:00','2027-01-01 00:00:00','13:00:00',3)",
+    );
+    let generation = *crate::object_ids::reserve_column_ids(
+        &engine.db,
+        crate::object_ids::ColumnIdKind::Generation,
+        1,
+    )
+    .unwrap()
+    .start();
+    let blocks =
+        [1, 2, 3].map(|id| round14_seal(&engine, "default.t", &[vec![Cell::Int(id)]], generation));
+    let rows = sql(&mut session, "SELECT id FROM t WHERE dt >= '2025-01-01 00:00:00' AND ts < '2026-01-01 00:00:00' AND tm >= '12:00:00' AND k < 3").rows;
+    assert_eq!(rows, vec![vec![Cell::Int(2)]]);
+    assert_eq!(round14_trace().0, vec![blocks[1]]);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
