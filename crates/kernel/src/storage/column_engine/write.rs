@@ -10,20 +10,8 @@ use std::{io, mem::size_of};
 use crate::column_buffer::FRAGMENT_HEADER;
 #[cfg(test)]
 pub(crate) use crate::column_buffer::{BufferError, Mutation, WriteBuffer};
-use crate::column_buffer::{FragmentRef, encode_fragment, invalid, visit_fragment};
+use crate::column_buffer::{FragmentRef, invalid, visit_fragment};
 pub(crate) use crate::column_buffer::{PrivateWrites, StagedRow};
-
-impl FragmentRef {
-    fn key(&self) -> Vec<u8> {
-        private_key(
-            self.tenant,
-            self.table,
-            self.owner,
-            self.generation,
-            self.piece,
-        )
-    }
-}
 
 /// Reads only an explicitly held reference; ordinary catalog scans never look
 /// at private keys. `max_bytes` limits the encoded record, not returned rows.
@@ -32,6 +20,16 @@ pub(crate) fn read_fragment(
     reference: &FragmentRef,
     max_bytes: usize,
 ) -> io::Result<Vec<StagedRow>> {
+    debug_assert_eq!(
+        reference.key(),
+        private_key(
+            reference.tenant,
+            reference.table,
+            reference.owner,
+            reference.generation,
+            reference.piece
+        )
+    );
     if reference.bytes > max_bytes {
         return Err(io::Error::other("fragment exceeds read budget"));
     }
@@ -49,78 +47,6 @@ impl PrivateWrites {
     fn stage(&mut self, db: &Database) -> io::Result<()> {
         let tx = db.begin_write()?;
         self.stage_in(&tx)
-    }
-    /// Stage through an existing lease. A failed synchronous write has an
-    /// uncertain outcome: retain the buffer and reopen before retrying its ID.
-    pub(crate) fn stage_in(&mut self, tx: &WriteTransaction) -> io::Result<()> {
-        if self.pending {
-            return Err(io::Error::other(
-                "fragment commit outcome must be resolved before publish",
-            ));
-        }
-        if self.buffer.len() == 0 {
-            return Ok(());
-        }
-        if self.fragments.len() == self.fragment_limit {
-            return Err(io::Error::other("fragment reference budget exhausted"));
-        }
-        let next_piece = self
-            .next_piece
-            .checked_add(1)
-            .ok_or_else(|| invalid("fragment IDs exhausted"))?;
-        let (tenant, table, owner, generation, piece) = (
-            self.tenant,
-            self.table,
-            self.owner,
-            self.generation,
-            self.next_piece,
-        );
-        let max_bytes = self.fragment_bytes;
-        let mut staged = None;
-        let mut attempted_commit = false;
-        let result = self.buffer.flush(|rows| {
-            let bytes = encode_fragment(rows, max_bytes)?;
-            let first_sequence = rows
-                .iter()
-                .map(|row| row.sequence)
-                .min()
-                .ok_or_else(|| invalid("empty fragment"))?;
-            let end_sequence = rows
-                .iter()
-                .map(|row| row.sequence)
-                .max()
-                .and_then(|v| v.checked_add(1))
-                .ok_or_else(|| invalid("invalid fragment sequence"))?;
-            let reference = FragmentRef {
-                tenant,
-                table,
-                owner,
-                generation,
-                piece,
-                bytes: bytes.len(),
-                checksum: crc32fast::hash(&bytes),
-                first_sequence,
-                end_sequence,
-            };
-            match tx.column_stage_private(&reference.key(), &bytes) {
-                Ok(()) => {}
-                Err(error) => {
-                    attempted_commit = error.kind() == io::ErrorKind::Other;
-                    return Err(error);
-                }
-            }
-            staged = Some(reference);
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.pending |= attempted_commit;
-            return Err(error);
-        }
-        self.fragments
-            .push(staged.expect("nonempty fragment staged"));
-        self.next_piece = next_piece;
-        self.pending = false;
-        Ok(())
     }
     /// Collect one final mutation per row. max_rows and max_bytes bound all input
     /// mutations, before deduplication. The caller also budgets Vec spare capacity,
@@ -268,6 +194,94 @@ impl PrivateWrites {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column_buffer::encode_fragment;
+
+    #[test]
+    fn private_fragment_key_matches_column_format() {
+        let reference = FragmentRef {
+            tenant: 0x0102,
+            table: 0x0304,
+            owner: 0x0506,
+            generation: 0x0708,
+            piece: 0x090a,
+            bytes: 0,
+            checksum: 0,
+            first_sequence: 0,
+            end_sequence: 0,
+        };
+        let key = reference.key();
+        assert_eq!(key.len(), 38);
+        assert_eq!(&key[..2], &[1, 8]);
+        assert_eq!(key, private_key(0x0102, 0x0304, 0x0506, 0x0708, 0x090a));
+    }
+
+    #[test]
+    fn private_fragment_current_read_and_synchronous_cleanup() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        let old_view = db.begin_read().unwrap();
+        let mut writes = PrivateWrites::new(
+            1,
+            2,
+            3,
+            4,
+            false,
+            2,
+            2 * size_of::<StagedRow>() + 32,
+            2,
+            256,
+        )
+        .unwrap();
+        writes.push(mutation(1, b"", Some(b"one"))).unwrap();
+        writes.stage_in(&tx).unwrap();
+        let reference = &writes.fragments()[0];
+        assert!(old_view.column_get(reference.key()).unwrap().is_none());
+        assert_eq!(
+            tx.column_read_private(reference, 256).unwrap()[0]
+                .mutation
+                .value
+                .as_deref(),
+            Some(b"one".as_slice())
+        );
+        assert!(
+            tx.column_read_private(reference, reference.bytes - 1)
+                .is_err()
+        );
+        let mut bad = reference.clone();
+        bad.checksum ^= 1;
+        assert!(tx.column_read_private(&bad, 256).is_err());
+        tx.column_delete_private(writes.fragments()).unwrap();
+        assert!(tx.column_read_private(reference, 256).is_err());
+    }
+
+    #[test]
+    fn uncertain_private_cleanup_freezes_auxiliary_writes() {
+        let db = Database::builder()
+            .create_with_backend(crate::kv::backends::InMemoryBackend::new())
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut writes =
+            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 2, 256).unwrap();
+        writes.push(mutation(1, b"", Some(b"one"))).unwrap();
+        writes.stage_in(&tx).unwrap();
+        tx.fail_after_column_sync_for_test();
+        assert!(tx.column_delete_private(writes.fragments()).is_err());
+        assert!(
+            tx.column_reserve_ids(0, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("reopen")
+        );
+        assert!(
+            tx.column_delete_private(writes.fragments())
+                .unwrap_err()
+                .to_string()
+                .contains("reopen")
+        );
+    }
+
     fn mutation(id: u64, key: &[u8], value: Option<&[u8]>) -> Mutation {
         Mutation {
             row_id: id,

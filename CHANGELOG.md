@@ -3301,3 +3301,10 @@
 
 - Added the bounded same-database `DATA BRANCH CREATE TABLE dst FROM src` path with independent target and internal protection copies, table-ID edges, and format v81 validation. Explicit transactions, disabled autocommit, prepared statements, non-administrators, advanced syntax, non-primary-key tables and foreign keys are rejected. MO's branch quota and catalog projections, diff, merge, PITR and protection reclamation remain unsupported.
 - Validation: RocksDB targeted SQL and snapshot regression tests, protected-base/version checks, injected failures and process kills at three creation stages, and a private-loopback MySQL client/restart probe passed. `make check` and inventory are blocked by existing dependency cycles; full storage durability and power-loss recovery are not certified. Detailed evidence is in the task RESULT.md.
+
+### 2026-11-27 — 列式 SQL 私有写集分片候选
+
+- Added：列式事务批次同步溢写、跨片段保存点及读己之写；SQL 发布逐批归并末态，事务结束清理已知片段。
+- Changed：点查、扫描和列批查询按私有写集覆盖快照，存在私有行时批查询暂不裁剪块；私有键构造下沉公共缓冲模块。
+- Validation：真实 RocksDB 列相关定向回归及提交前强杀重开测试通过；65,540 行 LOCAL 导入在提交和重开后通过计数及点查。完整检查以本轮验收日志为准。
+- Limitations：归并和点查可能重复扫描片段，片段身份有上限；崩溃孤儿不自动回收，满盘与真实断电未验证。

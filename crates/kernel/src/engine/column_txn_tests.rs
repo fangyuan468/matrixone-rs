@@ -11,6 +11,340 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_sql_spills_savepoints_commit_and_cleanup() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join(format!(
+            "spill-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    let mut reader_rc = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut reader, "BEGIN");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(
+        &mut reader_rc,
+        "SET SESSION transaction_isolation = 'READ-COMMITTED'",
+    );
+    sql(&mut reader_rc, "BEGIN");
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40),(5,50),(6,60),(7,70),(8,80),(9,90),(10,100),(11,110),(12,120)",
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("missing SQL write transaction");
+    };
+    assert!(tx.sql_private_fragment_count_for_test() >= 3);
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*), SUM(v) FROM t").rows,
+        vec![vec![Cell::Int(12), Cell::Int(780)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut reader_rc, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    sql(&mut writer, "SAVEPOINT s");
+    sql(&mut writer, "UPDATE t SET v=31 WHERE id=3");
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES (17,170),(18,180),(19,190)",
+    );
+    sql(&mut writer, "UPDATE t SET v=32 WHERE id=3");
+    sql(&mut writer, "DELETE FROM t WHERE id=4");
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES (13,130),(14,140),(15,150),(16,160)",
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("missing SQL writer");
+    };
+    assert!(tx.sql_private_fragment_count_for_test() >= 5);
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(32)]]
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT s");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    sql(&mut writer, "UPDATE t SET v=33 WHERE id=3");
+    sql(&mut writer, "DELETE FROM t WHERE id=4");
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(&mut reader_rc, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+    sql(&mut reader, "COMMIT");
+    sql(&mut reader_rc, "COMMIT");
+    let snapshot = engine.db.begin_read().unwrap();
+    assert_eq!(
+        snapshot.column_page(&[1, 8], &[1, 8], 100).unwrap().count(),
+        0
+    );
+    drop(snapshot);
+    drop(writer);
+    drop(reader);
+    drop(reader_rc);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=3").rows,
+        vec![vec![Cell::Int(33)]]
+    );
+    assert!(
+        sql(&mut session, "SELECT v FROM t WHERE id=4")
+            .rows
+            .is_empty()
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_spilled_load_composite_keys_and_rollback() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join(format!(
+            "spill-load-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(
+        &mut writer,
+        "CREATE TABLE t(a INT, b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(&mut writer, "BEGIN");
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    writer
+        .execute_local(
+            load,
+            Box::new(std::io::Cursor::new(
+                b"1,1,11\n1,2,12\n1,3,13\n1,4,14\n2,1,21\n2,2,22\n2,3,23\n2,4,24\n",
+            )),
+        )
+        .unwrap();
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    assert!(tx.sql_private_fragment_count_for_test() >= 2);
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE a=2 AND b=3").rows,
+        vec![vec![Cell::Int(23)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut writer, "SAVEPOINT outer_s");
+    sql(&mut writer, "UPDATE t SET v=99 WHERE a=2 AND b=3");
+    sql(&mut writer, "SAVEPOINT inner_s");
+    sql(&mut writer, "DELETE FROM t WHERE a=1 AND b=1");
+    sql(&mut writer, "RELEASE SAVEPOINT inner_s");
+    assert!(
+        writer
+            .execute("INSERT INTO t VALUES(3,1,31),(1,2,999)", &[], false)
+            .is_err()
+    );
+    assert!(
+        sql(&mut writer, "SELECT v FROM t WHERE a=3 AND b=1")
+            .rows
+            .is_empty()
+    );
+    sql(&mut writer, "ROLLBACK TO SAVEPOINT outer_s");
+    assert_eq!(
+        sql(&mut writer, "SELECT v FROM t WHERE a=2 AND b=3").rows,
+        vec![vec![Cell::Int(23)]]
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    let snapshot = engine.db.begin_read().unwrap();
+    assert_eq!(
+        snapshot.column_page(&[1, 8], &[1, 8], 100).unwrap().count(),
+        0
+    );
+    drop(snapshot);
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(writer);
+    drop(reader);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_spill_corruption_rejects_commit_and_cleans_up() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join(format!("spill-corrupt-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)",
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    tx.corrupt_sql_private_for_test().unwrap();
+    assert!(writer.execute("COMMIT", &[], false).is_err());
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    assert_eq!(
+        snapshot.column_page(&[1, 8], &[1, 8], 100).unwrap().count(),
+        0
+    );
+    drop(snapshot);
+    drop(writer);
+    drop(reader);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_spill_inconsistent_original_version_rejects_commit() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join(format!("spill-version-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "BEGIN");
+    sql(
+        &mut writer,
+        "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)",
+    );
+    let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    let mut first = None;
+    tx.for_each_column_row(|tenant, table, index, row| {
+        if first.is_none() {
+            first = Some((tenant, table, index, row));
+        }
+        Ok(())
+    })
+    .unwrap();
+    let (tenant, table, index, mut row) = first.unwrap();
+    row.expected = Some(9);
+    tx.stage_column_row(tenant, table, index, row).unwrap();
+    for row_id in 100_000..100_003 {
+        tx.stage_column_row(
+            tenant,
+            table,
+            index,
+            crate::rocks::ColumnRowMutation {
+                row_id,
+                expected: None,
+                sort_key: row_id.to_be_bytes().to_vec(),
+                row: None,
+            },
+        )
+        .unwrap();
+    }
+    assert!(tx.sql_private_fragment_count_for_test() >= 2);
+    let error = writer.execute("COMMIT", &[], false).unwrap_err();
+    assert!(error.message.contains("inconsistent original row version"));
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(writer);
+    drop(reader);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+#[ignore = "large real RocksDB SQL acceptance; run explicitly"]
+fn column_sql_spills_more_than_65536_rows() {
+    crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(4096);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target-r11-spill-sql/sql-test-dbs")
+        .join(format!("spill-large-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "BEGIN");
+    let input = (1..=65_540)
+        .map(|n| format!("{n},{n}\n"))
+        .collect::<String>();
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    session
+        .execute_local(load, Box::new(std::io::Cursor::new(input)))
+        .unwrap();
+    let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    assert!(tx.sql_private_fragment_count_for_test() >= 16);
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=65540").rows,
+        vec![vec![Cell::Int(65_540)]]
+    );
+    sql(&mut session, "COMMIT");
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(65_540)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id=65540").rows,
+        vec![vec![Cell::Int(65_540)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_row_lock_candidate_is_explicitly_exclusive() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r7/sql-test-dbs")
@@ -1885,7 +2219,14 @@ fn column_sql_explicit_transaction_survives_process_kill() {
         sql(&mut session, "BEGIN");
         sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
         sql(&mut session, "SAVEPOINT s");
-        sql(&mut session, "INSERT INTO t VALUES(3,30)");
+        sql(
+            &mut session,
+            "INSERT INTO t VALUES(3,30),(4,40),(5,50),(6,60),(7,70),(8,80),(9,90),(10,100)",
+        );
+        let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+            panic!("missing SQL write transaction");
+        };
+        assert!(tx.sql_private_fragment_count_for_test() >= 2);
         sql(&mut session, "ROLLBACK TO SAVEPOINT s");
         sql(&mut session, "COMMIT");
         assert_eq!(std::env::var(MODE_ENV).unwrap(), "after");
@@ -1955,6 +2296,12 @@ fn column_sql_explicit_transaction_survives_process_kill() {
             }
         );
         let snapshot = engine.db.begin_read().unwrap();
+        let private_count = snapshot.column_page(&[1, 8], &[1, 8], 100).unwrap().count();
+        if mode == "before" {
+            assert!(private_count >= 2);
+        } else {
+            assert_eq!(private_count, 0);
+        }
         let catalog = snapshot.open_table(CATALOG).unwrap();
         let encoded = catalog.get("default.t").unwrap().unwrap();
         let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
@@ -1981,6 +2328,11 @@ fn column_sql_explicit_transaction_survives_process_kill() {
         drop(encoded);
         drop(catalog);
         drop(snapshot);
+        sql(&mut session, "INSERT INTO t VALUES(42,420)");
+        assert_eq!(
+            sql(&mut session, "SELECT v FROM t WHERE id=42").rows,
+            vec![vec![Cell::Int(420)]]
+        );
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();

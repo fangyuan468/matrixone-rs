@@ -1038,8 +1038,13 @@ thread_local! {
 }
 
 fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
-    let rows = tx.column_rows().map_err(storage)?;
-    if rows.is_empty() {
+    let mut has_rows = false;
+    tx.for_each_column_row(|_, _, _, row| {
+        has_rows |= row.expected.is_some() || row.row.is_some();
+        Ok(())
+    })
+    .map_err(|error| Error::new(1105, "HY000", format!("commit rejected: {error}")))?;
+    if !has_rows {
         return tx
             .commit()
             .map_err(|e| storage(format!("commit outcome unknown: {e}")));
@@ -1052,19 +1057,12 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
     .start();
     let outcome =
         crate::storage::column_mvcc::Publisher::publish_in(tx, id, None, None, |tx, seq| {
-            for (tenant, table, index, row) in rows {
+            tx.for_each_column_row(|tenant, table, index, row| {
                 if row.expected.is_none() && row.row.is_none() {
-                    continue;
+                    return Ok(());
                 }
-                crate::storage::column_layout::commit_row(
-                    tx,
-                    tenant,
-                    table,
-                    Some(index),
-                    seq,
-                    row,
-                )?;
-            }
+                crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)
+            })?;
             #[cfg(test)]
             if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
                 return Err(std::io::Error::other(

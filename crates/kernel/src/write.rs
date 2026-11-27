@@ -2536,7 +2536,6 @@ fn apply_referential_writes(
         let snapshot = tx.column_read_snapshot();
         let read =
             crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
-        let private = tx.column_rows().map_err(storage)?;
         if root.operation != ReferentialOperation::Insert {
             if root.changes.is_empty() {
                 return Ok(0);
@@ -2553,13 +2552,11 @@ fn apply_referential_writes(
                     .get(key)
                     .ok_or_else(|| storage("column write source disappeared"))?;
                 let sort_key = crate::storage::column_format::sort_key(&primary_kinds, old)?;
-                let pending = private.iter().find(|(t, relation, _, row)| {
-                    *t == tenant
-                        && *relation == table
-                        && row.sort_key == sort_key
-                        && row.row.is_some()
-                });
-                let (row_id, expected) = if let Some((_, _, _, row)) = pending {
+                let pending = tx
+                    .column_row_by_key(tenant, table, index, &sort_key)
+                    .map_err(storage)?;
+                let (row_id, expected) = if let Some(row) = pending.filter(|row| row.row.is_some())
+                {
                     (row.row_id, row.expected)
                 } else {
                     let (row_id, seq) = crate::storage::column_layout::lookup(
@@ -2603,14 +2600,11 @@ fn apply_referential_writes(
                 .map(|&i| row[i].clone())
                 .collect::<Vec<_>>();
             let key = crate::storage::column_format::sort_key(&primary_kinds, &primary_values)?;
-            let mut pending = private
-                .iter()
-                .filter(|(t, relation, _, pending)| {
-                    *t == tenant && *relation == table && pending.sort_key == key
-                })
-                .peekable();
-            if if pending.peek().is_some() {
-                pending.any(|(_, _, _, pending)| pending.row.is_some())
+            let pending = tx
+                .column_row_by_key(tenant, table, index, &key)
+                .map_err(storage)?;
+            if if let Some(pending) = pending {
+                pending.row.is_some()
             } else {
                 crate::storage::column_layout::lookup(
                     &read, tenant, table, index, &key, 100_000, MAX_SCAN,
