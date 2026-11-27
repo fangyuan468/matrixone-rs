@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-27 — MOBJ v2 尾目录、格式 84/85 热行 v2 门禁、安全物理 GC 与私有片段下沉（第十轮合流）
+
+- Added：`.mobj` v2 尾部目录索引（按目录槽号 O(1) 定位并校验单列，保留 v1 兼容读）；`ReadTransaction` 物理快照水位登记、未决封存 RAII 租约及两阶段排他安全对象回收（WAL 同步后再判定并删除不可达已退役/孤儿 `.mobj`）。
+- Changed：新列库启用格式 85 默认写 `MLAY v2` 紧凑二进制热行与 `MOBJ v2` 尾目录对象，已有格式 84 保持 v1 写入与旧 reader 兼容；将 `FragmentRef`、`MWRT` v2 编解码及 `PrivateWrites` 缓冲与保存点状态下沉到 `column_buffer`（零模块依赖环）。
+- Validation：合流后通过完整 `make check`（Python 检查、格式、严格 Clippy、Rust 全量测试、release 构建、Go race/vet 与版本检查）与 `make inventory`（无模块依赖环）。
+- Limitations：GC 在存在活动读快照或持久根时返回 `WouldBlock` 暂停；无后台自动封存、块合并或调度；SQL 大事务流式溢写提交入口尚未接通 `engine.rs::commit_sql_write`；满盘与真实断电未验证。
+
 ### 2026-11-27 — 列批扫描、多类型复合主键与冷热分离存储（第九轮合流）
 
 - Added：候选列布局支持现有列格式的非主键字段类型以及标量复合主键；点查和事务写集使用组合排序键，部分主键前缀暂以扫描复验。新表维护快照一致的活跃热行索引，新增热行紧凑二进制 v2 编解码候选（默认仍写 v1 JSON）。
@@ -3294,14 +3301,3 @@
 
 - Added the bounded same-database `DATA BRANCH CREATE TABLE dst FROM src` path with independent target and internal protection copies, table-ID edges, and format v81 validation. Explicit transactions, disabled autocommit, prepared statements, non-administrators, advanced syntax, non-primary-key tables and foreign keys are rejected. MO's branch quota and catalog projections, diff, merge, PITR and protection reclamation remain unsupported.
 - Validation: RocksDB targeted SQL and snapshot regression tests, protected-base/version checks, injected failures and process kills at three creation stages, and a private-loopback MySQL client/restart probe passed. `make check` and inventory are blocked by existing dependency cycles; full storage durability and power-loss recovery are not certified. Detailed evidence is in the task RESULT.md.
-
-### 2026-11-27 — 列引擎第十轮对象、格式和保守回收候选
-
-- Added：MOBJ v2 带校验尾目录、物理快照水位登记、封存租约和保守对象回收入口。
-- Changed：新列库格式 85 默认写 MLAY v2/MOBJ v2；已有格式 84 保持 v1 写入和旧 reader 兼容。新库初始化同事务准备高版本 SQL 元数据。
-- Validation：实际执行的测试及退出码以本轮协调目录 RESULT 或 BLOCKED 为准。
-- Limitations：GC 在任何活动快照或持久根存在时暂停；无后台调度、限速或回收账本。目录一次读取但校验与查找随项数增长，真实断电和满盘尚未验证。
-
-第十轮尾目录最终使用引用中的槽号及逐项校验，单列定位和目录读取为常数大小；完整对象检查仍需逐列验证。本条取代前述目录线性读取限制。
-
-GC 判定前在排他保护内同步 RocksDB WAL，避免以先前结果未知但尚未同步的可见目录作为物理删除依据；同步失败会拒绝回收。
