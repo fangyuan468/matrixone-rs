@@ -340,6 +340,31 @@ pub(crate) struct PrunePredicate {
 }
 
 impl PrunePredicate {
+    /// Admit only values whose encoded order and equality match SQL comparison.
+    pub(crate) fn supports(kind: &crate::types::Kind, value: &crate::types::Cell) -> bool {
+        use crate::types::{Cell, Kind};
+        let compatible = match (kind, value) {
+            (Kind::Bool, Cell::Int(v)) => matches!(v, 0 | 1),
+            (Kind::Int8, Cell::Int(v)) => i8::try_from(*v).is_ok(),
+            (Kind::Int16, Cell::Int(v)) => i16::try_from(*v).is_ok(),
+            (Kind::Int24, Cell::Int(v)) => (-(1 << 23)..(1 << 23)).contains(v),
+            (Kind::Int32, Cell::Int(v)) => i32::try_from(*v).is_ok(),
+            (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_)) => true,
+            (Kind::Uint8, Cell::Int(v)) => u8::try_from(*v).is_ok(),
+            (Kind::Uint16, Cell::Int(v)) => u16::try_from(*v).is_ok(),
+            (Kind::Uint24, Cell::Int(v)) => (0..(1 << 24)).contains(v),
+            (Kind::Uint32, Cell::Int(v)) => u32::try_from(*v).is_ok(),
+            (Kind::Date, Cell::Date(v)) => crate::date::parse(v).as_ref() == Some(v),
+            (Kind::DateTime(_), Cell::DateTime(v)) => crate::datetime::primary(v).is_ok(),
+            (Kind::Timestamp(_), Cell::Timestamp(v)) => crate::timestamp::primary(v).is_ok(),
+            (Kind::Time(_), Cell::Time(_)) => true,
+            (Kind::Decimal(..), Cell::Decimal(_)) => true,
+            (Kind::Float | Kind::Float32, Cell::Float(v)) => v.is_finite(),
+            (kind, Cell::Text(_)) if kind.is_text() => true,
+            _ => false,
+        };
+        compatible && super::column_format::sort_key_field(kind, value).is_ok()
+    }
     /// Use only a unique entry for the exact column and snapshot schema.
     #[allow(dead_code)]
     pub(crate) fn may_match_block(
@@ -377,7 +402,6 @@ impl PrunePredicate {
     #[allow(dead_code)]
     pub(crate) fn may_match(&self, rows: u32, encoded_stats: Option<&[u8]>) -> bool {
         use super::column_format as format;
-        use crate::types::{Cell, Kind};
         let Some(stats) = encoded_stats.and_then(|s| format::decode_stats(s, rows).ok()) else {
             return true;
         };
@@ -393,14 +417,7 @@ impl PrunePredicate {
                     | PruneOp::Ge(v) => v,
                     _ => unreachable!(),
                 };
-                // Only exact integer comparisons are established here. In
-                // particular, text collations and mixed numeric coercions are
-                // not inferred from the storage representation.
-                if !matches!(
-                    (&self.kind, value),
-                    (Kind::Int, Cell::Int(_)) | (Kind::Uint64, Cell::UInt(_))
-                ) && !matches!((&self.kind, value), (Kind::Int32, Cell::Int(v)) if i32::try_from(*v).is_ok())
-                {
+                if !Self::supports(&self.kind, value) {
                     return true;
                 }
                 let Ok(key) = format::sort_key_field(&self.kind, value) else {
@@ -887,6 +904,60 @@ mod rocks_scan_tests {
     use crate::storage::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
     use crate::types::{Cell, Field, Kind, Schema};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn prune_exact_decimal_text_and_float_boundaries() {
+        use PruneOp::*;
+        for kind in [Kind::Decimal(10, 2), Kind::Decimal(65, 2)] {
+            let values = [
+                Cell::Decimal("-10.50".into()),
+                Cell::Decimal("-2.10".into()),
+                Cell::Decimal("1.00".into()),
+            ];
+            let encoded = format::encode_column(&kind, 1, &values).unwrap();
+            let stats = format::encode_stats(&encoded.stats).unwrap();
+            let check = |op| {
+                PrunePredicate {
+                    column_id: 1,
+                    kind: kind.clone(),
+                    op,
+                }
+                .may_match(3, Some(&stats))
+            };
+            assert!(check(Eq(Cell::Decimal("01.0".into()))));
+            assert!(check(Eq(Cell::Decimal("-2.1".into()))));
+            assert!(!check(Lt(Cell::Decimal("-10.50".into()))));
+            assert!(check(Eq(Cell::Decimal("1.001".into())))); // nonrepresentable: keep
+        }
+        let encoded = format::encode_column(&Kind::Float, 1, &[Cell::Float(-0.0)]).unwrap();
+        let stats = format::encode_stats(&encoded.stats).unwrap();
+        for value in [0.0, -0.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                PrunePredicate {
+                    column_id: 1,
+                    kind: Kind::Float,
+                    op: Eq(Cell::Float(value))
+                }
+                .may_match(1, Some(&stats))
+            );
+        }
+        let kind = Kind::Varchar(20);
+        let encoded = format::encode_column(
+            &kind,
+            1,
+            &[Cell::Text("A\0a".into()), Cell::Text("é".into())],
+        )
+        .unwrap();
+        let stats = format::encode_stats(&encoded.stats).unwrap();
+        assert!(
+            PrunePredicate {
+                column_id: 1,
+                kind,
+                op: Eq(Cell::Text("A\0a".into()))
+            }
+            .may_match(2, Some(&stats))
+        );
+    }
 
     #[test]
     fn int32_statistics_keep_out_of_range_and_handle_null_and_boundaries() {

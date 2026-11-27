@@ -3369,7 +3369,7 @@ fn execute_node(
                         cancel,
                         projection,
                         &|zones, _| prefilter.date_may_match(zones),
-                        None,
+                        &[],
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -4323,7 +4323,9 @@ fn execute_node(
                 });
                 let column_prune = batch_predicate
                     .as_ref()
-                    .and_then(|(filter, schema)| filter.column_prune(schema));
+                    .map_or_else(Vec::new, |(filter, schema)| {
+                        filter.column_prune(schema, context)
+                    });
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4354,7 +4356,7 @@ fn execute_node(
                     cancel,
                     projection,
                     &|zones, _| !matches!(mode, Mode::Inner) || prefilter.date_may_match(zones),
-                    column_prune.as_ref(),
+                    &column_prune,
                     &mut |batch| {
                         check_cancel(cancel)?;
                         // The scanner bounds batches to BATCH_ROWS. Keeping the

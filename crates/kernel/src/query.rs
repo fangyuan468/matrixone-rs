@@ -655,15 +655,46 @@ where
                         batches(rows)
                     }
                     Some(search) => search.for_each_row(view, name, cancel, emit),
-                    None if materialize || materialize_nested_read => batches(view.rows(
-                        name,
-                        cancel,
-                        crate::expr::primary_key(
-                            select.selection.as_ref(),
-                            input_schema.as_ref().unwrap(),
-                            context,
-                        ),
-                    )?),
+                    None if materialize || materialize_nested_read => {
+                        let schema = input_schema.as_ref().unwrap();
+                        if view.column_table(name)?.is_none() {
+                            return batches(view.rows(
+                                name,
+                                cancel,
+                                crate::expr::primary_key(
+                                    select.selection.as_ref(),
+                                    schema,
+                                    context,
+                                ),
+                            )?);
+                        }
+                        let column_prune =
+                            select.selection.as_ref().map_or_else(Vec::new, |expr| {
+                                crate::expr::CompiledFilter::column_prune_expr(
+                                    expr, schema, context,
+                                )
+                            });
+                        let mut rows = Vec::new();
+                        view.scan_rows(
+                            name,
+                            cancel,
+                            crate::storage::RowScan {
+                                point: crate::expr::primary_key(
+                                    select.selection.as_ref(),
+                                    schema,
+                                    context,
+                                ),
+                                column_prune: &column_prune,
+                                ..Default::default()
+                            },
+                            None,
+                            &mut |row| {
+                                rows.push(row);
+                                Ok(true)
+                            },
+                        )?;
+                        batches(rows)
+                    }
                     None => {
                         let schema = input_schema.as_ref().unwrap();
                         if let (Some(candidate), Some(subqueries)) =
@@ -711,6 +742,12 @@ where
                                 return Ok(());
                             }
                         }
+                        let column_prune =
+                            select.selection.as_ref().map_or_else(Vec::new, |expr| {
+                                crate::expr::CompiledFilter::column_prune_expr(
+                                    expr, schema, context,
+                                )
+                            });
                         let primary = crate::expr::primary_key_prefix(
                             select.selection.as_ref(),
                             schema,
@@ -761,6 +798,7 @@ where
                                     ascending: order,
                                     projection: scan_projection.as_deref(),
                                     reuse,
+                                    column_prune: &column_prune,
                                 },
                                 Some(crate::storage::ScanPrefilter {
                                     projection: prefilter_projection,
@@ -769,16 +807,21 @@ where
                                 emit,
                             )
                         } else {
-                            view.for_each_row(
+                            view.scan_rows(
                                 name,
                                 cancel,
-                                crate::expr::primary_key(
-                                    select.selection.as_ref(),
-                                    schema,
-                                    context,
-                                ),
-                                order,
-                                scan_projection.as_deref(),
+                                crate::storage::RowScan {
+                                    point: crate::expr::primary_key(
+                                        select.selection.as_ref(),
+                                        schema,
+                                        context,
+                                    ),
+                                    ascending: order,
+                                    projection: scan_projection.as_deref(),
+                                    reuse: None,
+                                    column_prune: &column_prune,
+                                },
+                                None,
                                 emit,
                             )
                         }
@@ -856,9 +899,10 @@ where
                         let mut input_batches = 0usize;
                         let mut input_rows = 0usize;
                         let mut selected_rows = 0usize;
-                        let column_prune = batch_selection
-                            .as_ref()
-                            .and_then(|filter| filter.column_prune(schema_ref));
+                        let column_prune =
+                            batch_selection.as_ref().map_or_else(Vec::new, |filter| {
+                                filter.column_prune(schema_ref, context)
+                            });
                         if plan.has_groups() {
                             let result = plan.execute_group_batches(
                                 |input| {
@@ -874,7 +918,7 @@ where
                                                 )
                                             })
                                         },
-                                        column_prune.as_ref(),
+                                        &column_prune,
                                         &mut |batch| {
                                             let selected = if let Some(selection) = &batch_selection
                                             {
@@ -936,7 +980,7 @@ where
                                                 )
                                             })
                                         },
-                                        column_prune.as_ref(),
+                                        &column_prune,
                                         &mut |batch| {
                                             input_batches += 1;
                                             input_rows += batch.rows();
