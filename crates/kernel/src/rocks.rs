@@ -632,6 +632,7 @@ struct ColumnFragmentBounds {
 #[cfg(test)]
 thread_local! {
     static SQL_COLUMN_SPILL_ROWS: Cell<usize> = const { Cell::new(4) };
+    static SQL_COLUMN_MERGE_READS: Cell<usize> = const { Cell::new(0) };
 }
 impl Drop for SqlColumnPending {
     fn drop(&mut self) {
@@ -662,6 +663,10 @@ impl WriteTransaction {
     #[cfg(test)]
     pub(crate) fn set_sql_spill_rows_for_test(rows: usize) {
         SQL_COLUMN_SPILL_ROWS.with(|limit| limit.set(rows));
+    }
+    #[cfg(test)]
+    pub(crate) fn take_sql_merge_reads_for_test() -> usize {
+        SQL_COLUMN_MERGE_READS.with(|count| count.replace(0))
     }
     #[cfg(test)]
     pub(crate) fn sql_private_fragment_count_for_test(&self) -> usize {
@@ -726,9 +731,8 @@ impl WriteTransaction {
         key.extend_from_slice(&row.sort_key);
         let value = row
             .row
-            .map(|row| serde_json::to_vec(&row))
-            .transpose()
-            .map_err(io::Error::other)?;
+            .map(|row| crate::column_buffer::encode_row(&row))
+            .transpose()?;
         let mut mutation = Mutation {
             row_id: row.row_id,
             sort_key: key.into_boxed_slice(),
@@ -760,7 +764,7 @@ impl WriteTransaction {
             .map_err(|_| io::Error::other("fragment bounds allocation failed"))?;
         let rows = &writes.buffer.rows;
         fn prefix(row: &crate::column_buffer::StagedRow) -> &[u8] {
-            &row.mutation.sort_key[..row.mutation.sort_key.len().min(32)]
+            &row.mutation.sort_key
         }
         let min_key = rows
             .iter()
@@ -833,10 +837,8 @@ impl WriteTransaction {
                 consider(row)?;
             }
         }
-        for row in &writes.buffer.rows {
-            if row.mutation.row_id == row_id {
-                consider(row.clone())?;
-            }
+        for row in writes.buffer.by_row_id(row_id) {
+            consider(row.clone())?;
         }
         latest.map(Self::decode_column_row).transpose()
     }
@@ -859,11 +861,11 @@ impl WriteTransaction {
             ));
         }
         let mut deleted = None;
-        let mut search = Vec::with_capacity(32);
+        let mut search = Vec::with_capacity(24 + sort_key.len());
         search.extend_from_slice(&tenant.to_be_bytes());
         search.extend_from_slice(&table.to_be_bytes());
         search.extend_from_slice(&index.to_be_bytes());
-        search.extend_from_slice(&sort_key[..sort_key.len().min(8)]);
+        search.extend_from_slice(sort_key);
         let mut consider =
             |row: &crate::column_buffer::StagedRow| -> Result<Option<ColumnRowMutation>> {
                 let key = &row.mutation.sort_key;
@@ -897,13 +899,19 @@ impl WriteTransaction {
             {
                 continue;
             }
-            for row in self.column_read_private(reference, writes.fragment_bytes)? {
-                if let Some(found) = consider(&row)? {
+            let rows = self.column_read_private(reference, writes.fragment_bytes)?;
+            let first =
+                rows.partition_point(|row| row.mutation.sort_key.as_ref() < search.as_slice());
+            for row in rows[first..]
+                .iter()
+                .take_while(|row| row.mutation.sort_key.as_ref() == search.as_slice())
+            {
+                if let Some(found) = consider(row)? {
                     return Ok(Some(found));
                 }
             }
         }
-        for row in &writes.buffer.rows {
+        for row in writes.buffer.by_sort_key(&search) {
             if let Some(found) = consider(row)? {
                 return Ok(Some(found));
             }
@@ -922,9 +930,8 @@ impl WriteTransaction {
         let row = staged
             .mutation
             .value
-            .map(|v| serde_json::from_slice(&v))
-            .transpose()
-            .map_err(io::Error::other)?;
+            .map(|v| crate::column_buffer::decode_row(&v))
+            .transpose()?;
         Ok((
             n(0),
             n(8),
@@ -938,15 +945,21 @@ impl WriteTransaction {
         ))
     }
 
-    /// Visit final rows using one bounded candidate batch and one decoded
-    /// fragment at a time. Each input batch is checked against all others so
-    /// the same row is emitted only at its latest visible sequence.
+    /// Merge per-fragment row-id runs, then revisit each fragment once to emit
+    /// only its latest visible version. The compact version index has a hard
+    /// memory limit independent of the size of the staged row payloads.
     pub(crate) fn for_each_column_row(
         &self,
         mut visit: impl FnMut(u64, u64, u64, ColumnRowMutation) -> Result<()>,
     ) -> Result<()> {
-        use crate::column_buffer::StagedRow;
-        use std::collections::BTreeMap;
+        use std::{cmp::Reverse, collections::BinaryHeap, mem::size_of};
+        #[derive(Clone, Copy)]
+        struct Version {
+            id: u64,
+            sequence: u64,
+            expected: Option<u64>,
+        }
+        const MERGE_BYTES: usize = 256 * 1024 * 1024;
         let pending = self.column_pending.borrow();
         let Some(pending) = pending.as_ref() else {
             return Ok(());
@@ -957,55 +970,90 @@ impl WriteTransaction {
                 "fragment commit outcome must be resolved before read",
             ));
         }
-        let chunk = |i: usize| -> Result<Vec<StagedRow>> {
-            if i == writes.fragments.len() {
-                Ok(writes.buffer.rows.clone())
-            } else {
-                self.column_read_private(&writes.fragments[i], writes.fragment_bytes)
+        let run_count = writes.fragments.len() + 1;
+        let overhead = run_count
+            .checked_mul(size_of::<Vec<Version>>() + size_of::<Reverse<(u64, u64, usize, usize)>>())
+            .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
+        if overhead > MERGE_BYTES {
+            return Err(io::Error::other("write set merge budget exceeded"));
+        }
+        let mut runs: Vec<Vec<Version>> = Vec::new();
+        runs.try_reserve_exact(run_count)
+            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+        let mut count = 0usize;
+        let mut add_run = |rows: &[crate::column_buffer::StagedRow]| -> Result<()> {
+            count = count
+                .checked_add(rows.len())
+                .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
+            // One copy in the runs and at most one in the final index.
+            let bytes = count
+                .checked_mul(2 * size_of::<Version>())
+                .and_then(|n| n.checked_add(overhead))
+                .ok_or_else(|| io::Error::other("write set merge budget overflow"))?;
+            if bytes > MERGE_BYTES {
+                return Err(io::Error::other("write set merge budget exceeded"));
             }
+            let mut run = Vec::new();
+            run.try_reserve_exact(rows.len())
+                .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+            run.extend(rows.iter().map(|r| Version {
+                id: r.mutation.row_id,
+                sequence: r.sequence,
+                expected: r.expected,
+            }));
+            run.sort_unstable_by_key(|v| (v.id, v.sequence));
+            runs.push(run);
+            Ok(())
         };
-        for i in 0..=writes.fragments.len() {
-            let rows = chunk(i)?;
-            let mut candidates = BTreeMap::<u64, (StagedRow, bool)>::new();
-            for row in rows {
-                let id = row.mutation.row_id;
-                match candidates.get_mut(&id) {
-                    Some((old, _)) => {
-                        if old.expected != row.expected {
-                            return Err(io::Error::other("inconsistent original row version"));
-                        }
-                        if old.sequence < row.sequence {
-                            *old = row;
-                        }
-                    }
-                    None => {
-                        candidates.insert(id, (row, true));
-                    }
-                }
+        for reference in &writes.fragments {
+            add_run(&self.column_read_private(reference, writes.fragment_bytes)?)?;
+        }
+        add_run(&writes.buffer.rows)?;
+        let mut heap = BinaryHeap::new();
+        heap.try_reserve_exact(run_count)
+            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+        for (i, run) in runs.iter().enumerate() {
+            if let Some(v) = run.first() {
+                heap.push(Reverse((v.id, v.sequence, i, 0usize)));
             }
-            for j in 0..=writes.fragments.len() {
-                if i == j {
-                    continue;
+        }
+        let mut latest: Vec<Version> = Vec::new();
+        latest
+            .try_reserve_exact(count)
+            .map_err(|_| io::Error::other("write set merge allocation failed"))?;
+        while let Some(Reverse((_, _, i, j))) = heap.pop() {
+            let v = runs[i][j];
+            if let Some(last) = latest.last_mut().filter(|last| last.id == v.id) {
+                if last.expected != v.expected {
+                    return Err(io::Error::other("inconsistent original row version"));
                 }
-                for row in chunk(j)? {
-                    if let Some((latest, belongs)) = candidates.get_mut(&row.mutation.row_id) {
-                        if latest.expected != row.expected {
-                            return Err(io::Error::other("inconsistent original row version"));
-                        }
-                        if latest.sequence < row.sequence {
-                            *latest = row;
-                            *belongs = false;
-                        }
-                    }
-                }
+                *last = v;
+            } else {
+                latest.push(v);
             }
-            for (_, (staged, belongs)) in candidates {
-                if !belongs {
-                    continue;
-                }
+            if let Some(next) = runs[i].get(j + 1) {
+                heap.push(Reverse((next.id, next.sequence, i, j + 1)));
+            }
+        }
+        drop(runs);
+        drop(heap);
+        let mut emit = |staged: crate::column_buffer::StagedRow| -> Result<()> {
+            let Ok(i) = latest.binary_search_by_key(&staged.mutation.row_id, |v| v.id) else {
+                return Err(io::Error::other("missing private row version"));
+            };
+            if latest[i].sequence == staged.sequence {
                 let (tenant, table, index, row) = Self::decode_column_row(staged)?;
                 visit(tenant, table, index, row)?;
             }
+            Ok(())
+        };
+        for reference in &writes.fragments {
+            for row in self.column_read_private(reference, writes.fragment_bytes)? {
+                emit(row)?;
+            }
+        }
+        for row in &writes.buffer.rows {
+            emit(row.clone())?;
         }
         Ok(())
     }

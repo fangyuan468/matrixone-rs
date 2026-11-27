@@ -229,7 +229,7 @@ mod tests {
             4,
             false,
             2,
-            2 * size_of::<StagedRow>() + 32,
+            2 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 32,
             2,
             256,
         )
@@ -262,8 +262,18 @@ mod tests {
             .create_with_backend(crate::kv::backends::InMemoryBackend::new())
             .unwrap();
         let tx = db.begin_write().unwrap();
-        let mut writes =
-            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 2, 256).unwrap();
+        let mut writes = PrivateWrites::new(
+            1,
+            2,
+            3,
+            4,
+            false,
+            1,
+            (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 32,
+            2,
+            256,
+        )
+        .unwrap();
         writes.push(mutation(1, b"", Some(b"one"))).unwrap();
         writes.stage_in(&tx).unwrap();
         tx.fail_after_column_sync_for_test();
@@ -332,7 +342,7 @@ mod tests {
                 4,
                 true,
                 4,
-                4 * size_of::<StagedRow>() + 512,
+                4 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 512,
                 4,
                 1024,
             )
@@ -500,7 +510,7 @@ mod tests {
             4,
             false,
             2,
-            2 * size_of::<StagedRow>() + 16,
+            2 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 16,
             2,
             256,
         )
@@ -542,7 +552,7 @@ mod tests {
                 7,
                 true,
                 4,
-                4 * size_of::<StagedRow>() + 64,
+                4 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 64,
                 4,
                 512,
             )
@@ -635,9 +645,18 @@ mod tests {
             .create_with_backend(InMemoryBackend::new())
             .unwrap();
         let publisher = Publisher::open(&db).unwrap();
-        let mut writes =
-            PrivateWrites::new(1, 2, 3, 4, true, 3, 3 * size_of::<StagedRow>() + 30, 2, 256)
-                .unwrap();
+        let mut writes = PrivateWrites::new(
+            1,
+            2,
+            3,
+            4,
+            true,
+            3,
+            3 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 30,
+            2,
+            256,
+        )
+        .unwrap();
         writes
             .push_with_expected(mutation(8, b"z", Some(b"old")), Some(1))
             .unwrap();
@@ -714,7 +733,7 @@ mod tests {
                 4,
                 false,
                 2,
-                2 * size_of::<StagedRow>() + 16,
+                2 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 16,
                 1,
                 128,
             )
@@ -752,7 +771,7 @@ mod tests {
             1,
             false,
             1,
-            size_of::<StagedRow>() + 4,
+            (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 4,
             1,
             FRAGMENT_HEADER,
         )
@@ -791,7 +810,7 @@ mod tests {
                         4,
                         false,
                         1,
-                        size_of::<StagedRow>() + 32,
+                        (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 32,
                         1,
                         128,
                     )
@@ -819,7 +838,18 @@ mod tests {
             std::thread::current().id()
         ));
         let make = || {
-            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 1, 128).unwrap()
+            PrivateWrites::new(
+                1,
+                2,
+                3,
+                4,
+                false,
+                1,
+                (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 32,
+                1,
+                128,
+            )
+            .unwrap()
         };
         {
             let db = Database::builder().create(&path).unwrap();
@@ -864,7 +894,18 @@ mod tests {
             std::thread::current().id()
         ));
         let make = || {
-            PrivateWrites::new(1, 2, 3, 4, false, 1, size_of::<StagedRow>() + 32, 1, 128).unwrap()
+            PrivateWrites::new(
+                1,
+                2,
+                3,
+                4,
+                false,
+                1,
+                (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 32,
+                1,
+                128,
+            )
+            .unwrap()
         };
         {
             let db = Database::builder().create(&path).unwrap();
@@ -904,7 +945,7 @@ mod tests {
 
     #[test]
     fn bounded_and_sorted_with_stable_ties() {
-        let base = 3 * size_of::<StagedRow>();
+        let base = 3 * (size_of::<StagedRow>() + 2 * size_of::<usize>());
         let mut b = WriteBuffer::new(true, 3, base + 6).unwrap();
         b.push(mutation(2, b"b", Some(b"v"))).unwrap();
         b.push(mutation(4, b"a", Some(b"v"))).unwrap();
@@ -928,7 +969,12 @@ mod tests {
 
     #[test]
     fn rollback_and_failed_flush_preserve_latest_private_mutation() {
-        let mut b = WriteBuffer::new(true, 4, 4 * size_of::<StagedRow>() + 20).unwrap();
+        let mut b = WriteBuffer::new(
+            true,
+            4,
+            4 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 20,
+        )
+        .unwrap();
         b.push(mutation(7, b"z", Some(b"old"))).unwrap();
         let point = b.savepoint();
         b.push(mutation(7, b"a", None)).unwrap();
@@ -950,7 +996,12 @@ mod tests {
 
     #[test]
     fn retry_keeps_identical_order_and_sequences() {
-        let mut b = WriteBuffer::new(true, 3, 3 * size_of::<StagedRow>() + 20).unwrap();
+        let mut b = WriteBuffer::new(
+            true,
+            3,
+            3 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 20,
+        )
+        .unwrap();
         b.push(mutation(2, b"z", Some(b"b"))).unwrap();
         b.push(mutation(2, b"a", Some(b"a"))).unwrap();
         b.push(mutation(1, b"a", None)).unwrap();
@@ -977,7 +1028,7 @@ mod tests {
 
     #[test]
     fn rollback_releases_charged_payload_without_reusing_sequence() {
-        let base = 2 * size_of::<StagedRow>();
+        let base = 2 * (size_of::<StagedRow>() + 2 * size_of::<usize>());
         let mut b = WriteBuffer::new(false, 2, base + 4).unwrap();
         let savepoint = b.savepoint();
         b.push(mutation(1, b"", Some(b"1234"))).unwrap();
@@ -1001,7 +1052,12 @@ mod tests {
             WriteBuffer::new(false, usize::MAX, usize::MAX),
             Err(BufferError::InvalidBudget)
         ));
-        let mut b = WriteBuffer::new(false, 2, 2 * size_of::<StagedRow>() + 1).unwrap();
+        let mut b = WriteBuffer::new(
+            false,
+            2,
+            2 * (size_of::<StagedRow>() + 2 * size_of::<usize>()) + 1,
+        )
+        .unwrap();
         assert_eq!(
             b.push(mutation(1, b"bad", None)).unwrap_err().0,
             BufferError::InvalidKey

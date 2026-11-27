@@ -56,11 +56,9 @@ pub(super) fn materialize(
         crate::write::protect_system_table(view, &target)?;
         let target_schema = view.schema(&target)?;
         let column_target = view.column_table(&target)?.is_some();
-        if column_target
-            && !matches!(&load.source, crate::load::LoadSource::Text(source) if source.local)
-        {
+        if column_target && !matches!(&load.source, crate::load::LoadSource::Text(_)) {
             return Err(Error::unsupported(
-                "column candidate supports LOAD DATA LOCAL text only",
+                "column candidate supports LOAD DATA text only",
             ));
         }
         if target_schema.view {

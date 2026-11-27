@@ -89,6 +89,8 @@ impl WriteTransaction {
         reference: &crate::column_buffer::FragmentRef,
         max_bytes: usize,
     ) -> Result<Vec<crate::column_buffer::StagedRow>> {
+        #[cfg(test)]
+        super::SQL_COLUMN_MERGE_READS.with(|count| count.set(count.get() + 1));
         if reference.bytes > max_bytes {
             return Err(io::Error::other("private fragment exceeds read budget"));
         }
