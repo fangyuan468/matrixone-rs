@@ -1453,6 +1453,11 @@ fn alter(
     protect_system_table(&view, &name)?;
     view.database_exists(name.split('.').next().unwrap())?;
     let old_schema = view.schema(&name)?;
+    if view.column_table(&name)?.is_some() {
+        return Err(Error::unsupported(
+            "ALTER TABLE on column tables is not implemented",
+        ));
+    }
     if old_schema.view {
         return Err(Error::new(
             20101,
@@ -2540,17 +2545,11 @@ fn apply_referential_writes(
             if root.changes.is_empty() {
                 return Ok(0);
             }
-            if root.lineage.iter().any(|(before, after)| before != after) {
-                return Err(Error::unsupported(
-                    "column primary key updates are not implemented",
-                ));
-            }
-            for (key, value) in &root.changes {
+            // Resolve every original identity before staging any deletion. A new
+            // key may be another source key in this same statement.
+            let mut originals = Vec::with_capacity(root.column_original.len());
+            for (key, old) in &root.column_original {
                 check_cancel(cancel)?;
-                let old = root
-                    .column_original
-                    .get(key)
-                    .ok_or_else(|| storage("column write source disappeared"))?;
                 let sort_key = crate::storage::column_format::sort_key(&primary_kinds, old)?;
                 let pending = tx
                     .column_row_by_key(tenant, table, index, &sort_key)
@@ -2566,11 +2565,39 @@ fn apply_referential_writes(
                     .ok_or_else(|| storage("column write source missing from index"))?;
                     (row_id, Some(seq))
                 };
-                let row = value
-                    .as_ref()
+                originals.push((key, sort_key, row_id, expected));
+            }
+            let changes = root
+                .changes
+                .iter()
+                .map(|(key, value)| (key, value))
+                .collect::<BTreeMap<_, _>>();
+            let mut inserts = Vec::new();
+            for (key, sort_key, row_id, expected) in originals {
+                let new_key = root.lineage.get(key);
+                let moved = new_key.is_some_and(|new_key| new_key != key);
+                let value = if root.operation == ReferentialOperation::Update {
+                    changes
+                        .get(new_key.ok_or_else(|| storage("missing update lineage"))?)
+                        .and_then(|value| value.as_ref())
+                } else {
+                    None
+                };
+                let mut row: Option<Row> = value
                     .map(|bytes| serde_json::from_slice(bytes))
                     .transpose()
                     .map_err(storage)?;
+                if moved {
+                    let row = row.take().ok_or_else(|| storage("missing updated row"))?;
+                    let primary = schema
+                        .primary
+                        .iter()
+                        .map(|&i| row[i].clone())
+                        .collect::<Vec<_>>();
+                    let new_sort_key =
+                        crate::storage::column_format::sort_key(&primary_kinds, &primary)?;
+                    inserts.push((new_sort_key, row));
+                }
                 tx.stage_column_row(
                     tenant,
                     table,
@@ -2579,10 +2606,52 @@ fn apply_referential_writes(
                         row_id,
                         expected,
                         sort_key,
-                        row,
+                        row: if moved { None } else { row },
                     },
                 )
                 .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+            }
+            let mut target_keys = HashSet::new();
+            for (key, row) in &inserts {
+                if !target_keys.insert(key) {
+                    return Err(duplicate_primary(&schema, row)?);
+                }
+                let pending = tx
+                    .column_row_by_key(tenant, table, index, key)
+                    .map_err(storage)?;
+                let exists = if let Some(pending) = pending {
+                    pending.row.is_some()
+                } else {
+                    crate::storage::column_layout::lookup(
+                        &read, tenant, table, index, key, 100_000, MAX_SCAN,
+                    )
+                    .map_err(storage)?
+                    .is_some()
+                };
+                if exists {
+                    return Err(duplicate_primary(&schema, row)?);
+                }
+            }
+            if !inserts.is_empty() {
+                let ids = crate::object_ids::reserve_column_ids_in(
+                    tx,
+                    crate::object_ids::ColumnIdKind::Row,
+                    inserts.len() as u64,
+                )?;
+                for ((sort_key, row), row_id) in inserts.into_iter().zip(ids) {
+                    tx.stage_column_row(
+                        tenant,
+                        table,
+                        index,
+                        crate::storage::column_layout::RowMutation {
+                            row_id,
+                            expected: None,
+                            sort_key,
+                            row: Some(row),
+                        },
+                    )
+                    .map_err(|error| Error::resource(&format!("column write set: {error}")))?;
+                }
             }
             return Ok(root.changes.len() as u64);
         }
@@ -3076,20 +3145,25 @@ fn execute_with_columns(
             };
             // Database-wide range deletion bypasses per-table DROP. Validate
             // every relation before deleting any rows, indexes or catalog.
+            let mut column_ranges = Vec::new();
             for table in &tables {
                 check_cancel(cancel)?;
                 let table_name = format!("{name}.{table}");
                 view.without_temporary().schema(&table_name)?;
-                if view.column_table(&table_name)?.is_some()
-                    && tx
+                if view.column_table(&table_name)?.is_some() {
+                    if tx
                         .history_registered(&view.key(&table_name))
                         .map_err(storage)?
-                {
-                    return Err(Error::unsupported(
-                        "DROP DATABASE containing a history-protected column table is not implemented",
-                    ));
+                    {
+                        return Err(Error::unsupported(
+                            "DROP DATABASE containing a history-protected column table is not implemented",
+                        ));
+                    }
+                    let key = view.key(&table_name);
+                    column_ranges.push((format!("{key}/"), format!("{key}0")));
                 }
             }
+            column_ranges.sort_unstable();
             tx.history_check_database_drop(
                 context.tenant,
                 crate::object_ids::database_id(tx, &view.key(&name))?,
@@ -3100,13 +3174,28 @@ fn execute_with_columns(
             check_cancel(cancel)?;
             // Once mutation starts, finish without cancellation; storage failures
             // discard the whole write transaction at the session boundary.
-            tx.open_table(ROWS)
-                .map_err(storage)?
-                .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                .map_err(storage)?;
+            let mut legacy_ranges = Vec::with_capacity(column_ranges.len() + 1);
+            let mut next = start;
+            for (column_start, column_end) in column_ranges {
+                if next < column_start {
+                    legacy_ranges.push((next, column_start));
+                }
+                next = column_end;
+            }
+            if next < end {
+                legacy_ranges.push((next, end));
+            }
+            for (start, end) in &legacy_ranges {
+                tx.open_table(ROWS)
+                    .map_err(storage)?
+                    .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                    .map_err(storage)?;
+            }
             #[cfg(test)]
             crate::ownership::checkpoint("cleanup_rows_removed")?;
-            crate::indexes::cleanup_range(tx, &start, &end)?;
+            for (start, end) in &legacy_ranges {
+                crate::indexes::cleanup_range(tx, start, end)?;
+            }
             #[cfg(test)]
             crate::ownership::checkpoint("cleanup_indexes_removed")?;
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
@@ -3401,7 +3490,11 @@ fn execute_with_columns(
                 if schema.primary.is_empty()
                     || !schema.indexes.is_empty()
                     || !schema.foreign_keys.is_empty()
-                    || schema.sequence.is_some()
+                    || schema
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .any(|(i, field)| field.auto_increment && !schema.primary.contains(&i))
                     || create.query.is_some()
                     || create.clone.is_some()
                     || schema.primary.iter().any(|&i| {
@@ -3518,6 +3611,11 @@ fn execute_with_columns(
             protect_system_table(&view, &table)?;
             view.database_exists(table.split('.').next().unwrap())?;
             let mut schema = view.schema(&table)?;
+            if view.column_table(&table)?.is_some() {
+                return Err(Error::unsupported(
+                    "secondary indexes on column tables are not implemented",
+                ));
+            }
             if schema.view {
                 return Err(Error::new(
                     20101,
@@ -3644,6 +3742,11 @@ fn execute_with_columns(
             protect_system_table(&view, &table)?;
             view.database_exists(table.split('.').next().unwrap())?;
             let mut schema = view.schema(&table)?;
+            if view.column_table(&table)?.is_some() {
+                return Err(Error::unsupported(
+                    "secondary indexes on column tables are not implemented",
+                ));
+            }
             let Some(position) = schema.indexes.iter().position(|index| index.name == name) else {
                 return if if_exists {
                     Ok(Reply::default())
@@ -3859,9 +3962,8 @@ fn execute_with_columns(
                 crate::foreign_keys::reject_drop(&view, &name)?;
                 tx.history_check_drop(&view.key(&name))
                     .map_err(history_drop_error)?;
-                if view.column_table(&name)?.is_some()
-                    && tx.history_registered(&view.key(&name)).map_err(storage)?
-                {
+                let column_table = view.column_table(&name)?.is_some();
+                if column_table && tx.history_registered(&view.key(&name)).map_err(storage)? {
                     return Err(Error::unsupported(
                         "DROP of a history-protected column table is not implemented",
                     ));
@@ -3897,15 +3999,17 @@ fn execute_with_columns(
                     }
                 }
                 check_cancel(cancel)?;
-                tx.open_table(ROWS)
-                    .map_err(storage)?
-                    .retain_in(start.as_str()..end.as_str(), |_, _| false)
-                    .map_err(storage)?;
-                #[cfg(test)]
-                crate::ownership::checkpoint("cleanup_rows_removed")?;
-                crate::indexes::cleanup_range(tx, &start, &end)?;
-                #[cfg(test)]
-                crate::ownership::checkpoint("cleanup_indexes_removed")?;
+                if !column_table {
+                    tx.open_table(ROWS)
+                        .map_err(storage)?
+                        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                        .map_err(storage)?;
+                    #[cfg(test)]
+                    crate::ownership::checkpoint("cleanup_rows_removed")?;
+                    crate::indexes::cleanup_range(tx, &start, &end)?;
+                    #[cfg(test)]
+                    crate::ownership::checkpoint("cleanup_indexes_removed")?;
+                }
                 let archived = {
                     let db = name
                         .split_once('.')
@@ -4002,6 +4106,9 @@ fn execute_with_columns(
                     return Err(Error::unsupported(
                         "TRUNCATE of a history-protected column table is not implemented",
                     ));
+                }
+                if schema.sequence.is_some() {
+                    sequences.create(tx, &mut schema, 1)?;
                 }
                 schema.id = None;
                 schema.primary_id = None;
