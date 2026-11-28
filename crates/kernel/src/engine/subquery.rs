@@ -26,6 +26,32 @@ struct ExistsFilter {
 enum ExistsFilterRows {
     Keys(HashSet<crate::join::HashKey>),
     Groups(Box<ExistsFilterGroups>),
+    NotEqual(Box<NotEqualFilter>),
+    NotEqualInteger(Box<NotEqualIntegerFilter>),
+}
+
+// Missing key means no non-NULL residual value; Some(value) is the sole
+// distinct value, and None means at least two distinct non-NULL values.
+struct NotEqualFilter {
+    rows: HashMap<crate::join::HashKey, Option<Cell>>,
+    outer: Expr,
+}
+
+// Optional read-view indexes have their own statement-wide budget, separate
+// from the mandatory subquery-result materialization limit.
+const EXISTS_HASH_BUDGET: usize = 128 * 1024 * 1024;
+
+struct NotEqualIntegerFilter {
+    rows: HashMap<u64, Option<u64>>,
+    outer: Expr,
+}
+
+fn integer_bits(value: &Cell) -> Option<u64> {
+    match value {
+        Cell::Int(value) => Some(*value as u64),
+        Cell::UInt(value) => Some(*value),
+        _ => None,
+    }
 }
 
 struct ExistsFilterGroups {
@@ -912,6 +938,7 @@ pub(super) struct Execution<'a, 'v> {
     depth: Counter<usize>,
     bytes: Counter<usize>,
     hash_bytes: Counter<usize>,
+    exists_hash_bytes: Counter<usize>,
     comparisons: Counter<usize>,
     relation_stats: RefCell<HashMap<String, crate::storage::ScanStats>>,
     scan_rows:
@@ -938,6 +965,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             depth: Counter::new(0),
             bytes: Counter::new(0),
             hash_bytes: Counter::new(0),
+            exists_hash_bytes: Counter::new(0),
             comparisons: Counter::new(0),
             relation_stats: RefCell::new(HashMap::new()),
             scan_rows: RefCell::new(HashMap::new()),
@@ -989,6 +1017,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         source: Option<&Schema>,
         row: &[Cell],
         for_in: bool,
+        scalar_exists: bool,
     ) -> Result<Option<ExistsFilter>> {
         #[cfg(test)]
         if crate::exec_guard::batch_subquery_disabled() {
@@ -997,7 +1026,8 @@ impl<'a, 'v> Execution<'a, 'v> {
         let Some(source) = source else {
             return Ok(None);
         };
-        if caller.outer.is_some()
+        if !matches!(self.view, View::Read(..))
+            || caller.outer.is_some()
             || !self.prepare_shared(query, caller, Some(source))?.1
             || query.with.is_some()
             || query.order_by.is_some()
@@ -1131,6 +1161,9 @@ impl<'a, 'v> Execution<'a, 'v> {
         let mut keys = Vec::new();
         let mut residual = None;
         let mut grouped = false;
+        let mut correlated_residuals = Vec::new();
+        let mut probe_predicate = None;
+        let mut local_exprs = Vec::new();
         for predicate in predicates {
             let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(predicate) else {
                 return Ok(None);
@@ -1147,9 +1180,10 @@ impl<'a, 'v> Execution<'a, 'v> {
                     let inner_kind =
                         crate::bind::validate_expr_in(inner, Some(&local_schema), local_context)?;
                     let outer_kind = crate::bind::validate_expr_in(outer, Some(source), context)?;
-                    if !inner_kind.is_integer()
-                        || !outer_kind.is_integer()
-                        || !crate::join::hash_compatible(&inner_kind, &outer_kind)
+                    if !crate::join::hash_compatible(&inner_kind, &outer_kind)
+                        // Stored floating-point values can be non-finite; eager
+                        // hashing would change when comparison errors occur.
+                        || matches!(inner_kind, Kind::Float | Kind::Float32)
                         // BIGINT UNSIGNED uses Cell::UInt, narrower unsigned
                         // columns use Cell::Int even when values compare equal.
                         || (inner_kind == Kind::Uint64) != (outer_kind == Kind::Uint64)
@@ -1157,6 +1191,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                         return Ok(None);
                     }
                     keys.push((inner.clone(), outer.clone()));
+                    local_exprs.push(inner.clone());
+                    append_conjunct(&mut probe_predicate, predicate.clone());
                     continue;
                 }
             }
@@ -1190,6 +1226,9 @@ impl<'a, 'v> Execution<'a, 'v> {
                 let lk = kind(left, l)?;
                 let rk = kind(right, r)?;
                 if !(lk.is_integer() && rk.is_integer())
+                    && !(l != r
+                        && !matches!(lk, Kind::Float | Kind::Float32)
+                        && crate::join::hash_compatible(&lk, &rk))
                     && !(l == (true, false)
                         && r == (true, false)
                         && lk == rk
@@ -1204,20 +1243,50 @@ impl<'a, 'v> Execution<'a, 'v> {
                     append_conjunct(&mut residual, predicate.clone());
                 } else {
                     grouped = true;
+                    let (inner_expr, outer_expr) = if l == (true, false) {
+                        (left.as_ref(), right.as_ref())
+                    } else {
+                        (right.as_ref(), left.as_ref())
+                    };
+                    let safe_neq = *op == BinaryOperator::NotEq
+                        && ((lk.is_integer() && rk.is_integer())
+                            || (lk.is_text() && rk.is_text())
+                            || (lk.is_binary() && rk.is_binary())
+                            || (lk == rk
+                                && matches!(
+                                    lk,
+                                    Kind::Date
+                                        | Kind::DateTime(_)
+                                        | Kind::Timestamp(_)
+                                        | Kind::Time(_)
+                                )));
+                    correlated_residuals.push((inner_expr.clone(), outer_expr.clone(), safe_neq));
+                    local_exprs.push(inner_expr.clone());
+                    append_conjunct(&mut probe_predicate, predicate.clone());
                 }
                 continue;
             }
             // Integer comparisons cannot raise an evaluation error on rows
             // which the original correlated predicate would not have visited.
             let integer_literal = |expr: &Expr| matches!(expr, Expr::Value(Value::Number(number, _)) if number.parse::<i64>().is_ok());
-            let pair = if column(left) && integer_literal(right) {
-                Some(left.as_ref())
-            } else if column(right) && integer_literal(left) {
-                Some(right.as_ref())
+            let string_literal = |expr: &Expr| {
+                matches!(
+                    expr,
+                    Expr::Value(Value::SingleQuotedString(_) | Value::DoubleQuotedString(_))
+                )
+            };
+            let pair = if column(left) && (integer_literal(right) || string_literal(right)) {
+                Some((left.as_ref(), right.as_ref()))
+            } else if column(right) && (integer_literal(left) || string_literal(left)) {
+                Some((right.as_ref(), left.as_ref()))
             } else {
                 None
             };
-            let Some(local) = pair else { return Ok(None) };
+            let Some((local, literal)) = pair else {
+                return Ok(None);
+            };
+            let local_kind =
+                crate::bind::validate_expr_in(local, Some(&local_schema), local_context)?;
             if !matches!(
                 op,
                 BinaryOperator::Eq
@@ -1227,8 +1296,8 @@ impl<'a, 'v> Execution<'a, 'v> {
                     | BinaryOperator::Gt
                     | BinaryOperator::GtEq
             ) || dependencies(local, &local_schema, &local_columns, context)? != (true, false)
-                || !crate::bind::validate_expr_in(local, Some(&local_schema), local_context)?
-                    .is_integer()
+                || !((integer_literal(literal) && local_kind.is_integer())
+                    || (string_literal(literal) && local_kind.is_text()))
             {
                 return Ok(None);
             }
@@ -1240,13 +1309,84 @@ impl<'a, 'v> Execution<'a, 'v> {
         let outer = keys.iter().map(|(_, outer)| outer.clone()).collect();
         let inner: Vec<_> = keys.into_iter().map(|(inner, _)| inner).collect();
         grouped |= inner.len() > 1 || for_in;
-        let predicate = selection.clone();
+        // Preserve the existing materialization budget for plain noninteger
+        // scalar EXISTS; the expanded index targets correlated residuals and
+        // WHERE filtering, whose optional cache has a separate bound.
+        if scalar_exists
+            && !grouped
+            && !crate::bind::validate_expr_in(&inner[0], Some(&local_schema), local_context)?
+                .is_integer()
+        {
+            return Ok(None);
+        }
+        let compact = (!for_in && correlated_residuals.len() == 1 && correlated_residuals[0].2)
+            .then(|| {
+                (
+                    correlated_residuals[0].0.clone(),
+                    correlated_residuals[0].1.clone(),
+                )
+            });
+        let compact_integer = if let Some((inner_expr, outer_expr)) = &compact {
+            let key_kind =
+                crate::bind::validate_expr_in(&inner[0], Some(&local_schema), local_context)?;
+            let inner_kind =
+                crate::bind::validate_expr_in(inner_expr, Some(&local_schema), local_context)?;
+            let outer_kind = crate::bind::validate_expr_in(outer_expr, Some(source), context)?;
+            inner.len() == 1
+                && key_kind.is_integer()
+                && inner_kind.is_integer()
+                && outer_kind.is_integer()
+                && (inner_kind == Kind::Uint64) == (outer_kind == Kind::Uint64)
+        } else {
+            false
+        };
+        let predicate = probe_predicate.expect("correlated key provides a predicate");
+        if let Some(output) = &output {
+            local_exprs.push(output.clone());
+        }
+        let mut projected = Vec::new();
+        let mut projected_indexes = Vec::new();
+        for expr in local_exprs {
+            let Some(index) = batch_column(&expr, &local_schema, local_context)? else {
+                return Ok(None);
+            };
+            if !projected_indexes.contains(&index) {
+                projected_indexes.push(index);
+                projected.push(expr);
+            }
+        }
+        let mut group_schema = local_schema.clone();
+        group_schema.fields = projected_indexes
+            .iter()
+            .map(|&i| local_schema.fields[i].clone())
+            .collect();
+        let group_columns: Vec<_> = local_columns
+            .iter()
+            .filter_map(|column| {
+                projected_indexes
+                    .iter()
+                    .position(|&i| i == column.index)
+                    .map(|index| {
+                        let mut column = column.clone();
+                        column.index = index;
+                        column
+                    })
+            })
+            .collect();
+        let group_context = EvalContext {
+            scope_columns: Some(&group_columns),
+            ..context
+        };
         let mut build = bound;
         let SetExpr::Select(select) = build.body.as_mut() else {
             unreachable!()
         };
         select.projection = if grouped {
-            vec![SelectItem::Wildcard(Default::default())]
+            projected
+                .iter()
+                .cloned()
+                .map(SelectItem::UnnamedExpr)
+                .collect()
         } else {
             vec![SelectItem::UnnamedExpr(inner[0].clone())]
         };
@@ -1260,8 +1400,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         };
         let mut key_set = HashSet::new();
         let mut groups: HashMap<crate::join::HashKey, Vec<Row>> = HashMap::new();
+        let mut distinct: HashMap<crate::join::HashKey, Option<Cell>> = HashMap::new();
+        let mut distinct_integer: HashMap<u64, Option<u64>> = HashMap::new();
         let mut bytes = 0usize;
-        let available = MAX_RESULT.saturating_sub(self.bytes.get());
+        let available = EXISTS_HASH_BUDGET.saturating_sub(self.exists_hash_bytes.get());
         #[cfg(test)]
         let available = available.min(EXISTS_FILTER_TEST_BUDGET.with(Counter::get));
         let mut sink = |row: Row| {
@@ -1272,11 +1414,11 @@ impl<'a, 'v> Execution<'a, 'v> {
                     .map(|expr| {
                         crate::expr::eval(
                             expr,
-                            Some(&local_schema),
+                            Some(&group_schema),
                             &row,
                             EvalContext {
-                                scope_columns: Some(&local_columns),
-                                ..independent
+                                outer: None,
+                                ..group_context
                             },
                         )
                     })
@@ -1284,23 +1426,88 @@ impl<'a, 'v> Execution<'a, 'v> {
             } else {
                 row.clone()
             };
+            if compact_integer {
+                let Some(key) = integer_bits(&values[0]) else {
+                    return Ok(true);
+                };
+                let (inner_expr, _) = compact.as_ref().expect("integer compact plan");
+                let value = crate::expr::eval(
+                    inner_expr,
+                    Some(&group_schema),
+                    &row,
+                    EvalContext {
+                        outer: None,
+                        ..group_context
+                    },
+                )?;
+                let Some(value) = integer_bits(&value) else {
+                    return Ok(true);
+                };
+                if let Some(previous) = distinct_integer.get_mut(&key) {
+                    if previous.is_some_and(|previous| previous != value) {
+                        *previous = None;
+                    }
+                } else {
+                    // Accounts for the key, value and hash-table spare capacity.
+                    const ENTRY_BYTES: usize = 48;
+                    if bytes.saturating_add(ENTRY_BYTES) > available {
+                        return Err(Error::resource("semi join hash exceeds subquery budget"));
+                    }
+                    bytes += ENTRY_BYTES;
+                    distinct_integer.insert(key, Some(value));
+                }
+                return Ok(true);
+            }
             let indexes: Vec<_> = (0..values.len()).collect();
             if let Some(key) = crate::join::hash_key(&values, &indexes)? {
-                let additional = if grouped {
-                    grouped_row_bytes(&row).saturating_add(128)
-                } else if !key_set.contains(&key) {
-                    128
+                if let Some((inner_expr, _)) = &compact {
+                    let value = crate::expr::eval(
+                        inner_expr,
+                        Some(&group_schema),
+                        &row,
+                        EvalContext {
+                            outer: None,
+                            ..group_context
+                        },
+                    )?;
+                    if value == Cell::Null {
+                        return Ok(true);
+                    }
+                    if let Some(previous) = distinct.get_mut(&key) {
+                        if let Some(previous_value) = previous.as_ref()
+                            && crate::expr::compare(previous_value, &value)? != Ordering::Equal
+                        {
+                            *previous = None;
+                        }
+                    } else {
+                        let additional = 192usize
+                            .saturating_add(grouped_row_bytes(&values))
+                            .saturating_add(crate::aggregate::payload(&value));
+                        if bytes.saturating_add(additional) > available {
+                            return Err(Error::resource("semi join hash exceeds subquery budget"));
+                        }
+                        bytes = bytes.saturating_add(additional);
+                        distinct.insert(key, Some(value));
+                    }
                 } else {
-                    0
-                };
-                if bytes.saturating_add(additional) > available {
-                    return Err(Error::resource("semi join hash exceeds subquery budget"));
-                }
-                bytes = bytes.saturating_add(additional);
-                if grouped {
-                    groups.entry(key).or_default().push(row);
-                } else {
-                    key_set.insert(key);
+                    let additional = if grouped {
+                        grouped_row_bytes(&row)
+                            .saturating_add(128)
+                            .saturating_add(grouped_row_bytes(&values))
+                    } else if !key_set.contains(&key) {
+                        128usize.saturating_add(grouped_row_bytes(&values))
+                    } else {
+                        0
+                    };
+                    if bytes.saturating_add(additional) > available {
+                        return Err(Error::resource("semi join hash exceeds subquery budget"));
+                    }
+                    bytes = bytes.saturating_add(additional);
+                    if grouped {
+                        groups.entry(key).or_default().push(row);
+                    } else {
+                        key_set.insert(key);
+                    }
                 }
             }
             Ok(true)
@@ -1336,18 +1543,30 @@ impl<'a, 'v> Execution<'a, 'v> {
             Err(error) if error.code == 1037 => return Ok(None),
             Err(error) => return Err(error),
         }
-        self.charge_bytes(bytes)?;
+        self.exists_hash_bytes
+            .set(self.exists_hash_bytes.get().saturating_add(bytes));
         #[cfg(test)]
         if for_in {
             IN_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
         } else {
             EXISTS_FILTER_BUILDS.with(|count| count.set(count.get() + 1));
         }
-        let rows = if grouped {
+        let rows = if compact_integer {
+            let (_, outer) = compact.expect("integer compact plan");
+            ExistsFilterRows::NotEqualInteger(Box::new(NotEqualIntegerFilter {
+                rows: distinct_integer,
+                outer,
+            }))
+        } else if let Some((_, outer)) = compact {
+            ExistsFilterRows::NotEqual(Box::new(NotEqualFilter {
+                rows: distinct,
+                outer,
+            }))
+        } else if grouped {
             ExistsFilterRows::Groups(Box::new(ExistsFilterGroups {
                 rows: groups,
-                schema: local_schema,
-                columns: local_columns,
+                schema: group_schema,
+                columns: group_columns,
                 predicate,
             }))
         } else {
@@ -2396,7 +2615,7 @@ impl<'a, 'v> Execution<'a, 'v> {
             return Ok(cached);
         }
         let plan = self
-            .build_exists_filter(query, context, source, row, true)?
+            .build_exists_filter(query, context, source, row, true, false)?
             .map(Rc::new);
         self.entries
             .borrow_mut()
@@ -3241,7 +3460,7 @@ impl Subqueries for Execution<'_, '_> {
                 cached
             } else {
                 let plan = self
-                    .build_exists_filter(query, context, source, row, false)?
+                    .build_exists_filter(query, context, source, row, false, true)?
                     .map(Rc::new);
                 let mut entries = self.entries.borrow_mut();
                 let entry = entries
@@ -3292,7 +3511,7 @@ impl Subqueries for Execution<'_, '_> {
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>> {
         Ok(self
-            .build_exists_filter(query, context, schema, row, false)?
+            .build_exists_filter(query, context, schema, row, false, false)?
             .map(|plan| Rc::new(plan) as Rc<dyn Any>))
     }
 
@@ -3312,12 +3531,40 @@ impl Subqueries for Execution<'_, '_> {
             .iter()
             .map(|expr| crate::expr::eval(expr, schema, row, context))
             .collect::<Result<Vec<_>>>()?;
+        if let ExistsFilterRows::NotEqualInteger(filter) = &plan.rows {
+            let value = crate::expr::eval(&filter.outer, schema, row, context)?;
+            let Some(key) = integer_bits(&values[0]) else {
+                return Ok(false);
+            };
+            let Some(value) = integer_bits(&value) else {
+                return Ok(false);
+            };
+            return Ok(match filter.rows.get(&key) {
+                None => false,
+                Some(None) => true,
+                Some(Some(inner)) => *inner != value,
+            });
+        }
         let indexes: Vec<_> = (0..values.len()).collect();
         let Some(key) = crate::join::hash_key(&values, &indexes)? else {
             return Ok(false);
         };
         match &plan.rows {
+            ExistsFilterRows::NotEqualInteger(_) => unreachable!("handled above"),
             ExistsFilterRows::Keys(keys) => Ok(keys.contains(&key)),
+            ExistsFilterRows::NotEqual(filter) => {
+                let value = crate::expr::eval(&filter.outer, schema, row, context)?;
+                if value == Cell::Null {
+                    return Ok(false);
+                }
+                match filter.rows.get(&key) {
+                    None => Ok(false),
+                    Some(None) => Ok(true),
+                    Some(Some(inner)) => {
+                        Ok(crate::expr::compare(inner, &value)? != Ordering::Equal)
+                    }
+                }
+            }
             ExistsFilterRows::Groups(groups) => {
                 let ExistsFilterGroups {
                     rows,
@@ -3392,6 +3639,46 @@ impl Subqueries for Execution<'_, '_> {
                         .is_some_and(|key| keys.contains(&key));
                 }
             }
+            ExistsFilterRows::NotEqualInteger(filter) => {
+                let Some(value_column) = batch_column(&filter.outer, schema, context)? else {
+                    return Ok(None);
+                };
+                for (offset, matched) in matches.iter_mut().enumerate() {
+                    check_cancel(&self.session.cancel)?;
+                    let row = batch.row(offset);
+                    let key = row.value(columns[0])?.into_cell();
+                    let value = row.value(value_column)?.into_cell();
+                    if let (Some(key), Some(value)) = (integer_bits(&key), integer_bits(&value)) {
+                        *matched = match filter.rows.get(&key) {
+                            None => false,
+                            Some(None) => true,
+                            Some(Some(inner)) => *inner != value,
+                        };
+                    }
+                }
+            }
+            ExistsFilterRows::NotEqual(filter) => {
+                let Some(value_column) = batch_column(&filter.outer, schema, context)? else {
+                    return Ok(None);
+                };
+                for (offset, matched) in matches.iter_mut().enumerate() {
+                    check_cancel(&self.session.cancel)?;
+                    let row = batch.row(offset);
+                    let value = row.value(value_column)?.into_cell();
+                    if value == Cell::Null {
+                        continue;
+                    }
+                    if let Some(key) = crate::join::batch_hash_key(row, &columns)? {
+                        *matched = match filter.rows.get(&key) {
+                            None => false,
+                            Some(None) => true,
+                            Some(Some(inner)) => {
+                                crate::expr::compare(inner, &value)? != Ordering::Equal
+                            }
+                        };
+                    }
+                }
+            }
             ExistsFilterRows::Groups(groups) => {
                 let candidates = (0..batch.rows())
                     .map(|offset| {
@@ -3464,6 +3751,272 @@ impl Subqueries for Execution<'_, '_> {
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
+
+    #[test]
+    fn compact_semi_anti_cold_column_scan_and_scalar_equivalence() {
+        use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+        use crate::kv::{Database, ReadableDatabase};
+        use crate::storage::{
+            DATABASE_FILE, column_catalog, column_layout, column_mvcc::CommitOutcome,
+        };
+        use std::time::Instant;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-semi-cold-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+        };
+        for sql in [
+            "CREATE TABLE sc_outer(id INT PRIMARY KEY, k INT, k2 INT, v INT)",
+            "CREATE TABLE sc_dim(id INT PRIMARY KEY)",
+            "CREATE TABLE sc_inner(id INT PRIMARY KEY, k INT, k2 INT, v INT, flag INT, wide VARCHAR(200))",
+            "INSERT INTO sc_outer VALUES (1,1,1,1),(2,2,2,2),(3,101,1,8),(4,102,1,8),(5,103,1,NULL),(6,NULL,1,1),(7,104,1,8),(8,105,1,8)",
+            "INSERT INTO sc_dim VALUES (1),(2),(3),(4),(5),(6),(7),(8)",
+        ] {
+            run(&mut session, sql);
+        }
+        for start in (0..50_000).step_by(250) {
+            let rows = (start..start + 250)
+                .map(|i| format!("({i},{},{},{},1,'unused')", i % 100, i % 100, i % 3))
+                .collect::<Vec<_>>()
+                .join(",");
+            run(&mut session, &format!("INSERT INTO sc_inner VALUES {rows}"));
+        }
+        run(
+            &mut session,
+            "INSERT INTO sc_inner VALUES (50001,101,1,8,1,'a'),(50002,101,1,8,1,'a'),(50003,102,1,7,1,'a'),(50004,103,1,7,1,'a'),(50005,104,1,NULL,1,'a'),(50006,105,1,7,1,'a'),(50007,105,1,9,1,'a'),(50008,105,1,9,2,'a'),(50009,NULL,1,7,1,'a')",
+        );
+        // Seal without the background maintenance worker competing for the
+        // write reservation: a busy writer also makes try_auto_seal return None.
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let table = view.schema("default.sc_inner").unwrap();
+        drop(_access);
+        drop(snapshot);
+        loop {
+            match column_layout::try_auto_seal_table(
+                &db,
+                0,
+                table.id.unwrap(),
+                &table.primary,
+                256,
+                1,
+                column_layout::SealBudget {
+                    max_rows: 1024,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 1024,
+                },
+            )
+            .unwrap()
+            {
+                Some(CommitOutcome::Committed(_)) => {}
+                None => break,
+                Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                    panic!("seal failed: {error}")
+                }
+            }
+        }
+        let snapshot = db.begin_read().unwrap();
+        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, table.id.unwrap()).unwrap();
+        let blocks = catalog.block_count;
+        let mut pages = catalog.block_pages();
+        let mut cold_rows = 0u64;
+        loop {
+            let page = pages.next_page(512).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            cold_rows += page.iter().map(|block| u64::from(block.rows)).sum::<u64>();
+        }
+        assert!(cold_rows >= 50_000, "only {cold_rows} rows in cold blocks");
+        drop(snapshot);
+        drop(db);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let sql = "SELECT o.id FROM sc_outer o JOIN sc_dim d ON d.id=o.id WHERE EXISTS(SELECT 1 FROM sc_inner i WHERE i.k=o.k AND i.k2=o.k2 AND i.v<>o.v AND i.flag=1) AND NOT EXISTS(SELECT 1 FROM sc_inner j WHERE j.k=o.k AND j.k2=o.k2 AND j.v<>o.v AND j.flag=2) ORDER BY o.id";
+        reset_stats();
+        let start = Instant::now();
+        let optimized = run(&mut session, sql).rows;
+        let optimized_time = start.elapsed();
+        let stats = snapshot_stats();
+        assert_eq!(
+            optimized,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(4)]]
+        );
+        assert_eq!(stats.subquery_inner_scans, 2, "{stats:?}");
+        let start = Instant::now();
+        let scalar = {
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_batch_subquery: true,
+                ..Default::default()
+            });
+            run(&mut session, sql).rows
+        };
+        let scalar_time = start.elapsed();
+        assert_eq!(optimized, scalar);
+        let integer_sql = sql
+            .replace(" AND i.k2=o.k2", "")
+            .replace(" AND j.k2=o.k2", "");
+        reset_stats();
+        assert_eq!(run(&mut session, &integer_sql).rows, optimized);
+        assert_eq!(snapshot_stats().subquery_inner_scans, 2);
+        println!(
+            "rows=50009 cold_rows={cold_rows} blocks={blocks} scans={} optimized={optimized_time:?} scalar={scalar_time:?}",
+            stats.subquery_inner_scans
+        );
+        run(&mut session, "BEGIN");
+        run(
+            &mut session,
+            "INSERT INTO sc_inner VALUES(50010,102,1,9,2,'b')",
+        );
+        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+        reset_stats();
+        assert_eq!(
+            run(&mut session, sql).rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+        );
+        assert_eq!(EXISTS_FILTER_BUILDS.with(Counter::get), 0);
+        run(&mut session, "ROLLBACK");
+        assert_eq!(run(&mut session, sql).rows, optimized);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn compact_text_keys_nulls_and_general_residual_match_scalar() {
+        use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+        let path = std::env::temp_dir().join(format!(
+            "mors-semi-text-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+        };
+        for sql in [
+            "CREATE TABLE st_outer(id INT, k VARCHAR(8), v VARCHAR(8), n INT)",
+            "CREATE TABLE st_dim(id INT)",
+            "CREATE TABLE st_inner(k VARCHAR(8), v VARCHAR(8), flag VARCHAR(8), n INT, payload VARCHAR(200))",
+            "INSERT INTO st_outer VALUES(1,'a','x',5),(2,'a','y',5),(3,'b','z',5),(4,'c','z',5),(5,NULL,'z',5),(6,'a',NULL,5),(7,'d','z',5)",
+            "INSERT INTO st_dim VALUES(1),(2),(3),(4),(5),(6)",
+            "INSERT INTO st_inner VALUES('a','x','yes',6,'wide'),('a','x','yes',7,'wide'),('b','x','yes',6,'wide'),('c',NULL,'yes',7,'wide'),('d','x','no',7,'wide'),(NULL,'y','yes',6,'wide')",
+        ] {
+            run(&mut session, sql);
+        }
+        for (sql, expected) in [
+            (
+                "SELECT o.id FROM st_outer o WHERE EXISTS(SELECT 1 FROM st_inner i WHERE i.k=o.k AND i.v<>o.v AND i.flag='yes') ORDER BY o.id",
+                vec![2, 3],
+            ),
+            (
+                "SELECT o.id FROM st_outer o LEFT JOIN st_dim d ON o.id=d.id WHERE NOT EXISTS(SELECT 1 FROM st_inner i WHERE i.k=o.k AND i.v<>o.v AND i.flag='yes') ORDER BY o.id",
+                vec![1, 4, 5, 6, 7],
+            ),
+            (
+                "SELECT o.id FROM st_outer o WHERE EXISTS(SELECT 1 FROM st_inner i WHERE i.k=o.k AND i.v<>o.v AND i.n>o.n AND i.flag='yes') ORDER BY o.id",
+                vec![2, 3],
+            ),
+        ] {
+            reset_stats();
+            let optimized = run(&mut session, sql).rows;
+            assert_eq!(
+                optimized,
+                expected
+                    .into_iter()
+                    .map(|i| vec![Cell::Int(i)])
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(snapshot_stats().subquery_inner_scans, 1, "{sql}");
+            let scalar = {
+                let _guard = with_knobs(ExecutionKnobs {
+                    disable_batch_subquery: true,
+                    ..Default::default()
+                });
+                run(&mut session, sql).rows
+            };
+            assert_eq!(optimized, scalar, "{sql}");
+        }
+        run(&mut session, "CREATE TABLE st_float_outer(k INT, v DOUBLE)");
+        run(&mut session, "CREATE TABLE st_float_inner(k INT, v DOUBLE)");
+        run(
+            &mut session,
+            "INSERT INTO st_float_outer VALUES(1,1.5),(2,2.5)",
+        );
+        run(
+            &mut session,
+            "INSERT INTO st_float_inner VALUES(1,2.5),(2,2.5)",
+        );
+        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+        assert_eq!(run(&mut session, "SELECT o.k FROM st_float_outer o WHERE EXISTS(SELECT 1 FROM st_float_inner i WHERE i.k=o.k AND i.v<>o.v) ORDER BY o.k").rows, vec![vec![Cell::Int(1)]]);
+        assert_eq!(EXISTS_FILTER_BUILDS.with(Counter::get), 0);
+        for sql in [
+            "CREATE TABLE st_unsigned_outer(seq INT, k BIGINT UNSIGNED, v BIGINT UNSIGNED)",
+            "CREATE TABLE st_unsigned_inner(k BIGINT UNSIGNED, v BIGINT UNSIGNED)",
+            "INSERT INTO st_unsigned_outer VALUES(1,18446744073709551615,18446744073709551615),(2,18446744073709551615,2),(3,18446744073709551615,NULL),(4,NULL,2),(5,5,7),(6,5,8)",
+            "INSERT INTO st_unsigned_inner VALUES(18446744073709551615,18446744073709551615),(18446744073709551615,1),(5,7),(5,7)",
+            "CREATE TABLE st_signed_outer(seq INT, k INT, v INT)",
+            "CREATE TABLE st_signed_inner(k INT, v INT)",
+            "INSERT INTO st_signed_outer VALUES(1,-1,-1),(2,-1,-2),(3,NULL,-2)",
+            "INSERT INTO st_signed_inner VALUES(-1,-1),(-1,0)",
+        ] {
+            run(&mut session, sql);
+        }
+        for (sql, expected) in [
+            (
+                "SELECT o.seq FROM st_unsigned_outer o WHERE EXISTS(SELECT 1 FROM st_unsigned_inner i WHERE i.k=o.k AND i.v<>o.v) ORDER BY o.seq",
+                vec![1, 2, 6],
+            ),
+            (
+                "SELECT o.seq FROM st_signed_outer o WHERE EXISTS(SELECT 1 FROM st_signed_inner i WHERE i.k=o.k AND i.v<>o.v) ORDER BY o.seq",
+                vec![1, 2],
+            ),
+        ] {
+            EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+            let actual = run(&mut session, sql).rows;
+            assert_eq!(
+                actual,
+                expected
+                    .into_iter()
+                    .map(|n| vec![Cell::Int(n)])
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(EXISTS_FILTER_BUILDS.with(Counter::get), 1);
+            let scalar = {
+                let _guard = with_knobs(ExecutionKnobs {
+                    disable_batch_subquery: true,
+                    ..Default::default()
+                });
+                run(&mut session, sql).rows
+            };
+            assert_eq!(actual, scalar);
+        }
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn grouped_batch_mark_preserves_nullable_and_correlated_membership() {

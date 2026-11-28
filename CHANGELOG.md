@@ -1,11 +1,13 @@
 # Changelog
 
-### 2026-11-28 — Hash Join 工作区与二进制溢写（第十八轮候选）
+### 2026-11-28 — Hash Join 工作区与二进制 Spill、相关 EXISTS 紧凑半连接、无显式主键列存、热行分页与后台维护前台让核（第十八轮合流）
 
-- Changed：复用既有安全投影，哈希构建使用包含行、键及索引开销的保守预算，默认每算子 128 MiB；`MORS_JOIN_BUILD_BYTES` 可设为 1 至 134217728 字节。小预算仍回退外部 JOIN。
-- Changed：内连接将同类型、安全可比较的构建键范围传入列扫描已有的块裁剪，复用哈希键集过滤探测行；外连接不使用该过滤。外部 JOIN 临时行改用带版本、长度和 CRC32 的紧凑二进制，spill 总上限 512 MiB。
-- Validation：inventory、格式和严格 Clippy 通过；`exec_guard_tests` 六项通过。真实 RocksDB Join 差分和二进制损坏、清理测试已运行；全量检查未通过，既有测试断言与新裁剪行为冲突，详见 round-18 本路阻塞记录。
-- Limitations：工作区按算子保守估计而非进程 RSS 或跨算子统一额度；热点分区仍受原有上限约束。存储接口尚不能区分 RF 与普通条件的块裁剪计数，也不能对保留块先读取键再选择性解码宽列；不声明 TPC-H 性能或完整 MO 兼容。
+- Added/Changed（Hash Join 与 Runtime Filter）：`join.rs` 复用安全投影并将内存 Hash Build 预算提升至每算子默认 `128 MiB`（`MORS_JOIN_BUILD_BYTES` 可设 `1–134217728` 字节，保留小预算测试溢出钩子）；内连接将同类型安全键范围（含整型/日期/定宽小数/文本）传入既有列块裁剪并复用哈希键集过滤探测行（外连接保守不裁剪）；新增 `join/codec.rs`，将 `join/external.rs` 临时溢写从 `serde_json` 替换为带版本/长度/CRC32 的全 `Cell` 紧凑二进制格式，共享溢出上限提升至 `512 MiB`。
+- Added/Changed（相关子查询去关联）：`engine/subquery.rs` 对只读快照上可安全哈希的等值相关键与单个列间 `<>` 残余建立紧凑 0/1/Multi 非空值半连接/反连接索引，一般残余匹配组仅投影探测所需列并使用独立有界 `128 MiB` 索引预算（50,009 行 151 冷块双相关 `EXISTS`/`NOT EXISTS` 实测仅 2 次内表扫描、耗时从 `16.13s` 降至 `600ms`，与标量基线逐行一致）；写视图与不支持形态安全回退。
+- Added/Changed（无显式主键列存与热行分页）：`write.rs`/`storage.rs`/`layout.rs` 支持无显式主键普通列存表（使用隐藏单调 `row_id` 作为物理排序键，零 SQL 语义泄漏，保留重复行、完整 DML/封存/合并/GC/重开/强杀恢复；无主键表二级索引显式拒绝，`LOAD DATA` 走普通写集）；热行扫描改为按同快照分页流式消费，解除 100,000 行未封存热表 `SELECT COUNT(*)`/聚合/JOIN 硬截断失败（实测 105,000 行通过）。
+- Added/Changed（后台维护前台让核与冷块延迟物化审计）：`rocks.rs` + `engine/column_maintenance.rs` 新增无锁前台读写活跃观测（200ms 写窗口或 >=4 并发读快照触发最多 1s 可中断退避、单表限额封存并跳过合并/GC，空闲后恢复，`configure_test` 绕过）；`read.rs` 补充零命中宽列跳过与 `exec_guard` 定量回归测试。
+- Validation：同步更新 2 处因新增 DECIMAL/冷块 RF 裁剪而升级的旧测试基线（`runtime_filter_tests.rs`、`column_txn_tests.rs`）；合流后在本地 `main` 运行完整 `make inventory`（零模块依赖环 + 反特判静态门禁通过）、`cargo fmt --all -- --check`、严格 Clippy 与 `RUST_TEST_THREADS=1 make check`，日志见 `round-18/integration/make-check.log`。
+- Limitations：WAL Group Commit（需跨 `mvcc.rs` 协调锁外刷盘 `Unknown` 契约）、`MCOL` LZ4 压缩（需独立 Format 87 旧 reader 拒绝门禁与安全 feature 锁文件更新）、SQL 层向 `read.rs` 透传 `predicate_columns` 与 Morsel 多核聚合、批量 `AND` 空集短路以及冷块 overlay 100k/16MiB 整体预算均留待下阶段集成闭环；不声明真实断电、满盘或分布式 HA 验证完成。
 
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
