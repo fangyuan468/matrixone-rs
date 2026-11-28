@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — 相关 EXISTS 紧凑匹配索引（第十八轮候选）
+
+- Changed：只读快照上，对安全的等值相关键与单个列间 `<>` 残余按键压缩非空值状态；复用批量半连接和反连接探测。一般残余候选组仅保存探测所需列，并使用独立有界的 128 MiB 索引预算；写视图和不支持的表达式回退既有路径。
+- Validation：验证状态与真实列存大表差分结果见本轮 `RESULT.md`；该候选在完整门禁通过前不声明验收。
+- Limitations：批量 AND 仍由表达式执行器对整批求值，后置子查询不会在前置条件过滤空整批时自动跳过；更复杂表达式或预算不足时回退。未验证分布式 HA、MO 全量兼容或生产性能。
+
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
 - Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。
