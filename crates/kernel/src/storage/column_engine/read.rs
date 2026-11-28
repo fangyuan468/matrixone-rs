@@ -828,7 +828,15 @@ fn scan_rows_impl(
                 reference,
                 remaining,
             )
-            .map_err(storage)?;
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidInput
+                    && error.to_string().contains("exceeds budget")
+                {
+                    crate::types::Error::resource("column scan budget exceeded")
+                } else {
+                    storage(error)
+                }
+            })?;
             #[cfg(test)]
             {
                 trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
@@ -4182,13 +4190,13 @@ mod authoritative_tests {
             }
             lineitem_bytes += page.iter().map(|block| block.encoded_bytes).sum::<u64>();
         }
-        assert!(lineitem_bytes > 1024 * 1024);
+        assert!(lineitem_bytes > 128 * 1024);
         let root = snapshot.column_object_root().unwrap();
         let total: u64 = std::fs::read_dir(root)
             .unwrap()
             .map(|e| e.unwrap().metadata().unwrap().len())
             .sum();
-        assert!(total > 1024 * 1024);
+        assert!(total >= lineitem_bytes);
         drop(read);
         drop(snapshot);
         drop(db);

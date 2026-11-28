@@ -6,7 +6,7 @@
 - Added/Changed（SQL 延迟物化、Morsel 多核聚合与 Join 诊断）：只读列式扫描与批聚合将安全整型比较及已有块裁剪准入的整数、DATE、DECIMAL 合取谓词传至冷块扫描先滤谓词列再读其余投影；只读单表受限全局与整型双键分组聚合（含固定栈 8 节点无堆分配整型谓词）接入冷块 Morsel 多核并行，并在扫描/目录预算不足时逐级降低 worker 数重试（零模块依赖环，`storage` 不反向依赖 `aggregate`/`query`）；`join.rs` 新增 `MORS_JOIN_DIAG=1` 内存 Hash Join probe JSON 诊断（const 泛型分流）。
 - Fixed（断连写事务生命周期）：`internal/gateway/server.go` 改为单读协程 + 4 MiB 有界缓冲重放流水线命令，在途查询持续监听 FIN/RST 并按完整包识别 `COM_QUIT`；`engine.rs::ensure_write_transaction` 修复首次写事务 checkpoint 失败残留 native 事务的不一致。
 - Changed（后台维护高水位节奏）：`rocks.rs` + `engine/column_maintenance.rs` 区分前台写入繁忙（提高封存触发阈值与单轮有界配额）、纯读繁忙（暂停封存/合并/GC）与空闲期连续清尾批，保持 `sync=true` 持久语义不变。
-- Validation：合流后在本地 `main` 执行 `make inventory`（零模块依赖环 + 反特判静态门禁通过）、`cargo fmt --all -- --check`、严格 Clippy 与完整 `RUST_TEST_THREADS=1 make check`，日志见 `round-19/integration/make-check.log`。
+- Validation：合流后修复 `read.rs::scan_rows_impl` 将 `catalog::read_column` 的 `InvalidInput("exceeds budget")` 错映射为致命 `1105` 导致 LZ4+Morsel 预算降级重试中断的交互缺陷并更新 `sealed_sql_scan_and_composite_three_table_join` 压缩后体积断言；随后在本地 `main` 执行 `make inventory`（零模块依赖环 + 反特判静态门禁通过）、`cargo fmt --all -- --check`、严格 Clippy 与完整 `RUST_TEST_THREADS=1 make check`，日志见 `round-19/integration/make-check.log`。
 - Limitations：WAL Group Commit（需跨 `rocks/table.rs`/`rocks/history.rs` 建立耐久可见性屏障）、`write.rs` 慢写取消持锁析构热点、DATE/DECIMAL 谓词多核并行与 `join/external.rs` 溢写 Join 诊断留待后续专项闭环；不声明真实断电、满盘或分布式 HA 验证完成。
 
 ### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
