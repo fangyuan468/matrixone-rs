@@ -414,9 +414,11 @@ pub(crate) fn commit_row(
         .get("version")?
         .map(|v| v.value());
     let encoded = match version {
-        Some(catalog::HOT_V2_FORMAT_VERSION | catalog::BLOCK_INDEX_FORMAT_VERSION) => {
-            encode_hot(&hot)?
-        }
+        Some(
+            catalog::HOT_V2_FORMAT_VERSION
+            | catalog::BLOCK_INDEX_FORMAT_VERSION
+            | catalog::COMPRESSED_MCOL_FORMAT_VERSION,
+        ) => encode_hot(&hot)?,
         Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
         None => encode(&hot)?,
         _ => return Err(invalid("unsupported hot row database format")),
@@ -1774,8 +1776,14 @@ fn encode_sealed_rows_with_index(
                 return Err(invalid("NULL in non-nullable column"));
             }
         }
-        let encoded = format::encode_column(&kind, schema.version, &values)
-            .map_err(|e| invalid(e.message))?;
+        let encoded = format::encode_cold_column(
+            &kind,
+            schema.version,
+            &values,
+            true,
+            catalog::ENABLE_MCOL_LZ4_WRITE,
+        )
+        .map_err(|e| invalid(e.message))?;
         let stats = format::encode_stats(&encoded.stats).map_err(|e| invalid(e.message))?;
         total = total.checked_add(stats.len()).ok_or_else(|| {
             io::Error::other(crate::types::GenerationBudgetExceeded(

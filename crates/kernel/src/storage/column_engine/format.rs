@@ -782,6 +782,100 @@ pub(crate) fn encode_column_with_bloom(
     Ok(EncodedColumn { bytes, stats })
 }
 
+/// Preserve the canonical encoding unless LZ4 saves at least ten percent.
+pub(crate) fn encode_column_compressed(
+    kind: &Kind,
+    schema_version: u64,
+    values: &[Cell],
+    include_bloom: bool,
+) -> Result<EncodedColumn> {
+    let mut column = encode_column_with_bloom(kind, schema_version, values, include_bloom)?;
+    let raw = &column.bytes[32..];
+    if raw.len() >= 256 {
+        let compressed = lz4_flex::block::compress(raw);
+        let threshold = (raw.len() / 10) * 9 + (raw.len() % 10) * 9 / 10;
+        if compressed.len() < threshold {
+            column.bytes.truncate(32);
+            column.bytes[9] = 2;
+            let mut hasher = crc32fast::Hasher::new();
+            hasher.update(&column.bytes[..28]);
+            hasher.update(&compressed);
+            column.bytes[28..32].copy_from_slice(&hasher.finalize().to_le_bytes());
+            column.bytes.extend_from_slice(&compressed);
+        }
+    }
+    Ok(column)
+}
+
+pub(crate) fn encode_cold_column(
+    kind: &Kind,
+    schema_version: u64,
+    values: &[Cell],
+    include_bloom: bool,
+    compress: bool,
+) -> Result<EncodedColumn> {
+    if compress {
+        encode_column_compressed(kind, schema_version, values, include_bloom)
+    } else if include_bloom {
+        encode_column(kind, schema_version, values)
+    } else {
+        encode_column_with_bloom(kind, schema_version, values, include_bloom)
+    }
+}
+
+fn check_column_crc(bytes: &[u8]) -> Result<()> {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&bytes[..28]);
+    hasher.update(&bytes[32..]);
+    if hasher.finalize() != u32::from_le_bytes(bytes[28..32].try_into().unwrap()) {
+        return Err(storage("column checksum mismatch"));
+    }
+    Ok(())
+}
+
+fn column_payload(
+    bytes: &[u8],
+    length: usize,
+    budget: usize,
+) -> Result<std::borrow::Cow<'_, [u8]>> {
+    if bytes[9] == 0 {
+        if bytes.len() - 32 != length {
+            return Err(storage("invalid column length"));
+        }
+        return Ok(std::borrow::Cow::Borrowed(&bytes[32..]));
+    }
+    if length > budget {
+        return Err(Error::resource("column exceeds decode budget"));
+    }
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| Error::resource("column allocation failed"))?;
+    if bytes[9] == 2 {
+        output.resize(length, 0);
+        let written = lz4_flex::block::decompress_into(&bytes[32..], &mut output)
+            .map_err(|_| storage("invalid LZ4 column"))?;
+        if written != length {
+            return Err(storage("invalid LZ4 column length"));
+        }
+    } else {
+        if !(bytes.len() - 32).is_multiple_of(2) {
+            return Err(storage("invalid RLE column"));
+        }
+        for pair in bytes[32..].chunks_exact(2) {
+            let count = pair[0] as usize;
+            if count == 0 || output.len().checked_add(count).is_none_or(|n| n > length) {
+                return Err(storage("invalid RLE column length"));
+            }
+            output.resize(output.len() + count, pair[1]);
+        }
+        if output.len() != length {
+            return Err(storage("invalid RLE column length"));
+        }
+    }
+    Ok(std::borrow::Cow::Owned(output))
+}
+
 /// Optional RLE compression (format compression code 1). The canonical
 /// `encode_column` remains uncompressed and matches the ADR byte fixture.
 #[cfg(test)]
@@ -996,7 +1090,7 @@ fn visit_column_bounded(
     if u16_at(4) != FORMAT_V1
         || u16_at(6) != code
         || bytes[8] != encoding
-        || bytes[9] > 1
+        || bytes[9] > 2
         || bytes[10..12] != [0, 0]
         || u64_at(12) != schema_version
     {
@@ -1004,6 +1098,7 @@ fn visit_column_bounded(
     }
     let rows = u32_at(20) as usize;
     let length = u32_at(24) as usize;
+    check_column_crc(bytes)?;
     let allocation = rows
         .checked_mul(std::mem::size_of::<Cell>())
         .and_then(|n| length.checked_mul(2).and_then(|bytes| n.checked_add(bytes)))
@@ -1011,43 +1106,7 @@ fn visit_column_bounded(
     if allocation > max_uncompressed {
         return Err(Error::resource("column exceeds decode budget"));
     }
-    if length > max_uncompressed {
-        return Err(Error::resource("column exceeds decode budget"));
-    }
-    if bytes[9] == 0 && bytes.len() - 32 != length {
-        return Err(storage("invalid column length"));
-    }
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&bytes[..28]);
-    hasher.update(&bytes[32..]);
-    if hasher.finalize() != u32_at(28) {
-        return Err(storage("column checksum mismatch"));
-    }
-    let mut decompressed = Vec::new();
-    let payload = if bytes[9] == 0 {
-        &bytes[32..]
-    } else {
-        let encoded = &bytes[32..];
-        if !encoded.len().is_multiple_of(2) {
-            return Err(storage("invalid RLE column"));
-        }
-        for pair in encoded.chunks_exact(2) {
-            let count = pair[0] as usize;
-            if count == 0
-                || decompressed
-                    .len()
-                    .checked_add(count)
-                    .is_none_or(|n| n > length)
-            {
-                return Err(storage("invalid RLE column length"));
-            }
-            decompressed.resize(decompressed.len() + count, pair[1]);
-        }
-        if decompressed.len() != length {
-            return Err(storage("invalid RLE column length"));
-        }
-        &decompressed
-    };
+    let payload = column_payload(bytes, length, max_uncompressed)?;
     let bitmap_len = rows.div_ceil(8);
     if bitmap_len > payload.len() {
         return Err(storage("invalid validity bitmap"));
@@ -1195,7 +1254,7 @@ pub(crate) fn decode_column_cell_at(
     if u16_at(4) != FORMAT_V1
         || u16_at(6) != code
         || bytes[8] != encoding
-        || bytes[9] > 1
+        || bytes[9] > 2
         || bytes[10..12] != [0, 0]
         || u64_at(12) != schema_version
         || u32_at(20) != expected_rows
@@ -1205,44 +1264,8 @@ pub(crate) fn decode_column_cell_at(
     }
     let rows = expected_rows as usize;
     let length = u32_at(24) as usize;
-    if bytes[9] == 0 && bytes.len() - 32 != length {
-        return Err(storage("invalid column length"));
-    }
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&bytes[..28]);
-    hasher.update(&bytes[32..]);
-    if hasher.finalize() != u32_at(28) {
-        return Err(storage("column checksum mismatch"));
-    }
-    let mut decompressed = Vec::new();
-    let payload = if bytes[9] == 0 {
-        &bytes[32..]
-    } else {
-        if length > budget || !bytes[32..].len().is_multiple_of(2) {
-            return Err(Error::resource(
-                "compressed column exceeds decode budget or is invalid",
-            ));
-        }
-        decompressed
-            .try_reserve_exact(length)
-            .map_err(|_| Error::resource("column allocation failed"))?;
-        for pair in bytes[32..].chunks_exact(2) {
-            let count = pair[0] as usize;
-            if count == 0
-                || decompressed
-                    .len()
-                    .checked_add(count)
-                    .is_none_or(|n| n > length)
-            {
-                return Err(storage("invalid RLE column length"));
-            }
-            decompressed.resize(decompressed.len() + count, pair[1]);
-        }
-        if decompressed.len() != length {
-            return Err(storage("invalid RLE column length"));
-        }
-        &decompressed
-    };
+    check_column_crc(bytes)?;
+    let payload = column_payload(bytes, length, budget)?;
     let bitmap_len = rows.div_ceil(8);
     if bitmap_len > payload.len() {
         return Err(storage("invalid validity bitmap"));
@@ -1291,7 +1314,7 @@ pub(crate) fn decode_column_cell_at(
     };
     let allocation = std::mem::size_of::<Cell>()
         .checked_add(raw.len().saturating_mul(2))
-        .and_then(|n| n.checked_add(decompressed.len()))
+        .and_then(|n| n.checked_add(if bytes[9] == 0 { 0 } else { payload.len() }))
         .ok_or_else(|| Error::resource("column decode budget overflow"))?;
     if allocation > budget {
         return Err(Error::resource("column exceeds decode budget"));
@@ -1305,6 +1328,77 @@ pub(crate) fn decode_column_cell_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lz4_columns_round_trip_and_reject_damage() {
+        let cases = [
+            (Kind::Int, Cell::Int(-7)),
+            (Kind::Uint64, Cell::UInt(42)),
+            (Kind::Float, Cell::Float(3.5)),
+            (Kind::Date, Cell::Date("2024-02-29".into())),
+            (
+                Kind::DateTime(6),
+                Cell::DateTime("2024-02-29 12:34:56.000000".into()),
+            ),
+            (Kind::Decimal(20, 3), Cell::Decimal("-123.120".into())),
+            (Kind::Text, Cell::Text("repeated text value".into())),
+            (Kind::Binary, Cell::Binary(vec![1, 2, 3, 255])),
+        ];
+        for (kind, value) in cases {
+            let mut values = vec![value; 256];
+            values[17] = Cell::Null;
+            let encoded = encode_column_compressed(&kind, 9, &values, true).unwrap();
+            assert_eq!(encoded.bytes[9], 2, "{kind:?}");
+            assert_eq!(
+                decode_column_bounded(&kind, 9, &encoded.bytes, 1024 * 1024).unwrap(),
+                values
+            );
+            for row in [0, 17, 255] {
+                assert_eq!(
+                    decode_column_cell_at(&kind, 9, &encoded.bytes, 256, row, 1024 * 1024).unwrap(),
+                    values[row as usize]
+                );
+            }
+            if kind.is_text() {
+                let col =
+                    decode_text_column_bounded(&kind, 9, &encoded.bytes, 1024 * 1024).unwrap();
+                assert_eq!(col.len(), values.len());
+            }
+            if matches!(
+                kind,
+                Kind::Int | Kind::Uint64 | Kind::Float | Kind::Date | Kind::Decimal(_, _)
+            ) {
+                let col =
+                    decode_fixed_column_bounded(&kind, 9, &encoded.bytes, 1024 * 1024).unwrap();
+                for (row, expected) in values.iter().enumerate() {
+                    assert_eq!(col.value(row).unwrap().into_cell(), *expected);
+                }
+            }
+            assert!(decode_column_bounded(&kind, 9, &encoded.bytes, 1).is_err());
+            assert!(decode_column_cell_at(&kind, 9, &encoded.bytes, 256, 0, 1).is_err());
+            let mut damaged = encoded.bytes.clone();
+            *damaged.last_mut().unwrap() ^= 1;
+            assert!(decode_column_bounded(&kind, 9, &damaged, 1024 * 1024).is_err());
+            assert!(
+                decode_column_bounded(
+                    &kind,
+                    9,
+                    &encoded.bytes[..encoded.bytes.len() - 1],
+                    1024 * 1024
+                )
+                .is_err()
+            );
+            let mut wrong_length = encoded.bytes.clone();
+            let length = u32::from_le_bytes(wrong_length[24..28].try_into().unwrap()) + 1;
+            wrong_length[24..28].copy_from_slice(&length.to_le_bytes());
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(&wrong_length[..28]);
+            crc.update(&wrong_length[32..]);
+            wrong_length[28..32].copy_from_slice(&crc.finalize().to_le_bytes());
+            assert!(decode_column_bounded(&kind, 9, &wrong_length, 1024 * 1024).is_err());
+        }
+        let short = encode_column_compressed(&Kind::Int, 1, &[Cell::Int(1)], true).unwrap();
+        assert_eq!(short.bytes[9], 0);
+    }
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }

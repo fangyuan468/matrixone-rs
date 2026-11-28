@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — Format 87 与 MCOL LZ4（开发中）
+
+- Changed：实现中的候选增加 LZ4 安全编解码、Format 87 发布与读取门禁；冷块默认写入仍关闭。
+- Validation：格式测试 14 项及内嵌列版本门禁测试通过，清单、格式与严格 Clippy 通过；LZ4 定向集 2 项通过、3 项因 MOBJ 拒绝压缩码失败。
+- Limitations：MOBJ owner 当前拒绝压缩码 2，且引擎打开上限仍为 86；压缩对象持久化崩溃恢复、旧 reader 和端到端测试尚未完成。未声明兼容性或性能收益，详见 RESULT.md。
+
 ### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
 
 - Changed：`engine/subquery.rs` 将同一语句内多个只读相关 `EXISTS`/`NOT EXISTS` 紧凑半连接/反连接索引共享的 `EXISTS_HASH_BUDGET` 从 `128 MiB` 提升至 `256 MiB`，避免含多个百万级高基数内表相关子查询的复合语句（两个各 ~70 MiB 紧凑整数索引合计 ~142 MiB）因差 ~8 MiB 触发第二条子查询回退逐行扫描。
