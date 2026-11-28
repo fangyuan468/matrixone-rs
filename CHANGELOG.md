@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — 列存 INSERT SELECT、16B StringView 紧凑文本列、MCOL 直解与整型向量过滤/分组（第十六轮合流）
+
+- Added/Changed：普通列存目标解锁 `INSERT ... SELECT`（复用既有物化、行校验、二级索引、自增、列私有写集与 `Publisher`，`IGNORE`/`REPLACE`/`ON DUPLICATE KEY`/`CTAS` 保留既有显式拒绝）；`DataBatch` 文本列升级为 16 字节 `StringView`（<=12B 内联 + 长串连续 arena + 按需空值位图，兼容旧行存 JSON 布局）；`MCOL` 整数/浮点/`TIME`/最高 38 位 `Decimal`（`i64`/`i128` 系数）与文本列直接解入紧凑扫描中间列；冷块零命中过滤跳过其余投影列；有符号整数列常量比较/`BETWEEN`/`IN`/`AND`/`OR` 走紧凑列过滤循环，至多双键紧凑分组借用列值查组并对纯 `COUNT(*)` 批量计数。
+- Validation：两路合流前各自完整通过 `make inventory`、`cargo fmt`、严格 Clippy 与 `RUST_TEST_THREADS=1 make check`；合流后在本地 `main` 运行完整 `make inventory`（零模块依赖环）与 `RUST_TEST_THREADS=1 make check`，日志见 `round-16/integration/make-check.log`。
+- Limitations：纯块级元数据冷块直写 `MOBJ v2`、非文本 `DataBatch` 按需位图/定宽日期与 Decimal（需改 `batch/packed.rs`）、原生 `SelectionVector` 与通用 `SUM`/`AVG`/Decimal 乘加聚合紧循环延至第十六轮续跑（round-16b）；未声明真实断电、满盘或分布式 HA 验证完成。
+
 ### 2026-11-28 — 列私有写集去平方/去 JSON、只读对象缓存、冷块定点解码与列存 Hash Join（第十五轮合流）
 
 - Added/Changed：私有写集（`WriteBuffer` / `PrivateWrites`）新增计入缓冲预算的 `row_id`/`sort_key` 内存索引、完整复合键片段区间与二分查重、$O(F \log F)$ 堆归并提交（版本索引上限 256 MiB，超限显式报错）以及覆盖全部 `Cell` 变体的紧凑二进制 `Row v1` 编码；解锁列存源表 `CREATE VIEW` 与服务端文本 `LOAD DATA INFILE`。
@@ -3357,9 +3363,3 @@
 - Fixed：合取项均须证明无错误后才下推，保留现有各执行路径的 AND 报错行为；热增量和私有插入独立读取，私有更新或删除时保守扫描。
 - Validation：真实 RocksDB SQL 定向测试及项目门禁的结果见本轮协调目录。
 - Limitations：不能精确编码的转换及存在未知或可能报错合取项时保守回退；存在私有更新或删除时不裁剪冷块；未声明性能收益或完整持久恢复。
-
-### 2026-11-28 — 列存目标 INSERT SELECT（第十六轮部分工作）
-
-- Changed：普通列存目标 INSERT SELECT 使用已物化的 SELECT 行进入现有列式写事务；INSERT IGNORE、REPLACE、冲突更新及 CTAS 的既有拒绝保持不变。
-- Validation：真实 RocksDB 定向测试覆盖事务、主键/唯一索引冲突、自增和 CTAS 拒绝；`make inventory`、格式、严格 Clippy 和完整 `make check` 均通过，详情见本轮 `bulk-load-mobj/RESULT.md`。
-- Limitations：本轮 MOBJ 批量直写未实现；现有原生 RocksDB 事务在发布期间积累逐行元数据，整体导入内存界限尚无满足要求的方案。

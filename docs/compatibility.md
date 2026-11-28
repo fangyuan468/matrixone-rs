@@ -2503,4 +2503,4 @@ JSON 或文本 JSON 列支持 `WITH PARSER json_value` 候选；叶值作为完�
 
 **第十五轮合流（2026-11-28）：** 真实 RocksDB 测试验证列式源表 `CREATE VIEW`、服务端文本 `LOAD DATA INFILE`、25,000 行复合主键私有写集（有界索引 + $O(F \log F)$ 堆归并 + 二进制 `Row v1`）、只读对象缓存与 GC 同步驱逐、冷块投影定点单槽解码以及列存目标禁用逐外行主键嵌套循环 Join；完整项目门禁通过。私有版本索引超过 256 MiB 时拒绝操作，列存目标 `INSERT SELECT`/`CTAS` 仍受原有护栏限制（留待第十六轮）；旧表历史位置上限、热行与单块预算、真实断电、满盘和分布式 HA 限制继续适用。
 
-**第十六轮部分工作（2026-11-28）：** 列存目标的普通 `INSERT SELECT` 使用既有物化和列写集路径；冲突更新、IGNORE、REPLACE 和 CTAS 仍不支持，目标写集及物化受现有预算和约束限制。MOBJ 批量直写未实现，测试状态以本轮 `bulk-load-mobj/RESULT.md` 为准；不新增持久化格式或完整兼容性声明。
+**第十六轮合流（2026-11-28）：** 列存目标普通 `INSERT SELECT` 走既有物化与列写集路径（`IGNORE`/`REPLACE`/`ON DUPLICATE KEY`/`CTAS` 保留既有拒绝）；`DataBatch` 文本列升级 16B `StringView` + 连续 arena + 按需空值位图，`MCOL` 整数/浮点/`TIME`/最高 38 位 `Decimal` 与文本直接解入紧凑扫描中间列，有符号整型常量比较/`BETWEEN`/`IN`/`AND`/`OR` 走紧凑列过滤，双键分组借用列值查组并支持纯 `COUNT(*)` 批量计数。不新增持久格式或对外兼容声明；纯块级元数据冷块直写 `MOBJ v2`、非文本定宽列与 `SelectionVector`/通用向量聚合留待第十六轮续跑（round-16b）。
