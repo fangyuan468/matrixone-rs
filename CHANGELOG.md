@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — 列维护前台负载退避（第十八轮，部分交付）
+
+- Changed：维护线程观察前台写租约、最近写活动及并发读快照，负载持续时每秒最多处理一个表、缩小封存预算并暂缓合并与 GC；空闲后恢复原有维护节奏。测试显式配置仍可关闭限速。
+- Validation：真实 RocksDB 列并发测试 9 项通过，包含读负载退避、空闲恢复、维护线程活动隔离和既有强杀恢复；`make inventory`、格式、严格 Clippy 与 `RUST_TEST_THREADS=1 make check` 均通过。已忽略项目既有的专用大规模测试、旧 reader 和差分测试；完整结果见本轮 `RESULT.md`。
+- Limitations：并发读以快照生命周期近似，长事务可能延后维护；持续负载期间合并和 GC 会延迟。WAL 组提交未实现，原同步提交语义不变；跨树持久性屏障和未知结果传播需求见本轮 `BLOCKED.md`。
+
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
 - Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。

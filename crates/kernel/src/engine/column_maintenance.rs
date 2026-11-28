@@ -12,6 +12,7 @@ struct Config {
     min_bytes: usize,
     min_blocks: usize,
     period: Duration,
+    pacing: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -20,6 +21,7 @@ impl Default for Config {
             min_bytes: 4 * 1024 * 1024,
             min_blocks: 4,
             period: Duration::from_secs(5),
+            pacing: true,
         }
     }
 }
@@ -63,12 +65,23 @@ impl Maintenance {
     }
     #[cfg(test)]
     pub(super) fn configure_test(&self, rows: usize, blocks: usize, period: Duration) {
+        self.configure_test_pacing(rows, blocks, period, false);
+    }
+    #[cfg(test)]
+    pub(super) fn configure_test_pacing(
+        &self,
+        rows: usize,
+        blocks: usize,
+        period: Duration,
+        pacing: bool,
+    ) {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.config = Config {
             min_rows: rows,
             min_bytes: 4 * 1024 * 1024,
             min_blocks: blocks,
             period,
+            pacing,
         };
         state.wake = true;
         self.shared.changed.notify_one();
@@ -97,12 +110,30 @@ impl Drop for Maintenance {
 fn interrupted(shared: &Shared, stopped: &AtomicBool) -> bool {
     stopped.load(Ordering::Acquire) || shared.state.lock().unwrap_or_else(|e| e.into_inner()).stop
 }
-fn budget() -> column_layout::SealBudget {
+fn budget(busy: bool) -> column_layout::SealBudget {
     column_layout::SealBudget {
-        max_rows: 16384,
-        max_bytes: 16 * 1024 * 1024,
-        max_blocks: 16384,
+        max_rows: if busy { 4096 } else { 16384 },
+        max_bytes: if busy { 8 } else { 16 } * 1024 * 1024,
+        max_blocks: if busy { 256 } else { 16384 },
     }
+}
+// Wake notifications from every foreground commit must not cancel the backoff.
+// Polling also lets an idle system resume without waiting a full busy interval.
+fn pace(db: &Database, shared: &Shared, stopped: &AtomicBool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    while state.config.pacing && db.foreground_busy() && Instant::now() < deadline {
+        if state.stop || stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (next, _) = shared
+            .changed
+            .wait_timeout(state, remaining.min(Duration::from_millis(50)))
+            .unwrap_or_else(|e| e.into_inner());
+        state = next;
+    }
+    !state.stop && !stopped.load(Ordering::Acquire)
 }
 fn tables(db: &Database) -> io::Result<Vec<(u64, u64, Vec<usize>)>> {
     let snapshot = db.begin_read()?;
@@ -167,6 +198,8 @@ fn outcome(result: io::Result<Option<CommitOutcome>>, stopped: &AtomicBool) -> b
     }
 }
 fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
+    Database::mark_maintenance_thread();
+    let mut next_table = 0usize;
     loop {
         let config = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -187,6 +220,9 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             state.wake = false;
             state.config
         };
+        if config.pacing && !pace(&db, &shared, &stopped) {
+            return;
+        }
         let tables = match tables(&db) {
             Ok(tables) => tables,
             Err(error) => {
@@ -195,7 +231,19 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
                 return;
             }
         };
-        for (tenant, table, primary) in &tables {
+        let busy = config.pacing && db.foreground_busy();
+        let count = if busy {
+            tables.len().min(1)
+        } else {
+            tables.len()
+        };
+        let mut processed = 0;
+        for offset in 0..count {
+            if offset != 0 && config.pacing && db.foreground_busy() {
+                break;
+            }
+            let (tenant, table, primary) = &tables[(next_table + offset) % tables.len()];
+            processed += 1;
             if interrupted(&shared, &stopped) {
                 return;
             }
@@ -207,7 +255,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
                     primary,
                     config.min_rows,
                     config.min_bytes,
-                    budget(),
+                    budget(busy),
                 ),
                 &stopped,
             ) {
@@ -216,14 +264,29 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             if interrupted(&shared, &stopped) {
                 return;
             }
+            if config.pacing && db.foreground_busy() {
+                continue;
+            }
             if !outcome(
-                column_layout::try_compact_table(&db, *tenant, *table, config.min_blocks, budget()),
+                column_layout::try_compact_table(
+                    &db,
+                    *tenant,
+                    *table,
+                    config.min_blocks,
+                    budget(false),
+                ),
                 &stopped,
             ) {
                 return;
             }
         }
-        if !tables.is_empty() && !interrupted(&shared, &stopped) {
+        if !tables.is_empty() {
+            next_table = (next_table + processed) % tables.len();
+        }
+        if !tables.is_empty()
+            && !interrupted(&shared, &stopped)
+            && (!config.pacing || !db.foreground_busy())
+        {
             match column_catalog::try_reclaim_unreachable_objects(&db) {
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -233,6 +296,11 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
                     return;
                 }
             }
+        }
+        // Keep polling after a throttled round, even without another write wake,
+        // so a read-heavy workload becoming idle does not wait the normal period.
+        if config.pacing && db.foreground_busy() {
+            shared.state.lock().unwrap_or_else(|e| e.into_inner()).wake = true;
         }
     }
 }

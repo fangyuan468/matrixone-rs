@@ -306,6 +306,70 @@ fn parallel_distinct_keys_and_reopen() {
 }
 
 #[test]
+fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
+    let path = path("maintenance-pacing");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut s = rc(&engine);
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
+    sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20)");
+    let initial = generation(&engine);
+    let readers: Vec<_> = (0..4).map(|_| engine.db.begin_read().unwrap()).collect();
+    assert!(engine.db.foreground_busy());
+    engine
+        .column_maintenance
+        .as_ref()
+        .unwrap()
+        .configure_test_pacing(2, 2, Duration::from_millis(20), true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        generation(&engine),
+        initial,
+        "maintenance ignored busy readers"
+    );
+    let idle_at = Instant::now();
+    drop(readers);
+    let deadline = idle_at + Duration::from_secs(5);
+    while generation(&engine) == initial {
+        assert!(
+            Instant::now() < deadline,
+            "maintenance did not resume after readers left"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!("maintenance resumed after {:?}", idle_at.elapsed());
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn foreground_activity_excludes_the_maintenance_thread() {
+    let path = path("maintenance-activity");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!engine.db.foreground_busy());
+    let writer = engine.db.begin_write().unwrap();
+    assert!(engine.db.foreground_busy());
+    drop(writer);
+    assert!(engine.db.foreground_busy());
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(!engine.db.foreground_busy());
+    let db = engine.db.clone();
+    std::thread::spawn(move || {
+        Database::mark_maintenance_thread();
+        let readers: Vec<_> = (0..4).map(|_| db.begin_read().unwrap()).collect();
+        let writer = db.begin_write().unwrap();
+        assert!(!db.foreground_busy());
+        drop((writer, readers));
+        assert!(!db.foreground_busy());
+    })
+    .join()
+    .unwrap();
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn rc_commit_invalidates_si_write_upgrade() {
     let path = path("si");
     let engine = Engine::open_column_candidate(&path).unwrap();
