@@ -34,7 +34,7 @@ fn pack<T>(
     width: usize,
     mut write: impl FnMut(&mut Vec<u8>, &T),
 ) -> Vec<u8> {
-    let masked = v.validity.contains(&false);
+    let masked = v.validity.is_some();
     let mut out = Vec::with_capacity(
         4 + v.values.len() * width
             + if masked {
@@ -45,13 +45,12 @@ fn pack<T>(
     );
     out.extend([MAGIC, tag, scale, u8::from(masked)]);
     if masked {
-        for group in v.validity.chunks(8) {
-            out.push(
-                group
-                    .iter()
-                    .enumerate()
-                    .fold(0, |bits, (i, valid)| bits | (u8::from(*valid) << i)),
-            );
+        for base in (0..v.values.len()).step_by(8) {
+            let mut byte = 0;
+            for i in 0..(v.values.len() - base).min(8) {
+                byte |= u8::from(v.is_valid(base + i)) << i;
+            }
+            out.push(byte);
         }
     }
     for value in &v.values {
@@ -68,8 +67,8 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
         Vector::Date(v) => {
             if v.values
                 .iter()
-                .zip(&v.validity)
-                .any(|(value, valid)| *valid && date_fields(value).is_none())
+                .enumerate()
+                .any(|(row, value)| v.is_valid(row) && date_fields(value).is_none())
             {
                 return None;
             }
@@ -80,8 +79,8 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
         Vector::Decimal(v) => {
             let mut scale = None;
             let mut narrow = true;
-            for (value, valid) in v.values.iter().zip(&v.validity) {
-                if !valid {
+            for (row, value) in v.values.iter().enumerate() {
+                if !v.is_valid(row) {
                     continue;
                 }
                 let DecimalValue::Fixed(fixed) = value else {
@@ -125,7 +124,13 @@ fn values<const N: usize, T>(
         .chunks_exact(N)
         .map(|chunk| decode(chunk.try_into().expect("fixed-width chunk")))
         .collect();
-    VectorData { values, validity }
+    let mut vector = VectorData {
+        values,
+        validity: None,
+        legacy_validity: Default::default(),
+    };
+    vector.set_validity(&validity);
+    vector
 }
 
 pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Option<Vector>> {
@@ -195,10 +200,13 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
                 }
                 dates.push(date);
             }
-            Vector::Date(VectorData {
+            let mut vector = VectorData {
                 values: dates,
-                validity,
-            })
+                validity: None,
+                legacy_validity: Default::default(),
+            };
+            vector.set_validity(&validity);
+            Vector::Date(vector)
         }
         _ => unreachable!(),
     }))
@@ -207,6 +215,45 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_bitmap_matches_legacy_bytes_across_word_boundaries() {
+        for mode in 0..3 {
+            let mut data = VectorData::<i64>::new(130);
+            for row in 0..130 {
+                let valid = match mode {
+                    0 => true,
+                    1 => ![0, 63, 64, 129].contains(&row),
+                    _ => false,
+                };
+                data.push(valid.then_some(row as i64));
+            }
+            let column = Vector::Int(data);
+            let encoded = encode(&column).unwrap();
+            assert_eq!(&encoded[..4], &[MAGIC, INT, 0, u8::from(mode != 0)]);
+            if mode == 1 {
+                assert_eq!(encoded[4], 0xfe);
+                assert_eq!(encoded[11], 0x7f);
+                assert_eq!(encoded[12], 0xfe);
+                assert_eq!(encoded[20], 0x01);
+            }
+            let Vector::Int(decoded) = decode(&column, &encoded, 130).unwrap().unwrap() else {
+                panic!()
+            };
+            for row in 0..130 {
+                let valid = match mode {
+                    0 => true,
+                    1 => ![0, 63, 64, 129].contains(&row),
+                    _ => false,
+                };
+                assert_eq!(
+                    decoded.get(row).unwrap().copied(),
+                    valid.then_some(row as i64)
+                );
+            }
+            assert_eq!(decoded.validity.is_none(), mode == 0);
+        }
+    }
 
     #[test]
     fn date_blocks_preserve_text_nulls_and_reject_invalid_encoding() {

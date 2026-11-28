@@ -1199,7 +1199,7 @@ impl CompiledFilter {
                 _ => None,
             };
             if let Some((column, value, reversed)) = operands
-                && let Some((values, valid)) = batch.signed_column(column)
+                && let Some((values, valid)) = batch.signed_column_bits(column)
                 && let Some(selected) = Self::select_signed(values, valid, value, op, reversed)
             {
                 return Some(selected);
@@ -1219,7 +1219,7 @@ impl CompiledFilter {
                 },
             negated,
         } = &self.kind
-            && let Some((values, valid)) = batch.signed_column(*column)
+            && let Some((values, valid)) = batch.signed_column_bits(*column)
         {
             return Some(Self::select_signed_where(values, valid, |value| {
                 (value >= *low && value <= *high) ^ *negated
@@ -1230,7 +1230,7 @@ impl CompiledFilter {
             list,
             negated,
         } = &self.kind
-            && let Some((values, valid)) = batch.signed_column(*column)
+            && let Some((values, valid)) = batch.signed_column_bits(*column)
         {
             let mut members = Vec::with_capacity(list.len());
             let mut has_null = false;
@@ -1280,19 +1280,19 @@ impl CompiledFilter {
 
     fn select_signed_where(
         values: &[i64],
-        valid: &[bool],
+        valid: Option<&[u64]>,
         predicate: impl Fn(i64) -> bool,
     ) -> Vec<u32> {
         let mut selected = Vec::with_capacity(values.len());
-        if valid.iter().all(|value| *value) {
+        if let Some(valid) = valid {
             for (row, &value) in values.iter().enumerate() {
-                if predicate(value) {
+                if valid[row / 64] & (1 << (row % 64)) != 0 && predicate(value) {
                     selected.push(row as u32);
                 }
             }
         } else {
-            for (row, (&value, &valid)) in values.iter().zip(valid).enumerate() {
-                if valid && predicate(value) {
+            for (row, &value) in values.iter().enumerate() {
+                if predicate(value) {
                     selected.push(row as u32);
                 }
             }
@@ -1302,24 +1302,23 @@ impl CompiledFilter {
 
     fn select_signed(
         values: &[i64],
-        valid: &[bool],
+        valid: Option<&[u64]>,
         constant: i64,
         op: &BinaryOperator,
         reversed: bool,
     ) -> Option<Vec<u32>> {
         let mut selected = Vec::with_capacity(values.len());
-        let no_nulls = valid.iter().all(|value| *value);
         macro_rules! collect {
             ($operator:tt) => {{
-                if no_nulls {
+                if let Some(valid) = valid {
                     for (index, value) in values.iter().enumerate() {
-                        if *value $operator constant {
+                        if valid[index / 64] & (1 << (index % 64)) != 0 && *value $operator constant {
                             selected.push(index as u32);
                         }
                     }
                 } else {
-                    for (index, (value, valid)) in values.iter().zip(valid).enumerate() {
-                        if *valid && *value $operator constant {
+                    for (index, value) in values.iter().enumerate() {
+                        if *value $operator constant {
                             selected.push(index as u32);
                         }
                     }
@@ -3578,6 +3577,12 @@ mod compact_filter_tests {
             BinaryOperator::GtEq,
         ];
         for valid in [[true; 5], [true, false, true, false, true], [false; 5]] {
+            let bits = valid
+                .iter()
+                .enumerate()
+                .fold(0u64, |bits, (i, value)| bits | (u64::from(*value) << i));
+            let words = [bits];
+            let mask = (!valid.iter().all(|v| *v)).then_some(words.as_slice());
             for constant in [i64::MIN, 0, i64::MAX] {
                 for op in &operators {
                     for reversed in [false, true] {
@@ -3603,7 +3608,7 @@ mod compact_filter_tests {
                             })
                             .collect();
                         assert_eq!(
-                            CompiledFilter::select_signed(&values, &valid, constant, op, reversed),
+                            CompiledFilter::select_signed(&values, mask, constant, op, reversed),
                             Some(expected)
                         );
                     }
@@ -3611,8 +3616,7 @@ mod compact_filter_tests {
             }
         }
         assert!(
-            CompiledFilter::select_signed(&values, &[true; 5], 0, &BinaryOperator::Plus, false)
-                .is_none()
+            CompiledFilter::select_signed(&values, None, 0, &BinaryOperator::Plus, false).is_none()
         );
     }
 

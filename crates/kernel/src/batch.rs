@@ -4,7 +4,7 @@ use crate::decimal::FixedDecimal;
 use crate::types::*;
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 pub(crate) const BATCH_ROWS: usize = 1024;
 pub(crate) const BATCH_BYTES: usize = 1024 * 1024;
@@ -24,39 +24,140 @@ impl Default for DecimalValue {
     }
 }
 
-#[derive(serde::Serialize, Deserialize)]
 struct VectorData<T> {
     values: Vec<T>,
-    validity: Vec<bool>,
+    validity: Option<Vec<u64>>,
+    legacy_validity: OnceCell<Vec<bool>>,
 }
 
 impl<T: Default> VectorData<T> {
     fn new(capacity: usize) -> Self {
         Self {
             values: Vec::with_capacity(capacity),
-            validity: Vec::with_capacity(capacity),
+            validity: None,
+            legacy_validity: OnceCell::new(),
         }
     }
 
     fn push(&mut self, value: Option<T>) {
-        self.validity.push(value.is_some());
+        let row = self.values.len();
+        if value.is_none() && self.validity.is_none() {
+            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
+        }
+        if let Some(bits) = &mut self.validity {
+            if row.is_multiple_of(64) {
+                bits.push(0);
+            }
+            if value.is_some() {
+                bits[row / 64] |= 1 << (row % 64);
+            } else {
+                bits[row / 64] &= !(1 << (row % 64));
+            }
+        }
+        self.legacy_validity.take();
         self.values.push(value.unwrap_or_default());
     }
 
     fn get(&self, row: usize) -> Result<Option<&T>> {
-        let valid = *self
-            .validity
+        let value = self
+            .values
             .get(row)
             .ok_or_else(|| bad("invalid batch row reference"))?;
-        if valid {
-            Ok(Some(
-                self.values
-                    .get(row)
-                    .ok_or_else(|| bad("invalid batch column length"))?,
-            ))
-        } else {
-            Ok(None)
+        Ok(self.is_valid(row).then_some(value))
+    }
+}
+
+impl<T> VectorData<T> {
+    fn is_valid(&self, row: usize) -> bool {
+        self.validity
+            .as_ref()
+            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
+    }
+
+    fn bool_validity(&self) -> &[bool] {
+        self.legacy_validity
+            .get_or_init(|| (0..self.values.len()).map(|i| self.is_valid(i)).collect())
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.values.truncate(len);
+        if let Some(bits) = &mut self.validity {
+            bits.truncate(self.values.len().div_ceil(64));
+            let len = self.values.len();
+            if (0..len).all(|i| bits[i / 64] & (1 << (i % 64)) != 0) {
+                self.validity = None;
+            }
         }
+        self.legacy_validity.take();
+    }
+
+    fn split_off(&mut self, at: usize) -> Self {
+        let validity = self.validity.as_ref().map(|_| {
+            (at..self.values.len())
+                .map(|i| self.is_valid(i))
+                .collect::<Vec<_>>()
+        });
+        let values = self.values.split_off(at);
+        self.truncate(at);
+        let mut tail = Self {
+            values,
+            validity: None,
+            legacy_validity: OnceCell::new(),
+        };
+        if let Some(validity) = validity {
+            tail.set_validity(&validity);
+        }
+        tail
+    }
+
+    fn set_validity(&mut self, validity: &[bool]) {
+        if validity.iter().all(|valid| *valid) {
+            self.validity = None;
+        } else {
+            let mut bits = vec![0; validity.len().div_ceil(64)];
+            for (i, valid) in validity.iter().enumerate() {
+                if *valid {
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+            self.validity = Some(bits);
+        }
+        self.legacy_validity.take();
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for VectorData<T> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("VectorData", 2)?;
+        state.serialize_field("values", &self.values)?;
+        let validity: Vec<bool> = (0..self.values.len()).map(|i| self.is_valid(i)).collect();
+        state.serialize_field("validity", &validity)?;
+        state.end()
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for VectorData<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Legacy<T> {
+            values: Vec<T>,
+            validity: Vec<bool>,
+        }
+        let legacy = Legacy::deserialize(deserializer)?;
+        if legacy.values.len() != legacy.validity.len() {
+            return Err(D::Error::custom("invalid batch column length"));
+        }
+        let mut data = Self {
+            values: legacy.values,
+            validity: None,
+            legacy_validity: OnceCell::new(),
+        };
+        data.set_validity(&legacy.validity);
+        Ok(data)
     }
 }
 
@@ -214,12 +315,9 @@ impl serde::Serialize for StringColumn {
 impl<'de> Deserialize<'de> for StringColumn {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let legacy = VectorData::<String>::deserialize(deserializer)?;
-        if legacy.values.len() != legacy.validity.len() {
-            return Err(D::Error::custom("invalid batch column length"));
-        }
         let mut column = Self::new(legacy.values.len());
-        for (value, valid) in legacy.values.iter().zip(legacy.validity) {
-            column.push(valid.then_some(value.as_str()));
+        for (row, value) in legacy.values.iter().enumerate() {
+            column.push(legacy.is_valid(row).then_some(value.as_str()));
         }
         Ok(column)
     }
@@ -392,10 +490,7 @@ enum Vector {
 impl Vector {
     fn split_off(&mut self, at: usize) -> Self {
         fn split<T>(data: &mut VectorData<T>, at: usize) -> VectorData<T> {
-            VectorData {
-                values: data.values.split_off(at),
-                validity: data.validity.split_off(at),
-            }
+            data.split_off(at)
         }
         match self {
             Self::Ignored => Self::Ignored,
@@ -417,28 +512,25 @@ impl Vector {
     fn len(&self) -> usize {
         match self {
             Self::Ignored => 0,
-            Self::Int(values) => values.validity.len(),
-            Self::UInt(values) => values.validity.len(),
-            Self::Float(values) => values.validity.len(),
-            Self::Decimal(values) => values.validity.len(),
-            Self::Date(values) => values.validity.len(),
-            Self::DateTime(values) => values.validity.len(),
-            Self::Timestamp(values) => values.validity.len(),
-            Self::Time(values) => values.validity.len(),
+            Self::Int(values) => values.values.len(),
+            Self::UInt(values) => values.values.len(),
+            Self::Float(values) => values.values.len(),
+            Self::Decimal(values) => values.values.len(),
+            Self::Date(values) => values.values.len(),
+            Self::DateTime(values) => values.values.len(),
+            Self::Timestamp(values) => values.values.len(),
+            Self::Time(values) => values.values.len(),
             Self::Text(values) => values.views.len(),
-            Self::Binary(values) => values.validity.len(),
-            Self::Json(values) => values.validity.len(),
-            Self::Float32(values) => values.validity.len(),
-            Self::Vector64(values) => values.validity.len(),
+            Self::Binary(values) => values.values.len(),
+            Self::Json(values) => values.values.len(),
+            Self::Float32(values) => values.values.len(),
+            Self::Vector64(values) => values.values.len(),
         }
     }
 
     fn truncate(&mut self, length: usize) {
         fn clip<T>(values: &mut VectorData<T>, length: usize) {
-            if values.validity.len() > length {
-                values.values.truncate(length);
-                values.validity.truncate(length);
-            }
+            values.truncate(length);
         }
         match self {
             Self::Ignored => {}
@@ -686,7 +778,7 @@ impl DataBatch {
                 let Vector::Date(dates) = column else {
                     return None;
                 };
-                if dates.validity.contains(&false) {
+                if dates.validity.is_some() {
                     return None;
                 }
                 Some((
@@ -704,7 +796,7 @@ impl DataBatch {
                 let Vector::Int(values) = column else {
                     return None;
                 };
-                if values.validity.contains(&false) {
+                if values.validity.is_some() {
                     return None;
                 }
                 Some((*values.values.iter().min()?, *values.values.iter().max()?))
@@ -905,12 +997,20 @@ impl DataBatch {
         self.rows
     }
 
+    #[allow(dead_code)] // Source-compatible legacy interface for other worktrees.
     pub(crate) fn signed_column(&self, column: usize) -> Option<(&[i64], &[bool])> {
         match self.columns.get(column) {
-            Some(Vector::Int(data))
-                if data.values.len() == self.rows && data.validity.len() == self.rows =>
-            {
-                Some((&data.values, &data.validity))
+            Some(Vector::Int(data)) if data.values.len() == self.rows => {
+                Some((&data.values, data.bool_validity()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn signed_column_bits(&self, column: usize) -> Option<(&[i64], Option<&[u64]>)> {
+        match self.columns.get(column) {
+            Some(Vector::Int(data)) if data.values.len() == self.rows => {
+                Some((&data.values, data.validity.as_deref()))
             }
             _ => None,
         }
@@ -1578,6 +1678,41 @@ mod fast_scan_tests {
             nulls.push(BatchValue::Null).unwrap();
         }
         assert!((0..130).all(|row| nulls.value(row).unwrap().is_null()));
+    }
+
+    #[test]
+    fn legacy_vectors_keep_bitmap_and_json_across_splits_and_rollbacks() {
+        for nulls in [vec![], vec![0, 63, 64, 129], (0..130).collect()] {
+            let mut data = VectorData::<i64>::new(130);
+            for i in 0..130 {
+                data.push((!nulls.contains(&i)).then_some(i as i64));
+            }
+            assert_eq!(data.validity.is_none(), nulls.is_empty());
+            let encoded = serde_json::to_vec(&data).unwrap();
+            let old: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            for i in 0..130 {
+                assert_eq!(old["validity"][i], !nulls.contains(&i));
+            }
+            let mut decoded: VectorData<i64> = serde_json::from_slice(&encoded).unwrap();
+            let tail = decoded.split_off(65);
+            for i in 0..130 {
+                let actual = if i < 65 {
+                    decoded.get(i)
+                } else {
+                    tail.get(i - 65)
+                }
+                .unwrap()
+                .copied();
+                assert_eq!(actual, (!nulls.contains(&i)).then_some(i as i64));
+            }
+            decoded.truncate(1);
+            decoded.push(Some(42));
+            assert_eq!(decoded.get(1).unwrap(), Some(&42));
+            assert_eq!(decoded.bool_validity(), &[!nulls.contains(&0), true]);
+        }
+        assert!(
+            serde_json::from_str::<VectorData<i64>>(r#"{"values":[1],"validity":[]}"#).is_err()
+        );
     }
     use crate::types::{Field, Kind, Schema};
 

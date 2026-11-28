@@ -930,8 +930,28 @@ pub(crate) fn decode_fixed_column_bounded(
                     }))
                 }
                 Some(raw) => {
-                    let value = decode_cell_value(kind, code, raw)?;
-                    column.push(crate::batch::BatchValue::from_cell(&value))
+                    use crate::batch::BatchValue;
+                    let value = match code {
+                        1 => BatchValue::UInt(u64::from_le_bytes(raw.try_into().unwrap())),
+                        2 => {
+                            let value = i64::from_le_bytes(raw.try_into().unwrap());
+                            validate_numeric(kind, &Cell::Int(value))
+                                .map_err(|_| storage("invalid numeric column value"))?;
+                            BatchValue::Int(value)
+                        }
+                        3 => {
+                            let value = f64::from_le_bytes(raw.try_into().unwrap());
+                            if !value.is_finite() {
+                                return Err(storage("non-finite column float"));
+                            }
+                            validate_numeric(kind, &Cell::Float(value))
+                                .map_err(|_| storage("invalid numeric column value"))?;
+                            BatchValue::Float(value)
+                        }
+                        8 => BatchValue::Time(i64::from_le_bytes(raw.try_into().unwrap())),
+                        _ => return Err(storage("invalid fixed-width column type")),
+                    };
+                    column.push(value)
                 }
             }
         },
