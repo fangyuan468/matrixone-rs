@@ -332,11 +332,12 @@ impl Engine {
                             crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
                                 | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
                                 | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
+                                | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
                         );
                 }
             }
             let maximum = if column_candidate {
-                crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
+                crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
             };

@@ -209,17 +209,23 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
-fn mcol(bytes: &[u8]) -> io::Result<()> {
+fn mcol(bytes: &[u8], budget: usize, verify_lz4: bool) -> io::Result<()> {
     if bytes.len() < 32
         || &bytes[..4] != b"MCOL"
         || bytes[4..6] != VERSION.to_le_bytes()
-        || bytes[9] > 1
+        || bytes[9] > 2
         || bytes[10..12] != [0, 0]
     {
         return Err(invalid("invalid MCOL header or version"));
     }
     let length = u32_at(bytes, 24) as usize;
     let payload = &bytes[32..];
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(&bytes[..28]);
+    crc.update(payload);
+    if crc.finalize() != u32_at(bytes, 28) {
+        return Err(invalid("MCOL checksum mismatch"));
+    }
     if bytes[9] == 0 && payload.len() != length {
         return Err(invalid("invalid MCOL length"));
     }
@@ -243,11 +249,25 @@ fn mcol(bytes: &[u8]) -> io::Result<()> {
             return Err(invalid("invalid MCOL RLE length"));
         }
     }
-    let mut crc = crc32fast::Hasher::new();
-    crc.update(&bytes[..28]);
-    crc.update(payload);
-    if crc.finalize() != u32_at(bytes, 28) {
-        return Err(invalid("MCOL checksum mismatch"));
+    if bytes[9] == 2 {
+        if length > budget {
+            return Err(input("column exceeds budget"));
+        }
+        if length > 0 && payload.is_empty() {
+            return Err(invalid("invalid MCOL LZ4"));
+        }
+        if verify_lz4 {
+            let mut expanded = Vec::new();
+            expanded
+                .try_reserve_exact(length)
+                .map_err(|_| input("column allocation failed"))?;
+            expanded.resize(length, 0);
+            let written = lz4_flex::block::decompress_into(payload, &mut expanded)
+                .map_err(|_| invalid("invalid MCOL LZ4"))?;
+            if written != length {
+                return Err(invalid("invalid MCOL LZ4 length"));
+            }
+        }
     }
     Ok(())
 }
@@ -401,7 +421,7 @@ impl ColumnObjects {
             return Err(input("object exceeds budget"));
         }
         for &(_, _, bytes) in columns {
-            mcol(bytes)?;
+            mcol(bytes, budget, true)?;
         }
         let mut ranges = Vec::new();
         ranges
@@ -552,7 +572,7 @@ impl ColumnObjects {
         if crc32fast::hash(&bytes) != range.checksum {
             return Err(invalid("column checksum mismatch"));
         }
-        mcol(&bytes)?;
+        mcol(&bytes, budget, false)?;
         Ok(bytes)
     }
 }
@@ -972,5 +992,49 @@ mod tests {
             1
         );
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn persists_reads_and_rejects_damaged_or_oversized_lz4_mcol() {
+        let dir = TestDir::new();
+        let objects = ColumnObjects::open(&dir.0).unwrap();
+        let values = vec![Cell::Int(7); 512];
+        let encoded =
+            crate::storage::column_format::encode_column_compressed(&Kind::Int, 1, &values, false)
+                .unwrap();
+        assert_eq!(encoded.bytes[9], 2);
+        let range = objects
+            .persist(90, &[(1, 1, &encoded.bytes)], 64 * 1024)
+            .unwrap()
+            .remove(0);
+        assert_eq!(objects.read(&range, 64 * 1024).unwrap(), encoded.bytes);
+
+        // Oversized uncompressed header length must be rejected on both read and persist.
+        assert_eq!(
+            objects.read(&range, 1024).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            objects
+                .persist(91, &[(1, 1, &encoded.bytes)], 1024)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Damaged/truncated LZ4 payload with recomputed CRC must be rejected by persist.
+        let mut damaged = encoded.bytes.clone();
+        damaged.pop();
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&damaged[..28]);
+        crc.update(&damaged[32..]);
+        damaged[28..32].copy_from_slice(&crc.finalize().to_le_bytes());
+        assert_eq!(
+            objects
+                .persist(92, &[(1, 1, &damaged)], 64 * 1024)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

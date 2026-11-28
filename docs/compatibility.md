@@ -1,6 +1,6 @@
 # MO 替代能力矩阵
 
-**开发中（Format 87）：** LZ4 MCOL 与格式门禁处于实现和验证阶段，默认写入关闭；候选 Engine 的打开上限仍为 86。尚未完成压缩块持久化、故障恢复和旧 reader 验收，不提高兼容性声明。
+**第十九轮 Format 87（2026-11-28）：** 已启用纯安全 Rust `lz4_flex`（`safe-encode` + `safe-decode`，零 `unsafe`）MCOL 压缩码 2 与 Format 87 发布/读取门禁（`object.rs`、`engine.rs`、`catalog.rs`、`layout.rs` 已贯通并通过真实 MOBJ 持久化、50k 行压实/MVCC/GC 及 `SIGKILL` 恢复定向测试；待第十九轮全路合流后执行完整 `make check` 与容器对照）。旧 reader 与未来格式版本保持 fail-closed 拒绝，不声明真实断电、满盘或分布式 HA 完成。
 
 **第十九轮断连候选（2026-11-28）：** 在途查询期间保序暂存流水线命令并继续检测连接关闭；排队的未处理协议数据超过 4 MiB 时关闭连接。完整 COM_QUIT 包会取消执行，其他长度为 1 的命令不应误取消。真实 TCP 断连、错误路径和官方三域验证结果见本轮 RESULT；此限定不代表完整 MySQL 流水线或分布式 HA 兼容。
 

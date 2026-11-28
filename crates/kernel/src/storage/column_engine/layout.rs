@@ -2043,7 +2043,10 @@ fn compact_block_memory_estimate(block: &catalog::BlockMeta) -> Option<usize> {
     let cells = rows
         .checked_mul(block.columns.len())?
         .checked_mul(std::mem::size_of::<Cell>())?;
-    let payload = encoded.checked_mul(3)?;
+    // Account for LZ4-compressed MCOL payloads whose uncompressed decode buffer
+    // can exceed the on-disk encoded size by several times.
+    let uncompressed_floor = rows.checked_mul(block.columns.len())?.checked_mul(24)?;
+    let payload = encoded.checked_mul(3)?.max(uncompressed_floor);
     let meta = rows.checked_mul(128)?;
     cells.checked_add(payload)?.checked_add(meta)
 }
@@ -2054,11 +2057,13 @@ fn select_compact_group(
     min_blocks: usize,
     budget: &SealBudget,
 ) -> Option<CompactGroup> {
+    let mut ordered: Vec<&catalog::BlockMeta> = blocks
+        .iter()
+        .filter(|b| b.schema_version == schema_version)
+        .collect();
+    ordered.sort_by_key(|b| (b.rows, b.encoded_bytes, b.block_id));
     let mut groups: BTreeMap<CompactGroupKey, CompactGroupAcc> = BTreeMap::new();
-    for b in blocks {
-        if b.schema_version != schema_version {
-            continue;
-        }
+    for b in ordered {
         let Some(mem) = compact_block_memory_estimate(b) else {
             continue;
         };

@@ -1,10 +1,10 @@
 # Changelog
 
-### 2026-11-28 — Format 87 与 MCOL LZ4（开发中）
+### 2026-11-28 — Format 87 与 MCOL LZ4 压缩端到端接线（第十九轮合流中）
 
-- Changed：实现中的候选增加 LZ4 安全编解码、Format 87 发布与读取门禁；冷块默认写入仍关闭。
-- Validation：格式测试 14 项及内嵌列版本门禁测试通过，清单、格式与严格 Clippy 通过；LZ4 定向集 2 项通过、3 项因 MOBJ 拒绝压缩码失败。
-- Limitations：MOBJ owner 当前拒绝压缩码 2，且引擎打开上限仍为 86；压缩对象持久化崩溃恢复、旧 reader 和端到端测试尚未完成。未声明兼容性或性能收益，详见 RESULT.md。
+- Added/Changed：在合流 `r19-mcol-lz4-format87`、`r19-oltp-group-commit-watermark`、`r19-write-tx-leak-and-disconnect` 后，补齐跨文件 MCOL LZ4 压缩码 `2` 接线：`object.rs::mcol` 安全支持压缩码 `2`（`persist` 校验头/CRC32/预算与精确 LZ4 解压长度，`read` 校验头/CRC32/预算避免重复解压），`engine.rs` 打开上限升至 `COMPRESSED_MCOL_FORMAT_VERSION`（`87`），开启 `ENABLE_MCOL_LZ4_WRITE = true`；同时修复 `layout.rs::select_compact_group` 在 LZ4 压缩后按盘上字节低估解码内存导致 50k 行压实触发 `compact input budget exceeded` 的问题（改为优先合并小块并加入压缩块解码下界估算）。
+- Validation：`cargo fmt --all -- --check`、严格 Clippy、`make inventory`（零环 + 反特判门禁）、`lz4_` 6/6（含 50,000 行 6 列 5.3× 压缩、Format 87 旧/未来 reader 拒绝及 `SIGKILL` 恢复）、`storage::column_objects::tests`、`r17b_` 8/8 与 `compact` 14/14 全部通过；全量 `RUST_TEST_THREADS=1 make check` 待第四路 `r19-sql-latemat-morsel-join-diag` 合流后统一执行。
+- Limitations：WAL Group Commit 未实现，`write.rs` 慢写取消持锁析构热点待后续专项治理；不声明真实断电、满盘或分布式 HA 验证完成。
 
 ### 2026-11-28 — 后台列维护节奏（第十九轮部分工作）
 

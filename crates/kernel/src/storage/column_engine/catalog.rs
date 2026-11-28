@@ -22,7 +22,7 @@ pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
 pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
 pub(crate) const BLOCK_INDEX_FORMAT_VERSION: u64 = 86;
 pub(crate) const COMPRESSED_MCOL_FORMAT_VERSION: u64 = 87;
-pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = false;
+pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = true;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -2252,11 +2252,27 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        let error = match crate::engine::Engine::open_column_candidate(&root.0) {
-            Ok(_) => panic!("old candidate reader opened format 87"),
+        let error = match crate::engine::Engine::open(&root.0) {
+            Ok(_) => panic!("baseline reader opened format 87"),
             Err(error) => error,
         };
         assert!(error.message.contains("unsupported storage format"));
+        {
+            let db = Database::builder()
+                .open(root.0.join(crate::storage::DATABASE_FILE))
+                .unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", COMPRESSED_MCOL_FORMAT_VERSION + 1)
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let future_error = match crate::engine::Engine::open_column_candidate(&root.0) {
+            Ok(_) => panic!("candidate reader opened unsupported future format 88"),
+            Err(error) => error,
+        };
+        assert!(future_error.message.contains("unsupported storage format"));
     }
 
     #[test]

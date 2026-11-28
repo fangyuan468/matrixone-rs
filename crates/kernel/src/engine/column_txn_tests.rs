@@ -4661,7 +4661,7 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(reply.affected, ROW_COUNT as u64);
 
-        // Verify Format 86, >= 6 MOBJ v2 files, and ZERO per-row RocksDB keys!
+        // Verify Format 87 (LZ4 MCOL), >= 6 MOBJ v2 files, and ZERO per-row RocksDB keys!
         let snapshot = engine.db.begin_read().unwrap();
         let version = snapshot
             .open_table(FORMAT)
@@ -4670,7 +4670,7 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
             .unwrap()
             .unwrap()
             .value();
-        assert_eq!(version, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
+        assert_eq!(version, column_catalog::COMPRESSED_MCOL_FORMAT_VERSION);
         let cat_entry = snapshot
             .open_table(CATALOG)
             .unwrap()
@@ -4944,8 +4944,11 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
         engine.column_maintenance.as_ref().unwrap().stop_for_test();
         {
             let tx = engine.db.begin_write().unwrap();
-            column_catalog::inspect_sql_catalog(&tx, column_catalog::BLOCK_INDEX_FORMAT_VERSION)
-                .unwrap();
+            column_catalog::inspect_sql_catalog(
+                &tx,
+                column_catalog::COMPRESSED_MCOL_FORMAT_VERSION,
+            )
+            .unwrap();
         }
         let mut session = engine.session();
         assert_eq!(
