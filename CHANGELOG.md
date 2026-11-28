@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-28 — 受限冷块谓词下推、并行聚合与内存 Join 诊断（第十九轮候选）
+
+- Changed：只读列式扫描与批聚合可将安全整型比较及已有块裁剪准入的整数、DATE、DECIMAL 合取谓词传至冷块扫描，先读取谓词列，再对命中块读取其余投影；热行、写视图、含子查询或相关作用域及不支持的表达式保留原路径并由 SQL 执行器过滤。
+- Added：只读单表的受限全局与整型双键分组聚合可对冷块并行处理，支持部分安全整型谓词；worker 用固定大小程序求值，预算不足或不支持的表达式回退原路径，热行在相同快照顺序处理。
+- Added：`MORS_JOIN_DIAG=1` 时，内存 Hash Join 输出不含用户数据的 probe JSON 诊断；匹配数按通过完整 ON 条件的 probe 行统计。
+- Validation：`make inventory`、`cargo fmt --all -- --check`、workspace 严格 Clippy 和 `RUST_TEST_THREADS=1 make check` 均退出 0；真实 RocksDB SQL 对照覆盖列读取字节及大数据量聚合，Join 开关和批探测有定向测试，详细范围与日志见本轮 `RESULT.md`。
+- Limitations：谓词和可合并聚合仅覆盖受限形态，DATE/DECIMAL 谓词不进入并行聚合；预算不足时降低 worker 数重试，仍不足则回退；历史零 worker 失败的精确现场未留存。溢写 Join 诊断尚未交付，诊断关闭时的绝对性能影响尚未实测；不改变 MO 兼容声明或持久化格式。
+
 ### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
 
 - Changed：`engine/subquery.rs` 将同一语句内多个只读相关 `EXISTS`/`NOT EXISTS` 紧凑半连接/反连接索引共享的 `EXISTS_HASH_BUDGET` 从 `128 MiB` 提升至 `256 MiB`，避免含多个百万级高基数内表相关子查询的复合语句（两个各 ~70 MiB 紧凑整数索引合计 ~142 MiB）因差 ~8 MiB 触发第二条子查询回退逐行扫描。

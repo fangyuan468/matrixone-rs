@@ -390,6 +390,310 @@ fn scan_projection(query: &Query, schema: &Schema) -> Option<Vec<bool>> {
     Some(used.columns)
 }
 
+// Restrict early evaluation to comparisons whose operands cannot fail for any
+// stored value. More general expressions keep the ordinary residual path.
+fn early_integer_predicate(expr: &Expr, schema: &Schema) -> Option<Vec<bool>> {
+    fn column(expr: &Expr, schema: &Schema) -> Option<usize> {
+        let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        let index = crate::schema::field_index(schema, &name.value).ok()?;
+        schema.fields[index].kind.is_integer().then_some(index)
+    }
+    fn visit(expr: &Expr, schema: &Schema, used: &mut [bool]) -> Option<()> {
+        match crate::bind::unparenthesized(expr) {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And | BinaryOperator::Or,
+                right,
+            } => {
+                visit(left, schema, used)?;
+                visit(right, schema, used)
+            }
+            Expr::BinaryOp {
+                left,
+                op:
+                    BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Lt
+                    | BinaryOperator::LtEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::GtEq,
+                right,
+            } => {
+                let (index, literal) = column(left, schema)
+                    .map(|i| (i, right.as_ref()))
+                    .or_else(|| column(right, schema).map(|i| (i, left.as_ref())))?;
+                let Expr::Value(Value::Number(number, _)) = crate::bind::unparenthesized(literal)
+                else {
+                    return None;
+                };
+                number.parse::<i64>().ok()?;
+                used[index] = true;
+                Some(())
+            }
+            Expr::IsNull(value) | Expr::IsNotNull(value) => {
+                used[column(value, schema)?] = true;
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    let mut used = vec![false; schema.fields.len()];
+    visit(expr, schema, &mut used)?;
+    Some(used)
+}
+
+fn early_scan_predicate(
+    expr: &Expr,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Option<Vec<bool>> {
+    // The existing pruning owner accepts a conjunction only if every term can
+    // safely be evaluated; reuse that proof for these scalar storage types.
+    let prune = crate::expr::CompiledFilter::column_prune_expr(expr, schema, context);
+    if !prune.is_empty()
+        && prune.iter().all(|(column, _)| {
+            schema.fields.get(*column).is_some_and(|field| {
+                field.kind.is_integer() || matches!(field.kind, Kind::Date | Kind::Decimal(..))
+            })
+        })
+    {
+        let mut used = vec![false; schema.fields.len()];
+        for (column, _) in prune {
+            used[column] = true;
+        }
+        return Some(used);
+    }
+    early_integer_predicate(expr, schema)
+}
+
+// This postfix program has a fixed maximum size and is shared by reference.
+// Worker evaluation uses only a fixed stack; it never compiles or clones SQL.
+const PARALLEL_PREDICATE_NODES: usize = 8;
+
+#[derive(Clone, Copy)]
+enum IntegerPredicateNode {
+    Empty,
+    Compare {
+        column: usize,
+        literal: i64,
+        op: IntegerComparison,
+        reversed: bool,
+    },
+    IsNull {
+        column: usize,
+        negated: bool,
+    },
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy)]
+enum IntegerComparison {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+pub(crate) struct ParallelPredicate {
+    nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
+    len: usize,
+    pub(crate) columns: Vec<bool>,
+    pub(crate) prune: Vec<(usize, crate::storage::column_engine_read::PruneOp)>,
+}
+
+impl ParallelPredicate {
+    fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
+        // Bound both compiler recursion and the fixed program before walking the
+        // grammar. This does not widen the existing safe integer admission.
+        struct NodeCount(usize);
+        impl Visitor for NodeCount {
+            type Break = ();
+            fn pre_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+                self.0 += 1;
+                if self.0 > PARALLEL_PREDICATE_NODES {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+        }
+        if expr.visit(&mut NodeCount(0)).is_break() {
+            return None;
+        }
+        let columns = early_integer_predicate(expr, schema)?;
+        let mut result = Self {
+            nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
+            len: 0,
+            columns,
+            prune: crate::expr::CompiledFilter::column_prune_expr(expr, schema, context),
+        };
+        fn column(expr: &Expr, schema: &Schema) -> Option<usize> {
+            let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+                return None;
+            };
+            crate::schema::field_index(schema, &name.value).ok()
+        }
+        fn emit(expr: &Expr, schema: &Schema, result: &mut ParallelPredicate) -> Option<()> {
+            let node = match crate::bind::unparenthesized(expr) {
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::And | BinaryOperator::Or,
+                    right,
+                } => {
+                    emit(left, schema, result)?;
+                    emit(right, schema, result)?;
+                    if matches!(
+                        crate::bind::unparenthesized(expr),
+                        Expr::BinaryOp {
+                            op: BinaryOperator::And,
+                            ..
+                        }
+                    ) {
+                        IntegerPredicateNode::And
+                    } else {
+                        IntegerPredicateNode::Or
+                    }
+                }
+                Expr::BinaryOp { left, op, right } => {
+                    let op = match op {
+                        BinaryOperator::Eq => IntegerComparison::Eq,
+                        BinaryOperator::NotEq => IntegerComparison::Ne,
+                        BinaryOperator::Lt => IntegerComparison::Lt,
+                        BinaryOperator::LtEq => IntegerComparison::Le,
+                        BinaryOperator::Gt => IntegerComparison::Gt,
+                        BinaryOperator::GtEq => IntegerComparison::Ge,
+                        _ => return None,
+                    };
+                    let (column, literal, reversed) = column(left, schema)
+                        .map(|index| (index, right.as_ref(), false))
+                        .or_else(|| {
+                            column(right, schema).map(|index| (index, left.as_ref(), true))
+                        })?;
+                    let Expr::Value(Value::Number(number, _)) =
+                        crate::bind::unparenthesized(literal)
+                    else {
+                        return None;
+                    };
+                    IntegerPredicateNode::Compare {
+                        column,
+                        literal: number.parse().ok()?,
+                        op,
+                        reversed,
+                    }
+                }
+                Expr::IsNull(value) => IntegerPredicateNode::IsNull {
+                    column: column(value, schema)?,
+                    negated: false,
+                },
+                Expr::IsNotNull(value) => IntegerPredicateNode::IsNull {
+                    column: column(value, schema)?,
+                    negated: true,
+                },
+                _ => return None,
+            };
+            *result.nodes.get_mut(result.len)? = node;
+            result.len += 1;
+            Some(())
+        }
+        emit(expr, schema, &mut result)?;
+        Some(result)
+    }
+
+    fn matches(&self, row: &[Cell]) -> Result<bool> {
+        // Mismatch is an internal retry signal; the sequential path supplies any
+        // user-visible error. An empty String keeps even this error path allocation-free.
+        fn invalid_input() -> Error {
+            Error::new(1037, "HY001", String::new())
+        }
+        if row.len() != self.columns.len() {
+            return Err(invalid_input());
+        }
+        let mut stack = [None; PARALLEL_PREDICATE_NODES];
+        let mut len = 0;
+        for node in &self.nodes[..self.len] {
+            let value = match *node {
+                IntegerPredicateNode::Compare {
+                    column,
+                    literal,
+                    op,
+                    reversed,
+                } => {
+                    let value = match row.get(column) {
+                        Some(Cell::Null) => None,
+                        Some(Cell::Int(value)) => Some(i128::from(*value)),
+                        Some(Cell::UInt(value)) => Some(i128::from(*value)),
+                        _ => return Err(invalid_input()),
+                    };
+                    value.map(|value| {
+                        let order = if reversed {
+                            i128::from(literal).cmp(&value)
+                        } else {
+                            value.cmp(&i128::from(literal))
+                        };
+                        match op {
+                            IntegerComparison::Eq => order.is_eq(),
+                            IntegerComparison::Ne => !order.is_eq(),
+                            IntegerComparison::Lt => order.is_lt(),
+                            IntegerComparison::Le => !order.is_gt(),
+                            IntegerComparison::Gt => order.is_gt(),
+                            IntegerComparison::Ge => !order.is_lt(),
+                        }
+                    })
+                }
+                IntegerPredicateNode::IsNull { column, negated } => match row.get(column) {
+                    Some(Cell::Null) => Some(!negated),
+                    Some(Cell::Int(_) | Cell::UInt(_)) => Some(negated),
+                    _ => return Err(invalid_input()),
+                },
+                IntegerPredicateNode::And | IntegerPredicateNode::Or => {
+                    let right = stack[len - 1];
+                    let left = stack[len - 2];
+                    len -= 2;
+                    if matches!(node, IntegerPredicateNode::And) {
+                        match (left, right) {
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            (Some(true), Some(true)) => Some(true),
+                            _ => None,
+                        }
+                    } else {
+                        match (left, right) {
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            (Some(false), Some(false)) => Some(false),
+                            _ => None,
+                        }
+                    }
+                }
+                IntegerPredicateNode::Empty => unreachable!(),
+            };
+            stack[len] = value;
+            len += 1;
+        }
+        Ok(len == 1 && stack[0] == Some(true))
+    }
+}
+
+impl crate::storage::ParallelScanPredicate for ParallelPredicate {
+    fn columns(&self) -> &[bool] {
+        &self.columns
+    }
+    fn prune(&self) -> &[(usize, crate::storage::column_engine_read::PruneOp)] {
+        &self.prune
+    }
+    fn with_filter<T>(
+        &self,
+        _schema: &Schema,
+        _cancel: &AtomicBool,
+        f: impl FnOnce(&mut crate::storage::RowPredicate<'_>) -> T,
+    ) -> T {
+        f(&mut |row| self.matches(row))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn select_with_options<F>(
     query: &Query,
@@ -810,6 +1114,40 @@ where
                                 }),
                                 emit,
                             )
+                        } else if let Some(early_columns) = select
+                            .selection
+                            .as_ref()
+                            .filter(|_| context.outer.is_none() && !has_subquery(query))
+                            .and_then(|selection| early_scan_predicate(selection, schema, context))
+                        {
+                            let filter = crate::expr::CompiledFilter::compile_where(
+                                select.selection.as_ref().unwrap(),
+                                Some(schema),
+                                context,
+                            );
+                            let mut early = |row: &[Cell]| {
+                                Ok(truth(filter.eval(Some(schema), row, context)?)? == Some(true))
+                            };
+                            view.scan_rows_early(
+                                name,
+                                cancel,
+                                crate::storage::RowScan {
+                                    point: crate::expr::primary_key(
+                                        select.selection.as_ref(),
+                                        schema,
+                                        context,
+                                    ),
+                                    ascending: order,
+                                    projection: scan_projection.as_deref(),
+                                    reuse: None,
+                                    column_prune: &column_prune,
+                                },
+                                crate::storage::ScanPrefilter {
+                                    projection: &early_columns,
+                                    filter: &mut early,
+                                },
+                                emit,
+                            )
                         } else {
                             view.scan_rows(
                                 name,
@@ -875,13 +1213,7 @@ where
             && plan_batch_support
             && selection_batch_support;
         #[cfg(test)]
-        let batch_enabled = {
-            let disabled = crate::exec_guard::batch_aggregate_disabled();
-            if !batch_enabled && !disabled && !ordered_groups && batch_storage {
-                crate::exec_guard::record_batch_agg_fallback();
-            }
-            batch_enabled && !disabled
-        };
+        let batch_enabled = batch_enabled && !crate::exec_guard::batch_aggregate_disabled();
         if crate::batch::telemetry_enabled() && !batch_enabled {
             let query_id = crate::batch::telemetry_query_id();
             eprintln!(
@@ -901,6 +1233,49 @@ where
                 charge_result,
                 sink,
                 |_, _, emit, precheck| {
+                    // Scalar safe filtering does not require vector predicate support.
+                    // Failure retries through the original sequential path.
+                    if batch_storage
+                        && !ordered_groups
+                        && context.candidate_primary_in.is_none()
+                        && context.outer.is_none()
+                        && !has_subquery(query)
+                        && !crate::batch::telemetry_enabled()
+                        && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
+                        && let Some(selection) = select.selection.as_ref()
+                        && let Some(schema_ref) = schema.as_ref()
+                        && let Some(predicate) =
+                            ParallelPredicate::new(selection, schema_ref, context)
+                        && let Some(input) = plan.parallel_aggregate_input(schema_ref, true)
+                        && let Some(state) = view.parallel_aggregate(
+                            batch_name.as_ref().unwrap(),
+                            schema_ref,
+                            cancel,
+                            &input.projection,
+                            &crate::aggregate::AggregateReducer {
+                                plan: &plan,
+                                input: &input,
+                            },
+                            Some(&predicate),
+                        )?
+                    {
+                        let rows = plan.finish_parallel_aggregates(state, cancel)?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    #[cfg(test)]
+                    if !batch_enabled
+                        && !crate::exec_guard::batch_aggregate_disabled()
+                        && !ordered_groups
+                        && batch_storage
+                    {
+                        crate::exec_guard::record_batch_agg_fallback();
+                    }
                     if batch_enabled {
                         let name = batch_name.as_ref().unwrap();
                         let schema_ref = schema.as_ref().unwrap();
@@ -915,10 +1290,99 @@ where
                             batch_selection.as_ref().map_or_else(Vec::new, |filter| {
                                 filter.column_prune(schema_ref, context)
                             });
+                        let early_columns = select
+                            .selection
+                            .as_ref()
+                            .filter(|_| context.outer.is_none() && !has_subquery(query))
+                            .and_then(|selection| {
+                                early_scan_predicate(selection, schema_ref, context)
+                            });
+                        if !telemetry
+                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
+                            && select.selection.is_none()
+                            && context.outer.is_none()
+                            && !has_subquery(query)
+                            && let Some(input) = plan.parallel_aggregate_input(schema_ref, false)
+                            && let Some(state) = view.parallel_aggregate(
+                                name,
+                                schema_ref,
+                                cancel,
+                                &input.projection,
+                                &crate::aggregate::AggregateReducer {
+                                    plan: &plan,
+                                    input: &input,
+                                },
+                                None::<&ParallelPredicate>,
+                            )?
+                        {
+                            let rows = plan.finish_parallel_aggregates(state, cancel)?;
+                            precheck(&rows)?;
+                            for row in rows {
+                                if !emit(row)? {
+                                    break;
+                                }
+                            }
+                            return Ok(());
+                        }
+                        if !telemetry
+                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
+                            && select.selection.is_none()
+                            && context.outer.is_none()
+                            && !has_subquery(query)
+                            && let Some((groups, columns)) = plan.parallel_group_counts(schema_ref)
+                            && let Some(state) = view.parallel_group_count(
+                                name,
+                                schema_ref,
+                                cancel,
+                                &groups,
+                                &columns,
+                                &crate::aggregate::CountGroupReducer {
+                                    groups: &groups,
+                                    columns: &columns,
+                                },
+                            )?
+                        {
+                            let rows = plan.finish_parallel_groups(state)?;
+                            precheck(&rows)?;
+                            for row in rows {
+                                if !emit(row)? {
+                                    break;
+                                }
+                            }
+                            return Ok(());
+                        }
+                        if !telemetry
+                            && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
+                            && select.selection.is_none()
+                            && context.outer.is_none()
+                            && !has_subquery(query)
+                            && let Some(columns) = plan.parallel_count_columns()
+                            && let Some(counts) =
+                                view.parallel_count(name, schema_ref, cancel, &columns)?
+                        {
+                            let rows = plan.finish_parallel_counts(counts)?;
+                            precheck(&rows)?;
+                            for row in rows {
+                                if !emit(row)? {
+                                    break;
+                                }
+                            }
+                            return Ok(());
+                        }
                         if plan.has_groups() || plan.vector_batch_support() {
                             let result = plan.execute_group_batches(
                                 |input| {
-                                    view.for_each_batch(
+                                    let mut early_filter = |row: &[Cell]| {
+                                        Ok(truth(batch_selection.as_ref().unwrap().eval(
+                                            Some(schema_ref),
+                                            row,
+                                            EvalContext {
+                                                fulltext_filter: true,
+                                                ..context
+                                            },
+                                        )?)? == Some(true))
+                                    };
+                                    view.for_each_batch_filtered(
                                         name,
                                         schema_ref,
                                         cancel,
@@ -931,6 +1395,12 @@ where
                                             })
                                         },
                                         &column_prune,
+                                        early_columns.as_ref().map(|projection| {
+                                            crate::storage::ScanPrefilter {
+                                                projection,
+                                                filter: &mut early_filter,
+                                            }
+                                        }),
                                         &mut |batch| {
                                             let selected = if let Some(selection) = &batch_selection
                                             {
@@ -983,7 +1453,17 @@ where
                         } else {
                             let rows = plan.execute_batch_with(
                                 |input| {
-                                    view.for_each_batch(
+                                    let mut early_filter = |row: &[Cell]| {
+                                        Ok(truth(batch_selection.as_ref().unwrap().eval(
+                                            Some(schema_ref),
+                                            row,
+                                            EvalContext {
+                                                fulltext_filter: true,
+                                                ..context
+                                            },
+                                        )?)? == Some(true))
+                                    };
+                                    view.for_each_batch_filtered(
                                         name,
                                         schema_ref,
                                         cancel,
@@ -996,6 +1476,12 @@ where
                                             })
                                         },
                                         &column_prune,
+                                        early_columns.as_ref().map(|projection| {
+                                            crate::storage::ScanPrefilter {
+                                                projection,
+                                                filter: &mut early_filter,
+                                            }
+                                        }),
                                         &mut |batch| {
                                             input_batches += 1;
                                             input_rows += batch.rows();
@@ -1960,4 +2446,62 @@ fn vector_metric(expr: &Expr) -> bool {
         Expr::Function(function)
             if crate::vector_metrics::is_metric(&function.name.to_string().to_ascii_lowercase())
     )
+}
+
+#[cfg(test)]
+mod parallel_predicate_tests {
+    use super::*;
+
+    #[test]
+    fn integer_program_null_order_and_invalid_input() {
+        let mut predicate = ParallelPredicate {
+            nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
+            len: 3,
+            columns: vec![true, true],
+            prune: Vec::new(),
+        };
+        predicate.nodes[0] = IntegerPredicateNode::Compare {
+            column: 0,
+            literal: 0,
+            op: IntegerComparison::Gt,
+            reversed: false,
+        };
+        predicate.nodes[1] = IntegerPredicateNode::Compare {
+            column: 1,
+            literal: 0,
+            op: IntegerComparison::Eq,
+            reversed: false,
+        };
+        predicate.nodes[2] = IntegerPredicateNode::Or;
+        assert!(
+            predicate
+                .matches(&[Cell::UInt(u64::MAX), Cell::Null])
+                .unwrap()
+        );
+        assert!(predicate.matches(&[Cell::Null, Cell::Int(0)]).unwrap());
+        assert!(!predicate.matches(&[Cell::Null, Cell::Int(1)]).unwrap());
+        assert!(!predicate.matches(&[Cell::Int(-1), Cell::Null]).unwrap());
+        predicate.nodes[2] = IntegerPredicateNode::And;
+        assert!(!predicate.matches(&[Cell::Null, Cell::Int(0)]).unwrap());
+        assert!(!predicate.matches(&[Cell::Int(-1), Cell::Null]).unwrap());
+        assert!(
+            predicate
+                .matches(&[Cell::UInt(u64::MAX), Cell::Int(0)])
+                .unwrap()
+        );
+        for row in [
+            vec![Cell::Int(0)],
+            vec![Cell::Date("2020-01-01".into()), Cell::Int(0)],
+            vec![Cell::Decimal("0".into()), Cell::Int(0)],
+        ] {
+            let error = predicate.matches(&row).unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert!(error.message.is_empty());
+        }
+        assert!(
+            std::mem::size_of_val(&predicate.nodes)
+                + std::mem::size_of::<[Option<bool>; PARALLEL_PREDICATE_NODES]>()
+                < 512 * 1024
+        );
+    }
 }

@@ -11,7 +11,8 @@ use std::{
     collections::{HashMap, HashSet},
     ops::ControlFlow,
     rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::{OnceLock, atomic::AtomicBool},
+    time::{Duration, Instant},
 };
 
 mod codec;
@@ -49,6 +50,92 @@ thread_local! {
     static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Counts rows submitted to the hash lookup, including misses. The stored
+// batch path performs lookup before its leaf predicate; the row path receives
+// rows after the leaf predicate and any runtime filter.
+// Timings are inclusive wall time; materialization measures row conversions and
+// joined-row construction, not downstream consumption.
+fn join_diag_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("MORS_JOIN_DIAG").is_some_and(|v| v == "1"))
+}
+
+struct JoinDiag {
+    mode: &'static str,
+    build_rows: usize,
+    probe_batches: usize,
+    probe_rows_in: usize,
+    probe_rows_matched: usize,
+    materialize: Duration,
+    started: Instant,
+    used_batch_probe: bool,
+    rf_enabled: bool,
+}
+
+#[derive(Default)]
+struct JoinDiagSlot<const ENABLED: bool>(std::cell::RefCell<Option<JoinDiag>>);
+
+impl<const ENABLED: bool> JoinDiagSlot<ENABLED> {
+    fn start(&self, mode: Mode, build_rows: usize) {
+        if ENABLED {
+            *self.0.borrow_mut() = Some(JoinDiag {
+                mode: match mode {
+                    Mode::Inner => "inner",
+                    Mode::Left => "left",
+                    Mode::Right => "right",
+                    Mode::Full => "full",
+                },
+                build_rows,
+                probe_batches: 0,
+                probe_rows_in: 0,
+                probe_rows_matched: 0,
+                materialize: Duration::ZERO,
+                started: Instant::now(),
+                used_batch_probe: false,
+                rf_enabled: false,
+            });
+        }
+    }
+    fn update(&self, f: impl FnOnce(&mut JoinDiag)) {
+        if ENABLED && let Some(diag) = self.0.borrow_mut().as_mut() {
+            f(diag);
+        }
+    }
+    fn materialize<T>(&self, f: impl FnOnce() -> T) -> T {
+        let start = if ENABLED {
+            self.0.borrow().as_ref().map(|_| Instant::now())
+        } else {
+            None
+        };
+        let result = f();
+        if let Some(start) = start {
+            self.update(|diag| diag.materialize += start.elapsed());
+        }
+        result
+    }
+}
+
+impl<const ENABLED: bool> Drop for JoinDiagSlot<ENABLED> {
+    fn drop(&mut self) {
+        if ENABLED && let Some(diag) = self.0.get_mut().take() {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "{{\"mode\":\"{}\",\"build_rows\":{},\"probe_batches\":{},\"probe_rows_in\":{},\"probe_rows_matched\":{},\"row_materialize_ms\":{},\"total_probe_ms\":{},\"used_batch_probe\":{},\"rf_enabled\":{},\"spilled\":false}}",
+                diag.mode,
+                diag.build_rows,
+                diag.probe_batches,
+                diag.probe_rows_in,
+                diag.probe_rows_matched,
+                diag.materialize.as_secs_f64() * 1000.0,
+                diag.started.elapsed().as_secs_f64() * 1000.0,
+                diag.used_batch_probe,
+                diag.rf_enabled
+            );
+        }
+    }
 }
 
 fn join_build_limit() -> Result<usize> {
@@ -2731,7 +2818,7 @@ impl BatchProjection {
 // As in MO's hashjoin.probe, resolve a batch to matching build selections,
 // then enumerate duplicates and recheck the complete ON expression.
 #[allow(clippy::too_many_arguments)]
-fn probe_intermediate_batch(
+fn probe_intermediate_batch<const DIAG: bool>(
     rows: &[Row],
     schema: &Schema,
     columns: &[usize],
@@ -2740,13 +2827,19 @@ fn probe_intermediate_batch(
     build_right: bool,
     cancel: &AtomicBool,
     pair: &impl Fn(&Row, &Row, bool) -> Result<Option<Row>>,
+    diag: &JoinDiagSlot<DIAG>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
+    diag.update(|d| {
+        d.probe_batches += 1;
+        d.used_batch_probe = true;
+    });
     let batch = crate::batch::DataBatch::from_key_rows(schema, columns, rows, cancel)?;
     let mut selections: [Option<&[usize]>; crate::batch::BATCH_ROWS] =
         [None; crate::batch::BATCH_ROWS];
     for (offset, selection) in selections[..batch.rows()].iter_mut().enumerate() {
         check_cancel(cancel)?;
+        diag.update(|d| d.probe_rows_in += 1);
         if let Some(key) = batch_hash_key(batch.row(offset), columns)? {
             *selection = table.get(&key).map(Vec::as_slice);
         }
@@ -2762,6 +2855,7 @@ fn probe_intermediate_batch(
     });
     for (probe, selection) in rows.iter().zip(&selections) {
         let Some(bucket) = selection else { continue };
+        let mut any = false;
         for &index in *bucket {
             check_cancel(cancel)?;
             let (left, right) = if build_right {
@@ -2769,10 +2863,14 @@ fn probe_intermediate_batch(
             } else {
                 (&build_rows[index], probe)
             };
-            if let Some(row) = pair(left, right, false)?
-                && !emit((String::new(), row))?
-            {
-                return Ok(false);
+            if let Some(row) = pair(left, right, false)? {
+                if !any {
+                    diag.update(|d| d.probe_rows_matched += 1);
+                    any = true;
+                }
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
             }
         }
     }
@@ -3374,6 +3472,69 @@ fn complete_probe_ndv(
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
     node: &Node,
+    batch_emit: Option<&mut BatchVisitor<'_>>,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    depth: usize,
+    cache_candidate_scans: bool,
+    retry_filtered_primary: bool,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
+    inputs: &[Input<'_>],
+    scan_stats: &[Option<ScanStats>],
+    sources: &[Source],
+    pairs: &SharedCell<usize>,
+    pair_bytes: &SharedCell<usize>,
+    probe_prefilter: Option<&ProbePrefilter<'_>>,
+    emit: &mut RowVisitor<'_>,
+) -> Result<bool> {
+    if join_diag_enabled() {
+        execute_node_impl::<true>(
+            node,
+            batch_emit,
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            retry_filtered_primary,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            probe_prefilter,
+            emit,
+        )
+    } else {
+        execute_node_impl::<false>(
+            node,
+            batch_emit,
+            view,
+            context,
+            cancel,
+            depth,
+            cache_candidate_scans,
+            retry_filtered_primary,
+            execute_derived,
+            execute_system,
+            inputs,
+            scan_stats,
+            sources,
+            pairs,
+            pair_bytes,
+            probe_prefilter,
+            emit,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_node_impl<const DIAG: bool>(
+    node: &Node,
     mut batch_emit: Option<&mut BatchVisitor<'_>>,
     view: &View<'_>,
     context: EvalContext<'_>,
@@ -3719,39 +3880,54 @@ fn execute_node(
     let compiled_condition = condition.as_ref().map(|condition| {
         crate::expr::CompiledFilter::compile(condition, Some(&current_schema), context)
     });
-    let pair = |l: &Row, r: &Row, candidate: bool| -> Result<Option<Row>> {
-        check_cancel(cancel)?;
-        if candidate {
-            pairs.set(pairs.get().saturating_add(1));
-            if pairs.get() > MAX_PAIRS {
-                return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+    let diag = JoinDiagSlot::<DIAG>::default();
+    macro_rules! pair {
+        ($timed:expr) => {
+            |l: &Row, r: &Row, candidate: bool| -> Result<Option<Row>> {
+                check_cancel(cancel)?;
+                if candidate {
+                    pairs.set(pairs.get().saturating_add(1));
+                    if pairs.get() > MAX_PAIRS {
+                        return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+                    }
+                    pair_bytes.set(
+                        pair_bytes
+                            .get()
+                            .saturating_add(row_size(l))
+                            .saturating_add(row_size(r)),
+                    );
+                    if pair_bytes.get() > MAX_PAIR_BYTES {
+                        return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+                    }
+                }
+                let row = if $timed {
+                    diag.materialize(|| {
+                        let mut row = l.clone();
+                        row.extend(r.iter().cloned());
+                        row
+                    })
+                } else {
+                    let mut row = l.clone();
+                    row.extend(r.iter().cloned());
+                    row
+                };
+                if let Some(condition) = &compiled_condition
+                    && truth(condition.eval_with_prefilter(
+                        Some(&current_schema),
+                        &row,
+                        EvalContext {
+                            fulltext_filter: true,
+                            ..context
+                        },
+                    )?)? != Some(true)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(row))
             }
-            pair_bytes.set(
-                pair_bytes
-                    .get()
-                    .saturating_add(row_size(l))
-                    .saturating_add(row_size(r)),
-            );
-            if pair_bytes.get() > MAX_PAIR_BYTES {
-                return Err(Error::resource("join candidate processing exceeds 128 MiB"));
-            }
-        }
-        let mut row = l.clone();
-        row.extend(r.iter().cloned());
-        if let Some(condition) = &compiled_condition
-            && truth(condition.eval_with_prefilter(
-                Some(&current_schema),
-                &row,
-                EvalContext {
-                    fulltext_filter: true,
-                    ..context
-                },
-            )?)? != Some(true)
-        {
-            return Ok(None);
-        }
-        Ok(Some(row))
-    };
+        };
+    }
+    let pair = pair!(false);
     if matches!(view, View::Read(..))
         && let Some(primary) = hash
             .as_ref()
@@ -4324,6 +4500,7 @@ fn execute_node(
     }
     let mut matched = vec![false; build_rows.len()];
     if let Some(plan) = hash {
+        let pair = pair!(DIAG);
         #[cfg(test)]
         HASH_BUILD_TRACE.with(|trace| {
             let aliases = |side: &Node| {
@@ -4350,6 +4527,7 @@ fn execute_node(
             build_limit.saturating_sub(build_workspace),
             cancel,
         )?;
+        diag.start(*mode, build_rows.len());
         if matches!(mode, Mode::Inner)
             && table.is_empty()
             && let Some(index) = stored_leaf(probe_node, inputs)
@@ -4359,6 +4537,7 @@ fn execute_node(
             #[cfg(test)]
             if !crate::exec_guard::runtime_filter_disabled() {
                 check_cancel(cancel)?;
+                diag.update(|d| d.rf_enabled = true);
                 RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
                 crate::exec_guard::record_rf_drop_op();
                 return Ok(true);
@@ -4366,6 +4545,7 @@ fn execute_node(
             #[cfg(not(test))]
             {
                 check_cancel(cancel)?;
+                diag.update(|d| d.rf_enabled = true);
                 return Ok(true);
             }
         }
@@ -4428,6 +4608,7 @@ fn execute_node(
                 crate::exec_guard::record_rf_unfiltered_op();
             }
         }
+        diag.update(|d| d.rf_enabled = probe_prefilter.is_some());
         // Outer joins must retain every probe row; this mapping is used only
         // to locate key columns and never filters the scan.
         let outer_batch_keys = (!matches!(mode, Mode::Inner)
@@ -4578,10 +4759,15 @@ fn execute_node(
                         }
                         batch_count += 1;
                         input_rows += batch.rows();
+                        diag.update(|d| {
+                            d.probe_batches += 1;
+                            d.used_batch_probe = true;
+                        });
                         if let [column] = prefilter.columns.as_slice()
                             && let Some((values, valid)) = batch.signed_column_bits(*column)
                         {
                             for (offset, &value) in values.iter().enumerate() {
+                                diag.update(|d| d.probe_rows_in += 1);
                                 if valid.is_none_or(|bits| {
                                     bits[offset / 64] & (1 << (offset % 64)) != 0
                                 }) {
@@ -4594,6 +4780,7 @@ fn execute_node(
                                 selections[..batch.rows()].iter_mut().enumerate()
                             {
                                 check_cancel(cancel)?;
+                                diag.update(|d| d.probe_rows_in += 1);
                                 if let Some(key) =
                                     batch_hash_key(batch.row(offset), &prefilter.columns)?
                                 {
@@ -4615,24 +4802,26 @@ fn execute_node(
                                     continue;
                                 }
                             }
-                            let probe = if let Some(columns) = columns {
-                                columns
-                                    .iter()
-                                    .map(|&column| {
-                                        batch_row
-                                            .value(column)
-                                            .map(crate::batch::BatchValue::into_cell)
-                                    })
-                                    .collect::<Result<Row>>()?
-                            } else {
-                                (0..stored.fields.len())
-                                    .map(|column| {
-                                        batch_row
-                                            .value(column)
-                                            .map(crate::batch::BatchValue::into_cell)
-                                    })
-                                    .collect::<Result<Row>>()?
-                            };
+                            let probe = diag.materialize(|| -> Result<Row> {
+                                Ok(if let Some(columns) = columns {
+                                    columns
+                                        .iter()
+                                        .map(|&column| {
+                                            batch_row
+                                                .value(column)
+                                                .map(crate::batch::BatchValue::into_cell)
+                                        })
+                                        .collect::<Result<Row>>()?
+                                } else {
+                                    (0..stored.fields.len())
+                                        .map(|column| {
+                                            batch_row
+                                                .value(column)
+                                                .map(crate::batch::BatchValue::into_cell)
+                                        })
+                                        .collect::<Result<Row>>()?
+                                })
+                            })?;
                             materialized += 1;
                             if batch_predicate.is_none()
                                 && let Some(predicate) = &compiled_predicate
@@ -4658,6 +4847,9 @@ fn execute_node(
                                     (build, &probe)
                                 };
                                 if let Some(row) = pair(l, r, false)? {
+                                    if !any {
+                                        diag.update(|d| d.probe_rows_matched += 1);
+                                    }
                                     any = true;
                                     matched[index] = true;
                                     if let Some(output) = &mut output_batch {
@@ -4790,10 +4982,15 @@ fn execute_node(
                 return execute_node(
                     probe_node,
                     Some(&mut |batch| {
+                        diag.update(|d| {
+                            d.probe_batches += 1;
+                            d.used_batch_probe = true;
+                        });
                         let mut output = crate::batch::DataBatch::new_gather(&current_schema)?;
                         let mut output_bytes = 0usize;
                         for offset in 0..batch.rows() {
                             check_cancel(cancel)?;
+                            diag.update(|d| d.probe_rows_in += 1);
                             let probe_row = batch.row(offset);
                             let Some(key) = batch_hash_key(probe_row, probe_columns)? else {
                                 continue;
@@ -4801,9 +4998,12 @@ fn execute_node(
                             let Some(bucket) = table.get(&key) else {
                                 continue;
                             };
-                            let probe = (0..probe_node.width)
-                                .map(|index| probe_row.value(index).map(|v| v.into_cell()))
-                                .collect::<Result<Row>>()?;
+                            let probe = diag.materialize(|| {
+                                (0..probe_node.width)
+                                    .map(|index| probe_row.value(index).map(|v| v.into_cell()))
+                                    .collect::<Result<Row>>()
+                            })?;
+                            let mut any = false;
                             for &index in bucket {
                                 let build = &build_rows[index];
                                 let (left, right) = if build_right {
@@ -4812,6 +5012,10 @@ fn execute_node(
                                     (build, &probe)
                                 };
                                 if let Some(row) = pair(left, right, false)? {
+                                    if !any {
+                                        diag.update(|d| d.probe_rows_matched += 1);
+                                        any = true;
+                                    }
                                     let charge = row_size(&row).saturating_mul(3);
                                     if charge > allowance {
                                         return Err(Error::resource(
@@ -4861,6 +5065,8 @@ fn execute_node(
                     None,
                     &mut |(_, probe)| {
                         check_cancel(cancel)?;
+                        diag.update(|d| d.probe_rows_in += 1);
+                        let mut any = false;
                         if let Some(key) = hash_key(&probe, probe_columns)?
                             && let Some(bucket) = table.get(&key)
                         {
@@ -4870,10 +5076,14 @@ fn execute_node(
                                 } else {
                                     (&build_rows[index], &probe)
                                 };
-                                if let Some(row) = pair(left, right, false)?
-                                    && !emit((String::new(), row))?
-                                {
-                                    return Ok(false);
+                                if let Some(row) = pair(left, right, false)? {
+                                    if !any {
+                                        diag.update(|d| d.probe_rows_matched += 1);
+                                        any = true;
+                                    }
+                                    if !emit((String::new(), row))? {
+                                        return Ok(false);
+                                    }
                                 }
                             }
                         }
@@ -4944,6 +5154,7 @@ fn execute_node(
                                 build_right,
                                 cancel,
                                 &pair,
+                                &diag,
                                 emit,
                             )? {
                                 stopped = true;
@@ -4953,6 +5164,8 @@ fn execute_node(
                             pending_bytes = 0;
                         }
                         if charge > allowance {
+                            diag.update(|d| d.probe_rows_in += 1);
+                            let mut any = false;
                             if let Some(key) = hash_key(&probe, probe_columns)?
                                 && let Some(bucket) = table.get(&key)
                             {
@@ -4962,11 +5175,15 @@ fn execute_node(
                                     } else {
                                         (&build_rows[index], &probe)
                                     };
-                                    if let Some(row) = pair(left, right, false)?
-                                        && !emit((String::new(), row))?
-                                    {
-                                        stopped = true;
-                                        return Ok(false);
+                                    if let Some(row) = pair(left, right, false)? {
+                                        if !any {
+                                            diag.update(|d| d.probe_rows_matched += 1);
+                                            any = true;
+                                        }
+                                        if !emit((String::new(), row))? {
+                                            stopped = true;
+                                            return Ok(false);
+                                        }
                                     }
                                 }
                             }
@@ -4990,6 +5207,7 @@ fn execute_node(
                         build_right,
                         cancel,
                         &pair,
+                        &diag,
                         emit,
                     )?
                 {
@@ -5017,6 +5235,7 @@ fn execute_node(
             probe_prefilter.as_ref(),
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
+                diag.update(|d| d.probe_rows_in += 1);
                 #[cfg(test)]
                 {
                     RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
@@ -5034,6 +5253,9 @@ fn execute_node(
                             (build, &probe)
                         };
                         if let Some(row) = pair(l, r, false)? {
+                            if !any {
+                                diag.update(|d| d.probe_rows_matched += 1);
+                            }
                             any = true;
                             matched[index] = true;
                             if !emit((String::new(), row))? {

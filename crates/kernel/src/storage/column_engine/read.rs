@@ -46,7 +46,8 @@ fn corrupt(message: &'static str) -> crate::types::Error {
 /// input buffers must be charged to the caller's query budget. The operation is
 /// linear in the number of block rows and coverage records; it does not issue
 /// per-row storage lookups. On any error the selection must be discarded.
-pub(crate) fn retain_visible_base(
+#[cfg(test)]
+fn retain_visible_base(
     base: &[BaseVersion],
     selected: &mut Vec<u32>,
     coverage: &[Coverage],
@@ -54,10 +55,31 @@ pub(crate) fn retain_visible_base(
     read_seq: u64,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    retain_visible_base_impl(base, selected, coverage, private, read_seq, cancel, None)
+}
+
+fn scan_checkpoint(cancel: &AtomicBool, stop: Option<&AtomicBool>) -> Result<()> {
     check_cancel(cancel)?;
+    if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+        return Err(crate::types::Error::resource("parallel scan stopped"));
+    }
+    Ok(())
+}
+
+fn retain_visible_base_impl(
+    base: &[BaseVersion],
+    selected: &mut Vec<u32>,
+    coverage: &[Coverage],
+    private: &[PrivateCoverage],
+    read_seq: u64,
+    cancel: &AtomicBool,
+    stop: Option<&AtomicBool>,
+) -> Result<()> {
+    let check = || scan_checkpoint(cancel, stop);
+    check()?;
     let mut previous = None;
     for &offset in selected.iter() {
-        check_cancel(cancel)?;
+        check()?;
         if offset as usize >= base.len() || previous.is_some_and(|last| last >= offset) {
             return Err(corrupt("invalid block selection order or offset"));
         }
@@ -65,7 +87,7 @@ pub(crate) fn retain_visible_base(
     }
     let mut last_committed: Option<(u32, u64)> = None;
     for entry in coverage {
-        check_cancel(cancel)?;
+        check()?;
         let row = base
             .get(entry.offset as usize)
             .ok_or_else(|| corrupt("coverage offset outside block"))?;
@@ -81,7 +103,7 @@ pub(crate) fn retain_visible_base(
     }
     let mut last_private = None;
     for entry in private {
-        check_cancel(cancel)?;
+        check()?;
         let row = base
             .get(entry.offset as usize)
             .ok_or_else(|| corrupt("private coverage offset outside block"))?;
@@ -95,14 +117,14 @@ pub(crate) fn retain_visible_base(
     }
     let (mut committed_index, mut private_index, mut output) = (0, 0, 0);
     for input in 0..selected.len() {
-        check_cancel(cancel)?;
+        check()?;
         let offset = selected[input];
         while committed_index < coverage.len() && coverage[committed_index].offset < offset {
-            check_cancel(cancel)?;
+            check()?;
             committed_index += 1;
         }
         while private_index < private.len() && private[private_index].offset < offset {
-            check_cancel(cancel)?;
+            check()?;
             private_index += 1;
         }
         let row = base[offset as usize];
@@ -111,7 +133,7 @@ pub(crate) fn retain_visible_base(
             .is_some_and(|e| e.offset == offset);
         let mut covered = false;
         while let Some(entry) = coverage.get(committed_index).filter(|e| e.offset == offset) {
-            check_cancel(cancel)?;
+            check()?;
             if entry.begin_seq <= read_seq && entry.begin_seq > row.begin_seq {
                 covered = true;
             }
@@ -504,6 +526,13 @@ fn charge_batch_sizes(
         )
         .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
     if *used > budget {
+        #[cfg(test)]
+        if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+            eprintln!(
+                "scan diagnostic batch charge used={} budget={budget}",
+                *used
+            );
+        }
         return Err(crate::types::Error::resource("column scan budget exceeded"));
     }
     Ok(())
@@ -655,9 +684,27 @@ pub(crate) fn scan_rows(
     tenant: u64,
     table: u64,
     request: ScanRowsRequest<'_>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+) -> Result<ReadTrace> {
+    scan_rows_impl(
+        view, tenant, table, request, may_match, predicate, emit, None, None, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_rows_impl(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    request: ScanRowsRequest<'_>,
     mut may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
     mut predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
     mut emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    single_block: Option<&super::column_catalog::BlockMeta>,
+    shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
+    stop: Option<&AtomicBool>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
@@ -677,12 +724,13 @@ pub(crate) fn scan_rows(
         budget,
         cancel,
     } = scan;
-    check_cancel(cancel)?;
+    let check = || scan_checkpoint(cancel, stop);
+    check()?;
     if projection.len() != schema.fields.len() || predicate_columns.len() != schema.fields.len() {
         return Err(corrupt("invalid column scan projection"));
     }
     for (i, entry) in private.iter().enumerate() {
-        check_cancel(cancel)?;
+        check()?;
         if i > 0 && private[i - 1].row_id >= entry.row_id {
             return Err(corrupt(
                 "private rows must have unique ascending identities",
@@ -704,7 +752,14 @@ pub(crate) fn scan_rows(
             .binary_search_by_key(&id, |entry| entry.row_id)
             .is_ok()
     };
-    let catalog = catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
+    let owned_catalog;
+    let catalog = if let Some(catalog) = shared_catalog {
+        catalog
+    } else {
+        owned_catalog =
+            catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
+        &owned_catalog
+    };
     if catalog.schema.columns.len() != schema.fields.len()
         || catalog
             .schema
@@ -718,13 +773,16 @@ pub(crate) fn scan_rows(
     #[allow(unused_mut)]
     let mut trace = ReadTrace::default();
     let mut pages = catalog.block_pages();
+    let mut one = single_block;
     loop {
-        check_cancel(cancel)?;
-        // Bound metadata held at once; catalog validates completeness on last page.
-        let page = pages.next_page(1).map_err(storage)?;
-        let Some(block) = page.into_iter().next() else {
-            break;
+        check()?;
+        // A worker receives one already enumerated block; normal scans page the catalog.
+        let block = if single_block.is_some() {
+            one.take().cloned()
+        } else {
+            pages.next_page(1).map_err(storage)?.into_iter().next()
         };
+        let Some(block) = block else { break };
         if block.schema_version != catalog.schema.version {
             return Err(corrupt("historical column schema mapping is unavailable"));
         }
@@ -753,7 +811,7 @@ pub(crate) fn scan_rows(
             return Err(crate::types::Error::resource("column scan budget exceeded"));
         }
         let mut load = |id: u32, kind: &Kind| -> Result<ScanColumn> {
-            check_cancel(cancel)?;
+            check()?;
             let reference = block
                 .columns
                 .iter()
@@ -788,6 +846,14 @@ pub(crate) fn scan_rows(
                 .and_then(|v| v.checked_add(bytes.len()))
                 .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
             if cost > remaining {
+                #[cfg(test)]
+                if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                    eprintln!(
+                        "scan diagnostic column budget={budget} used={used} remaining={remaining} cost={cost} rows={} column={id} encoded={} uncompressed={uncompressed}",
+                        block.rows,
+                        bytes.len()
+                    );
+                }
                 return Err(crate::types::Error::resource("column scan budget exceeded"));
             }
             let values = if kind.is_text() {
@@ -824,6 +890,7 @@ pub(crate) fn scan_rows(
         let versions = load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)?;
         let mut base = Vec::with_capacity(block.rows as usize);
         for offset in 0..block.rows as usize {
+            check()?;
             match (ids.cell(offset)?, versions.cell(offset)?) {
                 (Cell::UInt(row_id), Cell::UInt(begin_seq)) => {
                     base.push(BaseVersion { row_id, begin_seq })
@@ -834,7 +901,7 @@ pub(crate) fn scan_rows(
         drop(ids);
         drop(versions);
         let mut selected: Vec<u32> = (0..block.rows).collect();
-        retain_visible_base(
+        retain_visible_base_impl(
             &base,
             &mut selected,
             inputs
@@ -844,6 +911,7 @@ pub(crate) fn scan_rows(
             &[],
             view.read_seq,
             cancel,
+            stop,
         )?;
         selected.retain(|offset| {
             let id = base[*offset as usize].row_id;
@@ -858,7 +926,7 @@ pub(crate) fn scan_rows(
         let mut row = vec![Cell::Null; schema.fields.len()];
         let mut filtered = Vec::with_capacity(selected.len());
         for offset in selected {
-            check_cancel(cancel)?;
+            check()?;
             for (i, col) in columns.iter().enumerate() {
                 if let Some(col) = col {
                     row[i] = col.cell(offset as usize)?;
@@ -877,7 +945,7 @@ pub(crate) fn scan_rows(
         let mut identities = Vec::new();
         let mut batch_used = 0;
         for offset in filtered {
-            check_cancel(cancel)?;
+            check()?;
             charge_batch_sizes(
                 &mut batch_used,
                 budget.saturating_sub(used),
@@ -913,6 +981,9 @@ pub(crate) fn scan_rows(
         if batch.rows() != 0 && !emit(batch, &identities)? {
             return Ok(trace);
         }
+    }
+    if single_block.is_some() {
+        return Ok(trace);
     }
     // Independently evaluate deltas, including when all old blocks were pruned.
     let mut latest: BTreeMap<u64, &DeltaRow> = BTreeMap::new();
@@ -1019,8 +1090,949 @@ pub(crate) fn scan_rows(
     Ok(trace)
 }
 
+// Retry only a proven per-worker budget failure. Other concurrent errors may
+// precede one another in scan order and must be reproduced by the serial path.
+fn retryable_parallel_errors<T>(results: &[Option<Result<T>>]) -> bool {
+    let mut budget_exceeded = false;
+    for result in results.iter().flatten() {
+        if let Err(error) = result {
+            if error.code != 1037 {
+                return false;
+            }
+            match error.message.as_str() {
+                "column scan budget exceeded"
+                | "parallel aggregate budget exceeded"
+                | "parallel group budget exceeded" => budget_exceeded = true,
+                "parallel scan stopped" => {}
+                _ => return false,
+            }
+        }
+    }
+    budget_exceeded
+}
+
+fn retry_with_fewer_workers<T>(
+    mut workers: usize,
+    mut attempt: impl FnMut(usize, &mut bool) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    loop {
+        let mut retry = false;
+        let result = attempt(workers, &mut retry)?;
+        if !retry || workers <= 2 {
+            return Ok(result);
+        }
+        workers = (workers / 2).max(2);
+    }
+}
+
+// Each bounded page is processed once, then reduced in catalog order. No SQL
+// expression or thread-local execution context crosses the worker boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parallel_count_cold(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    count_columns: &[Option<usize>],
+) -> Result<Option<Vec<i64>>> {
+    retry_with_fewer_workers(workers, |workers, retry| {
+        parallel_count_cold_attempt(
+            view,
+            tenant,
+            table,
+            schema,
+            inputs,
+            cancel,
+            workers,
+            count_columns,
+            retry,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parallel_count_cold_attempt(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    count_columns: &[Option<usize>],
+    retry: &mut bool,
+) -> Result<Option<Vec<i64>>> {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    let catalog =
+        super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
+    if catalog.block_count < 8 {
+        return Ok(None);
+    }
+    let mut pages = catalog.block_pages();
+    let mut total = vec![0i64; count_columns.len()];
+    let mut projection = vec![false; schema.fields.len()];
+    let predicate_columns = vec![false; schema.fields.len()];
+    let worker_budget = crate::types::MAX_SCAN / 2 / workers;
+    #[cfg(test)]
+    let worker_budget = PARALLEL_COUNT_BUDGET.with(|slot| slot.get().unwrap_or(worker_budget));
+    #[cfg(test)]
+    let diagnose = std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some();
+    #[cfg(test)]
+    if diagnose {
+        eprintln!(
+            "count diagnostic workers={workers} worker_budget={worker_budget} max_scan={} blocks={}",
+            crate::types::MAX_SCAN,
+            catalog.block_count
+        );
+    }
+    for &column in count_columns.iter().flatten() {
+        if column >= projection.len() {
+            return Ok(None);
+        }
+        projection[column] = true;
+    }
+    #[cfg(test)]
+    let mut max_threads = 0usize;
+    #[cfg(test)]
+    let cancel_on_worker = PARALLEL_COUNT_CANCEL.with(|slot| slot.get());
+    #[cfg(test)]
+    let hold_first = PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.get());
+    #[cfg(test)]
+    let started = AtomicUsize::new(0);
+    #[cfg(test)]
+    let peer_stopped = AtomicBool::new(false);
+    loop {
+        check_cancel(cancel)?;
+        let mut blocks = Vec::new();
+        let mut metadata_bytes = 0usize;
+        for _ in 0..workers {
+            // A later catalog error must not overtake an earlier block error.
+            let page = match pages.next_page(1) {
+                Ok(page) => page,
+                Err(_) => return Ok(None),
+            };
+            let Some(block) = page.into_iter().next() else {
+                break;
+            };
+            let size = match super::column_catalog::encoded_block_bytes(&block) {
+                Ok(size) => size,
+                Err(_) => return Ok(None),
+            };
+            metadata_bytes = metadata_bytes.saturating_add(size.saturating_mul(4));
+            if metadata_bytes > crate::types::MAX_SCAN / 4 {
+                *retry = true;
+                return Ok(None);
+            }
+            blocks.push(block);
+        }
+        if blocks.is_empty() {
+            break;
+        }
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let results = Mutex::new(
+            std::iter::repeat_with(|| None)
+                .take(blocks.len())
+                .collect::<Vec<_>>(),
+        );
+        #[cfg(test)]
+        let worker_stats = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..workers.min(blocks.len()) {
+                let blocks = &blocks;
+                let next = &next;
+                let stop = &stop;
+                let results = &results;
+                let projection = &projection;
+                let predicate_columns = &predicate_columns;
+                let catalog = &catalog;
+                #[cfg(test)]
+                let started = &started;
+                #[cfg(test)]
+                let peer_stopped = &peer_stopped;
+                #[cfg(test)]
+                let worker_stats = &worker_stats;
+                scope.spawn(move || {
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(block) = blocks.get(index) else {
+                            break;
+                        };
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        #[cfg(test)]
+                        {
+                            started.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let mut counts = vec![0i64; count_columns.len()];
+                        #[cfg(test)]
+                        crate::exec_guard::reset_stats();
+                        let mut batches = 0usize;
+                        let result = scan_rows_impl(
+                            view,
+                            tenant,
+                            table,
+                            ScanRowsRequest {
+                                scan: ScanRequest {
+                                    schema,
+                                    projection,
+                                    predicate_columns,
+                                    inputs,
+                                    budget: worker_budget,
+                                    cancel,
+                                },
+                                private: &[],
+                                target: None,
+                            },
+                            |_| {
+                                #[cfg(test)]
+                                if hold_first && index == 0 {
+                                    let deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_secs(5);
+                                    while !stop.load(Ordering::Acquire)
+                                        && std::time::Instant::now() < deadline
+                                    {
+                                        std::thread::yield_now();
+                                    }
+                                    peer_stopped
+                                        .store(stop.load(Ordering::Acquire), Ordering::Release);
+                                }
+                                Ok(true)
+                            },
+                            |_| Ok(true),
+                            |batch, _| {
+                                batches += 1;
+                                #[cfg(test)]
+                                if cancel_on_worker {
+                                    // Cancel only after a real block produced rows.
+                                    cancel.store(true, Ordering::Release);
+                                }
+                                let selection = (0..batch.rows() as u32).collect::<Vec<_>>();
+                                for (count, column) in counts.iter_mut().zip(count_columns) {
+                                    let add = if let Some(column) = column {
+                                        batch.count_valid(*column, &selection).ok_or_else(|| {
+                                            crate::types::Error::resource(
+                                                "unsupported count vector",
+                                            )
+                                        })?
+                                    } else {
+                                        batch.rows()
+                                    };
+                                    *count = count.checked_add(add as i64).ok_or_else(|| {
+                                        crate::types::Error::new(1105, "HY000", "COUNT overflow")
+                                    })?;
+                                }
+                                Ok(true)
+                            },
+                            Some(block),
+                            Some(catalog),
+                            Some(stop),
+                        )
+                        .map(|trace| (counts, batches, trace, std::thread::current().id()));
+                        #[cfg(test)]
+                        if diagnose && let Err(error) = &result {
+                            eprintln!("count diagnostic error workers={workers} budget={worker_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
+                        }
+                        if result.is_err() {
+                            stop.store(true, Ordering::Release);
+                        }
+                        #[cfg(test)]
+                        worker_stats.lock().unwrap().push((
+                            crate::exec_guard::snapshot_stats(), batches, std::thread::current().id(),
+                        ));
+                        results.lock().unwrap()[index] = Some(result);
+                    }
+                });
+            }
+        });
+        #[cfg(test)]
+        {
+            let mut thread_ids = std::collections::HashSet::new();
+            for (stats, batches, id) in worker_stats.into_inner().unwrap() {
+                for _ in 0..stats.blocks_total {
+                    crate::exec_guard::record_block_seen();
+                }
+                for _ in 0..stats.blocks_pruned {
+                    crate::exec_guard::record_block_pruned();
+                }
+                for i in 0..stats.columns_read {
+                    crate::exec_guard::record_column_read(if i == 0 {
+                        stats.column_bytes_read
+                    } else {
+                        0
+                    });
+                }
+                crate::exec_guard::record_batch_agg_batches(batches);
+                thread_ids.insert(id);
+            }
+            max_threads = max_threads.max(thread_ids.len());
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
+        }
+        #[cfg(test)]
+        PARALLEL_COUNT_STARTED.with(|slot| slot.set(started.load(Ordering::Relaxed)));
+        #[cfg(test)]
+        PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.set(peer_stopped.load(Ordering::Acquire)));
+        // The first concurrent error need not be the first error in scan order.
+        // Discard partial results and let the ordinary path reproduce its result
+        // with the full budget; never use the user's cancellation flag to stop peers.
+        if stop.load(Ordering::Acquire) {
+            check_cancel(cancel)?;
+            *retry = retryable_parallel_errors(&results.lock().unwrap());
+            return Ok(None);
+        }
+        for result in results.into_inner().unwrap() {
+            let (counts, _, _, _) = match result {
+                None => return Ok(None),
+                Some(Ok(value)) => value,
+                // The serial path owns the full budget and may still succeed.
+                Some(Err(_)) => return Ok(None),
+            };
+            for (total, count) in total.iter_mut().zip(counts) {
+                *total = total
+                    .checked_add(count)
+                    .ok_or_else(|| crate::types::Error::new(1105, "HY000", "COUNT overflow"))?;
+            }
+        }
+    }
+    #[cfg(test)]
+    PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+    Ok(Some(total))
+}
+
+// One partial state per block; both the pending states and the final state
+// have fixed, separate budgets, independent of the number of catalog pages.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parallel_group_count_cold<R: super::ParallelBlockReducer>(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    groups: &[usize],
+    columns: &[Option<usize>],
+    reducer: &R,
+) -> Result<Option<R::State>> {
+    retry_with_fewer_workers(workers, |workers, retry| {
+        parallel_group_count_cold_attempt(
+            view, tenant, table, schema, inputs, cancel, workers, groups, columns, reducer, retry,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    groups: &[usize],
+    columns: &[Option<usize>],
+    reducer: &R,
+    retry: &mut bool,
+) -> Result<Option<R::State>> {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let catalog =
+        super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table).map_err(storage)?;
+    if catalog.block_count < 8 {
+        return Ok(None);
+    }
+    let mut pages = catalog.block_pages();
+    let mut total = reducer.new_state(crate::types::MAX_RESULT / 4);
+    let mut projection = vec![false; schema.fields.len()];
+    for &column in groups.iter().chain(columns.iter().flatten()) {
+        if column >= projection.len() {
+            return Ok(None);
+        }
+        projection[column] = true;
+    }
+    let predicate_columns = vec![false; schema.fields.len()];
+    let worker_budget = crate::types::MAX_SCAN / 2 / workers;
+    #[cfg(test)]
+    let worker_budget = PARALLEL_COUNT_BUDGET.with(|slot| slot.get().unwrap_or(worker_budget));
+    #[cfg(test)]
+    let group_budget = PARALLEL_GROUP_BUDGET
+        .with(|slot| slot.get().unwrap_or(crate::types::MAX_RESULT / 4 / workers));
+    #[cfg(not(test))]
+    let group_budget = crate::types::MAX_RESULT / 4 / workers;
+    #[cfg(test)]
+    let cancel_on_worker = PARALLEL_COUNT_CANCEL.with(|slot| slot.get());
+    #[cfg(test)]
+    let mut max_threads = 0usize;
+    loop {
+        check_cancel(cancel)?;
+        let mut blocks = Vec::new();
+        let mut metadata_bytes = 0usize;
+        for _ in 0..workers {
+            let page = match pages.next_page(1) {
+                Ok(page) => page,
+                Err(_) => return Ok(None),
+            };
+            let Some(block) = page.into_iter().next() else {
+                break;
+            };
+            let size = match super::column_catalog::encoded_block_bytes(&block) {
+                Ok(size) => size,
+                Err(_) => return Ok(None),
+            };
+            metadata_bytes = metadata_bytes.saturating_add(size.saturating_mul(4));
+            if metadata_bytes > crate::types::MAX_SCAN / 4 {
+                *retry = true;
+                return Ok(None);
+            }
+            blocks.push(block);
+        }
+        if blocks.is_empty() {
+            break;
+        }
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let results = Mutex::new(
+            std::iter::repeat_with(|| None)
+                .take(blocks.len())
+                .collect::<Vec<_>>(),
+        );
+        #[cfg(test)]
+        let worker_stats = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..workers.min(blocks.len()) {
+                let (blocks, next, stop, results, projection, predicate_columns, catalog) = (
+                    &blocks,
+                    &next,
+                    &stop,
+                    &results,
+                    &projection,
+                    &predicate_columns,
+                    &catalog,
+                );
+                #[cfg(test)]
+                let worker_stats = &worker_stats;
+                scope.spawn(move || {
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(block) = blocks.get(index) else {
+                            break;
+                        };
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut state = reducer.new_state(group_budget);
+                        #[cfg(test)]
+                        crate::exec_guard::reset_stats();
+                        #[cfg(test)]
+                        let mut batches = 0usize;
+                        let result = scan_rows_impl(
+                            view,
+                            tenant,
+                            table,
+                            ScanRowsRequest {
+                                scan: ScanRequest {
+                                    schema,
+                                    projection,
+                                    predicate_columns,
+                                    inputs,
+                                    budget: worker_budget,
+                                    cancel,
+                                },
+                                private: &[],
+                                target: None,
+                            },
+                            |_| Ok(true),
+                            |_| Ok(true),
+                            |batch, _| {
+                                #[cfg(test)]
+                                {
+                                    batches += 1;
+                                }
+                                #[cfg(test)]
+                                if cancel_on_worker {
+                                    cancel.store(true, Ordering::Release);
+                                }
+                                for index in 0..batch.rows() {
+                                    scan_checkpoint(cancel, Some(stop))?;
+                                    reducer.add_row(
+                                        &mut state,
+                                        crate::batch::RowRef::Batch(batch.row(index)),
+                                    )?;
+                                }
+                                Ok(true)
+                            },
+                            Some(block),
+                            Some(catalog),
+                            Some(stop),
+                        )
+                        .map(|_| state);
+                        #[cfg(test)]
+                        if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                            eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
+                        }
+                        if result.is_err() {
+                            stop.store(true, Ordering::Release);
+                        }
+                        #[cfg(test)]
+                        worker_stats.lock().unwrap().push((
+                            crate::exec_guard::snapshot_stats(),
+                            batches,
+                            std::thread::current().id(),
+                            result.as_ref().err().map_or(0, |error| {
+                                if error.message == "column scan budget exceeded" {
+                                    8
+                                } else if error.message == "parallel aggregate budget exceeded"
+                                    || error.message == "parallel group budget exceeded"
+                                {
+                                    16
+                                } else {
+                                    0
+                                }
+                            }),
+                        ));
+                        results.lock().unwrap()[index] = Some(result);
+                    }
+                });
+            }
+        });
+        #[cfg(test)]
+        {
+            let mut thread_ids = std::collections::HashSet::new();
+            for (stats, batches, id, budget_failure) in worker_stats.into_inner().unwrap() {
+                PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
+                for _ in 0..stats.blocks_total {
+                    crate::exec_guard::record_block_seen();
+                }
+                for _ in 0..stats.blocks_pruned {
+                    crate::exec_guard::record_block_pruned();
+                }
+                for i in 0..stats.columns_read {
+                    crate::exec_guard::record_column_read(if i == 0 {
+                        stats.column_bytes_read
+                    } else {
+                        0
+                    });
+                }
+                crate::exec_guard::record_batch_agg_batches(batches);
+                thread_ids.insert(id);
+            }
+            max_threads = max_threads.max(thread_ids.len());
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
+        }
+        if stop.load(Ordering::Acquire) {
+            check_cancel(cancel)?;
+            *retry = retryable_parallel_errors(&results.lock().unwrap());
+            return Ok(None);
+        }
+        for result in results.into_inner().unwrap() {
+            let Some(Ok(state)) = result else {
+                return Ok(None);
+            };
+            if reducer.merge(&mut total, state).is_err() {
+                return Ok(None);
+            }
+        }
+    }
+    #[cfg(test)]
+    PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+    Ok(Some(total))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parallel_aggregate_cold<
+    P: super::ParallelScanPredicate,
+    R: super::ParallelBlockReducer,
+>(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    projection_columns: &[usize],
+    reducer: &R,
+    predicate: Option<&P>,
+) -> Result<Option<R::State>> {
+    retry_with_fewer_workers(workers, |workers, retry| {
+        parallel_aggregate_cold_attempt(
+            view,
+            tenant,
+            table,
+            schema,
+            inputs,
+            cancel,
+            workers,
+            projection_columns,
+            reducer,
+            predicate,
+            retry,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parallel_aggregate_cold_attempt<
+    P: super::ParallelScanPredicate,
+    R: super::ParallelBlockReducer,
+>(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    schema: &crate::types::Schema,
+    inputs: &ScanInputs,
+    cancel: &AtomicBool,
+    workers: usize,
+    projection_columns: &[usize],
+    reducer: &R,
+    predicate: Option<&P>,
+    retry: &mut bool,
+) -> Result<Option<R::State>> {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let catalog = match super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table) {
+        Ok(catalog) => catalog,
+        Err(_) => {
+            check_cancel(cancel)?;
+            return Ok(None);
+        }
+    };
+    #[cfg(test)]
+    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+        eprintln!(
+            "aggregate start workers={workers} blocks={}",
+            catalog.block_count
+        );
+    }
+    if catalog.block_count < 8 {
+        return Ok(None);
+    }
+    let mut pages = catalog.block_pages();
+    let mut total = reducer.new_state(crate::types::MAX_RESULT / 4);
+    let mut projection = vec![false; schema.fields.len()];
+    for &column in projection_columns {
+        if column >= projection.len() {
+            return Ok(None);
+        }
+        projection[column] = true;
+    }
+    let predicate_columns = predicate.map_or_else(
+        || vec![false; schema.fields.len()],
+        |predicate| predicate.columns().to_vec(),
+    );
+    let prune = predicate.map_or_else(Vec::new, |predicate| {
+        super::bind_column_prune(predicate.prune(), schema, &catalog.schema)
+    });
+    // Coverage and metadata reserve 1/16 each, final and worker states
+    // together reserve MAX_RESULT/2 (1/8 of MAX_SCAN), leaving 3/4
+    // for concurrent scan scratch and worker-local predicate evaluation.
+    let worker_budget = ((crate::types::MAX_SCAN / 4 * 3) / workers)
+        .saturating_sub(if predicate.is_some() { 512 * 1024 } else { 0 });
+    #[cfg(test)]
+    let worker_budget = PARALLEL_COUNT_BUDGET.with(|slot| slot.get().unwrap_or(worker_budget));
+    #[cfg(test)]
+    let group_budget = PARALLEL_GROUP_BUDGET
+        .with(|slot| slot.get().unwrap_or(crate::types::MAX_RESULT / 4 / workers));
+    #[cfg(not(test))]
+    let group_budget = crate::types::MAX_RESULT / 4 / workers;
+    #[cfg(test)]
+    let cancel_on_worker = PARALLEL_COUNT_CANCEL.with(|slot| slot.get());
+    #[cfg(test)]
+    let mut max_threads = 0usize;
+    loop {
+        check_cancel(cancel)?;
+        let mut blocks = Vec::new();
+        let mut metadata_bytes = 0usize;
+        for _ in 0..workers {
+            let page = match pages.next_page(1) {
+                Ok(page) => page,
+                Err(error) => {
+                    #[cfg(test)]
+                    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                        eprintln!("aggregate catalog page error: {error:?}");
+                    }
+                    #[cfg(not(test))]
+                    let _ = error;
+                    return Ok(None);
+                }
+            };
+            let Some(block) = page.into_iter().next() else {
+                break;
+            };
+            let size = match super::column_catalog::encoded_block_bytes(&block) {
+                Ok(size) => size,
+                Err(error) => {
+                    #[cfg(test)]
+                    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                        eprintln!("aggregate metadata size error: {error:?}");
+                    }
+                    #[cfg(not(test))]
+                    let _ = error;
+                    return Ok(None);
+                }
+            };
+            metadata_bytes = metadata_bytes.saturating_add(size.saturating_mul(4));
+            #[cfg(test)]
+            if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                eprintln!(
+                    "aggregate metadata workers={workers} block={} rows={} encoded={} metadata_size={size} accumulated={metadata_bytes} limit={}",
+                    block.block_id,
+                    block.rows,
+                    block.encoded_bytes,
+                    crate::types::MAX_SCAN / 16
+                );
+            }
+            if metadata_bytes > crate::types::MAX_SCAN / 16 {
+                *retry = true;
+                return Ok(None);
+            }
+            blocks.push(block);
+        }
+        if blocks.is_empty() {
+            break;
+        }
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let results = Mutex::new(
+            std::iter::repeat_with(|| None)
+                .take(blocks.len())
+                .collect::<Vec<_>>(),
+        );
+        #[cfg(test)]
+        let worker_stats = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..workers.min(blocks.len()) {
+                let (blocks, next, stop, results, projection, predicate_columns, catalog, prune) = (
+                    &blocks,
+                    &next,
+                    &stop,
+                    &results,
+                    &projection,
+                    &predicate_columns,
+                    &catalog,
+                    &prune,
+                );
+                #[cfg(test)]
+                let worker_stats = &worker_stats;
+                scope.spawn(move || {
+                    loop {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(block) = blocks.get(index) else {
+                            break;
+                        };
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let mut state = reducer.new_state(group_budget);
+                        #[cfg(test)]
+                        crate::exec_guard::reset_stats();
+                        #[cfg(test)]
+                        let mut batches = 0usize;
+                        let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
+                            scan_rows_impl(
+                                view,
+                                tenant,
+                                table,
+                                ScanRowsRequest {
+                                    scan: ScanRequest {
+                                        schema,
+                                        projection,
+                                        predicate_columns,
+                                        inputs,
+                                        budget: worker_budget,
+                                        cancel,
+                                    },
+                                    private: &[],
+                                    target: None,
+                                },
+                                |block| {
+                                    Ok(prune
+                                        .iter()
+                                        .all(|p| p.may_match_block(block, &catalog.schema)))
+                                },
+                                |row| match filter.as_mut() {
+                                    Some(filter) => filter(row),
+                                    None => Ok(true),
+                                },
+                                |batch, _| {
+                                    #[cfg(test)]
+                                    {
+                                        batches += 1;
+                                    }
+                                    #[cfg(test)]
+                                    if cancel_on_worker {
+                                        cancel.store(true, Ordering::Release);
+                                    }
+                                    for index in 0..batch.rows() {
+                                        scan_checkpoint(cancel, Some(stop))?;
+                                        reducer.add_row(
+                                            &mut state,
+                                            crate::batch::RowRef::Batch(batch.row(index)),
+                                        )?;
+                                    }
+                                    Ok(true)
+                                },
+                                Some(block),
+                                Some(catalog),
+                                Some(stop),
+                            )
+                        };
+                        let result = if let Some(predicate) = predicate {
+                            predicate.with_filter(schema, cancel, |filter| scan(Some(filter)))
+                        } else {
+                            scan(None)
+                        }
+                        .and_then(|_| {
+                            reducer
+                                .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))?;
+                            Ok(state)
+                        });
+                        #[cfg(test)]
+                        if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                            eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
+                        }
+                        if result.is_err() {
+                            stop.store(true, Ordering::Release);
+                        }
+                        #[cfg(test)]
+                        worker_stats.lock().unwrap().push((
+                            crate::exec_guard::snapshot_stats(),
+                            batches,
+                            std::thread::current().id(),
+                            result.as_ref().err().map_or(0, |error| {
+                                if error.message == "column scan budget exceeded" {
+                                    8
+                                } else if error.message == "parallel aggregate budget exceeded"
+                                    || error.message == "parallel group budget exceeded"
+                                {
+                                    16
+                                } else {
+                                    0
+                                }
+                            }),
+                        ));
+                        results.lock().unwrap()[index] = Some(result);
+                    }
+                });
+            }
+        });
+        #[cfg(test)]
+        {
+            let mut thread_ids = std::collections::HashSet::new();
+            for (stats, batches, id, budget_failure) in worker_stats.into_inner().unwrap() {
+                PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
+                for _ in 0..stats.blocks_total {
+                    crate::exec_guard::record_block_seen();
+                }
+                for _ in 0..stats.blocks_pruned {
+                    crate::exec_guard::record_block_pruned();
+                }
+                for i in 0..stats.columns_read {
+                    crate::exec_guard::record_column_read(if i == 0 {
+                        stats.column_bytes_read
+                    } else {
+                        0
+                    });
+                }
+                crate::exec_guard::record_batch_agg_batches(batches);
+                thread_ids.insert(id);
+            }
+            max_threads = max_threads.max(thread_ids.len());
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
+        }
+        if stop.load(Ordering::Acquire) {
+            check_cancel(cancel)?;
+            *retry = retryable_parallel_errors(&results.lock().unwrap());
+            return Ok(None);
+        }
+        for result in results.into_inner().unwrap() {
+            let Some(Ok(state)) = result else {
+                return Ok(None);
+            };
+            if let Err(error) = reducer.merge(&mut total, state) {
+                #[cfg(test)]
+                if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                    eprintln!("aggregate merge error: {error:?}");
+                }
+                #[cfg(not(test))]
+                let _ = error;
+                return Ok(None);
+            }
+        }
+    }
+    #[cfg(test)]
+    PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+    Ok(Some(total))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARALLEL_OUTCOME: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_COMPLETED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static PARALLEL_COUNT_TEST_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static PARALLEL_COUNT_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARALLEL_COUNT_CANCEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARALLEL_COUNT_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static PARALLEL_GROUP_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static PARALLEL_COUNT_HOLD_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARALLEL_COUNT_PEER_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(test)]
 mod rocks_scan_tests {
+    // A minimal reducer exercises storage failure and cancellation independently
+    // of SQL aggregate types.
+    pub(super) struct TestReducer;
+    impl super::super::ParallelBlockReducer for TestReducer {
+        type State = (usize, usize);
+        fn new_state(&self, budget: usize) -> Self::State {
+            (0, budget)
+        }
+        fn add_row(
+            &self,
+            state: &mut Self::State,
+            _: crate::batch::RowRef<'_>,
+        ) -> crate::types::Result<()> {
+            if state.1 < 1024 {
+                return Err(crate::types::Error::resource("test group budget exceeded"));
+            }
+            state.0 += 1;
+            Ok(())
+        }
+        fn validate(
+            &self,
+            _: &Self::State,
+            _: &mut dyn FnMut() -> crate::types::Result<()>,
+        ) -> crate::types::Result<()> {
+            Ok(())
+        }
+        fn merge(&self, state: &mut Self::State, partial: Self::State) -> crate::types::Result<()> {
+            state.0 += partial.0;
+            Ok(())
+        }
+    }
     use super::*;
     use crate::kv::{Database, ReadableDatabase};
     use crate::storage::{
@@ -1798,6 +2810,1267 @@ mod rocks_scan_tests {
 
 #[cfg(test)]
 mod authoritative_tests {
+    #[test]
+    fn retry_only_proven_budget_failures() {
+        use super::*;
+        let budget = || crate::types::Error::resource("column scan budget exceeded");
+        let stopped = || crate::types::Error::resource("parallel scan stopped");
+        let other = || crate::types::Error::new(1105, "HY000", "earlier storage error");
+        assert!(retryable_parallel_errors::<()>(&[
+            Some(Err(budget())),
+            Some(Err(stopped())),
+            None
+        ]));
+        assert!(!retryable_parallel_errors::<()>(&[
+            Some(Err(budget())),
+            Some(Err(other()))
+        ]));
+        assert!(!retryable_parallel_errors::<()>(&[Some(Err(stopped()))]));
+        let mut attempts = Vec::new();
+        let result = retry_with_fewer_workers(8, |workers, retry| {
+            attempts.push(workers);
+            *retry = workers > 2;
+            Ok(if *retry { None } else { Some(7) })
+        })
+        .unwrap();
+        assert_eq!(attempts, [8, 4, 2]);
+        assert_eq!(result, Some(7));
+    }
+
+    #[test]
+    fn sql_large_cold_aggregate_matches_scalar_with_overlays() {
+        use crate::engine::Engine;
+        use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::{DATABASE_FILE, View};
+        use std::sync::atomic::Ordering;
+
+        fn shared<T: Send + Sync>() {}
+        shared::<mvcc::ReadView<'static>>();
+        shared::<ScanInputs>();
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-cold-aggregate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let sql = |session: &mut crate::engine::Session, statement: &str| {
+            PARALLEL_OUTCOME.with(|slot| slot.set(0));
+            session
+                .execute(statement, &[], false)
+                .unwrap_or_else(|error| panic!("{statement}: {error:?}"))
+        };
+        sql(
+            &mut session,
+            "CREATE TABLE sample(id INT PRIMARY KEY, a BIGINT, b INT, price DECIMAL(12,2), factor DECIMAL(6,2), day_col DATE, u BIGINT UNSIGNED)",
+        );
+        for start in (0..60_000).step_by(250) {
+            let values = (start..start + 250)
+                .map(|i| {
+                    let a = if i % 11 == 0 {
+                        "NULL".to_string()
+                    } else if i == 1 {
+                        "-1".to_string()
+                    } else {
+                        (i % 7).to_string()
+                    };
+                    let price = if i % 13 == 0 {
+                        "NULL".to_string()
+                    } else {
+                        format!("{}.25", i % 100)
+                    };
+                    let u = if i % 13 == 0 {
+                        "NULL"
+                    } else if i % 2 == 0 {
+                        "18446744073709551615"
+                    } else {
+                        "0"
+                    };
+                    format!("({i},{a},{},{price},1.50,'2020-01-01',{u})", i % 5)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(&mut session, &format!("INSERT INTO sample VALUES {values}"));
+        }
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let schema = {
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.sample").unwrap()
+        };
+        drop(snapshot);
+        let mut blocks = 0;
+        let forced_large = try_auto_seal_table(
+            &db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            4096,
+            4 * 1024 * 1024,
+            SealBudget {
+                max_rows: 4096,
+                max_bytes: 4 * 1024 * 1024,
+                max_blocks: 1024,
+            },
+        )
+        .unwrap();
+        match forced_large {
+            None | Some(mvcc::CommitOutcome::Committed(_)) => {}
+            Some(mvcc::CommitOutcome::Rejected(error) | mvcc::CommitOutcome::Unknown(error)) => {
+                panic!("large block seal failed: {error}")
+            }
+        }
+        loop {
+            match try_auto_seal_table(
+                &db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1024,
+                1024 * 1024,
+                SealBudget {
+                    max_rows: 1024,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 1024,
+                },
+            )
+            .unwrap()
+            {
+                Some(mvcc::CommitOutcome::Committed(_)) => blocks += 1,
+                None => break,
+                Some(
+                    mvcc::CommitOutcome::Rejected(error) | mvcc::CommitOutcome::Unknown(error),
+                ) => panic!("seal failed: {error}"),
+            }
+        }
+        let snapshot = db.begin_read().unwrap();
+        let catalog = catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+        let cold_blocks = catalog.block_count;
+        let mut pages = catalog.block_pages();
+        let mut large_blocks = 0usize;
+        loop {
+            let page = pages.next_page(1).unwrap();
+            let Some(block) = page.into_iter().next() else {
+                break;
+            };
+            if block.rows == 4096 {
+                large_blocks += 1;
+                eprintln!(
+                    "large block rows={} encoded={} metadata={}",
+                    block.rows,
+                    block.encoded_bytes,
+                    catalog::encoded_block_bytes(&block).unwrap()
+                );
+            }
+        }
+        assert!(large_blocks > 0);
+        let read = mvcc::ReadView::borrow_snapshot(&snapshot).unwrap();
+        let inputs = crate::storage::column_layout::scan_coverage(
+            &read,
+            0,
+            schema.id.unwrap(),
+            8192,
+            crate::types::MAX_SCAN / 16,
+        )
+        .unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+        let cancelled = parallel_count_cold(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &inputs,
+            &cancel,
+            4,
+            &[None],
+        )
+        .unwrap_err();
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+        assert_eq!(cancelled.code, 1317);
+        assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) > 0);
+        cancel.store(false, Ordering::Release);
+        let first_blocks = catalog.block_pages().next_page(2).unwrap();
+        assert_eq!(first_blocks.len(), 2);
+        let mut damaged = ScanInputs::default();
+        damaged.coverage.insert(
+            first_blocks[0].block_id,
+            vec![Coverage {
+                offset: first_blocks[0].rows,
+                row_id: u64::MAX,
+                begin_seq: 1,
+            }],
+        );
+        damaged.coverage.insert(
+            first_blocks[1].block_id,
+            vec![Coverage {
+                offset: 0,
+                row_id: u64::MAX,
+                begin_seq: 1,
+            }],
+        );
+        // The later block fails first while the first worker is in the scan.
+        // The serial scan must still expose the earlier block's different error.
+        PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(true));
+        let fallback = parallel_count_cold(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &damaged,
+            &cancel,
+            2,
+            &[None],
+        )
+        .unwrap();
+        PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(false));
+        assert!(fallback.is_none());
+        assert!(PARALLEL_COUNT_PEER_STOPPED.with(|slot| slot.get()));
+        assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) >= 2);
+        assert!(!cancel.load(Ordering::Acquire));
+        let projection = vec![false; schema.fields.len()];
+        let serial_error = scan_rows(
+            &read,
+            0,
+            schema.id.unwrap(),
+            ScanRowsRequest {
+                scan: ScanRequest {
+                    schema: &schema,
+                    projection: &projection,
+                    predicate_columns: &projection,
+                    inputs: &damaged,
+                    budget: crate::types::MAX_SCAN,
+                    cancel: &cancel,
+                },
+                private: &[],
+                target: None,
+            },
+            |_| Ok(true),
+            |_| Ok(true),
+            |_, _| Ok(true),
+        )
+        .unwrap_err();
+        assert!(
+            serial_error
+                .message
+                .contains("coverage offset outside block"),
+            "{serial_error:?}"
+        );
+        assert!(
+            parallel_group_count_cold(
+                &read,
+                0,
+                schema.id.unwrap(),
+                &schema,
+                &damaged,
+                &cancel,
+                2,
+                &[1, 2],
+                &[None],
+                &super::rocks_scan_tests::TestReducer,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        damaged.coverage.remove(&first_blocks[0].block_id);
+        assert!(
+            parallel_count_cold(
+                &read,
+                0,
+                schema.id.unwrap(),
+                &schema,
+                &damaged,
+                &cancel,
+                2,
+                &[None],
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        let mut wrong_schema = schema.clone();
+        wrong_schema.fields[0].name.push_str("_wrong");
+        let fallback = parallel_count_cold(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &wrong_schema,
+            &inputs,
+            &cancel,
+            4,
+            &[None],
+        )
+        .unwrap();
+        assert!(fallback.is_none());
+        assert!(!cancel.load(Ordering::Acquire));
+        let projection = vec![false; schema.fields.len()];
+        let error = scan_rows(
+            &read,
+            0,
+            schema.id.unwrap(),
+            ScanRowsRequest {
+                scan: ScanRequest {
+                    schema: &wrong_schema,
+                    projection: &projection,
+                    predicate_columns: &projection,
+                    inputs: &inputs,
+                    budget: crate::types::MAX_SCAN,
+                    cancel: &cancel,
+                },
+                private: &[],
+                target: None,
+            },
+            |_| Ok(true),
+            |_| Ok(true),
+            |_, _| Ok(true),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("schema mismatch"), "{error:?}");
+        assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) > 0);
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(Some(512)));
+        let exhausted = parallel_count_cold(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &inputs,
+            &cancel,
+            4,
+            &[None],
+        )
+        .unwrap();
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(None));
+        assert!(exhausted.is_none());
+        assert!(PARALLEL_COUNT_STARTED.with(|slot| slot.get()) > 0);
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(1)));
+        assert!(
+            parallel_group_count_cold(
+                &read,
+                0,
+                schema.id.unwrap(),
+                &schema,
+                &inputs,
+                &cancel,
+                4,
+                &[1, 2],
+                &[None, Some(3)],
+                &super::rocks_scan_tests::TestReducer,
+            )
+            .unwrap()
+            .is_none()
+        );
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
+        assert!(
+            parallel_group_count_cold(
+                &read,
+                0,
+                schema.id.unwrap(),
+                &wrong_schema,
+                &inputs,
+                &cancel,
+                4,
+                &[1, 2],
+                &[None],
+                &super::rocks_scan_tests::TestReducer,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(!cancel.load(Ordering::Acquire));
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+        let error = match parallel_group_count_cold(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &inputs,
+            &cancel,
+            4,
+            &[1, 2],
+            &[None],
+            &super::rocks_scan_tests::TestReducer,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("group worker cancellation was ignored"),
+        };
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+        assert_eq!(error.code, 1317);
+        cancel.store(false, Ordering::Release);
+        assert!(
+            cold_blocks >= 32,
+            "only {cold_blocks} blocks after {blocks} seals"
+        );
+        drop(snapshot);
+        drop(db);
+
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        crate::storage::COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = None);
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM sample").rows,
+            vec![vec![Cell::Int(60_000)]]
+        );
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+        assert!(crate::storage::COLUMN_BATCH_TRACE.with(|slot| slot.borrow().is_some()));
+        PARALLEL_COUNT_TEST_ENABLED.with(|slot| slot.set(true));
+        let old_snapshot = engine.test_db().begin_read().unwrap();
+        sql(
+            &mut session,
+            "UPDATE sample SET a=3, price=100.00 WHERE id=10",
+        );
+        sql(&mut session, "DELETE FROM sample WHERE id=11");
+        let old_view = View::Read(&old_snapshot, 0, None);
+        let old_counts = {
+            let _access = old_view.column_access();
+            old_view
+                .parallel_count(
+                    "default.sample",
+                    &schema,
+                    &session.cancel,
+                    &[None, Some(1), Some(3)],
+                )
+                .unwrap()
+        };
+        assert_eq!(old_counts.unwrap(), vec![60_000, 54_545, 55_384]);
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM sample").rows,
+            vec![vec![Cell::Int(59_999)]]
+        );
+        drop(old_snapshot);
+        sql(
+            &mut session,
+            "INSERT INTO sample VALUES (60000,NULL,3,12.50,2.00,'2020-01-01',NULL)",
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT a, price FROM sample WHERE id=10").rows,
+            vec![vec![Cell::Int(3), Cell::Decimal("100.00".into())]]
+        );
+        assert!(
+            sql(&mut session, "SELECT id FROM sample WHERE id=11")
+                .rows
+                .is_empty()
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT a FROM sample WHERE id=60000").rows,
+            vec![vec![Cell::Null]]
+        );
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        reset_stats();
+        let started = std::time::Instant::now();
+        let count = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        let count_elapsed = started.elapsed();
+        let count_threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
+        let attempted_threads = PARALLEL_COUNT_THREADS.with(|slot| slot.get());
+        let count_complete = PARALLEL_COUNT_COMPLETE.with(|slot| slot.get());
+        let count_stats = snapshot_stats();
+        PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
+        let started = std::time::Instant::now();
+        let one_worker = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        let one_worker_elapsed = started.elapsed();
+        PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(None));
+        assert_eq!(
+            serde_json::to_vec(&count).unwrap(),
+            serde_json::to_vec(&one_worker).unwrap()
+        );
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let started = std::time::Instant::now();
+        let scalar_count = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        let scalar_count_elapsed = started.elapsed();
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&count).unwrap(),
+            serde_json::to_vec(&scalar_count).unwrap()
+        );
+        assert_eq!(count[0][0], Cell::Int(60_000));
+        let requested = std::env::var("MORS_PARALLEL_WORKERS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(8);
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert!(
+                count_threads >= 2,
+                "parallel count only used {count_threads} workers"
+            );
+            assert!(count_complete, "parallel count did not complete");
+            assert!(count_stats.blocks_total >= 32);
+            if requested >= 8 && std::thread::available_parallelism().unwrap().get() >= 8 {
+                assert!(
+                    count_stats.blocks_total > cold_blocks as usize,
+                    "retry reads were not counted: {count_stats:?}"
+                );
+            }
+        } else {
+            assert_eq!(count_threads, 0);
+        }
+        eprintln!(
+            "count workers_limit={requested} attempted_workers={attempted_threads} completed_workers={count_threads} elapsed={count_elapsed:?} workers1={one_worker_elapsed:?} scalar={scalar_count_elapsed:?}"
+        );
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_block_pruning: true,
+            ..Default::default()
+        });
+        let guarded = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        drop(guard);
+        assert_eq!(guarded, count);
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+
+        for statement in [
+            "SELECT a,COUNT(*),COUNT(price) FROM sample GROUP BY a",
+            "SELECT a,b,COUNT(*),COUNT(a),COUNT(price) FROM sample GROUP BY a,b",
+            "SELECT a,b,COUNT(*),COUNT(a),COUNT(price) FROM sample GROUP BY a,b ORDER BY a,b",
+        ] {
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            reset_stats();
+            let started = std::time::Instant::now();
+            let parallel = sql(&mut session, statement);
+            let parallel_elapsed = started.elapsed();
+            let threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
+            let group_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let stats = snapshot_stats();
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
+            let started = std::time::Instant::now();
+            let serial = sql(&mut session, statement);
+            let serial_elapsed = started.elapsed();
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            let started = std::time::Instant::now();
+            let scalar = sql(&mut session, statement);
+            let scalar_elapsed = started.elapsed();
+            assert_eq!(
+                PARALLEL_COUNT_THREADS.with(|slot| slot.get()),
+                0,
+                "guard: {statement}"
+            );
+            assert_eq!(
+                PARALLEL_OUTCOME.with(|slot| slot.get()),
+                0,
+                "guard outcome: {statement}"
+            );
+            drop(guard);
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(None));
+            assert_eq!(
+                serde_json::to_vec(&parallel).unwrap(),
+                serde_json::to_vec(&serial).unwrap(),
+                "{statement}"
+            );
+            assert_eq!(
+                serde_json::to_vec(&parallel).unwrap(),
+                serde_json::to_vec(&scalar).unwrap(),
+                "{statement}"
+            );
+            assert!(parallel.rows.iter().any(|row| row[0] == Cell::Null));
+            if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+                assert!(threads >= 2, "group count only used {threads} workers");
+                assert_eq!(group_outcome & 7, 5, "group count did not complete");
+                assert!(stats.blocks_total >= 32 && stats.batch_agg_batches > 0);
+            }
+            eprintln!(
+                "group count actual_workers={threads} elapsed={parallel_elapsed:?} workers1={serial_elapsed:?} scalar={scalar_elapsed:?}: {statement}"
+            );
+        }
+        for statement in [
+            "SELECT COUNT(*),COUNT(a),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample",
+            "SELECT a,b,COUNT(*),COUNT(a),SUM(id),AVG(id),MIN(id),MAX(id),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample GROUP BY a,b",
+            "SELECT a,b,COUNT(*),SUM(a),AVG(a),SUM(price * factor),AVG(price) FROM sample GROUP BY a,b",
+            "SELECT COUNT(*),COUNT(a),COUNT(price) FROM sample WHERE a >= 2 AND price >= 10.00",
+            "SELECT COUNT(*) FROM sample WHERE sample.a >= 2",
+            "SELECT a,b,COUNT(*) FROM sample WHERE id > 0 GROUP BY a,b",
+            "SELECT COUNT(*),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample WHERE a >= 2 AND price >= 10.00",
+            "SELECT a,b,COUNT(*),SUM(id),AVG(id),MIN(id),MAX(id),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample WHERE a >= 2 AND price >= 10.00 GROUP BY a,b",
+            "SELECT COUNT(*),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price) FROM sample WHERE day_col=DATE '2020-01-01' AND price >= 10.00",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE day_col=DATE '2020-01-01'",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE price >= 10.00",
+            "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR b=99",
+            "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR id=7",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u > 9223372036854775807",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u <= 9223372036854775807",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u = 0",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u >= 0",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE a < 0",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE 0 < u",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u IS NULL OR a = 2",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE u IS NOT NULL AND a != 2",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE a + 0 >= 2",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE a = 1 OR b = 2 OR id = 3",
+        ] {
+            // Decimal/date and unsupported expressions retain the
+            // ordinary sequential path; integer cases must really complete.
+            let expects_parallel = !statement.contains("price >= 10.00")
+                && !statement.contains("day_col=DATE")
+                && !statement.contains("a + 0")
+                && !statement.contains("a = 1 OR b = 2 OR id = 3");
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            reset_stats();
+            let started = std::time::Instant::now();
+            let parallel = sql(&mut session, statement);
+            let parallel_elapsed = started.elapsed();
+            let threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
+            let parallel_stats = snapshot_stats();
+            let parallel_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(1)));
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            reset_stats();
+            let started = std::time::Instant::now();
+            let serial = sql(&mut session, statement);
+            let serial_elapsed = started.elapsed();
+            if requested > 0 {
+                assert_eq!(
+                    PARALLEL_COUNT_THREADS.with(|slot| slot.get()),
+                    usize::from(expects_parallel),
+                    "single worker: {statement}"
+                );
+                assert_eq!(
+                    PARALLEL_OUTCOME.with(|slot| slot.get()),
+                    if expects_parallel { 5 } else { 0 },
+                    "single worker outcome: {statement}"
+                );
+            }
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            let started = std::time::Instant::now();
+            let scalar = sql(&mut session, statement);
+            let scalar_elapsed = started.elapsed();
+            assert_eq!(
+                PARALLEL_COUNT_THREADS.with(|slot| slot.get()),
+                0,
+                "guard: {statement}"
+            );
+            assert_eq!(
+                PARALLEL_OUTCOME.with(|slot| slot.get()),
+                0,
+                "guard outcome: {statement}"
+            );
+            drop(guard);
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(None));
+            assert_eq!(
+                serde_json::to_vec(&parallel).unwrap(),
+                serde_json::to_vec(&serial).unwrap(),
+                "{statement}"
+            );
+            assert_eq!(
+                serde_json::to_vec(&parallel).unwrap(),
+                serde_json::to_vec(&scalar).unwrap(),
+                "{statement}"
+            );
+            if statement.starts_with("SELECT a,b,COUNT(*),SUM(a)") {
+                assert!(parallel.rows.iter().any(|row| row[0] == Cell::Null
+                    && row[3] == Cell::Null
+                    && row[4] == Cell::Null));
+            }
+            if expects_parallel
+                && requested >= 2
+                && std::thread::available_parallelism().unwrap().get() >= 2
+            {
+                assert!(
+                    threads >= 2,
+                    "aggregate only used {threads} workers: {statement}; outcome={parallel_outcome}, stats={parallel_stats:?}"
+                );
+                assert_eq!(
+                    parallel_outcome & 7,
+                    5,
+                    "parallel path did not complete: {statement}"
+                );
+                assert_eq!(parallel_stats.batch_agg_fallbacks, 0, "{statement}");
+            } else if !expects_parallel {
+                assert_eq!(threads, 0, "unexpected worker statistics: {statement}");
+                assert_eq!(
+                    parallel_outcome, 0,
+                    "unexpected parallel outcome: {statement}"
+                );
+                eprintln!(
+                    "sequential fallback batches={} fallbacks={}: {statement}",
+                    parallel_stats.batch_agg_batches, parallel_stats.batch_agg_fallbacks
+                );
+            }
+            eprintln!(
+                "mixed aggregate actual_workers={threads} elapsed={parallel_elapsed:?} workers1={serial_elapsed:?} scalar={scalar_elapsed:?}: {statement}"
+            );
+        }
+        // OR is not a block-pruning predicate. This isolates late materialization:
+        // every block is visited, but payload objects are read only on a hit.
+        let byte_baseline = "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample";
+        reset_stats();
+        sql(&mut session, byte_baseline);
+        let all_bytes = snapshot_stats().column_bytes_read;
+        for statement in [
+            "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR b=99",
+            "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR id=7",
+        ] {
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            reset_stats();
+            let result = sql(&mut session, statement);
+            let stats = snapshot_stats();
+            assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()), 5);
+            assert_eq!(stats.blocks_pruned, 0);
+            assert!(
+                stats.column_bytes_read < all_bytes,
+                "{} vs {}",
+                stats.column_bytes_read,
+                all_bytes
+            );
+            if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+                assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) >= 2);
+            }
+            eprintln!(
+                "filtered bytes={} baseline={} count={:?}: {statement}",
+                stats.column_bytes_read, all_bytes, result.rows[0][0]
+            );
+        }
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        reset_stats();
+        let pruned = sql(
+            &mut session,
+            "SELECT COUNT(*),SUM(price * factor) FROM sample WHERE a=99",
+        );
+        let prune_stats = snapshot_stats();
+        assert_eq!(pruned.rows[0][0], Cell::Int(0));
+        assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()), 5);
+        assert!(prune_stats.blocks_pruned > 0);
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) >= 2);
+        }
+        let filtered_budget = "SELECT COUNT(*),SUM(price * factor) FROM sample WHERE a >= 2";
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(Some(1)));
+        reset_stats();
+        let budget_result = sql(&mut session, filtered_budget);
+        let budget_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(None));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let budget_scalar = sql(&mut session, filtered_budget);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&budget_result).unwrap(),
+            serde_json::to_vec(&budget_scalar).unwrap()
+        );
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(
+                budget_outcome & 11,
+                11,
+                "scan budget did not trigger fallback"
+            );
+        }
+        let mixed = "SELECT a,b,COUNT(*),SUM(id),AVG(price),SUM(price * factor) FROM sample WHERE a >= 2 GROUP BY a,b";
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(1)));
+        reset_stats();
+        let fallback = sql(&mut session, mixed);
+        let fallback_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = sql(&mut session, mixed);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&fallback).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) > 0);
+            assert_eq!(
+                fallback_outcome & 19,
+                19,
+                "group budget did not trigger fallback"
+            );
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+            let error = session.execute(mixed, &[], false).unwrap_err();
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+            assert_eq!(error.code, 1317);
+            session.cancel.store(false, Ordering::Release);
+        }
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        reset_stats();
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(1)));
+        let fallback = sql(
+            &mut session,
+            "SELECT a,b,COUNT(*),COUNT(price) FROM sample GROUP BY a,b",
+        )
+        .rows;
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) > 0);
+            assert_eq!(
+                PARALLEL_OUTCOME.with(|slot| slot.get()) & 19,
+                19,
+                "group budget did not trigger fallback"
+            );
+        }
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let scalar = sql(
+            &mut session,
+            "SELECT a,b,COUNT(*),COUNT(price) FROM sample GROUP BY a,b",
+        )
+        .rows;
+        drop(guard);
+        assert_eq!(fallback, scalar);
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+            let error = session
+                .execute("SELECT a,b,COUNT(*) FROM sample GROUP BY a,b", &[], false)
+                .unwrap_err();
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+            assert_eq!(error.code, 1317);
+            session.cancel.store(false, Ordering::Release);
+        }
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_block_pruning: true,
+            ..Default::default()
+        });
+        let guarded = sql(
+            &mut session,
+            "SELECT a,b,COUNT(*),COUNT(price) FROM sample GROUP BY a,b",
+        )
+        .rows;
+        drop(guard);
+        assert_eq!(guarded, scalar);
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+        for statement in [
+            "SELECT a,b,COUNT(*) FROM sample WHERE id+0 > 0 GROUP BY a,b",
+            "SELECT COUNT(*) FROM sample WHERE a >= 2 AND (SELECT 1)=1",
+            "SELECT a,b,COUNT(DISTINCT id) FROM sample GROUP BY a,b",
+            "SELECT price,COUNT(*) FROM sample GROUP BY price",
+        ] {
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            sql(&mut session, statement);
+            assert_eq!(
+                PARALLEL_COUNT_THREADS.with(|slot| slot.get()),
+                0,
+                "{statement}"
+            );
+        }
+
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "UPDATE sample SET a=NULL WHERE id=10");
+        sql(&mut session, "DELETE FROM sample WHERE id=12");
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        let private_counts = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let private_scalar = sql(
+            &mut session,
+            "SELECT COUNT(*), COUNT(a), COUNT(price) FROM sample",
+        )
+        .rows;
+        drop(guard);
+        assert_eq!(private_counts, private_scalar);
+        assert_eq!(private_counts[0][0], Cell::Int(59_999));
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+        PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+        let private_filtered_sql = "SELECT COUNT(*),SUM(price * factor) FROM sample WHERE a >= 2";
+        let private_filtered = sql(&mut session, private_filtered_sql);
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let private_filtered_scalar = sql(&mut session, private_filtered_sql);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&private_filtered).unwrap(),
+            serde_json::to_vec(&private_filtered_scalar).unwrap()
+        );
+        sql(&mut session, "ROLLBACK");
+        let statements = [
+            "SELECT COUNT(*), COUNT(a), SUM(id), AVG(id), MIN(id), MAX(id), SUM(price * factor), AVG(price) FROM sample",
+            "SELECT a,b,COUNT(*),COUNT(price),SUM(id),MIN(price),MAX(price),SUM(price * factor),AVG(price) FROM sample GROUP BY a,b ORDER BY a,b",
+        ];
+        for statement in statements {
+            reset_stats();
+            let started = std::time::Instant::now();
+            let actual = sql(&mut session, statement).rows;
+            let batch_elapsed = started.elapsed();
+            let stats = snapshot_stats();
+            assert!(stats.blocks_total >= 32);
+            assert!(stats.batch_agg_batches > 0);
+            if statement == statements[0] {
+                assert_eq!(actual[0][0], Cell::Int(60_000));
+                assert_eq!(actual[0][2], Cell::Int(1_800_029_989));
+            }
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let started = std::time::Instant::now();
+            let expected = sql(&mut session, statement).rows;
+            let scalar_elapsed = started.elapsed();
+            drop(guard);
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&expected).unwrap(),
+                "{statement}"
+            );
+            eprintln!(
+                "cold SQL blocks={cold_blocks} manual_seals={blocks} batch={batch_elapsed:?} scalar={scalar_elapsed:?}: {statement}"
+            );
+        }
+        let overflow_sql = "SELECT SUM(id + 9223372036854775807) FROM sample";
+        let actual = session.execute(overflow_sql, &[], false).unwrap_err();
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = session.execute(overflow_sql, &[], false).unwrap_err();
+        drop(guard);
+        assert_eq!((actual.code, actual.state), (expected.code, expected.state));
+        sql(
+            &mut session,
+            "UPDATE sample SET a=9223372036854775807 WHERE id=10",
+        );
+        for overflow_parallel_sql in [
+            "SELECT COUNT(*),SUM(a),AVG(a) FROM sample",
+            "SELECT COUNT(*),SUM(a),AVG(a) FROM sample WHERE a >= 0",
+        ] {
+            PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
+            reset_stats();
+            PARALLEL_OUTCOME.with(|slot| slot.set(0));
+            let parallel_error = session
+                .execute(overflow_parallel_sql, &[], false)
+                .unwrap_err();
+            let overflow_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let scalar_error = session
+                .execute(overflow_parallel_sql, &[], false)
+                .unwrap_err();
+            drop(guard);
+            assert_eq!(
+                (
+                    parallel_error.code,
+                    &parallel_error.state,
+                    &parallel_error.message
+                ),
+                (
+                    scalar_error.code,
+                    &scalar_error.state,
+                    &scalar_error.message
+                )
+            );
+            if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+                assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) >= 2);
+                assert_eq!(
+                    overflow_outcome & 3,
+                    3,
+                    "overflow did not retry sequentially"
+                );
+            }
+        }
+        session.cancel.store(true, Ordering::Release);
+        let error = session.execute(statements[0], &[], false).unwrap_err();
+        assert_eq!(error.code, 1317);
+        session.cancel.store(false, Ordering::Release);
+        PARALLEL_COUNT_TEST_ENABLED.with(|slot| slot.set(false));
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
+        use crate::engine::Engine;
+        use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::{DATABASE_FILE, View};
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-sql-late-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let sql = |session: &mut crate::engine::Session, statement: &str| {
+            session
+                .execute(statement, &[], false)
+                .unwrap_or_else(|error| panic!("{statement}: {error:?}"))
+        };
+        sql(
+            &mut session,
+            "CREATE TABLE sample(a INT, b INT, disc INT, wide_val INT)",
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE decimal_sample(day_col DATE, disc DECIMAL(8,2), flag INT, wide_val DECIMAL(15,2))",
+        );
+        for start in (0..1024).step_by(128) {
+            let values = (start..start + 128)
+                .map(|i| {
+                    let b = if i == 100 { "NULL" } else { "1" };
+                    format!("({i},{b},1,{})", i * 13)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(&mut session, &format!("INSERT INTO sample VALUES {values}"));
+            let decimal_values = (start..start + 128)
+                .map(|i| format!("('2020-01-01',1.00,{i},{}.00)", i * 13))
+                .collect::<Vec<_>>()
+                .join(",");
+            sql(
+                &mut session,
+                &format!("INSERT INTO decimal_sample VALUES {decimal_values}"),
+            );
+        }
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let schemas = {
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            ["default.sample", "default.decimal_sample"].map(|name| view.schema(name).unwrap())
+        };
+        drop(snapshot);
+        for schema in &schemas {
+            let mut blocks = 0;
+            loop {
+                match try_auto_seal_table(
+                    &db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    256,
+                    1,
+                    SealBudget {
+                        max_rows: 256,
+                        max_bytes: 1024 * 1024,
+                        max_blocks: 1024,
+                    },
+                )
+                .unwrap()
+                {
+                    Some(mvcc::CommitOutcome::Committed(_)) => blocks += 1,
+                    None => break,
+                    Some(
+                        mvcc::CommitOutcome::Rejected(error) | mvcc::CommitOutcome::Unknown(error),
+                    ) => {
+                        panic!("seal failed: {error}")
+                    }
+                }
+            }
+            assert!(blocks >= 4);
+        }
+        drop(db);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        for wanted in [9999, 7] {
+            let statement = format!(
+                "SELECT SUM(wide_val * disc) FROM sample WHERE a={wanted} AND b=1 AND disc=1"
+            );
+            let knobs = ExecutionKnobs {
+                disable_block_pruning: true,
+                ..Default::default()
+            };
+            let guard = with_knobs(knobs);
+            reset_stats();
+            let actual = sql(&mut session, &statement).rows;
+            let filtered = snapshot_stats();
+            drop(guard);
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..knobs
+            });
+            reset_stats();
+            // The equivalent arithmetic term keeps this reference outside the
+            // early-filter classifier and forces all projected columns to load.
+            let expected = sql(&mut session, &format!("{statement} AND a+0>=0")).rows;
+            let baseline = snapshot_stats();
+            drop(guard);
+            assert_eq!(actual, expected);
+            assert_eq!(
+                actual,
+                vec![vec![if wanted == 7 {
+                    Cell::Int(91)
+                } else {
+                    Cell::Null
+                }]]
+            );
+            assert!(filtered.blocks_total >= 4);
+            assert!(
+                filtered.column_bytes_read < baseline.column_bytes_read,
+                "wanted={wanted} filtered={} baseline={}",
+                filtered.column_bytes_read,
+                baseline.column_bytes_read
+            );
+            eprintln!(
+                "late SQL wanted={wanted} blocks={} filtered_bytes={} baseline_bytes={}",
+                filtered.blocks_total, filtered.column_bytes_read, baseline.column_bytes_read
+            );
+            let statement =
+                format!("SELECT wide_val FROM sample WHERE a={wanted} AND b=1 AND disc=1");
+            let guard = with_knobs(knobs);
+            reset_stats();
+            let actual = sql(&mut session, &statement).rows;
+            let filtered = snapshot_stats();
+            reset_stats();
+            let expected = sql(&mut session, &format!("{statement} AND a+0>=0")).rows;
+            let baseline = snapshot_stats();
+            drop(guard);
+            assert_eq!(actual, expected);
+            assert!(filtered.column_bytes_read < baseline.column_bytes_read);
+            eprintln!(
+                "late SQL rows wanted={wanted} filtered_bytes={} baseline_bytes={}",
+                filtered.column_bytes_read, baseline.column_bytes_read
+            );
+            let statement = format!(
+                "SELECT wide_val, (SELECT 1) FROM sample WHERE a={wanted} AND b=1 AND disc=1"
+            );
+            let guard = with_knobs(knobs);
+            reset_stats();
+            let actual = sql(&mut session, &statement).rows;
+            let with_subquery = snapshot_stats();
+            reset_stats();
+            let expected = sql(&mut session, &format!("{statement} AND a+0>=0")).rows;
+            let baseline = snapshot_stats();
+            drop(guard);
+            assert_eq!(actual, expected);
+            assert_eq!(with_subquery.column_bytes_read, baseline.column_bytes_read);
+        }
+        for wanted in [9999, 7] {
+            let statement = format!(
+                "SELECT SUM(wide_val * disc) FROM decimal_sample WHERE day_col=DATE '2020-01-01' AND disc=1.00 AND flag={wanted}"
+            );
+            let knobs = ExecutionKnobs {
+                disable_block_pruning: true,
+                ..Default::default()
+            };
+            let guard = with_knobs(knobs);
+            reset_stats();
+            let actual = sql(&mut session, &statement).rows;
+            let filtered = snapshot_stats();
+            drop(guard);
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..knobs
+            });
+            reset_stats();
+            let expected = sql(&mut session, &format!("{statement} AND flag+0>=0")).rows;
+            let baseline = snapshot_stats();
+            drop(guard);
+            assert_eq!(actual, expected);
+            assert!(
+                filtered.column_bytes_read < baseline.column_bytes_read,
+                "decimal wanted={wanted} filtered={} baseline={}",
+                filtered.column_bytes_read,
+                baseline.column_bytes_read
+            );
+            eprintln!(
+                "late SQL decimal wanted={wanted} filtered_bytes={} baseline_bytes={}",
+                filtered.column_bytes_read, baseline.column_bytes_read
+            );
+        }
+        sql(&mut session, "INSERT INTO sample VALUES (9999,1,1,123)");
+        let statement = "SELECT SUM(wide_val * disc) FROM sample WHERE a=9999 AND b=1 AND disc=1";
+        assert_eq!(
+            sql(&mut session, statement).rows,
+            vec![vec![Cell::Int(123)]]
+        );
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "UPDATE sample SET a=9999 WHERE a=7");
+        assert_eq!(
+            sql(&mut session, statement).rows,
+            vec![vec![Cell::Int(214)]]
+        );
+        sql(&mut session, "DELETE FROM sample WHERE a=9999");
+        assert_eq!(sql(&mut session, statement).rows, vec![vec![Cell::Null]]);
+        sql(&mut session, "ROLLBACK");
+        assert_eq!(
+            sql(&mut session, statement).rows,
+            vec![vec![Cell::Int(123)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn sealed_sql_scan_and_composite_three_table_join() {
@@ -2469,5 +4742,171 @@ mod authoritative_tests {
         )
         .unwrap_err();
         assert!(err.message.contains("budget"));
+    }
+}
+
+#[cfg(test)]
+mod join_diag_tests {
+    use crate::engine::Engine;
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    use crate::join::BATCH_PROBE_TRACE;
+    use std::process::Command;
+
+    #[test]
+    fn join_diag_subprocess() {
+        if let Some(batch) = std::env::var_os("MORS_JOIN_DIAG_TEST_CHILD") {
+            let batch = batch == "batch";
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_batch_probe: !batch,
+                disable_runtime_filter: true,
+                ..ExecutionKnobs::default()
+            });
+            let path = std::env::temp_dir().join(format!("mors-join-diag-{}", std::process::id()));
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            for sql in [
+                "CREATE TABLE diag_a(k INT, v INT)",
+                "CREATE TABLE diag_b(k INT, v INT)",
+                "INSERT INTO diag_a VALUES (1,1),(1,0),(2,1),(7,1)",
+                "INSERT INTO diag_b VALUES (1,1),(1,1),(3,1)",
+            ] {
+                session.execute(sql, &[], false).unwrap();
+            }
+            BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+            for mode in ["INNER", "LEFT", "RIGHT", "FULL"] {
+                let sql = format!(
+                    "SELECT a.k,a.v,b.k,b.v FROM diag_a a {mode} JOIN diag_b b ON a.k=b.k AND a.v>=b.v ORDER BY a.k,a.v,b.k,b.v"
+                );
+                let rows = session.execute(&sql, &[], false).unwrap().rows;
+                println!("\nRESULT={}", serde_json::to_string(&rows).unwrap());
+            }
+            let rows = session
+                .execute(
+                    "SELECT a.k,a.v,b.k,b.v FROM diag_a a LEFT JOIN diag_b b ON a.k=b.k AND a.v>=b.v LIMIT 1",
+                    &[],
+                    false,
+                )
+                .unwrap()
+                .rows;
+            assert_eq!(rows.len(), 1);
+            println!("\nRESULT={}", serde_json::to_string(&rows).unwrap());
+            let trace = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+            if batch {
+                assert!(trace.0 > 0, "batch probe was not reached");
+            } else {
+                assert_eq!(trace.0, 0);
+            }
+            return;
+        }
+
+        let run = |enabled: bool, batch: bool| {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "storage::column_engine_read::join_diag_tests::join_diag_subprocess",
+                    "--nocapture",
+                ])
+                .env(
+                    "MORS_JOIN_DIAG_TEST_CHILD",
+                    if batch { "batch" } else { "row" },
+                )
+                .env_remove("MORS_JOIN_DIAG")
+                .env_remove("MORS_BATCH_OPERATOR_TRACE");
+            if enabled {
+                command.env("MORS_JOIN_DIAG", "1");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "child failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let rows: Vec<_> = stdout
+                .lines()
+                .filter(|line| line.starts_with("RESULT="))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(rows.len(), 5, "{stdout}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let diagnostics: Vec<serde_json::Value> = stderr
+                .lines()
+                .filter(|line| line.starts_with('{'))
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            (rows, diagnostics)
+        };
+        let (reference, off) = run(false, false);
+        assert!(off.is_empty());
+        let (row_results, row) = run(true, false);
+        let (batch_results, batch) = run(true, true);
+        assert_eq!(reference, row_results);
+        assert_eq!(reference, batch_results);
+        for diagnostics in [&row, &batch] {
+            assert_eq!(diagnostics.len(), 5, "{diagnostics:?}");
+            for (index, diag) in diagnostics[..4].iter().enumerate() {
+                assert_eq!(diag.as_object().unwrap().len(), 10);
+                assert_eq!(diag["mode"], ["inner", "left", "right", "full"][index]);
+                assert_eq!(diag["spilled"], false);
+                assert_eq!(diag["rf_enabled"], false);
+                assert!(diag["row_materialize_ms"].as_f64().unwrap() >= 0.0);
+                assert!(diag["total_probe_ms"].as_f64().unwrap() >= 0.0);
+                assert_eq!(
+                    diag["probe_rows_matched"],
+                    if index == 2 { 2 } else { 1 },
+                    "{diag}"
+                );
+                assert_eq!(diag["probe_rows_in"], if index == 2 { 3 } else { 4 });
+                assert_eq!(diag["build_rows"], if index == 2 { 4 } else { 3 });
+            }
+        }
+        // The row path stops as soon as LIMIT consumes one output. A stored
+        // batch may have already looked up more rows before emitting that row.
+        assert_eq!(row[4]["mode"], "left");
+        assert_eq!(row[4]["probe_rows_in"], 1);
+        assert_eq!(row[4]["probe_rows_matched"], 1);
+        assert_eq!(batch[4]["used_batch_probe"], true);
+        assert_eq!(batch[4]["probe_rows_in"], 4);
+        assert_eq!(batch[4]["probe_rows_matched"], 1);
+        assert!(
+            row.iter()
+                .all(|d| d["probe_batches"] == 0 && d["used_batch_probe"] == false)
+        );
+        assert!(
+            batch
+                .iter()
+                .any(|d| d["probe_batches"].as_u64().unwrap() > 0 && d["used_batch_probe"] == true)
+        );
+    }
+
+    #[test]
+    fn join_diag_existing_batch_paths() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "join::runtime_filter_tests::signed_batch_probe_materializes_only_hits_and_falls_back", "--nocapture"])
+            .env("MORS_JOIN_DIAG", "1")
+            .env_remove("MORS_BATCH_OPERATOR_TRACE")
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let diagnostics: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // The referenced test asserts the stored scan, intermediate batch,
+        // fallback, outer join and duplicate-key result paths were reached.
+        assert!(diagnostics.iter().any(|d| d["probe_rows_in"] == 2501
+            && d["probe_rows_matched"] == 1
+            && d["used_batch_probe"] == true));
+        assert!(diagnostics.iter().any(|d| d["build_rows"] == 4
+            && d["probe_rows_in"] == 3
+            && d["probe_rows_matched"] == 3
+            && d["probe_batches"] == 1
+            && d["used_batch_probe"] == true));
     }
 }
