@@ -331,11 +331,12 @@ impl Engine {
                             version,
                             crate::storage::column_catalog::AUTHORITATIVE_FORMAT_VERSION
                                 | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                                | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
                         );
                 }
             }
             let maximum = if column_candidate {
-                crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
             };
@@ -2443,6 +2444,17 @@ impl Session {
                             &view,
                             context,
                         )?;
+                        let column_bulk_plan = if generation_plan.is_none() {
+                            crate::write::column_bulk_load_candidate(
+                                &command,
+                                &selected_rows,
+                                &tx,
+                                &view,
+                                context,
+                            )?
+                        } else {
+                            None
+                        };
                         drop(_load_access);
                         if let Some(plan) = generation_plan {
                             drop(subqueries);
@@ -2455,6 +2467,21 @@ impl Session {
                                 tx,
                                 generation_context,
                                 &self.cancel,
+                            )?;
+                            break 'persistent_write Ok(reply);
+                        }
+                        if let Some(plan) = column_bulk_plan {
+                            drop(subqueries);
+                            drop(_ddl_access);
+                            drop(_view_access);
+                            let reply = crate::write::execute_column_bulk_load(
+                                plan,
+                                command,
+                                selected_rows.expect("column bulk load input"),
+                                tx,
+                                generation_context,
+                                &self.cancel,
+                                &self.engine.sequences,
                             )?;
                             break 'persistent_write Ok(reply);
                         }

@@ -904,6 +904,218 @@ pub(crate) fn generation_load_candidate(
     Ok(Some(GenerationLoad { schema, key, scope }))
 }
 
+pub(crate) struct ColumnBulkLoad {
+    tenant: u64,
+    table: u64,
+    primary_index: u64,
+    schema: Schema,
+    scope: Vec<OuterColumn>,
+}
+
+fn column_format_supported(kind: &Kind) -> bool {
+    match kind {
+        Kind::Uint64
+        | Kind::Bool
+        | Kind::Int
+        | Kind::Int32
+        | Kind::Int24
+        | Kind::Int16
+        | Kind::Int8
+        | Kind::Uint32
+        | Kind::Uint24
+        | Kind::Uint16
+        | Kind::Uint8
+        | Kind::Float
+        | Kind::Float32
+        | Kind::Date
+        | Kind::DateTime(_)
+        | Kind::Timestamp(_)
+        | Kind::Time(_)
+        | Kind::Json => true,
+        Kind::Decimal(p, s) => (1..=65).contains(p) && s <= p,
+        Kind::Vector(n) | Kind::Vector64(n) => (1..=4096).contains(n),
+        k if k.is_text() || k.is_binary() => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn column_bulk_load_candidate(
+    command: &Command,
+    input: &Option<WriteInput>,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<ColumnBulkLoad>> {
+    if !matches!(input, Some(WriteInput::TextLoad(_))) {
+        return Ok(None);
+    }
+    let Command::Insert(insert, _) = command else {
+        return Ok(None);
+    };
+    if insert.ignore
+        || insert.on.is_some()
+        || insert.replace_into
+        || insert.overwrite
+        || insert.or.is_some()
+    {
+        return Ok(None);
+    }
+    if tx.has_column_pending() || tx.column_read_snapshot().column_object_root().is_err() {
+        return Ok(None);
+    }
+    let (name, schema, _, scope) = dml_schema(command, view, context)?;
+    if view.temporary(&name)?.is_some() {
+        return Ok(None);
+    }
+    let Some((tenant, column_schema)) = view.column_table(&name)? else {
+        return Ok(None);
+    };
+    if schema.view
+        || !schema.foreign_keys.is_empty()
+        || !crate::foreign_keys::dependents(view, &name)?.is_empty()
+        || !schema.indexes.is_empty()
+        || schema.primary.is_empty()
+    {
+        return Ok(None);
+    }
+    let (Some(table), Some(primary_index)) = (column_schema.id, column_schema.primary_id) else {
+        return Ok(None);
+    };
+    if !schema
+        .fields
+        .iter()
+        .all(|field| column_format_supported(&field.kind))
+    {
+        return Ok(None);
+    }
+    if schema.primary.iter().any(|&i| {
+        let Some(field) = schema.fields.get(i) else {
+            return true;
+        };
+        field.nullable
+            || matches!(
+                field.kind,
+                Kind::Text | Kind::Blob | Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+            )
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(ColumnBulkLoad {
+        tenant,
+        table,
+        primary_index,
+        schema,
+        scope,
+    }))
+}
+
+pub(crate) fn execute_column_bulk_load(
+    plan: ColumnBulkLoad,
+    command: Command,
+    input: WriteInput,
+    tx: WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
+) -> Result<Reply> {
+    use crate::storage::column_layout::bulk_load::{
+        BulkLoadLimits, BulkLoader, estimate_row_bytes,
+    };
+    let Command::Insert(insert, _) = command else {
+        return Err(storage("invalid column bulk load command"));
+    };
+    let WriteInput::TextLoad(input) = input else {
+        return Err(storage("invalid column bulk load input"));
+    };
+    let context = EvalContext {
+        scope_columns: Some(&plan.scope),
+        ..context
+    };
+    let indices = insert_assignments(&insert, &plan.schema, context)?;
+    duplicate_assignments(&insert, &plan.schema, context)?;
+    let selected: HashSet<_> = indices.iter().copied().collect();
+    let zero_is_auto =
+        !crate::variables::sql_mode_enabled(context.sql_mode, "NO_AUTO_VALUE_ON_ZERO");
+    let limits = BulkLoadLimits::active();
+    let flush_bytes = limits.batch_flush_bytes();
+    let mut loader = BulkLoader::begin(
+        tx,
+        plan.tenant,
+        plan.table,
+        plan.primary_index,
+        plan.schema.clone(),
+        limits,
+    )?;
+    let mut pending_rows: Vec<Row> = Vec::new();
+    let mut pending_bytes = 0usize;
+    let mut row_number = 0usize;
+    let mut insert_id = 0u64;
+    let flush_pending = |loader: &mut BulkLoader,
+                         pending_rows: &mut Vec<Row>,
+                         pending_bytes: &mut usize|
+     -> Result<()> {
+        if pending_rows.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(pending_rows);
+        *pending_bytes = 0;
+        if let Some(duplicate) = loader.flush_batch(batch, cancel)? {
+            return Err(duplicate_primary(&plan.schema, &duplicate)?);
+        }
+        Ok(())
+    };
+    let stream_result = crate::load::stream_text(&input, cancel, |rows| {
+        // Match the existing LOAD path: sequence allocation sees the whole
+        // parser batch, independently of the physical object block size.
+        let mut prepared = Vec::with_capacity(rows.len());
+        for values in rows {
+            check_cancel(cancel)?;
+            let row = prepare_selected_insert_row(
+                values,
+                &indices,
+                &selected,
+                &plan.schema,
+                context,
+                row_number,
+                insert.columns.is_empty(),
+            )?;
+            row_number += 1;
+            prepared.push(row);
+        }
+        let allocated = sequences.fill(&plan.schema, &mut prepared, zero_is_auto)?;
+        if allocated != 0 {
+            insert_id = allocated;
+        }
+        for row in prepared {
+            let row_bytes = estimate_row_bytes(&row)?;
+            if !pending_rows.is_empty()
+                && (pending_rows.len() >= limits.max_block_rows
+                    || pending_bytes.saturating_add(row_bytes) > flush_bytes)
+            {
+                flush_pending(&mut loader, &mut pending_rows, &mut pending_bytes)?;
+            }
+            pending_bytes = pending_bytes.saturating_add(row_bytes);
+            pending_rows.push(row);
+        }
+        Ok(())
+    })
+    .and_then(|()| flush_pending(&mut loader, &mut pending_rows, &mut pending_bytes));
+    if let Err(mut error) = stream_result {
+        if let Err(cleanup) = loader.abort() {
+            error
+                .message
+                .push_str(&format!("; bulk load cleanup failed: {}", cleanup.message));
+        }
+        return Err(error);
+    }
+    let affected = loader.commit(cancel)?;
+    Ok(Reply {
+        affected,
+        insert_id,
+        ..Default::default()
+    })
+}
+
 pub(crate) fn execute_generation_load(
     plan: GenerationLoad,
     command: Command,

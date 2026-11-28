@@ -224,3 +224,23 @@ SQL 写事务将序号、原始版本、主键和行缓冲至单批最多 4096 �
 ## 第十六轮续跑：批数据面接口约束
 
 批次内存位图与选择向量不改变 MCOL、行存派生 JSON 或 packed 持久格式；旧格式仍须可读。选择向量使用物理行号，MVCC 可见性及完整残余谓词仍须保证，不能因下推而掩盖运行时错误。MCOL v1 的 DATE、DATETIME 和 TIMESTAMP 当前是可变长文本，不能假定其载荷是日期整数；紧凑表示必须无损保留不符合标准格式的已有文本。定宽小数运算溢出时须回退高精度路径。上述为本轮设计约束，具体实现与验证范围以本轮交付证据为准，不改变持久恢复或性能声明。
+
+## 第十七轮：纯块级索引导入（设计，未实现）
+
+拟对满足约束的自动提交普通文本导入写入带块级主键元数据的不可变 MOBJ v2，提交时将数据库格式提升至 86，使最高支持 85 的旧 reader 拒绝打开。旧格式 84/85 和原逐行索引块继续支持。此格式尚未实现或放行；读、写、首次覆盖、主键变更、压实、GC、崩溃恢复和失败注入均须完成后才能发布。
+
+目录记录包含主键列及其顺序、排序键范围和行身份范围。点查和定位在同一物理快照上校验块数据和最新覆盖，任何损坏均报错。事务只暂存块与列级元数据，不创建导入行的逐行索引、位置、行头、热行或热索引。序号必须与最终发布序号一致；对象 ID 在落盘前持久预留，PendingSeal 在确定结果前保护对象；未知提交结果不得删除对象。自增仍由自治序列 owner 分配。超出单次块数或元数据字节预算时明确失败。
+
+资源随块数和每块列数增长，即 O(blocks × columns)，固定列数时为 O(blocks)；并非总量小于 1 MiB。600 万行、8192 行每块约 733 块；16 业务列加两隐藏列时约 13,194 列位置键，单列 10-bit Bloom 的原始字节约 7.16 MiB，JSON 等开销另计。20–40 MiB 是未经实测的量级估计，不是保证。设计目标单次最多 16,384 块，并须另设实际计费的元数据字节硬上限；最终参数以实现和测试为准。
+
+## 第十七轮续跑：纯块级索引导入实现参数与契约
+
+上述块级索引与流式导入契约已按以下确定参数落地：
+
+- **格式门禁（Format 86）**：新库默认仍保持 85，仅在 `catalog::publish` 首次发布 `block_indexed == true` 冷块时原子将 `FORMAT["version"]` 升级为 86（即使原库为 84，同次直写显式调用 `ColumnObjects::persist` 落盘 `MOBJ v2`）。`BlockPages` 读取 `block_indexed` 块时强制校验 `FORMAT["version"] == 86` 与 `Head.block_indexed_count`（向后兼容 84/85 省略字段），任何版本回退、损坏、主键失序或缺少更新索引均 fail-closed 报错。
+- **块级读写、MVCC 与压实**：`bulk_load.rs` 以单块上限 `8192` 行 / `16 MiB` 流式落盘不可变 `MOBJ v2`，零逐行 RocksDB 键；`layout.rs` 在 `lookup`/`visible_version`/`position`/`read_version_projected` 中按 `[min_sort_key, max_sort_key]`、单列主键 Bloom 及 `[min_row_id, max_row_id]` 定位块与槽位；首次 `UPDATE`/`DELETE`/改主键在 `commit_row` 中按块重建 `Head` 并原子写入 `Head.blocks`、`Overlay`、`PrimaryIndex`、`RowPosition`、`HotRow` 与 `TABLE_HOT_INDEX`，维持既有 `retain_visible_base` 旧快照 MVCC；`prepare_compact`/`publish_compact` 按 `(block_indexed, primary_columns)` 分组压实（含解码内存估算与 `TABLE_CHANGE_TOKEN` 并发校验），并由既有两阶段 GC 回收不可达 `.mobj`。
+- **提交与资源边界**：单次导入硬上限 `16,384` 块、`256 MiB` 暂存元数据（同时计入内存目录/位置/统计副本与事务序列化键值及封装开销，全部算术使用 checked 溢出检查，超限返回 `Error::resource`）。流式落盘在 `with_commit_lock` 之外执行，由 `Publisher::publish_bulk_in` 在提交锁内校验预期 `commit_seq` 与 `Generation`。失败、取消、`1062` 或 `CommitOutcome::Rejected` 立即 `remove_file` + `ColumnObjects::evict` 清理未发布对象；`CommitOutcome::Unknown` 严禁删除对象并触发引擎停机保护等待重开核对。
+
+## 第十七轮资源边界复核（未放行）
+
+前节的 256 MiB 暂存元数据硬上限为目标，当前实现尚未完整计入目录读取、反序列化和发布峰值；不能据此声明该契约已经落地。待预留与验证覆盖所有暂存副本后再放行，细节见 round-17b 结果记录。

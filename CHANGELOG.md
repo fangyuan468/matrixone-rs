@@ -3369,3 +3369,32 @@
 - Changed：行存派生批次向量采用按需空值位图，并维持原 JSON 与 packed 编码；有符号整型过滤和 JOIN 直接读取位图。MCOL 固定列直接解码避免构造中间列值。
 - Validation：具体测试及门禁结果见 round-16b `compact-batch-v2/RESULT.md`，尚未通过的项目不视为已验证。
 - Limitations：选择向量、冷块端到端延迟物化、日期定宽及通用向量聚合尚未完成；保留旧有符号列接口，调用该接口时会按需生成布尔切片。不声明新增持久化能力或性能收益。
+
+### 第十七轮块级导入设计（未实现）
+
+- Changed：ADR 0178 增补块级索引和文本导入的拟议格式门禁、发布契约与按块计费边界。当前运行行为和兼容声明未变。
+- 验证及限制：本次设计尚未实现，不构成持久化、性能或兼容性验收；完整实现和指定故障测试仍待完成。
+
+### 第十七轮续跑：块索引准备（未完成）
+
+- Changed：块目录增加兼容旧记录的块索引元数据字段，未实现的块索引目录仍拒绝读取和发布；新增带预期序号校验的批量提交入口。
+- 验证及限制：当前仍未接入块索引读写和批量导入，不发布格式 86；验证状态见 round-17b `RESULT.md`。
+
+### 第十七轮续跑：纯块级索引冷块（Format 86）与流式 `LOAD DATA` 直写 `MOBJ v2`
+
+- Added：新增 `storage/column_engine/bulk_load.rs`，实现自动提交普通文本 `LOAD DATA [LOCAL] INFILE`（非临时列存表、无外键/依赖表、无二级索引、标量单列/复合主键、非 `IGNORE`/`REPLACE`/`ON DUPLICATE KEY`）流式攒批（单块上限 `8192` 行 / `16 MiB`，单次硬上限 `16,384` 块 / `256 MiB` 暂存元数据且算术采用 checked 溢出检查）、批内与跨批/已有表精确判重、持久预留 ID 与 `PendingSeal` 保护、强制直写 `MOBJ v2` 及 `Publisher::publish_bulk_in` 单次原子提交。
+- Changed：`catalog.rs` / `engine.rs` / `layout.rs` / `mvcc.rs` 启用数据库格式 86 门禁（首次发布 `block_indexed` 块时原子升级至 86；格式 84/85 继续兼容，旧 reader fail-closed 拒绝 86；`Head` 增加零开销 `block_indexed_count` 统计并在读取校验一致）。`layout.rs` 完整支持 `block_indexed` 块的 `lookup`（先查 `PrimaryIndex`，再范围/单列 Bloom 裁剪并二分有序主键，核对 `RowPosition`/`Overlay`）、`visible_version`/`position`/`read_version_projected`、首次 `UPDATE`/`DELETE`/改主键写入 `Head.blocks` + `Overlay` + 热行保旧快照 MVCC，以及同类分组 `compact`（含解码内存估算）与 GC 回收。失败/取消/`1062`/`Rejected` 立即清理未发布孤儿 `.mobj`；`Unknown` 保留对象并触发引擎停机保护。
+- Validation：50,000 行 16 列 TPC-H `lineitem` 双入口实测（服务端 `LOAD DATA INFILE` 2645.27 ms、客户端 `LOAD DATA LOCAL INFILE` 2654.08 ms，debug 构建）均生成 7 个 `MOBJ v2` 文件，物理校验 `TABLE_HOT_INDEX` / `PrimaryIndex` / `RowPosition` / `RowHead` / `Row` / `Overlay` 键数均为 0，并完整验证 `COUNT(*)`、主键点查、复合主键过滤、非主键与改主键 `UPDATE`、`DELETE`、旧快照 MVCC、`compact`、GC、重开及 `inspect_sql_catalog`；另覆盖批内/跨批乱序/追加冲突 `1062`、空导入、取消、解析失败、`Rejected`/`Unknown`、进程强杀前/后恢复、`AUTO_INCREMENT` 重启连续、二级索引回退、Format 84→86 强制 MOBJ v2 升级、Format 86 旧 reader 拒绝、损坏检测与资源上限测试。完整门禁 `make inventory`（570 文件、零模块环）、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 及 `RUST_TEST_THREADS=1 make check`（Python 24 项、Rust 172 套件 1391 通过 0 失败、Go `-race` 5 包、`go vet`、`./bin/mors version`）全部通过，详见 round-17b `RESULT.md`。
+- Limitations：显式事务、临时表、带二级索引/外键/冲突改写选项及不支持类型的导入继续回退原路径；真实硬件断电、满盘与分布式 HA 未声明完成。
+
+### 第十七轮续跑复核修正（进行中）
+
+- Changed：块写入按读取解码预算拆分；取消与 compact 测试补充落盘后取消、旧快照跨发布和 GC 的断言。显式中止及拒绝提交的对象清理报告删除和目录同步错误，目录逐项读取。
+- Validation：宽主键点查与追加重复、落盘后取消、旧快照跨 compact/GC 的定向测试结果及代码版本见 round-17b `RESULT.md`；上节完整门禁记录对应复核前的版本，并非本次修正的验证结果。
+- Limitations：跨块混合显式 `AUTO_INCREMENT` 仍可错误返回 1062；元数据峰值硬上限、对象同名并发所有权与清理错误的全部路径尚未完成；本次修正未通过完整门禁，不可交付。
+
+### 第十七轮续跑复核补充（未交付）
+
+- Fixed：自增分配按文本解析批次执行，与物理块边界解耦；流式导入中止清理失败时保留原 SQL 错误并附加清理错误。目录序列化大小改为计数写入，避免计费前生成完整编码副本。
+- Validation：跨物理块和 1,024 行解析批次的自增对照、双入口 50,000 行及故障回归通过；具体版本和项目门禁状态见 round-17b `RESULT.md`。
+- Limitations：256 MiB 元数据峰值限制尚未闭合，现阶段不可宣称完整实施或交付。目录迭代器复制键值与解码发生在预算计费之前，目录、编码与事务副本的峰值也尚需统一预留；上述完成及硬上限声明以本节为准。

@@ -19,9 +19,16 @@ const HEADER: usize = 10;
 /// SQL startup must stay closed to 84 until every route understands this layout.
 pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
 pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
+pub(crate) const BLOCK_INDEX_FORMAT_VERSION: u64 = 86;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+fn is_false(value: &bool) -> bool {
+    !value
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     let payload = serde_json::to_vec(value).map_err(|error| invalid(error.to_string()))?;
@@ -110,7 +117,11 @@ pub(crate) fn table_layout<'a>(
             let version = format.get("version")?.map(|v| v.value());
             if !matches!(
                 version,
-                Some(AUTHORITATIVE_FORMAT_VERSION | HOT_V2_FORMAT_VERSION)
+                Some(
+                    AUTHORITATIVE_FORMAT_VERSION
+                        | HOT_V2_FORMAT_VERSION
+                        | BLOCK_INDEX_FORMAT_VERSION
+                )
             ) {
                 return Err(invalid("column layout requires supported database format"));
             }
@@ -155,12 +166,12 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
     }
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=HOT_V2_FORMAT_VERSION).contains(&version) {
+    if !(1..=BLOCK_INDEX_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
     format.insert(
         "version",
-        if version == AUTHORITATIVE_FORMAT_VERSION {
+        if version == AUTHORITATIVE_FORMAT_VERSION || version == BLOCK_INDEX_FORMAT_VERSION {
             version
         } else {
             HOT_V2_FORMAT_VERSION
@@ -351,6 +362,15 @@ pub(crate) struct BlockMeta {
     pub schema_version: u64,
     pub rows: u32,
     pub encoded_bytes: u64,
+    /// Block-level primary index metadata, absent in legacy directory entries.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub block_indexed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_columns: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_row_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_row_id: Option<u64>,
     /// Canonical SQL sort keys; absent bounds mean selection must be conservative.
     pub min_sort_key: Option<Vec<u8>>,
     pub max_sort_key: Option<Vec<u8>>,
@@ -369,6 +389,8 @@ struct Head {
     schema_version: u64,
     generation: u64,
     block_count: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    block_indexed_count: u64,
 }
 
 /// Optimizer estimates only. They are never a substitute for block pruning data.
@@ -436,12 +458,14 @@ pub(crate) struct CatalogSnapshot<'a> {
     pub schema: SchemaVersion,
     pub generation: u64,
     pub block_count: u64,
+    pub block_indexed_count: u64,
 }
 
 pub(crate) struct BlockPages<'a> {
     catalog: &'a CatalogSnapshot<'a>,
     after: Option<u64>,
     remaining: u64,
+    indexed_seen: u64,
     done: bool,
 }
 
@@ -451,6 +475,7 @@ impl CatalogSnapshot<'_> {
             catalog: self,
             after: None,
             remaining: self.block_count,
+            indexed_seen: 0,
             done: false,
         }
     }
@@ -499,6 +524,20 @@ impl BlockPages<'_> {
             if block.block_id != id || block.schema_version > catalog.schema.version {
                 return Err(invalid("block ID or schema version mismatch"));
             }
+            if block.block_indexed {
+                if catalog.block_indexed_count == 0 {
+                    return Err(invalid("unexpected block-indexed block"));
+                }
+                let format = catalog.view.open_table(crate::storage::FORMAT)?;
+                let version = format.get("version")?.map(|v| v.value());
+                if version != Some(BLOCK_INDEX_FORMAT_VERSION) {
+                    return Err(invalid("block-indexed layout requires database format 86"));
+                }
+                self.indexed_seen = self
+                    .indexed_seen
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("block-indexed count overflow"))?;
+            }
             let schema = if block.schema_version == catalog.schema.version {
                 &catalog.schema
             } else {
@@ -522,6 +561,9 @@ impl BlockPages<'_> {
         }
         if last_page && items.next().transpose()?.is_some() {
             return Err(invalid("unexpected extra block directory entry"));
+        }
+        if last_page && self.indexed_seen != catalog.block_indexed_count {
+            return Err(invalid("block-indexed count mismatch"));
         }
         self.remaining -= count as u64;
         self.after = blocks.last().map(|block| block.block_id).or(self.after);
@@ -550,6 +592,28 @@ fn validate_block(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
         && min > max
     {
         return Err(invalid("invalid block sort bounds"));
+    }
+    if block.block_indexed {
+        let primary: BTreeSet<_> = block.primary_columns.iter().copied().collect();
+        if block.primary_columns.is_empty()
+            || primary.len() != block.primary_columns.len()
+            || primary
+                .iter()
+                .any(|id| !schema.columns.iter().any(|c| c.id == *id))
+            || !matches!(
+                (block.min_row_id, block.max_row_id),
+                (Some(min), Some(max)) if min <= max && max - min >= u64::from(block.rows - 1)
+            )
+            || block.min_sort_key.as_ref().is_none_or(Vec::is_empty)
+            || block.max_sort_key.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Err(invalid("invalid block primary index metadata"));
+        }
+    } else if !block.primary_columns.is_empty()
+        || block.min_row_id.is_some()
+        || block.max_row_id.is_some()
+    {
+        return Err(invalid("unexpected block primary index metadata"));
     }
     let mut ids = BTreeSet::new();
     let mut bytes = 0u64;
@@ -607,6 +671,7 @@ pub(crate) fn create(
             schema_version: schema.version,
             generation: 0,
             block_count: 0,
+            block_indexed_count: 0,
         })?,
     )
 }
@@ -662,7 +727,11 @@ pub(crate) fn publish(
         .checked_add(1)
         .ok_or_else(|| invalid("layout generation exhausted"))?;
     let mut ids = BTreeSet::new();
+    let mut block_indexed_count = 0u64;
     for block in blocks {
+        if block.block_indexed {
+            block_indexed_count += 1;
+        }
         if block.schema_version > schema.version {
             return Err(invalid("block references a future schema"));
         }
@@ -695,6 +764,16 @@ pub(crate) fn publish(
             }
         }
     }
+    if block_indexed_count != 0 {
+        let mut format = tx.open_table(crate::storage::FORMAT)?;
+        let version = format.get("version")?.map_or(1, |v| v.value());
+        if !(1..=BLOCK_INDEX_FORMAT_VERSION).contains(&version) {
+            return Err(invalid("unsupported database format"));
+        }
+        if version < BLOCK_INDEX_FORMAT_VERSION {
+            format.insert("version", BLOCK_INDEX_FORMAT_VERSION)?;
+        }
+    }
     if schema.version != previous.version {
         tx.column_put(schema_key(tenant, table, schema.version), encode(schema)?)?;
     }
@@ -710,6 +789,7 @@ pub(crate) fn publish(
             schema_version: schema.version,
             generation,
             block_count: blocks.len() as u64,
+            block_indexed_count,
         })?,
     )
 }
@@ -721,7 +801,9 @@ pub(crate) fn catalog_snapshot(
     table: u64,
 ) -> Result<CatalogSnapshot<'_>> {
     let head: Head = load_snapshot(view, &head_key(tenant, table))?;
-    if head.generation == 0 && head.block_count != 0 {
+    if (head.generation == 0 && head.block_count != 0)
+        || head.block_indexed_count > head.block_count
+    {
         return Err(invalid("invalid initial catalog generation"));
     }
     let schema: SchemaVersion =
@@ -737,7 +819,59 @@ pub(crate) fn catalog_snapshot(
         schema,
         generation: head.generation,
         block_count: head.block_count,
+        block_indexed_count: head.block_indexed_count,
     })
+}
+
+pub(crate) fn has_catalog(view: &ReadTransaction, tenant: u64, table: u64) -> Result<bool> {
+    Ok(view.column_get(head_key(tenant, table))?.is_some())
+}
+
+pub(crate) fn current_generation_in(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+) -> Result<Option<u64>> {
+    tx.column_get(head_key(tenant, table))?
+        .map(|bytes| decode::<Head>(&bytes).map(|head| head.generation))
+        .transpose()
+}
+
+pub(crate) fn block_schema(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    version: u64,
+) -> Result<SchemaVersion> {
+    let schema: SchemaVersion = load_snapshot(view, &schema_key(tenant, table, version))?;
+    schema.validate()?;
+    if schema.version != version {
+        return Err(invalid("schema reference mismatch"));
+    }
+    Ok(schema)
+}
+
+pub(crate) fn encoded_block_bytes(block: &BlockMeta) -> Result<usize> {
+    struct Counter(usize);
+    impl io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("catalog record size overflow"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(HEADER);
+    serde_json::to_writer(&mut counter, block).map_err(|error| invalid(error.to_string()))?;
+    Ok(counter.0)
+}
+
+pub(crate) fn validate_block_meta(block: &BlockMeta, schema: &SchemaVersion) -> Result<()> {
+    validate_block(block, schema)
 }
 
 /// Fetch and validate a projected column when it is actually needed.
@@ -806,7 +940,9 @@ pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result
             Some([1]) => {
                 if !matches!(
                     version,
-                    AUTHORITATIVE_FORMAT_VERSION | HOT_V2_FORMAT_VERSION
+                    AUTHORITATIVE_FORMAT_VERSION
+                        | HOT_V2_FORMAT_VERSION
+                        | BLOCK_INDEX_FORMAT_VERSION
                 ) {
                     return Err(invalid("column layout requires supported database format"));
                 }
@@ -1567,6 +1703,10 @@ mod tests {
             schema_version: 1,
             rows: 2,
             encoded_bytes: columns.iter().map(|c| c.bytes).sum(),
+            block_indexed: false,
+            primary_columns: Vec::new(),
+            min_row_id: None,
+            max_row_id: None,
             min_sort_key: None,
             max_sort_key: None,
             coverage_token: None,
@@ -1575,6 +1715,82 @@ mod tests {
             column_statistics: Vec::new(),
             columns,
         }
+    }
+    #[test]
+    fn block_index_metadata_defaults_and_validation() {
+        let root = TestDir::new();
+        let db = root.open();
+        let tx = db.begin_write().unwrap();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let mut block = stage(&tx, 9, &[0, 1, 2]);
+        assert_eq!(
+            encoded_block_bytes(&block).unwrap(),
+            encode(&block).unwrap().len()
+        );
+        let legacy = serde_json::to_value(&block).unwrap();
+        assert!(legacy.get("block_indexed").is_none());
+        assert!(legacy.get("primary_columns").is_none());
+        let decoded: BlockMeta = serde_json::from_value(legacy).unwrap();
+        assert!(!decoded.block_indexed);
+        assert!(decoded.primary_columns.is_empty());
+        validate_block(&decoded, &schema).unwrap();
+        block.block_indexed = true;
+        block.min_sort_key = Some(vec![0, 42, 255]);
+        assert_eq!(
+            encoded_block_bytes(&block).unwrap(),
+            encode(&block).unwrap().len()
+        );
+        assert!(validate_block(&block, &schema).is_err());
+        block.primary_columns = vec![2];
+        block.min_row_id = Some(10);
+        block.max_row_id = Some(11);
+        block.min_sort_key = Some(vec![1]);
+        block.max_sort_key = Some(vec![2]);
+        validate_block(&block, &schema).unwrap();
+        let mut bad_span = block.clone();
+        bad_span.max_row_id = Some(10);
+        assert!(validate_block(&bad_span, &schema).is_err());
+        block.primary_columns.push(2);
+        assert!(validate_block(&block, &schema).is_err());
+        block.primary_columns.pop();
+        block.min_row_id = Some(12);
+        assert!(validate_block(&block, &schema).is_err());
+        block.min_row_id = Some(10);
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        assert_eq!(
+            view.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value(),
+            BLOCK_INDEX_FORMAT_VERSION
+        );
+        let cat = catalog_snapshot(&view, 1, 2).unwrap();
+        let blocks = cat.block_pages().next_page(4).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].block_indexed);
+        assert_eq!(blocks[0].primary_columns, vec![2]);
+        assert_eq!(blocks[0].min_row_id, Some(10));
+        assert_eq!(blocks[0].max_row_id, Some(11));
+        drop(view);
+        // Format gate must fail closed if format version is below 86.
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        let cat = catalog_snapshot(&view, 1, 2).unwrap();
+        assert!(cat.block_pages().next_page(4).is_err());
     }
     #[test]
     fn column_key_matches_adr_fixture() {

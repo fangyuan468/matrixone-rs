@@ -2506,3 +2506,11 @@ JSON 或文本 JSON 列支持 `WITH PARSER json_value` 候选；叶值作为完�
 **第十六轮合流（2026-11-28）：** 列存目标普通 `INSERT SELECT` 走既有物化与列写集路径（`IGNORE`/`REPLACE`/`ON DUPLICATE KEY`/`CTAS` 保留既有拒绝）；`DataBatch` 文本列升级 16B `StringView` + 连续 arena + 按需空值位图，`MCOL` 整数/浮点/`TIME`/最高 38 位 `Decimal` 与文本直接解入紧凑扫描中间列，有符号整型常量比较/`BETWEEN`/`IN`/`AND`/`OR` 走紧凑列过滤，双键分组借用列值查组并支持纯 `COUNT(*)` 批量计数。不新增持久格式或对外兼容声明；纯块级元数据冷块直写 `MOBJ v2`、非文本定宽列与 `SelectionVector`/通用向量聚合留待第十六轮续跑（round-16b）。
 
 **第十六轮续跑候选：** 行存批次空值位图为内存实现，既有 JSON 与 packed 格式不变；旧布尔切片接口按需生成兼容视图。定向测试及完整门禁以本轮结果为准，尚不能据此声明新增 SQL、持久化或完整向量执行能力。
+
+<!-- Round 17 design status: proposed only; no compatibility change. -->
+
+第十七轮纯块级索引及文本导入直写 MOBJ v2 仍处于设计阶段，尚未实现或验收；不增加当前 LOAD DATA、数据库格式或持久化兼容声明。拟议门禁和资源边界见 ADR 0178。
+
+**第十七轮续跑（2026-11-28）：** 自动提交普通文本 `LOAD DATA [LOCAL] INFILE` 面向非临时、无外键/依赖表、无二级索引、具支持标量单列或复合主键的列存表时，流式分块（单块至多 `8192` 行 / `16 MiB`，单次至多 `16,384` 块 / `256 MiB` 暂存元数据）直写不可变 `MOBJ v2` 并在首次发布 `block_indexed` 冷块时原子将数据库格式升级至 86（旧 reader fail-closed 拒绝 86；格式 84/85 旧库读写与既有 `IGNORE`/`REPLACE`/`ON DUPLICATE KEY`/显式事务/二级索引路径保持兼容）；块级点查、版本定位、首次覆盖、改主键、删除、旧快照 MVCC、压实、GC、重开、进程强杀恢复、`AUTO_INCREMENT` 连续性及故障注入均已通过真实 RocksDB 测试与完整 `RUST_TEST_THREADS=1 make check`。不声明真实硬件断电、满盘或分布式 HA 验证完成；性能数字仅限实测环境 debug 构建参考，不构成通用性能承诺。
+
+**第十七轮复核状态：** 上述续跑为尚未交付的候选实现；256 MiB 元数据峰值上限尚未完整覆盖读取、解码及发布副本，不应作为已完成的兼容或持久化能力声明。当前版本的测试和剩余缺口见 round-17b `RESULT.md`。

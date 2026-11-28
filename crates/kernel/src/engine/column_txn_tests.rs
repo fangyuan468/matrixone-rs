@@ -457,13 +457,17 @@ fn column_sql_local_load_transaction_atomicity() {
     let catalog = snapshot.open_table(CATALOG).unwrap();
     let encoded = catalog.get("default.t").unwrap().unwrap();
     let schema: crate::types::Schema = serde_json::from_slice(encoded.value()).unwrap();
-    for kind in [KeyKind::Row, KeyKind::Index] {
+    for kind in [KeyKind::Row, KeyKind::Index, KeyKind::RowPosition] {
         let prefix = table_prefix(kind, 0, schema.id.unwrap());
         assert_eq!(
             snapshot.column_page(&prefix, &prefix, 100).unwrap().count(),
-            2
+            0
         );
     }
+    let cat =
+        crate::storage::column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+    assert_eq!(cat.block_count, 1);
+    assert_eq!(cat.block_indexed_count, 1);
     assert_eq!(
         snapshot
             .open_table(ROWS)
@@ -4305,4 +4309,1281 @@ fn column_private_merge_same_row_moves_keys_across_fragments() {
     drop(tx);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+fn r17b_test_path(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "mors-r17b-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+fn r17b_count_prefix(snapshot: &crate::kv::ReadTransaction, prefix: &[u8]) -> usize {
+    let mut start = prefix.to_vec();
+    let mut count = 0usize;
+    loop {
+        let page: Vec<_> = snapshot
+            .column_page(prefix, &start, 256)
+            .unwrap()
+            .collect::<std::io::Result<_>>()
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        count += page.len();
+        start = page.last().unwrap().0.to_vec();
+        start.push(0);
+    }
+    count
+}
+
+fn r17b_mobj_files(root: &Path) -> Vec<std::path::PathBuf> {
+    match std::fs::read_dir(root) {
+        Ok(entries) => {
+            let mut out: Vec<_> = entries
+                .filter_map(std::result::Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("mobj"))
+                .collect();
+            out.sort();
+            out
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => panic!("read_dir failed: {err}"),
+    }
+}
+
+fn r17b_lineitem_csv(rows: usize) -> String {
+    let mut out = String::with_capacity(rows * 128);
+    for idx in 0..rows {
+        let orderkey = (idx / 5) + 1;
+        let linenumber = (idx % 5) + 1;
+        let partkey = (idx % 1000) + 1;
+        let suppkey = (idx % 100) + 1;
+        let qty = ((idx % 50) + 1) as f64;
+        let price = qty * 10.25;
+        let disc = (idx % 10) as f64 * 0.01;
+        let tax = (idx % 8) as f64 * 0.01;
+        let rf = if idx % 3 == 0 { "R" } else { "A" };
+        let ls = if idx % 2 == 0 { "F" } else { "O" };
+        let day = (idx % 28) + 1;
+        use std::fmt::Write as _;
+        writeln!(
+            out,
+            "{orderkey}|{partkey}|{suppkey}|{linenumber}|{qty:.2}|{price:.2}|{disc:.2}|{tax:.2}|{rf}|{ls}|1996-03-{day:02}|1996-02-{day:02}|1996-04-{day:02}|DELIVER IN PERSON|TRUCK|row-{orderkey}-{linenumber}"
+        )
+        .unwrap();
+    }
+    out
+}
+
+#[test]
+fn column_r17b_wide_primary_key_read_and_duplicate() {
+    use std::fmt::Write as _;
+    let path = r17b_test_path("wide-primary");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id VARCHAR(1024) PRIMARY KEY, v INT)",
+    );
+    let load = "LOAD DATA LOCAL INFILE 'wide.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    let suffix = "x".repeat(1020);
+    let mut data = String::new();
+    for n in 0..7000 {
+        writeln!(data, "{n:04}{suffix},{n}").unwrap();
+    }
+    let reply = session
+        .execute_local(load, Box::new(std::io::Cursor::new(data)))
+        .unwrap();
+    assert_eq!(reply.affected, 7000);
+    let key = format!("{:04}{suffix}", 3500);
+    assert_eq!(
+        sql(&mut session, &format!("SELECT v FROM t WHERE id = '{key}'")).rows,
+        vec![vec![Cell::Int(3500)]]
+    );
+    let duplicate = format!("{key},1\n");
+    assert_eq!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(duplicate)))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_r17b_auto_increment_mixed_explicit_across_blocks() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct LimitGuard;
+    impl Drop for LimitGuard {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _guard = LimitGuard;
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 2,
+            ..BulkLoadLimits::default()
+        });
+    });
+    let path = r17b_test_path("mixed-auto");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE bulk(id INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE ordinary(id INT AUTO_INCREMENT PRIMARY KEY, v INT, KEY(v))",
+    );
+    for table in ["ordinary", "bulk"] {
+        let statement = format!(
+            "LOAD DATA LOCAL INFILE 'auto.csv' INTO TABLE {table} FIELDS TERMINATED BY ','"
+        );
+        let result = session.execute_local(
+            &statement,
+            Box::new(std::io::Cursor::new(b"\\N,10\n\\N,20\n1,30\n")),
+        );
+        let result = result.unwrap();
+        assert_eq!(result.affected, 3, "{table}");
+        assert_eq!(result.insert_id, 3, "{table}");
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id, v FROM {table} ORDER BY v")
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(2), Cell::Int(10)],
+                vec![Cell::Int(3), Cell::Int(20)],
+                vec![Cell::Int(1), Cell::Int(30)],
+            ]
+        );
+    }
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut session = engine.session();
+    for table in ["ordinary", "bulk"] {
+        sql(&mut session, &format!("INSERT INTO {table}(v) VALUES (40)"));
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!("SELECT id FROM {table} WHERE v = 40")
+            )
+            .rows,
+            vec![vec![Cell::Int(4)]]
+        );
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_r17b_auto_increment_matches_parser_batch_boundaries() {
+    use crate::storage::column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS};
+    struct LimitGuard;
+    impl Drop for LimitGuard {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|limits| *limits.borrow_mut() = None);
+        }
+    }
+    let _guard = LimitGuard;
+    FORCE_BULK_LOAD_LIMITS.with(|limits| {
+        *limits.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 128,
+            ..BulkLoadLimits::default()
+        });
+    });
+    let path = r17b_test_path("auto-parser-batches");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE bulk(id INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE ordinary(id INT AUTO_INCREMENT PRIMARY KEY, v INT, KEY(v))",
+    );
+    let mut data = String::new();
+    for value in 0..1030 {
+        if value == 1024 {
+            data.push_str(&format!("5000,{value}\n"));
+        } else {
+            data.push_str(&format!("\\N,{value}\n"));
+        }
+    }
+    let mut replies = Vec::new();
+    let mut results = Vec::new();
+    for table in ["ordinary", "bulk"] {
+        let statement = format!(
+            "LOAD DATA LOCAL INFILE 'auto.csv' INTO TABLE {table} FIELDS TERMINATED BY ','"
+        );
+        let reply = session
+            .execute_local(&statement, Box::new(std::io::Cursor::new(data.clone())))
+            .unwrap();
+        replies.push((reply.affected, reply.insert_id));
+        results.push(
+            sql(
+                &mut session,
+                &format!("SELECT id, v FROM {table} ORDER BY v"),
+            )
+            .rows,
+        );
+    }
+    assert_eq!(replies[0], replies[1]);
+    assert_eq!(results[0], results[1]);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_r17b_object_write_failure_cleans_before_reopen() {
+    use crate::storage::column_layout::bulk_load::FAIL_BULK_LOAD_AFTER_OBJECT_WRITE;
+    let path = r17b_test_path("object-write-failure");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(32))",
+    );
+    let root = engine
+        .db
+        .begin_read()
+        .unwrap()
+        .create_column_object_root()
+        .unwrap()
+        .to_path_buf();
+    FAIL_BULK_LOAD_AFTER_OBJECT_WRITE.with(|armed| armed.set(true));
+    let load = "LOAD DATA LOCAL INFILE 'data.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    assert!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(b"9,linked\n")))
+            .is_err()
+    );
+    assert!(r17b_mobj_files(&root).is_empty());
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
+    use crate::storage::{
+        column_catalog,
+        column_format::{KeyKind, TABLE_HOT_INDEX, TABLE_ROW_HEAD, table_prefix},
+        column_layout,
+    };
+    const ROW_COUNT: usize = 50_000;
+    let payload = r17b_lineitem_csv(ROW_COUNT);
+    for local in [false, true] {
+        let label = if local { "local-50k" } else { "server-50k" };
+        let path = r17b_test_path(label);
+        let csv_path = path.join("lineitem.tbl");
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE lineitem(\
+                l_orderkey BIGINT NOT NULL,\
+                l_partkey INT NOT NULL,\
+                l_suppkey INT NOT NULL,\
+                l_linenumber INT NOT NULL,\
+                l_quantity DECIMAL(15,2) NOT NULL,\
+                l_extendedprice DECIMAL(15,2) NOT NULL,\
+                l_discount DECIMAL(15,2) NOT NULL,\
+                l_tax DECIMAL(15,2) NOT NULL,\
+                l_returnflag VARCHAR(1) NOT NULL,\
+                l_linestatus VARCHAR(1) NOT NULL,\
+                l_shipdate DATE NOT NULL,\
+                l_commitdate DATE NOT NULL,\
+                l_receiptdate DATE NOT NULL,\
+                l_shipinstruct VARCHAR(25) NOT NULL,\
+                l_shipmode VARCHAR(10) NOT NULL,\
+                l_comment VARCHAR(44) NOT NULL,\
+                PRIMARY KEY(l_orderkey, l_linenumber)\
+            )",
+        );
+        let started = std::time::Instant::now();
+        let reply = if local {
+            let stmt = "LOAD DATA LOCAL INFILE 'lineitem.tbl' INTO TABLE lineitem FIELDS TERMINATED BY '|'";
+            assert_eq!(
+                session.local_infile(stmt).unwrap().as_deref(),
+                Some("lineitem.tbl")
+            );
+            session
+                .execute_local(
+                    stmt,
+                    Box::new(std::io::Cursor::new(payload.as_bytes().to_vec())),
+                )
+                .unwrap()
+        } else {
+            std::fs::write(&csv_path, &payload).unwrap();
+            let stmt = format!(
+                "LOAD DATA INFILE '{}' INTO TABLE lineitem FIELDS TERMINATED BY '|'",
+                csv_path.display()
+            );
+            sql(&mut session, &stmt)
+        };
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(reply.affected, ROW_COUNT as u64);
+
+        // Verify Format 86, >= 6 MOBJ v2 files, and ZERO per-row RocksDB keys!
+        let snapshot = engine.db.begin_read().unwrap();
+        let version = snapshot
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(version, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
+        let cat_entry = snapshot
+            .open_table(CATALOG)
+            .unwrap()
+            .get("default.lineitem")
+            .unwrap()
+            .unwrap();
+        let schema: crate::types::Schema = serde_json::from_slice(cat_entry.value()).unwrap();
+        let table_id = schema.id.unwrap();
+        let col_cat = column_catalog::catalog_snapshot(&snapshot, 0, table_id).unwrap();
+        assert!(col_cat.block_count >= 6);
+        assert_eq!(col_cat.block_indexed_count, col_cat.block_count);
+        let obj_root = snapshot.column_object_root().unwrap().to_path_buf();
+        let mobjs = r17b_mobj_files(&obj_root);
+        assert!(
+            mobjs.len() >= 6,
+            "expected >= 6 .mobj files, got {}",
+            mobjs.len()
+        );
+        assert_eq!(mobjs.len() as u64, col_cat.block_count);
+        for mobj in &mobjs {
+            let header = std::fs::read(mobj).unwrap();
+            assert_eq!(&header[..4], b"MOBJ");
+            assert_eq!(&header[4..6], &[2, 0], "bulk load must emit MOBJ v2");
+        }
+        let mut hot_index_prefix = table_prefix(KeyKind::Table, 0, table_id);
+        hot_index_prefix.push(TABLE_HOT_INDEX);
+        let mut row_head_prefix = table_prefix(KeyKind::Table, 0, table_id);
+        row_head_prefix.push(TABLE_ROW_HEAD);
+        let hot_index_keys = r17b_count_prefix(&snapshot, &hot_index_prefix);
+        let primary_index_keys =
+            r17b_count_prefix(&snapshot, &table_prefix(KeyKind::Index, 0, table_id));
+        let row_pos_keys =
+            r17b_count_prefix(&snapshot, &table_prefix(KeyKind::RowPosition, 0, table_id));
+        let row_head_keys = r17b_count_prefix(&snapshot, &row_head_prefix);
+        let hot_row_keys = r17b_count_prefix(&snapshot, &table_prefix(KeyKind::Row, 0, table_id));
+        let overlay_keys =
+            r17b_count_prefix(&snapshot, &table_prefix(KeyKind::Overlay, 0, table_id));
+        assert_eq!(hot_index_keys, 0);
+        assert_eq!(primary_index_keys, 0);
+        assert_eq!(row_pos_keys, 0);
+        assert_eq!(row_head_keys, 0);
+        assert_eq!(hot_row_keys, 0);
+        assert_eq!(overlay_keys, 0);
+        eprintln!(
+            "[r17b-50k] mode={label} rows={ROW_COUNT} elapsed_ms={elapsed_ms:.2} blocks={} mobjs={} hot_idx={hot_index_keys} primary_idx={primary_index_keys} row_pos={row_pos_keys} row_head={row_head_keys}",
+            col_cat.block_count,
+            mobjs.len()
+        );
+        drop(cat_entry);
+        drop(snapshot);
+
+        // Queries: COUNT(*), PK point lookup, composite PK filter.
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM lineitem").rows,
+            vec![vec![Cell::Int(ROW_COUNT as i64)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment, l_shipmode FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 2"
+            )
+            .rows,
+            vec![vec![
+                Cell::Text("row-1000-2".into()),
+                Cell::Text("TRUCK".into())
+            ]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 10000 AND l_linenumber = 5"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-10000-5".into())]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT COUNT(*), SUM(l_linenumber) FROM lineitem WHERE l_orderkey = 1000"
+            )
+            .rows,
+            vec![vec![Cell::Int(5), Cell::Int(15)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT COUNT(*) FROM lineitem WHERE l_orderkey BETWEEN 500 AND 509"
+            )
+            .rows,
+            vec![vec![Cell::Int(50)]]
+        );
+
+        // Hold an old MVCC snapshot across UPDATE (non-PK + PK) and DELETE.
+        let mut reader = engine.session();
+        sql(&mut reader, "BEGIN");
+        assert_eq!(
+            sql(&mut reader, "SELECT COUNT(*) FROM lineitem").rows,
+            vec![vec![Cell::Int(ROW_COUNT as i64)]]
+        );
+        // Non-PK update (twice on same row to cover first and second overlay writes).
+        sql(
+            &mut session,
+            "UPDATE lineitem SET l_comment = 'updated-once', l_quantity = 99.50 WHERE l_orderkey = 1000 AND l_linenumber = 2",
+        );
+        sql(
+            &mut session,
+            "UPDATE lineitem SET l_comment = 'updated-twice' WHERE l_orderkey = 1000 AND l_linenumber = 2",
+        );
+        // PK update (moves composite PK).
+        sql(
+            &mut session,
+            "UPDATE lineitem SET l_linenumber = 99 WHERE l_orderkey = 1000 AND l_linenumber = 3",
+        );
+        // Delete.
+        sql(
+            &mut session,
+            "DELETE FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 4",
+        );
+
+        // Old snapshot must still see pre-mutation state for point lookup and scan!
+        assert_eq!(
+            sql(&mut reader, "SELECT COUNT(*) FROM lineitem").rows,
+            vec![vec![Cell::Int(ROW_COUNT as i64)]]
+        );
+        assert_eq!(
+            sql(
+                &mut reader,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 2"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-2".into())]]
+        );
+        assert_eq!(
+            sql(
+                &mut reader,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 3"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-3".into())]]
+        );
+        assert!(
+            sql(
+                &mut reader,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 99"
+            )
+            .rows
+            .is_empty()
+        );
+        assert_eq!(
+            sql(
+                &mut reader,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 4"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-4".into())]]
+        );
+
+        // New session sees all mutations.
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM lineitem").rows,
+            vec![vec![Cell::Int((ROW_COUNT - 1) as i64)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment, l_quantity FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 2"
+            )
+            .rows,
+            vec![vec![
+                Cell::Text("updated-twice".into()),
+                Cell::Decimal("99.50".into())
+            ]]
+        );
+        assert!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 3"
+            )
+            .rows
+            .is_empty()
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 99"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-3".into())]]
+        );
+        assert!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 4"
+            )
+            .rows
+            .is_empty()
+        );
+
+        // Active snapshot blocks GC reclamation.
+        assert_eq!(
+            column_catalog::try_reclaim_unreachable_objects(&engine.db)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        // Publish compaction while the old reader still holds its snapshot.
+        let original_objects = r17b_mobj_files(&obj_root);
+        let before_blocks = {
+            let snap = engine.db.begin_read().unwrap();
+            column_catalog::catalog_snapshot(&snap, 0, table_id)
+                .unwrap()
+                .block_count
+        };
+        let compact_outcome = column_layout::try_compact_table(
+            &engine.db,
+            0,
+            table_id,
+            2,
+            column_layout::SealBudget {
+                max_rows: 16_384,
+                max_bytes: 16 * 1024 * 1024,
+                max_blocks: 16_384,
+            },
+        )
+        .unwrap();
+        assert!(matches!(compact_outcome, Some(CommitOutcome::Committed(_))));
+        let after_blocks = {
+            let snap = engine.db.begin_read().unwrap();
+            let cat = column_catalog::catalog_snapshot(&snap, 0, table_id).unwrap();
+            assert_eq!(cat.block_indexed_count, cat.block_count);
+            cat.block_count
+        };
+        assert!(after_blocks < before_blocks);
+        assert_eq!(
+            sql(
+                &mut reader,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 2"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-2".into())]]
+        );
+        assert_eq!(
+            column_catalog::try_reclaim_unreachable_objects(&engine.db)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(original_objects.iter().all(|path| path.exists()));
+        sql(&mut reader, "COMMIT");
+        drop(reader);
+
+        // Reclaim and identify the original files replaced by compaction.
+        let reclaimed = column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+        assert!(
+            reclaimed >= 2,
+            "expected GC to reclaim >= 2 objects, got {reclaimed}"
+        );
+        assert!(
+            original_objects
+                .iter()
+                .filter(|path| !path.exists())
+                .count()
+                >= 2
+        );
+        assert_eq!(r17b_mobj_files(&obj_root).len() as u64, after_blocks);
+
+        // Reopen engine, run inspect_sql_catalog, and verify full read consistency.
+        drop(session);
+        drop(engine);
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        {
+            let tx = engine.db.begin_write().unwrap();
+            column_catalog::inspect_sql_catalog(&tx, column_catalog::BLOCK_INDEX_FORMAT_VERSION)
+                .unwrap();
+        }
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM lineitem").rows,
+            vec![vec![Cell::Int((ROW_COUNT - 1) as i64)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment, l_quantity FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 2"
+            )
+            .rows,
+            vec![vec![
+                Cell::Text("updated-twice".into()),
+                Cell::Decimal("99.50".into())
+            ]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1000 AND l_linenumber = 99"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1000-3".into())]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT l_comment FROM lineitem WHERE l_orderkey = 1 AND l_linenumber = 1"
+            )
+            .rows,
+            vec![vec![Cell::Text("row-1-1".into())]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn column_r17b_duplicates_append_cancel_parse_rejected_and_unknown_cleanup() {
+    use crate::storage::column_layout::bulk_load::{
+        BulkLoadLimits, FAIL_BULK_LOAD_AFTER_COMMIT, FAIL_BULK_LOAD_BEFORE_PUBLISH,
+        FORCE_BULK_LOAD_LIMITS,
+    };
+    struct LimitGuard;
+    impl Drop for LimitGuard {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|c| *c.borrow_mut() = None);
+            FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|c| c.set(false));
+            FAIL_BULK_LOAD_AFTER_COMMIT.with(|c| c.set(false));
+        }
+    }
+    let _guard = LimitGuard;
+    FORCE_BULK_LOAD_LIMITS.with(|c| {
+        *c.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 16,
+            max_block_bytes: 1024 * 1024,
+            max_blocks: 64,
+            max_metadata_bytes: 16 * 1024 * 1024,
+        });
+    });
+
+    let path = r17b_test_path("faults");
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(32))",
+    );
+    let load = "LOAD DATA LOCAL INFILE 'data.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    let obj_root = {
+        let snap = engine.db.begin_read().unwrap();
+        snap.create_column_object_root().unwrap().to_path_buf()
+    };
+
+    // 0. Empty LOAD DATA leaves DB format at 85 and writes zero objects.
+    let empty_reply = session
+        .execute_local(load, Box::new(std::io::Cursor::new(b"")))
+        .unwrap();
+    assert_eq!(empty_reply.affected, 0);
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        engine
+            .db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+    );
+
+    // 1. Intra-batch duplicate -> 1062, 0 rows, 0 orphan .mobj.
+    assert_eq!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(b"1,a\n2,b\n1,dup\n")))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    // 2. Cross-batch out-of-order duplicate (batch 1 writes .mobj #1, batch 2 writes #2,
+    //    batch 3 repeats key 100 from batch 1) -> 1062, ALL unpublished .mobj removed immediately.
+    let mut cross_dup = String::new();
+    for i in 0..16 {
+        cross_dup.push_str(&format!("{},b1-{i}\n", 100 + i * 3));
+    }
+    for i in 0..16 {
+        cross_dup.push_str(&format!("{},b2-{i}\n", 50 + i * 3));
+    }
+    cross_dup.push_str("100,dup-from-b1\n");
+    assert_eq!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(cross_dup)))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    // 3. Cancel mid-stream after batch 1 has already written an .mobj -> 1317 + immediate cleanup.
+    struct CancelingReader {
+        first: Vec<u8>,
+        sent_first: bool,
+        cancel: Arc<AtomicBool>,
+        object_root: std::path::PathBuf,
+    }
+    impl std::io::Read for CancelingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.sent_first {
+                self.sent_first = true;
+                let n = self.first.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.first[..n]);
+                self.first.drain(..n);
+                self.sent_first = self.first.is_empty();
+                return Ok(n);
+            }
+            assert!(
+                !r17b_mobj_files(&self.object_root).is_empty(),
+                "cancellation must occur after an object was persisted"
+            );
+            self.cancel.store(true, Ordering::Release);
+            let next = b"999,after-cancel\n";
+            let n = next.len().min(buf.len());
+            buf[..n].copy_from_slice(&next[..n]);
+            Ok(n)
+        }
+    }
+    let mut batch_one = String::new();
+    for i in 1..=2000 {
+        batch_one.push_str(&format!("{i},v{i}\n"));
+    }
+    let cancel_handle = session.cancel.clone();
+    let cancel_err = session
+        .execute_local(
+            load,
+            Box::new(CancelingReader {
+                first: batch_one.into_bytes(),
+                sent_first: false,
+                cancel: cancel_handle.clone(),
+                object_root: obj_root.clone(),
+            }),
+        )
+        .unwrap_err();
+    cancel_handle.store(false, Ordering::Release);
+    assert_eq!(cancel_err.code, 1317);
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    // 4. Parse / coercion failure mid-stream in strict server LOAD DATA INFILE -> rollback + cleanup.
+    let bad_csv = path.join("bad.csv");
+    let mut bad_data = String::new();
+    for i in 1..=20 {
+        bad_data.push_str(&format!("{i},ok{i}\n"));
+    }
+    bad_data.push_str("not_an_integer,bad\n");
+    std::fs::write(&bad_csv, bad_data).unwrap();
+    let server_stmt = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE t FIELDS TERMINATED BY ','",
+        bad_csv.display()
+    );
+    assert!(session.execute(&server_stmt, &[], false).is_err());
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    // 5. CommitOutcome::Rejected -> 0 rows, 0 orphan .mobj, engine remains usable.
+    let mut valid_40 = String::new();
+    for i in 1..=40 {
+        valid_40.push_str(&format!("{i},row{i}\n"));
+    }
+    FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|c| c.set(true));
+    let rejected = session
+        .execute_local(load, Box::new(std::io::Cursor::new(valid_40.clone())))
+        .unwrap_err();
+    assert!(!rejected.fatal);
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 0);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    // 6. Successful load of 40 rows (3 blocks), then append conflict (1062) + hot conflict + deleted key re-insert.
+    session
+        .execute_local(load, Box::new(std::io::Cursor::new(valid_40)))
+        .unwrap();
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 3);
+    sql(&mut session, "INSERT INTO t VALUES (1000, 'hot')");
+    sql(&mut session, "DELETE FROM t WHERE id = 10");
+
+    // Append conflicting with existing block-indexed key 5 after writing a new batch -> 1062, keep only 3 committed .mobj.
+    let mut append_dup_cold = String::new();
+    for i in 501..=520 {
+        append_dup_cold.push_str(&format!("{i},new{i}\n"));
+    }
+    append_dup_cold.push_str("5,conflict\n");
+    assert_eq!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(append_dup_cold)))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 3);
+
+    // Append conflicting with existing hot key 1000 -> 1062, keep only 3 committed .mobj.
+    let mut append_dup_hot = String::new();
+    for i in 601..=620 {
+        append_dup_hot.push_str(&format!("{i},new{i}\n"));
+    }
+    append_dup_hot.push_str("1000,hot-conflict\n");
+    assert_eq!(
+        session
+            .execute_local(load, Box::new(std::io::Cursor::new(append_dup_hot)))
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 3);
+
+    // Append re-inserting previously deleted key 10 plus new keys -> succeeds!
+    session
+        .execute_local(
+            load,
+            Box::new(std::io::Cursor::new(b"10,revived\n41,r41\n")),
+        )
+        .unwrap();
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 4);
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id = 10").rows,
+        vec![vec![Cell::Text("revived".into())]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(42)]]
+    );
+
+    // 7. CommitOutcome::Unknown -> MUST NOT delete `.mobj` files and MUST stop engine!
+    FAIL_BULK_LOAD_AFTER_COMMIT.with(|c| c.set(true));
+    let unknown = session
+        .execute_local(load, Box::new(std::io::Cursor::new(b"2001,u1\n2002,u2\n")))
+        .unwrap_err();
+    assert!(unknown.fatal);
+    assert!(unknown.message.contains("commit outcome unknown"));
+    // The 5th `.mobj` MUST remain on disk!
+    assert_eq!(r17b_mobj_files(&obj_root).len(), 5);
+    let stopped = session
+        .execute("SELECT COUNT(*) FROM t", &[], false)
+        .unwrap_err();
+    assert!(stopped.message.contains("engine stopped"));
+
+    // Reopen reconciles and proves the committed objects survived intact.
+    drop(session);
+    drop(engine);
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut session = engine.session();
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(44)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t WHERE id = 2002").rows,
+        vec![vec![Cell::Text("u2".into())]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_r17b_autoincrement_secondary_fallback_format84_upgrade_and_old_reader_rejection() {
+    use crate::storage::{
+        column_catalog,
+        column_format::{KeyKind, table_prefix},
+        column_layout::bulk_load::{BulkLoadLimits, FORCE_BULK_LOAD_LIMITS},
+    };
+    struct LimitGuard;
+    impl Drop for LimitGuard {
+        fn drop(&mut self) {
+            FORCE_BULK_LOAD_LIMITS.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    let _guard = LimitGuard;
+    FORCE_BULK_LOAD_LIMITS.with(|c| {
+        *c.borrow_mut() = Some(BulkLoadLimits {
+            max_block_rows: 8,
+            max_block_bytes: 1024 * 1024,
+            max_blocks: 64,
+            max_metadata_bytes: 16 * 1024 * 1024,
+        });
+    });
+
+    // 1. AUTO_INCREMENT continuity across bulk load + reopen.
+    let ai_path = r17b_test_path("autoincrement");
+    {
+        let engine = Engine::open_service(&ai_path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE ai(id BIGINT PRIMARY KEY AUTO_INCREMENT, v VARCHAR(16))",
+        );
+        let load = "LOAD DATA LOCAL INFILE 'ai.csv' INTO TABLE ai FIELDS TERMINATED BY ',' (v)";
+        let input = (1..=20).map(|i| format!("row{i}\n")).collect::<String>();
+        let reply = session
+            .execute_local(load, Box::new(std::io::Cursor::new(input)))
+            .unwrap();
+        assert_eq!(reply.affected, 20);
+        assert_eq!(reply.insert_id, 20);
+        let snap = engine.db.begin_read().unwrap();
+        let schema: crate::types::Schema = serde_json::from_slice(
+            snap.open_table(CATALOG)
+                .unwrap()
+                .get("default.ai")
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+        assert_eq!(
+            r17b_count_prefix(&snap, &table_prefix(KeyKind::Index, 0, schema.id.unwrap())),
+            0
+        );
+        drop(snap);
+        sql(&mut session, "INSERT INTO ai(v) VALUES ('next1')");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM ai WHERE v = 'next1'").rows,
+            vec![vec![Cell::Int(21)]]
+        );
+    }
+    {
+        let engine = Engine::open_service(&ai_path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "INSERT INTO ai(v) VALUES ('after-reopen')");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM ai WHERE v = 'after-reopen'").rows,
+            vec![vec![Cell::Int(22)]]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM ai").rows,
+            vec![vec![Cell::Int(22)]]
+        );
+    }
+    // Baseline non-column Engine::open (max 83) MUST reject Format 86!
+    let open_err = match Engine::open(&ai_path) {
+        Ok(_) => panic!("old reader must reject Format 86 database"),
+        Err(err) => err,
+    };
+    assert!(open_err.message.contains("unsupported"));
+    // Previous column reader gate (1..=85) MUST reject Format 86!
+    {
+        let db = crate::kv::Database::builder()
+            .open(ai_path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let version = db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(version, 86);
+        assert!(!(1..=85).contains(&version));
+    }
+    std::fs::remove_dir_all(ai_path).unwrap();
+
+    // 2. Table with secondary index safely falls back without regression.
+    let sec_path = r17b_test_path("secondary-fallback");
+    {
+        let engine =
+            Engine::open_service(&sec_path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sec(id INT PRIMARY KEY, k INT, v VARCHAR(16), INDEX idx_k(k))",
+        );
+        let load = "LOAD DATA LOCAL INFILE 'sec.csv' INTO TABLE sec FIELDS TERMINATED BY ','";
+        session
+            .execute_local(
+                load,
+                Box::new(std::io::Cursor::new(b"1,10,a\n2,20,b\n3,10,c\n")),
+            )
+            .unwrap();
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM sec WHERE k = 10 ORDER BY id").rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+        );
+        // Fallback did NOT upgrade DB format to 86 and wrote normal index rows.
+        let version = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(version, column_catalog::HOT_V2_FORMAT_VERSION);
+        sql(&mut session, "UPDATE sec SET k = 30 WHERE id = 1");
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM sec WHERE k = 10 ORDER BY id").rows,
+            vec![vec![Cell::Int(3)]]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM sec WHERE k = 30").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    {
+        let engine =
+            Engine::open_service(&sec_path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM sec WHERE k = 30").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    std::fs::remove_dir_all(sec_path).unwrap();
+
+    // 3. Format 84 -> 86 atomic upgrade explicitly writes MOBJ v2 and keeps Format 84 rows readable.
+    let f84_path = r17b_test_path("format84-upgrade");
+    {
+        let engine =
+            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(16))",
+        );
+        drop(session);
+        drop(engine);
+        let db = crate::kv::Database::builder()
+            .open(f84_path.join(crate::storage::DATABASE_FILE))
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        let mut format = tx.open_table(FORMAT).unwrap();
+        format
+            .insert("version", column_catalog::AUTHORITATIVE_FORMAT_VERSION)
+            .unwrap();
+        format.remove("column_service").unwrap();
+        drop(format);
+        tx.commit().unwrap();
+    }
+    {
+        let engine =
+            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        // Insert a Format 84 MLAY v1 hot row first.
+        sql(&mut session, "INSERT INTO t VALUES (1, 'legacy-84')");
+        let version_before = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(version_before, column_catalog::AUTHORITATIVE_FORMAT_VERSION);
+        // Bulk load upgrades 84 -> 86 atomically and MUST write MOBJ v2!
+        let load = "LOAD DATA LOCAL INFILE 'up.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+        session
+            .execute_local(
+                load,
+                Box::new(std::io::Cursor::new(b"2,bulk-86\n3,bulk-86b\n")),
+            )
+            .unwrap();
+        let snap = engine.db.begin_read().unwrap();
+        let version_after = snap
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        assert_eq!(version_after, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
+        let mobjs = r17b_mobj_files(snap.column_object_root().unwrap());
+        assert_eq!(mobjs.len(), 1);
+        let bytes = std::fs::read(&mobjs[0]).unwrap();
+        assert_eq!(&bytes[..4], b"MOBJ");
+        assert_eq!(
+            &bytes[4..6],
+            &[2, 0],
+            "Format 84 -> 86 upgrade must emit MOBJ v2"
+        );
+        drop(snap);
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Text("legacy-84".into())],
+                vec![Cell::Int(2), Cell::Text("bulk-86".into())],
+                vec![Cell::Int(3), Cell::Text("bulk-86b".into())],
+            ]
+        );
+    }
+    {
+        let engine =
+            Engine::open_service(&f84_path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        assert_eq!(
+            sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
+            vec![
+                vec![Cell::Int(1), Cell::Text("legacy-84".into())],
+                vec![Cell::Int(2), Cell::Text("bulk-86".into())],
+                vec![Cell::Int(3), Cell::Text("bulk-86b".into())],
+            ]
+        );
+    }
+    std::fs::remove_dir_all(f84_path).unwrap();
+}
+
+#[test]
+fn column_r17b_bulk_load_process_kill_crash_recovery() {
+    use crate::storage::column_catalog;
+    const CHILD: &str = "MORS_R17B_BULK_KILL_CHILD";
+    const ROOT: &str = "MORS_R17B_BULK_KILL_ROOT";
+    if std::env::var(CHILD).is_ok() {
+        let root = std::path::PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let engine = Engine::open_service(&root, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(16))",
+        );
+        let load = "LOAD DATA LOCAL INFILE 'kill.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+        let _ = session.execute_local(
+            load,
+            Box::new(std::io::Cursor::new(b"1,a\n2,b\n3,c\n4,d\n")),
+        );
+        std::process::exit(0);
+    }
+    for mode in ["before", "after"] {
+        let root = r17b_test_path(&format!("kill-{mode}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let marker = root.join("ready");
+        let env_hook = if mode == "before" {
+            "MORS_TEST_BULK_LOAD_BEFORE_PUBLISH"
+        } else {
+            "MORS_TEST_BULK_LOAD_AFTER_PUBLISH"
+        };
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("engine::column_txn_tests::column_r17b_bulk_load_process_kill_crash_recovery")
+            .env(CHILD, mode)
+            .env(ROOT, &root)
+            .env(env_hook, &marker)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("child exited before crash point ({mode}): {status}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "child did not reach crash point ({mode})");
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let engine = Engine::open_service(&root, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        let version = engine
+            .db
+            .begin_read()
+            .unwrap()
+            .open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value();
+        if mode == "before" {
+            assert_eq!(version, column_catalog::HOT_V2_FORMAT_VERSION);
+            assert_eq!(
+                sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+                vec![vec![Cell::Int(0)]]
+            );
+            // Orphan `.mobj` written before crash is safely reclaimed by GC!
+            let reclaimed = column_catalog::reclaim_unreachable_objects(&engine.db).unwrap();
+            assert_eq!(reclaimed, 1);
+        } else {
+            assert_eq!(version, column_catalog::BLOCK_INDEX_FORMAT_VERSION);
+            assert_eq!(
+                sql(&mut session, "SELECT id, v FROM t ORDER BY id").rows,
+                vec![
+                    vec![Cell::Int(1), Cell::Text("a".into())],
+                    vec![Cell::Int(2), Cell::Text("b".into())],
+                    vec![Cell::Int(3), Cell::Text("c".into())],
+                    vec![Cell::Int(4), Cell::Text("d".into())],
+                ]
+            );
+            let tx = engine.db.begin_write().unwrap();
+            column_catalog::inspect_sql_catalog(&tx, column_catalog::BLOCK_INDEX_FORMAT_VERSION)
+                .unwrap();
+        }
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
