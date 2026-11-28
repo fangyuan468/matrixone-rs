@@ -24,6 +24,88 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+// Match the column reader's projected-cell accounting for streamed hot rows.
+// The decoded input row is bounded separately by the layout page budget.
+fn column_hot_row_cost(row: &[Cell], projection: &[bool]) -> Result<usize> {
+    let mut cost = 2 * std::mem::size_of::<column_engine_read::RowIdentity>();
+    for (value, required) in row.iter().zip(projection) {
+        if !required {
+            continue;
+        }
+        let payload = match value {
+            Cell::Decimal(v)
+            | Cell::Date(v)
+            | Cell::DateTime(v)
+            | Cell::Timestamp(v)
+            | Cell::Json(v)
+            | Cell::Text(v) => v.len(),
+            Cell::Binary(v) => v.len(),
+            Cell::Vector(v) => v
+                .len()
+                .checked_mul(std::mem::size_of::<f32>())
+                .ok_or_else(|| Error::resource("column scan budget overflow"))?,
+            Cell::Vector64(v) => v
+                .len()
+                .checked_mul(std::mem::size_of::<f64>())
+                .ok_or_else(|| Error::resource("column scan budget overflow"))?,
+            _ => 0,
+        };
+        cost = cost
+            .checked_add(std::mem::size_of::<Cell>())
+            .and_then(|n| n.checked_add(payload))
+            .ok_or_else(|| Error::resource("column scan budget overflow"))?;
+    }
+    cost.checked_mul(2)
+        .ok_or_else(|| Error::resource("column scan budget overflow"))
+}
+
+fn check_column_hot_row(row: &[Cell], projection: &[bool]) -> Result<usize> {
+    let cost = column_hot_row_cost(row, projection)?;
+    if cost > MAX_SCAN {
+        return Err(Error::resource("column scan budget exceeded"));
+    }
+    Ok(cost)
+}
+
+// Keep hot-row input bounded independently of the number of live rows. The
+// cursor and all row reads use the same snapshot as the sealed-block scan.
+fn for_each_column_hot(
+    view: &column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(u64, u64, Row) -> Result<bool>,
+) -> Result<()> {
+    let mut cursor = None;
+    loop {
+        check_cancel(cancel)?;
+        let page = column_layout::select_hot_candidates(
+            view,
+            tenant,
+            table,
+            cursor.as_deref(),
+            1024,
+            MAX_SCAN,
+        )
+        .map_err(storage)?;
+        for (id, seq) in page.rows {
+            check_cancel(cancel)?;
+            let hot = column_layout::hot_row(view, tenant, table, id, seq).map_err(storage)?;
+            let row = hot
+                .row
+                .ok_or_else(|| storage("live hot row is a tombstone"))?;
+            if !emit(id, seq, row)? {
+                return Ok(());
+            }
+        }
+        match page.next {
+            None => return Ok(()),
+            Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
+            Some(_) => return Err(storage("hot scan cursor did not advance")),
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static ROW_DECODE_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -746,12 +828,7 @@ impl View<'_> {
         let table = schema
             .id
             .ok_or_else(|| storage("missing column table identity"))?;
-        let index = schema
-            .primary_id
-            .ok_or_else(|| storage("missing primary index identity"))?;
-        if schema.primary.is_empty() {
-            return Err(storage("invalid column primary key"));
-        }
+        let index = column_primary_index(schema)?;
         let pending = match self {
             Self::Write(tx, _, _) if tx.has_column_pending() => Some(*tx),
             _ => None,
@@ -768,9 +845,13 @@ impl View<'_> {
         for &primary in &schema.primary {
             scan_projection[primary] = true;
         }
-        let mut visit = |mut row: Row| -> Result<bool> {
+        let mut visit = |id: u64, mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
-            let key = primary_row_key(&table_key, schema, &row)?;
+            let key = if schema.primary.is_empty() {
+                row_key(&table_key, id as i64)
+            } else {
+                primary_row_key(&table_key, schema, &row)?
+            };
             if let Some(filter) = prefilter.as_mut()
                 && !(filter.filter)(&row)?
             {
@@ -798,8 +879,8 @@ impl View<'_> {
                 .map_err(storage)?
                 .flatten()
             {
-                if let Some(row) = row.row {
-                    visit(row)?;
+                if let Some(value) = row.row {
+                    visit(row.row_id, value)?;
                 }
                 return Ok(());
             }
@@ -817,12 +898,12 @@ impl View<'_> {
                 )
                 .map_err(storage)?
             {
-                visit(row)?;
+                visit(id, row)?;
             }
             return Ok(());
         }
-        let inputs =
-            column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN).map_err(storage)?;
+        let inputs = column_layout::scan_coverage(&view, tenant, table, 100_000, MAX_SCAN)
+            .map_err(storage)?;
         let predicates = vec![false; schema.fields.len()];
         let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
         let prune = bind_column_prune(column_prune, schema, &catalog.schema);
@@ -888,7 +969,7 @@ impl View<'_> {
                             return Err(storage("private row base identity mismatch"));
                         }
                         if let Some(row) = private.row
-                            && !visit(row)?
+                            && !visit(identity.row_id, row)?
                         {
                             stopped = true;
                             return Ok(false);
@@ -904,7 +985,7 @@ impl View<'_> {
                             }
                         })
                         .collect::<Result<Row>>()?;
-                    if !visit(row)? {
+                    if !visit(identity.row_id, row)? {
                         stopped = true;
                         return Ok(false);
                     }
@@ -916,6 +997,34 @@ impl View<'_> {
         COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
         #[cfg(not(test))]
         let _ = trace;
+        if !stopped {
+            for_each_column_hot(&view, tenant, table, cancel, |id, seq, mut row| {
+                if row.len() != schema.fields.len() {
+                    return Err(storage("invalid hot row width"));
+                }
+                if let Some(tx) = pending
+                    && let Some((t, relation, _, private)) =
+                        tx.column_row_by_id(id).map_err(storage)?
+                {
+                    if t != tenant || relation != table || private.expected != Some(seq) {
+                        return Err(storage("private row base identity mismatch"));
+                    }
+                    if let Some(row) = private.row {
+                        check_column_hot_row(&row, &scan_projection)?;
+                        stopped = !visit(id, row)?;
+                    }
+                } else {
+                    check_column_hot_row(&row, &scan_projection)?;
+                    for (i, cell) in row.iter_mut().enumerate() {
+                        if !scan_projection[i] {
+                            *cell = Cell::Null;
+                        }
+                    }
+                    stopped = !visit(id, row)?;
+                }
+                Ok(!stopped)
+            })?;
+        }
         if !stopped && let Some(tx) = pending {
             let mut failure = None;
             let result = tx.for_each_column_row(|t, relation, _, private| {
@@ -923,7 +1032,7 @@ impl View<'_> {
                     return Ok(());
                 }
                 if let Some(row) = private.row {
-                    match visit(row) {
+                    match visit(private.row_id, row) {
                         Ok(keep_going) => stopped = !keep_going,
                         Err(error) => {
                             failure = Some(error);
@@ -1629,7 +1738,7 @@ impl View<'_> {
             let table = stored_schema
                 .id
                 .ok_or_else(|| storage("missing column table identity"))?;
-            let inputs = column_layout::scan_inputs(&view, tenant, table, 100_000, MAX_SCAN)
+            let inputs = column_layout::scan_coverage(&view, tenant, table, 100_000, MAX_SCAN)
                 .map_err(storage)?;
             let catalog =
                 column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
@@ -1638,6 +1747,7 @@ impl View<'_> {
                 .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
                 .collect::<Vec<_>>();
             let predicate_columns = vec![false; schema.fields.len()];
+            let mut accepting = true;
             let trace = column_engine_read::scan_rows(
                 &view,
                 tenant,
@@ -1660,8 +1770,49 @@ impl View<'_> {
                         .all(|p| p.may_match_block(block, &catalog.schema)))
                 },
                 |_| Ok(true),
-                |batch, _| emit(batch),
+                |batch, _| {
+                    accepting = emit(batch)?;
+                    Ok(accepting)
+                },
             )?;
+            if accepting {
+                let mut batch = crate::batch::DataBatch::new(schema, Some(&projection))?;
+                let mut bytes = 0usize;
+                let mut budget_used = 0usize;
+                for_each_column_hot(&view, tenant, table, cancel, |_, _, row| {
+                    if row.len() != schema.fields.len() {
+                        return Err(storage("invalid hot row width"));
+                    }
+                    budget_used = budget_used
+                        .checked_add(check_column_hot_row(&row, &projection)?)
+                        .ok_or_else(|| Error::resource("column scan budget overflow"))?;
+                    if budget_used > MAX_SCAN {
+                        return Err(Error::resource("column scan budget exceeded"));
+                    }
+                    bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+                    for (i, value) in row.iter().enumerate() {
+                        if projection[i] {
+                            batch.push_projected_value(i, value)?;
+                        }
+                    }
+                    batch.finish_projected_row();
+                    if batch.rows() >= crate::batch::BATCH_ROWS
+                        || bytes >= crate::batch::BATCH_BYTES
+                    {
+                        let full = std::mem::replace(
+                            &mut batch,
+                            crate::batch::DataBatch::new(schema, Some(&projection))?,
+                        );
+                        bytes = 0;
+                        budget_used = 0;
+                        accepting = emit(full)?;
+                    }
+                    Ok(accepting)
+                })?;
+                if accepting && batch.rows() != 0 {
+                    emit(batch)?;
+                }
+            }
             #[cfg(test)]
             COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
             #[cfg(not(test))]
@@ -2478,6 +2629,26 @@ fn encoded_primary_row_key<'a>(
     Ok(format!("{table}/{encoded}"))
 }
 
+// Index IDs are scoped to a table; no-key column tables reject secondary
+// indexes and reserve this identity solely for their synthetic RowId key.
+pub(crate) fn column_primary_index(schema: &Schema) -> Result<u64> {
+    schema
+        .primary_id
+        .or_else(|| schema.primary.is_empty().then_some(u64::MAX))
+        .ok_or_else(|| storage("missing primary index identity"))
+}
+
+pub(crate) fn column_hidden_row_id(table: &str, key: &str) -> Result<u64> {
+    let encoded = key
+        .strip_prefix(&format!("{table}/"))
+        .ok_or_else(|| storage("invalid hidden row identity prefix"))?;
+    let value = u64::from_str_radix(encoded, 16).map_err(storage)? ^ (1 << 63);
+    if value == 0 {
+        return Err(storage("invalid hidden row identity"));
+    }
+    Ok(value)
+}
+
 pub(crate) fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
     if !schema.extended_primary_format()
         && let Some(primary) = schema.single_primary()
@@ -2581,6 +2752,14 @@ pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_hot_row_budget_respects_projection() {
+        let row = vec![Cell::Text("x".repeat(MAX_SCAN / 2))];
+        assert!(check_column_hot_row(&row, &[true]).is_err());
+        assert!(check_column_hot_row(&row, &[false]).is_ok());
+        assert!(check_column_hot_row(&[Cell::Text("small".into())], &[true]).is_ok());
+    }
 
     #[test]
     fn projected_decode_preserves_source_positions_and_trailing_columns() {

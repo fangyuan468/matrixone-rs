@@ -2766,12 +2766,7 @@ fn apply_referential_writes(
             ));
         }
         let table = schema.id.ok_or_else(|| storage("missing table identity"))?;
-        let index = schema
-            .primary_id
-            .ok_or_else(|| storage("missing primary index identity"))?;
-        if schema.primary.is_empty() {
-            return Err(storage("invalid column primary key"));
-        }
+        let index = crate::storage::column_primary_index(&schema)?;
         let primary_kinds = schema
             .primary
             .iter()
@@ -2803,7 +2798,15 @@ fn apply_referential_writes(
                     .iter()
                     .map(|&i| old[i].clone())
                     .collect::<Vec<_>>();
-                let sort_key = crate::storage::column_format::sort_key(&primary_kinds, &primary)?;
+                let sort_key = if schema.primary.is_empty() {
+                    let row_id = crate::storage::column_hidden_row_id(&view.key(&root.name), key)?;
+                    crate::storage::column_format::sort_key_field(
+                        &Kind::Uint64,
+                        &Cell::UInt(row_id),
+                    )?
+                } else {
+                    crate::storage::column_format::sort_key(&primary_kinds, &primary)?
+                };
                 let pending = tx
                     .column_row_by_key(tenant, table, index, &sort_key)
                     .map_err(storage)?;
@@ -2912,7 +2915,7 @@ fn apply_referential_writes(
             return Err(Error::unsupported("column insert requires ordinary rows"));
         }
         let mut staged = Vec::with_capacity(root.changes.len());
-        for (_, value) in &root.changes {
+        for (row_key, value) in &root.changes {
             check_cancel(cancel)?;
             let row: Row =
                 serde_json::from_slice(value.as_ref().expect("checked above")).map_err(storage)?;
@@ -2921,7 +2924,12 @@ fn apply_referential_writes(
                 .iter()
                 .map(|&i| row[i].clone())
                 .collect::<Vec<_>>();
-            let key = crate::storage::column_format::sort_key(&primary_kinds, &primary_values)?;
+            let key = if schema.primary.is_empty() {
+                let row_id = crate::storage::column_hidden_row_id(&view.key(&root.name), row_key)?;
+                crate::storage::column_format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))?
+            } else {
+                crate::storage::column_format::sort_key(&primary_kinds, &primary_values)?
+            };
             let pending = tx
                 .column_row_by_key(tenant, table, index, &key)
                 .map_err(storage)?;
@@ -2936,18 +2944,34 @@ fn apply_referential_writes(
             } {
                 return Err(duplicate_primary(&schema, &row)?);
             }
-            staged.push((key, row));
+            let row_id = if schema.primary.is_empty() {
+                Some(crate::storage::column_hidden_row_id(
+                    &view.key(&root.name),
+                    row_key,
+                )?)
+            } else {
+                None
+            };
+            staged.push((key, row, row_id));
         }
         if staged.is_empty() {
             return Ok(0);
         }
-        let ids = crate::object_ids::reserve_column_ids_in(
-            tx,
-            crate::object_ids::ColumnIdKind::Row,
-            staged.len() as u64,
-        )?;
+        let ids = if schema.primary.is_empty() {
+            None
+        } else {
+            Some(crate::object_ids::reserve_column_ids_in(
+                tx,
+                crate::object_ids::ColumnIdKind::Row,
+                staged.len() as u64,
+            )?)
+        };
         let count = staged.len() as u64;
-        for ((sort_key, row), row_id) in staged.into_iter().zip(ids) {
+        let mut ids = ids.into_iter().flatten();
+        for (sort_key, row, reserved) in staged {
+            let row_id = reserved
+                .or_else(|| ids.next())
+                .ok_or_else(|| storage("missing row identity"))?;
             tx.stage_column_row(
                 tenant,
                 table,
@@ -3741,7 +3765,7 @@ fn execute_with_columns(
                 }
             }
             if tx.column_candidate() && !create.temporary {
-                if schema.primary.is_empty()
+                if (schema.primary.is_empty() && !schema.indexes.is_empty())
                     || schema.indexes.iter().any(|index| !index.is_regular())
                     || !schema.foreign_keys.is_empty()
                     || schema
@@ -3759,7 +3783,7 @@ fn execute_with_columns(
                     })
                 {
                     return Err(Error::unsupported(
-                        "column candidate requires a supported primary key without secondary constraints",
+                        "column candidate requires a supported schema; indexes without a primary key are not supported",
                     ));
                 }
                 let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
@@ -3866,6 +3890,11 @@ fn execute_with_columns(
             view.database_exists(table.split('.').next().unwrap())?;
             let mut schema = view.schema(&table)?;
             let column_table = view.column_table(&table)?.is_some();
+            if column_table && schema.primary.is_empty() {
+                return Err(Error::unsupported(
+                    "secondary indexes on column tables without a primary key are not supported",
+                ));
+            }
             if schema.view {
                 return Err(Error::new(
                     20101,
@@ -4460,7 +4489,19 @@ fn execute_with_columns(
                         _ => return Err(storage("invalid INSERT source")),
                     };
                     let row_lane = RowIdLane::for_batch(batch_rows);
-                    let mut hidden = if schema.primary.is_empty() {
+                    let mut column_hidden = if schema.primary.is_empty()
+                        && view.column_table(&name)?.is_some()
+                        && batch_rows != 0
+                    {
+                        Some(crate::object_ids::reserve_column_ids_in(
+                            tx,
+                            crate::object_ids::ColumnIdKind::Row,
+                            batch_rows as u64,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let mut hidden = if schema.primary.is_empty() && column_hidden.is_none() {
                         Some(next_row_id(tx, &view.key(&name), row_lane)?)
                     } else {
                         None
@@ -4564,12 +4605,19 @@ fn execute_with_columns(
                         for (row_index, row) in rows.into_iter().enumerate() {
                             check_cancel(cancel)?;
                             let key = if schema.primary.is_empty() {
-                                let id = hidden.ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })?;
-                                if row_index + 1 < batch_rows {
-                                    hidden = Some(row_lane.advance(id)?);
-                                }
+                                let id = if let Some(ids) = column_hidden.as_mut() {
+                                    ids.next().ok_or_else(|| {
+                                        Error::resource("hidden row identity exhausted")
+                                    })? as i64
+                                } else {
+                                    let id = hidden.ok_or_else(|| {
+                                        Error::resource("hidden row identity exhausted")
+                                    })?;
+                                    if row_index + 1 < batch_rows {
+                                        hidden = Some(row_lane.advance(id)?);
+                                    }
+                                    id
+                                };
                                 row_key(&view.key(&name), id)
                             } else {
                                 primary_row_key(&view.key(&name), &schema, &row)?
@@ -4607,12 +4655,19 @@ fn execute_with_columns(
                         for (row_index, row) in rows.into_iter().enumerate() {
                             check_cancel(cancel)?;
                             let key = if schema.primary.is_empty() {
-                                let id = hidden.ok_or_else(|| {
-                                    Error::resource("hidden row identity exhausted")
-                                })?;
-                                if row_index + 1 < batch_rows {
-                                    hidden = Some(row_lane.advance(id)?);
-                                }
+                                let id = if let Some(ids) = column_hidden.as_mut() {
+                                    ids.next().ok_or_else(|| {
+                                        Error::resource("hidden row identity exhausted")
+                                    })? as i64
+                                } else {
+                                    let id = hidden.ok_or_else(|| {
+                                        Error::resource("hidden row identity exhausted")
+                                    })?;
+                                    if row_index + 1 < batch_rows {
+                                        hidden = Some(row_lane.advance(id)?);
+                                    }
+                                    id
+                                };
                                 row_key(&view.key(&name), id)
                             } else {
                                 primary_row_key(&view.key(&name), &schema, &row)?

@@ -2202,9 +2202,7 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
 
 #[test]
 fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
-    use crate::storage::column_format::{
-        KeyKind, TABLE_HOT_INDEX_MARKER, row_position_key, table_prefix,
-    };
+    use crate::storage::column_format::overlay_key;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target-r7/sql-test-dbs")
         .join(format!("budget-{}", std::process::id()));
@@ -2221,29 +2219,16 @@ fn column_sql_scan_budget_does_not_stop_engine_or_force_point_write_scan() {
     drop(catalog);
     drop(snapshot);
     let tx = engine.db.begin_write().unwrap();
-    let payload =
-        serde_json::to_vec(&crate::storage::column_layout::Position::Hot { key: vec![1] }).unwrap();
-    let mut value = b"MLAY\x01\x00".to_vec();
-    value.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
-    value.extend_from_slice(&payload);
-    for row in 1_000_000..1_100_001 {
-        tx.column_put(row_position_key(0, id, row, 1), &value)
+    // Hot positions are now paged. Coverage is still collected as a bounded
+    // input, so exercise its limit instead of relying on corrupt positions
+    // without row heads to overflow the former all-at-once hot scan.
+    for offset in 0..100_001 {
+        tx.column_put(overlay_key(0, id, 1, offset, 1), 1_u64.to_be_bytes())
             .unwrap();
     }
     tx.commit().unwrap();
-    // Active hot index decouples new-table scans from cold RowPosition history.
-    assert_eq!(
-        sql(&mut s, "SELECT id, v FROM t").rows,
-        vec![vec![Cell::Int(1), Cell::Int(10)]]
-    );
-    // Without the hot-index marker (legacy table fallback), scanning all
-    // RowPosition history exceeds the 100,000-item budget without stopping the
-    // engine or blocking point UPDATE/DELETE.
-    let tx = engine.db.begin_write().unwrap();
-    let mut marker = table_prefix(KeyKind::Table, 0, id);
-    marker.push(TABLE_HOT_INDEX_MARKER);
-    tx.column_delete(marker).unwrap();
-    tx.commit().unwrap();
+    // Exceeding the coverage budget must not stop the engine or block point
+    // UPDATE/DELETE, which do not need a full scan.
     let error = s.execute("SELECT * FROM t", &[], false).unwrap_err();
     assert_eq!(error.code, 1037);
     assert!(!error.fatal);
@@ -5585,5 +5570,328 @@ fn column_r17b_bulk_load_process_kill_crash_recovery() {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn r18_hidden_row_id_duplicate_and_transaction() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::column_layout;
+    for id in [1, i64::MAX as u64, 1 << 63, u64::MAX] {
+        let key = crate::storage::row_key("relation", id as i64);
+        assert_eq!(
+            crate::storage::column_hidden_row_id("relation", &key).unwrap(),
+            id
+        );
+    }
+    let path = std::env::temp_dir().join(format!("r18-hidden-row-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut s = engine.session();
+    sql(&mut s, "CREATE TABLE no_pk(a INT, b INT)");
+    let create = sql(&mut s, "SHOW CREATE TABLE no_pk");
+    assert!(
+        !format!("{:?}", create.rows)
+            .to_lowercase()
+            .contains("row_id")
+    );
+    for statement in ["DESCRIBE no_pk", "SHOW COLUMNS FROM no_pk"] {
+        let columns = sql(&mut s, statement).rows;
+        assert_eq!(columns.len(), 2);
+        assert!(!format!("{columns:?}").to_lowercase().contains("row_id"));
+    }
+    assert!(s.execute("CREATE INDEX i ON no_pk(a)", &[], false).is_err());
+    assert!(
+        s.execute("CREATE TABLE bad(a INT, UNIQUE INDEX u(a))", &[], false)
+            .is_err()
+    );
+    sql(&mut s, "INSERT INTO no_pk VALUES (1,2),(1,2),(3,4)");
+    let rows = sql(&mut s, "SELECT * FROM no_pk").rows;
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.len() == 2));
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*), SUM(a) FROM no_pk").rows,
+        vec![vec![Cell::Int(3), Cell::Int(5)]]
+    );
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "SAVEPOINT before_update");
+    sql(&mut s, "UPDATE no_pk SET b=9 WHERE a=1");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk WHERE b=9").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "ROLLBACK TO SAVEPOINT before_update");
+    sql(&mut s, "DELETE FROM no_pk WHERE a=1");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+
+    // Seal all three physical identities, including the two equal business rows.
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let access = view.column_access();
+    let schema = view.schema("default.no_pk").unwrap();
+    let read = ReadView::borrow_snapshot(&snapshot).unwrap();
+    let table = schema.id.unwrap();
+    let versions = column_layout::select_hot_candidates(&read, 0, table, None, 10, 65536)
+        .unwrap()
+        .rows;
+    assert_eq!(versions.len(), 3);
+    let reserve = |kind| *reserve_column_ids(&engine.db, kind, 1).unwrap().start();
+    let candidate = column_layout::prepare_seal(
+        &read,
+        0,
+        table,
+        reserve(ColumnIdKind::Block),
+        &[],
+        &versions,
+        column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        },
+    )
+    .unwrap();
+    let transaction = reserve(ColumnIdKind::Transaction);
+    assert!(matches!(
+        column_layout::publish_seal(
+            engine.db.begin_write().unwrap(),
+            transaction,
+            table,
+            candidate
+        ),
+        CommitOutcome::Committed(_)
+    ));
+    drop(read);
+    drop(access);
+    drop(snapshot);
+    let mut old = engine.session();
+    sql(&mut old, "BEGIN");
+    assert_eq!(
+        sql(&mut old, "SELECT COUNT(*) FROM no_pk WHERE b=2").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "UPDATE no_pk SET b=9 WHERE a=1");
+    sql(&mut s, "DELETE FROM no_pk WHERE a=3");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk WHERE b=9").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut old, "SELECT COUNT(*) FROM no_pk WHERE b=2").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut old, "COMMIT");
+    sql(&mut s, "INSERT INTO no_pk SELECT a,b FROM no_pk");
+    s.execute_local(
+        "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE no_pk FIELDS TERMINATED BY ','",
+        Box::new(std::io::Cursor::new(b"7,8\n7,8\n")),
+    )
+    .unwrap();
+    let csv = path.join("server-load.csv");
+    std::fs::write(&csv, b"10,11\n10,11\n").unwrap();
+    sql(
+        &mut s,
+        &format!(
+            "LOAD DATA INFILE '{}' INTO TABLE no_pk FIELDS TERMINATED BY ','",
+            csv.display()
+        ),
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    drop(old);
+    let budget = || column_layout::SealBudget {
+        max_rows: 20,
+        max_bytes: 65536,
+        max_blocks: 20,
+    };
+    match column_layout::try_auto_seal_table(&engine.db, 0, table, &[], 1, 1, budget()).unwrap() {
+        Some(CommitOutcome::Committed(_)) => {}
+        Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+            panic!("seal failed: {error}")
+        }
+        None => panic!("seal was not admitted or found no candidates"),
+    }
+    assert!(matches!(
+        column_layout::try_compact_table(&engine.db, 0, table, 2, budget()).unwrap(),
+        Some(CommitOutcome::Committed(_))
+    ));
+    assert!(crate::storage::column_catalog::reclaim_unreachable_objects(&engine.db).unwrap() >= 2);
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    drop(s);
+    drop(engine);
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut s = engine.session();
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    // Reserve identities without allocating rows, then exercise the upper u64 half.
+    reserve_column_ids(&engine.db, ColumnIdKind::Row, i64::MAX as u64).unwrap();
+    sql(&mut s, "INSERT INTO no_pk VALUES (99,99),(99,99)");
+    sql(&mut s, "UPDATE no_pk SET b=100 WHERE a=99");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk WHERE b=100").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "DELETE FROM no_pk WHERE a=99");
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM no_pk").rows,
+        vec![vec![Cell::Int(8)]]
+    );
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn r18_scan_over_100k_unsealed_rows() {
+    use crate::object_ids::{ColumnIdKind, reserve_column_ids};
+    use crate::storage::{column_format, column_layout};
+    let path = std::env::temp_dir().join(format!("r18-hot-scan-{}", std::process::id()));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.column_maintenance.as_ref().unwrap().stop_for_test();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE hot(id INT PRIMARY KEY, v INT)");
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let access = view.column_access();
+    let schema = view.schema("default.hot").unwrap();
+    let table = schema.id.unwrap();
+    let index = schema.primary_id.unwrap();
+    drop(access);
+    drop(snapshot);
+    let ids = reserve_column_ids(&engine.db, ColumnIdKind::Row, 105_000).unwrap();
+    let first = *ids.start();
+    let publisher = Publisher::open(&engine.db).unwrap();
+    for start in (0..105_000u64).step_by(1500) {
+        let transaction = *reserve_column_ids(&engine.db, ColumnIdKind::Transaction, 1)
+            .unwrap()
+            .start();
+        let outcome = publisher.publish(transaction, None, None, |tx, seq| {
+            for offset in start..start + 1500 {
+                let id = offset as i64;
+                let sort_key =
+                    column_format::sort_key_field(&schema.fields[0].kind, &Cell::Int(id))
+                        .map_err(|error| std::io::Error::other(error.message))?;
+                column_layout::commit_row(
+                    tx,
+                    0,
+                    table,
+                    Some(index),
+                    seq,
+                    column_layout::RowMutation {
+                        row_id: first + offset,
+                        expected: None,
+                        sort_key,
+                        row: Some(vec![Cell::Int(id), Cell::Int(id % 7)]),
+                    },
+                )?;
+            }
+            Ok(())
+        });
+        assert!(matches!(outcome, CommitOutcome::Committed(_)));
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM hot").rows,
+        vec![vec![Cell::Int(105_000)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*), SUM(v) FROM hot WHERE v >= 3"
+        )
+        .rows,
+        vec![vec![Cell::Int(60_000), Cell::Int(270_000)]]
+    );
+    sql(&mut session, "CREATE TABLE probe(id INT PRIMARY KEY)");
+    sql(&mut session, "INSERT INTO probe VALUES (104999)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM hot JOIN probe ON hot.id=probe.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn r18_hidden_row_id_survives_process_kill() {
+    const ENV: &str = "MORS_R18_HIDDEN_KILL_PATH";
+    if let Some(path) = std::env::var_os(ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(a INT, b INT)");
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "INSERT INTO t VALUES (1,2),(1,2)");
+        sql(&mut session, "SAVEPOINT s");
+        sql(&mut session, "INSERT INTO t VALUES (9,9)");
+        sql(&mut session, "ROLLBACK TO SAVEPOINT s");
+        sql(&mut session, "COMMIT");
+        std::fs::write(path.join("ready"), b"committed").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    for mode in ["before", "after"] {
+        let path =
+            std::env::temp_dir().join(format!("r18-hidden-kill-{mode}-{}", std::process::id()));
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg("engine::column_txn_tests::r18_hidden_row_id_survives_process_kill")
+            .env(ENV, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if mode == "before" {
+            command.env("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH", path.join("ready"));
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !path.join("ready").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before {mode} checkpoint"
+            );
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("child did not reach {mode} checkpoint");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let count = if mode == "after" { 2 } else { 0 };
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+            vec![vec![Cell::Int(count)]]
+        );
+        sql(&mut session, "INSERT INTO t VALUES (1,2)");
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+            vec![vec![Cell::Int(count + 1)]]
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }
