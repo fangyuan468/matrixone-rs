@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-28 — 列私有写集去平方/去 JSON、只读对象缓存、冷块定点解码与列存 Hash Join（第十五轮合流）
+
+- Added/Changed：私有写集（`WriteBuffer` / `PrivateWrites`）新增计入缓冲预算的 `row_id`/`sort_key` 内存索引、完整复合键片段区间与二分查重、$O(F \log F)$ 堆归并提交（版本索引上限 256 MiB，超限显式报错）以及覆盖全部 `Cell` 变体的紧凑二进制 `Row v1` 编码；解锁列存源表 `CREATE VIEW` 与服务端文本 `LOAD DATA INFILE`。
+- Added/Changed：新增跨实例有界只读 `ObjectCache`（128 句柄 / 32 MiB `MOBJ v2` 尾目录 LRU，`pread` 并发读），GC 物理 `unlink` 成功后同步驱逐并在安装前加锁复核文件身份；冷块投影点查接入 `MCOL` 定点单槽解码（保留完整 CRC 与边界校验，跳过未投影宽列）；列存目标普通及溢出重试 Join 均禁用逐外行主键前缀嵌套循环，改走通用 Hash Join。
+- Validation：合流前两路独立通过 `make inventory`、`cargo fmt`、严格 Clippy 与完整 `make check`；合流后在本地 `main` 运行完整 `make check` 与 `make inventory`（零模块依赖环），见 `round-15b/integration/make-check.log`。
+- Limitations：归并版本索引超过 256 MiB 时显式拒绝；列存目标 `INSERT SELECT`/`CTAS` 与大批量直写 `.mobj` 留待第十六轮；旧表历史位置与未封存热行仍受既有预算保护；未声明真实断电、满盘或分布式 HA 验证完成。
+
 ### 2026-11-27 — 列布局 RC 并发点写与全路径多类型冷块裁剪（第十四轮合流）
 
 - Changed：符合行锁及索引约束的列式表 RC 点写可共享执行，封存块上的修改保留行头版本校验，自增主键显式非零插入由既有序列 owner 同步；普通列扫描、聚合批扫描与 JOIN 批探测全面接入多类型（各宽度整型、`DATE`/`DATETIME`/`TIMESTAMP`/`TIME`/`DECIMAL`/有限浮点/文本及 `IS NULL`/`IS NOT NULL`）与多合取 `AND`/`BETWEEN` 冷块 ZoneMap+Bloom 裁剪，复合主键前缀接入冷块排序键范围裁剪。
@@ -3350,20 +3357,3 @@
 - Fixed：合取项均须证明无错误后才下推，保留现有各执行路径的 AND 报错行为；热增量和私有插入独立读取，私有更新或删除时保守扫描。
 - Validation：真实 RocksDB SQL 定向测试及项目门禁的结果见本轮协调目录。
 - Limitations：不能精确编码的转换及存在未知或可能报错合取项时保守回退；存在私有更新或删除时不裁剪冷块；未声明性能收益或完整持久恢复。
-
-### 2026-11-28 — 列式私有写入第十五轮（未完成）
-
-- Changed：候选路径尝试允许列式源表的视图及写入源查询，并允许服务端文本 LOAD；私有片段主键范围使用完整键并在命中片段中二分。
-- Validation：make inventory 通过；其余验证与结果见本轮交付记录。
-- Limitations：实现与测试尚未完成，内存索引、线性片段归并和二进制 Row 编码仍待实现，不声明性能或兼容性通过。
-
-### 2026-11-28 — 第十五轮续跑候选（验证中）
-
-- Changed：私有写集增加计入缓冲预算的行 ID 与排序键索引；提交按行 ID 归并可见版本并限制版本索引内存；私有 Row 改用带版本的二进制编码。
-- Validation：本轮最终门禁与测试结果以 round-15b 交付记录为准。
-- Limitations：版本归并索引预算为 256 MiB，超过时明确拒绝；未完成门禁前不声明性能或持久性通过。列存目标 INSERT SELECT/CTAS 延至 round-16。
-
-### 2026-11-28 — 第十五轮续跑验证
-
-- Validation：真实 RocksDB 定向测试通过，覆盖 25,000 行复合键、跨片段回滚和跨排序键行版本；`make inventory`、格式、Clippy 和完整 `make check` 通过。
-- Limitations：归并版本索引超过 256 MiB 时拒绝操作；保留上一条候选的 round-16 范围限制。链接器报告第三方目标的 macOS 部署版本警告；未验证真实断电或分布式 HA。

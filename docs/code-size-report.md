@@ -87,7 +87,7 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 839 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1978 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 6024 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 6028 |
 | [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 500 |
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 271 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 252 |
@@ -125,12 +125,12 @@
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 5874 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 2719 |
 | [crates/kernel/src/storage/column_blocks.rs](../crates/kernel/src/storage/column_blocks.rs) | 784 |
-| [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 1902 |
-| [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 1429 |
-| [crates/kernel/src/storage/column_engine/layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) | 3456 |
+| [crates/kernel/src/storage/column_engine/catalog.rs](../crates/kernel/src/storage/column_engine/catalog.rs) | 1904 |
+| [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 1669 |
+| [crates/kernel/src/storage/column_engine/layout.rs](../crates/kernel/src/storage/column_engine/layout.rs) | 3519 |
 | [crates/kernel/src/storage/column_engine/mvcc.rs](../crates/kernel/src/storage/column_engine/mvcc.rs) | 854 |
-| [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 753 |
-| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 1698 |
+| [crates/kernel/src/storage/column_engine/object.rs](../crates/kernel/src/storage/column_engine/object.rs) | 976 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 1995 |
 | [crates/kernel/src/storage/column_engine/write.rs](../crates/kernel/src/storage/column_engine/write.rs) | 1080 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -576,6 +576,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 16 |
 
-合计 569 个代码文件，242333 行。
+合计 569 个代码文件，243162 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

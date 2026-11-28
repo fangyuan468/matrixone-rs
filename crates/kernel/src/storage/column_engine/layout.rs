@@ -1715,6 +1715,11 @@ pub(crate) fn read_version(
     read_version_projected(view, tenant, table, row_id, seq, budget, None)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static POINT_COLUMN_TRACE: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) fn read_version_projected(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -1765,15 +1770,19 @@ pub(crate) fn read_version_projected(
                 }
                 let bytes =
                     catalog::read_column(view.snapshot(), tenant, table, block, r, remaining)?;
+                #[cfg(test)]
+                POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().push(id));
                 consumed = consumed.checked_add(bytes.len()).ok_or_else(|| {
                     io::Error::other(crate::types::GenerationBudgetExceeded(
                         "row read budget overflow",
                     ))
                 })?;
-                let values = format::decode_column_bounded(
+                let value = format::decode_column_cell_at(
                     kind,
                     meta.schema_version,
                     &bytes,
+                    meta.rows,
+                    offset,
                     budget.saturating_sub(consumed),
                 )
                 .map_err(|e| {
@@ -1785,10 +1794,7 @@ pub(crate) fn read_version_projected(
                         invalid(e.message)
                     }
                 })?;
-                if values.len() != meta.rows as usize {
-                    return Err(invalid("row block length mismatch"));
-                }
-                Ok(values[offset as usize].clone())
+                Ok(value)
             };
             if load(format::ROW_ID_COLUMN, &Kind::Uint64)? != Cell::UInt(row_id)
                 || load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)? != Cell::UInt(seq)
@@ -3073,6 +3079,63 @@ mod tests {
                     vec![Cell::Int(1), Cell::Int(11)],
                     vec![Cell::Int(3), Cell::Int(30)]
                 ]
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn point_decode_sealed_offsets_preserves_snapshots_updates_and_deletes() {
+        let dir = path("point-offset-mvcc");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let first = put(&db, 2, 1, None, 1, Some(10));
+            let second = put(&db, 3, 2, None, 2, Some(20));
+            let view = publisher.read_view().unwrap();
+            let candidate = prepare_seal(
+                &view,
+                1,
+                2,
+                10,
+                &[0],
+                &[(1, first), (2, second)],
+                SealBudget {
+                    max_rows: 10,
+                    max_bytes: 65536,
+                    max_blocks: 10,
+                },
+            )
+            .unwrap();
+            drop(view);
+            committed(publish_seal(db.begin_write().unwrap(), 4, 99, candidate));
+            let old = publisher.read_view().unwrap();
+            let updated = put(&db, 5, 1, Some(first), 1, Some(11));
+            let deleted = put(&db, 6, 2, Some(second), 2, None);
+            let current = publisher.read_view().unwrap();
+            for (id, seq, expected) in [(1, first, 10), (2, second, 20)] {
+                assert_eq!(
+                    read_version_projected(&old, 1, 2, id, seq, 65536, Some(&[false, true]))
+                        .unwrap(),
+                    Some(vec![Cell::Null, Cell::Int(expected)])
+                );
+            }
+            assert_eq!(
+                lookup(&current, 1, 2, 7, &key(1), 20, 65536).unwrap(),
+                Some((1, updated))
+            );
+            assert_eq!(
+                read_version_projected(&current, 1, 2, 1, updated, 65536, Some(&[false, true]))
+                    .unwrap(),
+                Some(vec![Cell::Int(1), Cell::Int(11)])
+            );
+            assert_eq!(lookup(&current, 1, 2, 7, &key(2), 20, 65536).unwrap(), None);
+            assert_eq!(
+                read_version_projected(&current, 1, 2, 2, deleted, 65536, Some(&[false, true]))
+                    .unwrap(),
+                None
             );
         }
         std::fs::remove_dir_all(dir).unwrap();

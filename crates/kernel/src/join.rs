@@ -3617,6 +3617,8 @@ fn execute_node(
             .as_ref()
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
         && sources[primary.target].fulltext_candidates.is_none()
+        && let Input::Stored(target_name, false) = &inputs[primary.target]
+        && view.column_table(target_name)?.is_none()
         // Selective target predicates first try a bounded hash build. If that
         // build overflows, its retry uses the same exact primary-key lookups.
         && (!primary.target_filtered || retry_filtered_primary)
@@ -4038,10 +4040,12 @@ fn execute_node(
     // this node once with streaming primary lookups before using external JOIN.
     if build_overflow
         && !retry_filtered_primary
-        && hash
+        && let Some(primary) = hash
             .as_ref()
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
-            .is_some_and(|primary| primary.target_filtered)
+        && primary.target_filtered
+        && let Input::Stored(target_name, false) = &inputs[primary.target]
+        && view.column_table(target_name)?.is_none()
     {
         build_rows.clear();
         return execute_node(

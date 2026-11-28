@@ -507,9 +507,11 @@ fn charge_batch<'a>(
 
 #[derive(Default, Debug)]
 pub(crate) struct ReadTrace {
+    #[cfg(test)]
     pub(crate) blocks: Vec<u64>,
+    #[cfg(test)]
     pub(crate) columns: Vec<(u64, u32)>,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) column_bytes: usize,
 }
 
@@ -628,6 +630,7 @@ pub(crate) fn scan_rows(
     {
         return Err(corrupt("column scan schema mismatch"));
     }
+    #[allow(unused_mut)]
     let mut trace = ReadTrace::default();
     let mut pages = catalog.block_pages();
     loop {
@@ -643,6 +646,7 @@ pub(crate) fn scan_rows(
         if !may_match(&block)? {
             continue;
         }
+        #[cfg(test)]
         trace.blocks.push(block.block_id);
         // Bound identity/selection scratch in addition to decoded columns.
         let mut used = (block.rows as usize)
@@ -674,7 +678,10 @@ pub(crate) fn scan_rows(
                 remaining,
             )
             .map_err(storage)?;
-            trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
+            #[cfg(test)]
+            {
+                trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
+            }
             // Decoder checks its peak expansion against the remaining budget. Charge
             // its conservative estimate while the decoded vectors remain live.
             if bytes.len() < 32 {
@@ -699,6 +706,7 @@ pub(crate) fn scan_rows(
                 return Err(corrupt("column row count mismatch"));
             }
             used += cost;
+            #[cfg(test)]
             trace.columns.push((block.block_id, id));
             Ok(values)
         };
@@ -1476,10 +1484,299 @@ mod rocks_scan_tests {
 
 #[cfg(test)]
 mod authoritative_tests {
+
+    #[test]
+    fn sealed_sql_scan_and_composite_three_table_join() {
+        use crate::engine::Engine;
+        use crate::kv::{Database, ReadableDatabase};
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::column_mvcc::CommitOutcome;
+        use crate::storage::{DATABASE_FILE, View};
+        let path = std::env::temp_dir().join(format!(
+            "mors-column-large-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let sql = |session: &mut crate::engine::Session, statement: &str| {
+            session
+                .execute(statement, &[], false)
+                .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
+        };
+        sql(&mut session, "CREATE TABLE customer(id INT PRIMARY KEY)");
+        sql(
+            &mut session,
+            "CREATE TABLE orders(oid INT, cid INT, PRIMARY KEY(oid,cid))",
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE lineitem(oid INT, line INT, v INT, PRIMARY KEY(oid,line))",
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE point_sample(id INT PRIMARY KEY, k INT, c VARCHAR(120), pad VARCHAR(60))",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO point_sample VALUES (1,42,'payload','padding')",
+        );
+        for (table, count) in [("customer", 1500), ("orders", 15000), ("lineitem", 30000)] {
+            for start in (0..count).step_by(250) {
+                let rows = (start..(start + 250).min(count))
+                    .map(|i| match table {
+                        "customer" => format!("({i})"),
+                        "orders" => format!("({i},{})", i / 10),
+                        _ => format!("({},{},1)", i / 2, i % 2),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                sql(&mut session, &format!("INSERT INTO {table} VALUES {rows}"));
+            }
+        }
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let schemas = {
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            ["customer", "orders", "lineitem", "point_sample"]
+                .map(|name| view.schema(&format!("default.{name}")).unwrap())
+        };
+        drop(snapshot);
+        let mut blocks = 0;
+        for schema in &schemas {
+            loop {
+                let outcome = try_auto_seal_table(
+                    &db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    256,
+                    1,
+                    SealBudget {
+                        max_rows: 256,
+                        max_bytes: 1024 * 1024,
+                        max_blocks: 1024,
+                    },
+                )
+                .unwrap();
+                match outcome {
+                    Some(CommitOutcome::Committed(_)) => blocks += 1,
+                    None => break,
+                    Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                        panic!("seal failed: {error}")
+                    }
+                }
+            }
+        }
+        let snapshot = db.begin_read().unwrap();
+        let read = mvcc::ReadView::borrow_snapshot(&snapshot).unwrap();
+        for schema in &schemas {
+            let inputs =
+                layout::scan_inputs(&read, 0, schema.id.unwrap(), 100_000, 16 * 1024 * 1024)
+                    .unwrap();
+            assert!(inputs.deltas.is_empty());
+        }
+        let lineitem_catalog =
+            catalog::catalog_snapshot(&snapshot, 0, schemas[2].id.unwrap()).unwrap();
+        assert!(lineitem_catalog.block_count >= 2);
+        let mut pages = lineitem_catalog.block_pages();
+        let mut lineitem_bytes = 0u64;
+        loop {
+            let page = pages.next_page(128).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            lineitem_bytes += page.iter().map(|block| block.encoded_bytes).sum::<u64>();
+        }
+        assert!(lineitem_bytes > 1024 * 1024);
+        let root = snapshot.column_object_root().unwrap();
+        let total: u64 = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(total > 1024 * 1024);
+        drop(read);
+        drop(snapshot);
+        drop(db);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        layout::POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().clear());
+        assert_eq!(
+            sql(&mut session, "SELECT k FROM point_sample WHERE id=1").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        layout::POINT_COLUMN_TRACE.with(|trace| assert_eq!(&*trace.borrow(), &[0, 1, 2, 3]));
+        assert_eq!(
+            sql(&mut session, "SELECT COUNT(*), SUM(v) FROM lineitem").rows,
+            vec![vec![Cell::Int(30000), Cell::Int(30000)]]
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT COUNT(*), SUM(v) FROM lineitem WHERE oid < 100"
+            )
+            .rows,
+            vec![vec![Cell::Int(200), Cell::Int(200)]]
+        );
+        crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+        let started = std::time::Instant::now();
+        let rows = sql(&mut session, "SELECT c.id, SUM(l.v) FROM customer c JOIN orders o ON c.id=o.cid JOIN lineitem l ON o.oid=l.oid WHERE c.id<100 GROUP BY c.id ORDER BY c.id LIMIT 10").rows;
+        let expected = (0..10)
+            .map(|i| vec![Cell::Int(i), Cell::Int(20)])
+            .collect::<Vec<_>>();
+        assert_eq!(rows, expected);
+        assert!(crate::join::BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+        println!(
+            "sealed SQL join: {blocks} manual seals, {total} bytes, {:?}",
+            started.elapsed()
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     use super::*;
-    use crate::kv::Database;
+    use crate::kv::{Database, ReadableDatabase};
     use crate::storage::{column_catalog as catalog, column_layout as layout, column_mvcc as mvcc};
     use crate::types::{Cell, Field, Schema};
+
+    #[test]
+    fn many_object_blocks_stream_under_per_block_budget() {
+        use crate::storage::{column_format as format, column_objects};
+        let dir = std::env::temp_dir().join(format!(
+            "mors-stream-blocks-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let field: Field =
+            serde_json::from_value(serde_json::json!({"name":"v","kind":"Int","nullable":false}))
+                .unwrap();
+        let schema: Schema =
+            serde_json::from_value(serde_json::json!({"fields":[field],"primary":null})).unwrap();
+        let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+        let snapshot = db.begin_read().unwrap();
+        let objects =
+            column_objects::ColumnObjects::open(snapshot.create_column_object_root().unwrap())
+                .unwrap();
+        let mut total_bytes = 0usize;
+        assert!(matches!(
+            publisher.publish(1, None, None, |tx, seq| {
+                catalog::create(tx, 1, 2, &cs)?;
+                let mut blocks = Vec::new();
+                for id in 1..=100u64 {
+                    let values: Vec<_> = (0..64)
+                        .map(|i| Cell::Int(((id - 1) * 64 + i) as i64))
+                        .collect();
+                    let ids: Vec<_> = (0..64).map(|i| Cell::UInt((id - 1) * 64 + i + 1)).collect();
+                    let versions = vec![Cell::UInt(seq); 64];
+                    let encoded = [
+                        format::encode_column(&crate::types::Kind::Uint64, 1, &ids)
+                            .unwrap()
+                            .bytes,
+                        format::encode_column(&crate::types::Kind::Uint64, 1, &versions)
+                            .unwrap()
+                            .bytes,
+                        format::encode_column(&crate::types::Kind::Int, 1, &values)
+                            .unwrap()
+                            .bytes,
+                    ];
+                    let columns: Vec<_> = encoded
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bytes)| (id, i as u32, bytes.as_slice()))
+                        .collect();
+                    let ranges = objects.persist(id, &columns, 100_000)?;
+                    catalog::mark_object_block(tx, 1, 2, id)?;
+                    let mut refs = Vec::new();
+                    for range in ranges {
+                        total_bytes += range.len as usize;
+                        tx.column_put(
+                            format::column_key(1, 2, id, range.column_id),
+                            catalog::encode_object_location(&catalog::ObjectLocation {
+                                object_id: range.object_id,
+                                block_id: id,
+                                column_id: range.column_id,
+                                offset: range.offset,
+                                len: range.len,
+                                checksum: range.checksum,
+                                directory_index: range.directory_index,
+                            })?,
+                        )?;
+                        refs.push(catalog::ColumnRef {
+                            column_id: range.column_id,
+                            bytes: range.len,
+                            checksum: range.checksum,
+                        });
+                    }
+                    blocks.push(catalog::BlockMeta {
+                        block_id: id,
+                        schema_version: 1,
+                        rows: 64,
+                        encoded_bytes: refs.iter().map(|r| r.bytes).sum(),
+                        min_sort_key: None,
+                        max_sort_key: None,
+                        coverage_token: None,
+                        statistics: None,
+                        filter: None,
+                        column_statistics: vec![],
+                        columns: refs,
+                    });
+                }
+                catalog::publish(tx, 1, 2, 0, &cs, &blocks)
+            }),
+            mvcc::CommitOutcome::Committed(1)
+        ));
+        let view = publisher.read_view().unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut count = 0usize;
+        let mut sum = 0i64;
+        let budget = 40_000;
+        assert!(total_bytes > budget);
+        scan(
+            &view,
+            1,
+            2,
+            ScanRequest {
+                schema: &schema,
+                projection: &[true],
+                predicate_columns: &[true],
+                inputs: &ScanInputs::default(),
+                budget,
+                cancel: &cancel,
+            },
+            |_| Ok(true),
+            |row| Ok(matches!(row[0], Cell::Int(n) if n % 2 == 0)),
+            |batch| {
+                for i in 0..batch.rows() {
+                    if let Cell::Int(n) = batch.row(i).value(0)?.into_cell() {
+                        count += 1;
+                        sum += n;
+                    }
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 3200);
+        assert_eq!(sum, 3200 * 3199);
+        drop(view);
+        drop(snapshot);
+        drop(objects);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn rocks_scan_point_private_and_pruned_blocks_share_identity() {
