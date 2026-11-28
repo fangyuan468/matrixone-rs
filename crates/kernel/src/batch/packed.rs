@@ -1,6 +1,8 @@
 //! Packed fixed-width vectors. The row count and logical type belong to the
 //! block header. Other representations retain their original JSON decoder.
-use super::{DecimalValue, FixedDecimal, Result, Vector, VectorData, storage};
+use super::{
+    DateColumn, DecimalColumn, DecimalValue, FixedDecimal, Result, Vector, VectorData, storage,
+};
 
 const MAGIC: u8 = 0xd2;
 const INT: u8 = 1;
@@ -34,7 +36,7 @@ fn pack<T>(
     width: usize,
     mut write: impl FnMut(&mut Vec<u8>, &T),
 ) -> Vec<u8> {
-    let masked = v.validity.contains(&false);
+    let masked = v.validity.is_some();
     let mut out = Vec::with_capacity(
         4 + v.values.len() * width
             + if masked {
@@ -45,13 +47,12 @@ fn pack<T>(
     );
     out.extend([MAGIC, tag, scale, u8::from(masked)]);
     if masked {
-        for group in v.validity.chunks(8) {
-            out.push(
-                group
-                    .iter()
-                    .enumerate()
-                    .fold(0, |bits, (i, valid)| bits | (u8::from(*valid) << i)),
-            );
+        for base in (0..v.values.len()).step_by(8) {
+            let mut byte = 0;
+            for i in 0..(v.values.len() - base).min(8) {
+                byte |= u8::from(v.is_valid(base + i)) << i;
+            }
+            out.push(byte);
         }
     }
     for value in &v.values {
@@ -66,10 +67,12 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
         Vector::UInt(v) => Some(pack(v, UINT, 0, 8, |out, v| out.extend(v.to_le_bytes()))),
         Vector::Time(v) => Some(pack(v, TIME, 0, 8, |out, v| out.extend(v.to_le_bytes()))),
         Vector::Date(v) => {
+            let legacy = v.legacy();
+            let v = &legacy;
             if v.values
                 .iter()
-                .zip(&v.validity)
-                .any(|(value, valid)| *valid && date_fields(value).is_none())
+                .enumerate()
+                .any(|(row, value)| v.is_valid(row) && date_fields(value).is_none())
             {
                 return None;
             }
@@ -78,10 +81,12 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
             }))
         }
         Vector::Decimal(v) => {
+            let legacy = v.legacy();
+            let v = &legacy;
             let mut scale = None;
             let mut narrow = true;
-            for (value, valid) in v.values.iter().zip(&v.validity) {
-                if !valid {
+            for (row, value) in v.values.iter().enumerate() {
+                if !v.is_valid(row) {
                     continue;
                 }
                 let DecimalValue::Fixed(fixed) = value else {
@@ -125,7 +130,13 @@ fn values<const N: usize, T>(
         .chunks_exact(N)
         .map(|chunk| decode(chunk.try_into().expect("fixed-width chunk")))
         .collect();
-    VectorData { values, validity }
+    let mut vector = VectorData {
+        values,
+        validity: None,
+        legacy_validity: Default::default(),
+    };
+    vector.set_validity(&validity);
+    vector
 }
 
 pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Option<Vector>> {
@@ -171,10 +182,12 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
         INT => Vector::Int(values(data, validity, i64::from_le_bytes)),
         UINT => Vector::UInt(values(data, validity, u64::from_le_bytes)),
         TIME => Vector::Time(values(data, validity, i64::from_le_bytes)),
-        DEC64 => Vector::Decimal(values(data, validity, |b| {
+        DEC64 => Vector::Decimal(DecimalColumn::Legacy(values(data, validity, |b| {
             fixed(i128::from(i64::from_le_bytes(b)))
-        })),
-        DEC128 => Vector::Decimal(values(data, validity, |b| fixed(i128::from_le_bytes(b)))),
+        }))),
+        DEC128 => Vector::Decimal(DecimalColumn::Legacy(values(data, validity, |b| {
+            fixed(i128::from_le_bytes(b))
+        }))),
         DATE => {
             let mut dates = Vec::with_capacity(rows);
             for (fields, valid) in data.chunks_exact(4).zip(&validity) {
@@ -195,10 +208,13 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
                 }
                 dates.push(date);
             }
-            Vector::Date(VectorData {
+            let mut vector = VectorData {
                 values: dates,
-                validity,
-            })
+                validity: None,
+                legacy_validity: Default::default(),
+            };
+            vector.set_validity(&validity);
+            Vector::Date(DateColumn::Legacy(vector))
         }
         _ => unreachable!(),
     }))
@@ -209,16 +225,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn integer_bitmap_matches_legacy_bytes_across_word_boundaries() {
+        for mode in 0..3 {
+            let mut data = VectorData::<i64>::new(130);
+            for row in 0..130 {
+                let valid = match mode {
+                    0 => true,
+                    1 => ![0, 63, 64, 129].contains(&row),
+                    _ => false,
+                };
+                data.push(valid.then_some(row as i64));
+            }
+            let column = Vector::Int(data);
+            let encoded = encode(&column).unwrap();
+            assert_eq!(&encoded[..4], &[MAGIC, INT, 0, u8::from(mode != 0)]);
+            if mode == 1 {
+                assert_eq!(encoded[4], 0xfe);
+                assert_eq!(encoded[11], 0x7f);
+                assert_eq!(encoded[12], 0xfe);
+                assert_eq!(encoded[20], 0x01);
+            }
+            let Vector::Int(decoded) = decode(&column, &encoded, 130).unwrap().unwrap() else {
+                panic!()
+            };
+            for row in 0..130 {
+                let valid = match mode {
+                    0 => true,
+                    1 => ![0, 63, 64, 129].contains(&row),
+                    _ => false,
+                };
+                assert_eq!(
+                    decoded.get(row).unwrap().copied(),
+                    valid.then_some(row as i64)
+                );
+            }
+            assert_eq!(decoded.validity.is_none(), mode == 0);
+        }
+    }
+
+    #[test]
     fn date_blocks_preserve_text_nulls_and_reject_invalid_encoding() {
         let mut input = VectorData::new(5);
         input.push(None);
         for value in ["0001-01-01", "2024-02-29", "9999-12-31", "0000-00-00"] {
             input.push(Some(value.to_owned()));
         }
-        let column = Vector::Date(input);
+        let column = Vector::Date(DateColumn::Legacy(input));
         let encoded = encode(&column).unwrap();
         assert_eq!(encoded.len(), 4 + 1 + 4 * 5);
-        let Vector::Date(out) = decode(&column, &encoded, 5).unwrap().unwrap() else {
+        let Vector::Date(DateColumn::Legacy(out)) = decode(&column, &encoded, 5).unwrap().unwrap()
+        else {
             panic!()
         };
         assert!(out.get(0).unwrap().is_none());
@@ -235,7 +291,7 @@ mod tests {
 
         let mut unusual = VectorData::new(1);
         unusual.push(Some("2024-2-29".to_owned()));
-        assert!(encode(&Vector::Date(unusual)).is_none());
+        assert!(encode(&Vector::Date(DateColumn::Legacy(unusual))).is_none());
     }
 
     #[test]
@@ -247,9 +303,11 @@ mod tests {
                 coefficient,
                 scale: 3,
             })));
-            let column = Vector::Decimal(input);
+            let column = Vector::Decimal(DecimalColumn::Legacy(input));
             let bytes = encode(&column).unwrap();
-            let Vector::Decimal(out) = decode(&column, &bytes, 2).unwrap().unwrap() else {
+            let Vector::Decimal(DecimalColumn::Legacy(out)) =
+                decode(&column, &bytes, 2).unwrap().unwrap()
+            else {
                 panic!()
             };
             assert!(out.get(0).unwrap().is_none());
@@ -266,6 +324,6 @@ mod tests {
                 scale,
             })));
         }
-        assert!(encode(&Vector::Decimal(input)).is_none());
+        assert!(encode(&Vector::Decimal(DecimalColumn::Legacy(input))).is_none());
     }
 }

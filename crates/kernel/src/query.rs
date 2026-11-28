@@ -915,7 +915,7 @@ where
                             batch_selection.as_ref().map_or_else(Vec::new, |filter| {
                                 filter.column_prune(schema_ref, context)
                             });
-                        if plan.has_groups() {
+                        if plan.has_groups() || plan.vector_batch_support() {
                             let result = plan.execute_group_batches(
                                 |input| {
                                     view.for_each_batch(

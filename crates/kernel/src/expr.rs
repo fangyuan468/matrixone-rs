@@ -1027,6 +1027,7 @@ impl CompiledFilter {
     fn raw_comparable(left: &Kind, right: &Kind) -> bool {
         let exact_numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
         (exact_numeric(left) && exact_numeric(right))
+            || (matches!(left, Kind::Float) && matches!(right, Kind::Float))
             || (left.is_text() && right.is_text())
             || (left == right && matches!(left, Kind::Date))
     }
@@ -1070,10 +1071,23 @@ impl CompiledFilter {
             CompiledFilterKind::InList { value, list, .. } => {
                 value.batch_support() && list.iter().all(CompiledExpr::batch_support)
             }
-            CompiledFilterKind::InSubquery { .. }
-            | CompiledFilterKind::ExistsFilter { .. }
-            | CompiledFilterKind::Other(_) => false,
+            CompiledFilterKind::Other(expr) => Self::null_column(expr).is_some(),
+            CompiledFilterKind::InSubquery { .. } | CompiledFilterKind::ExistsFilter { .. } => {
+                false
+            }
         }
+    }
+
+    fn null_column(expr: &Expr) -> Option<(&str, bool)> {
+        let (expr, negated) = match crate::bind::unparenthesized(expr) {
+            Expr::IsNull(expr) => (expr, false),
+            Expr::IsNotNull(expr) => (expr, true),
+            _ => return None,
+        };
+        let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        Some((&name.value, negated))
     }
 
     // WHERE conjuncts can use bounded semi/anti and scalar MARK batches.
@@ -1157,7 +1171,7 @@ impl CompiledFilter {
         schema: Option<&Schema>,
         context: EvalContext<'_>,
     ) -> Result<Vec<u32>> {
-        if let Some(selected) = self.select_signed_filter(batch) {
+        if let Some(selected) = self.select_vector_filter(batch, schema, context) {
             return Ok(selected);
         }
         if self.has_batch_subquery() {
@@ -1175,6 +1189,83 @@ impl CompiledFilter {
             }
         }
         Ok(selected)
+    }
+
+    fn select_vector_filter(
+        &self,
+        batch: &crate::batch::DataBatch,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Option<Vec<u32>> {
+        if let Some(selected) = self.select_signed_filter(batch) {
+            return Some(selected);
+        }
+        if let Some(selected) = self.select_ordered_filter(batch) {
+            return Some(selected);
+        }
+        if let CompiledFilterKind::Other(expr) = &self.kind {
+            let (name, negated) = Self::null_column(expr)?;
+            let column = field_index(schema?, name).ok()?;
+            return batch.select_null_values(column, negated);
+        }
+        if let CompiledFilterKind::Date(date) = &self.kind {
+            if batch.rows() == 0 {
+                return Some(Vec::new());
+            }
+            if date.constant.get().is_none() {
+                let (constant, column) = if date.column_on_left {
+                    (&date.right, &date.left)
+                } else {
+                    (&date.left, &date.right)
+                };
+                let value = comparison_value(constant, column, schema, &[], context).ok()?;
+                let _ = date.constant.set(value);
+            }
+            let Cell::Date(constant) = date.constant.get()? else {
+                return None;
+            };
+            let constant = crate::batch::canonical_date_days(constant)?;
+            return batch.select_date_days(date.column, |value| {
+                let order = if date.column_on_left {
+                    value.cmp(&constant)
+                } else {
+                    constant.cmp(&value)
+                };
+                match date.op {
+                    BinaryOperator::Eq => order.is_eq(),
+                    BinaryOperator::NotEq => !order.is_eq(),
+                    BinaryOperator::Lt => order.is_lt(),
+                    BinaryOperator::LtEq => !order.is_gt(),
+                    BinaryOperator::Gt => order.is_gt(),
+                    BinaryOperator::GtEq => !order.is_lt(),
+                    _ => unreachable!("compiled DATE comparison operator"),
+                }
+            });
+        }
+        if let CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) = &self.kind {
+            let and = matches!(&self.kind, CompiledFilterKind::And(_));
+            let mut mask = vec![and; batch.rows()];
+            for operand in operands {
+                let mut child = vec![false; batch.rows()];
+                for row in operand.select_vector_filter(batch, schema, context)? {
+                    child[row as usize] = true;
+                }
+                for (value, child) in mask.iter_mut().zip(child) {
+                    if and {
+                        *value &= child;
+                    } else {
+                        *value |= child;
+                    }
+                }
+            }
+            return Some(
+                mask.into_iter()
+                    .enumerate()
+                    .filter_map(|(row, value)| value.then_some(row as u32))
+                    .collect(),
+            );
+        }
+        None
     }
 
     // Only combine pure signed column predicates and constants. Arbitrary expressions
@@ -1199,7 +1290,7 @@ impl CompiledFilter {
                 _ => None,
             };
             if let Some((column, value, reversed)) = operands
-                && let Some((values, valid)) = batch.signed_column(column)
+                && let Some((values, valid)) = batch.signed_column_bits(column)
                 && let Some(selected) = Self::select_signed(values, valid, value, op, reversed)
             {
                 return Some(selected);
@@ -1219,7 +1310,7 @@ impl CompiledFilter {
                 },
             negated,
         } = &self.kind
-            && let Some((values, valid)) = batch.signed_column(*column)
+            && let Some((values, valid)) = batch.signed_column_bits(*column)
         {
             return Some(Self::select_signed_where(values, valid, |value| {
                 (value >= *low && value <= *high) ^ *negated
@@ -1230,7 +1321,7 @@ impl CompiledFilter {
             list,
             negated,
         } = &self.kind
-            && let Some((values, valid)) = batch.signed_column(*column)
+            && let Some((values, valid)) = batch.signed_column_bits(*column)
         {
             let mut members = Vec::with_capacity(list.len());
             let mut has_null = false;
@@ -1250,6 +1341,9 @@ impl CompiledFilter {
                 let found = members.contains(&value);
                 if *negated { !found && !has_null } else { found }
             }));
+        }
+        if let Some(selected) = self.select_decimal_filter(batch) {
+            return Some(selected);
         }
         if let CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) = &self.kind {
             let and = matches!(&self.kind, CompiledFilterKind::And(_));
@@ -1278,21 +1372,190 @@ impl CompiledFilter {
         None
     }
 
+    fn select_ordered_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
+        use crate::batch::BatchValue;
+        fn constant(expr: &CompiledExpr) -> Option<BatchValue<'_>> {
+            let CompiledExpr::Constant { value, .. } = expr else {
+                return None;
+            };
+            Some(BatchValue::from_cell(value))
+        }
+        fn order(left: BatchValue<'_>, right: BatchValue<'_>) -> Option<Ordering> {
+            match (left, right) {
+                (BatchValue::UInt(a), BatchValue::UInt(b)) => Some(a.cmp(&b)),
+                (BatchValue::UInt(a), BatchValue::Int(b)) => {
+                    Some(u64::try_from(b).map_or(Ordering::Greater, |b| a.cmp(&b)))
+                }
+                (BatchValue::Float(a), BatchValue::Float(b)) => a.partial_cmp(&b),
+                (BatchValue::DateDays(a), BatchValue::Date(b)) => {
+                    Some(a.cmp(&crate::batch::canonical_date_days(b)?))
+                }
+                (BatchValue::DateDays(a), BatchValue::DateDays(b)) => Some(a.cmp(&b)),
+                (BatchValue::Text(a), BatchValue::Text(b)) => Some(a.cmp(b)),
+                _ => None,
+            }
+        }
+        fn test(order: Ordering, op: &BinaryOperator) -> Option<bool> {
+            Some(match op {
+                BinaryOperator::Eq => order.is_eq(),
+                BinaryOperator::NotEq => !order.is_eq(),
+                BinaryOperator::Lt => order.is_lt(),
+                BinaryOperator::LtEq => !order.is_gt(),
+                BinaryOperator::Gt => order.is_gt(),
+                BinaryOperator::GtEq => !order.is_lt(),
+                _ => return None,
+            })
+        }
+        match &self.kind {
+            CompiledFilterKind::Comparison { left, right, op } => {
+                let (column, value, reversed) = match (left, right) {
+                    (CompiledExpr::Column(column), right) => (*column, constant(right)?, false),
+                    (left, CompiledExpr::Column(column)) => (*column, constant(left)?, true),
+                    _ => return None,
+                };
+                if !Self::comparison_operator(op) {
+                    return None;
+                }
+                batch.select_ordered_values(column, |item| {
+                    let ord = order(item, value)?;
+                    test(if reversed { ord.reverse() } else { ord }, op)
+                })
+            }
+            CompiledFilterKind::Between {
+                value: CompiledExpr::Column(column),
+                low,
+                high,
+                negated,
+            } => {
+                let low = constant(low)?;
+                let high = constant(high)?;
+                batch.select_ordered_values(*column, |item| {
+                    Some((!order(item, low)?.is_lt() && !order(item, high)?.is_gt()) ^ negated)
+                })
+            }
+            CompiledFilterKind::InList {
+                value: CompiledExpr::Column(column),
+                list,
+                negated,
+            } => {
+                let mut values = Vec::with_capacity(list.len());
+                let mut has_null = false;
+                for item in list {
+                    let item = constant(item)?;
+                    if item.is_null() {
+                        has_null = true;
+                    } else {
+                        values.push(item);
+                    }
+                }
+                batch.select_ordered_values(*column, |item| {
+                    let mut found = false;
+                    for &value in &values {
+                        found |= order(item, value)?.is_eq();
+                    }
+                    Some(if *negated { !found && !has_null } else { found })
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn select_decimal_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
+        use crate::decimal::{FixedDecimal, compare_fixed};
+        fn constant(expr: &CompiledExpr) -> Option<FixedDecimal> {
+            let CompiledExpr::Constant { value, .. } = expr else {
+                return None;
+            };
+            FixedDecimal::from_cell(value)
+        }
+        fn test(order: Ordering, op: &BinaryOperator) -> Option<bool> {
+            Some(match op {
+                BinaryOperator::Eq => order.is_eq(),
+                BinaryOperator::NotEq => !order.is_eq(),
+                BinaryOperator::Lt => order.is_lt(),
+                BinaryOperator::LtEq => !order.is_gt(),
+                BinaryOperator::Gt => order.is_gt(),
+                BinaryOperator::GtEq => !order.is_lt(),
+                _ => return None,
+            })
+        }
+        match &self.kind {
+            CompiledFilterKind::Comparison { left, right, op } => {
+                let (column, value, reversed) = match (left, right) {
+                    (CompiledExpr::Column(column), right) => (*column, constant(right)?, false),
+                    (left, CompiledExpr::Column(column)) => (*column, constant(left)?, true),
+                    _ => return None,
+                };
+                if !Self::comparison_operator(op) {
+                    return None;
+                }
+                batch.select_fixed_decimal(column, |item| {
+                    let order = compare_fixed(item, value)?;
+                    test(if reversed { order.reverse() } else { order }, op)
+                })
+            }
+            CompiledFilterKind::Between {
+                value: CompiledExpr::Column(column),
+                low,
+                high,
+                negated,
+            } => {
+                let low = constant(low)?;
+                let high = constant(high)?;
+                batch.select_fixed_decimal(*column, |item| {
+                    Some(
+                        (!compare_fixed(item, low)?.is_lt() && !compare_fixed(item, high)?.is_gt())
+                            ^ negated,
+                    )
+                })
+            }
+            CompiledFilterKind::InList {
+                value: CompiledExpr::Column(column),
+                list,
+                negated,
+            } => {
+                let mut values = Vec::with_capacity(list.len());
+                let mut has_null = false;
+                for item in list {
+                    if matches!(
+                        item,
+                        CompiledExpr::Constant {
+                            value: Cell::Null,
+                            ..
+                        }
+                    ) {
+                        has_null = true;
+                    } else {
+                        values.push(constant(item)?);
+                    }
+                }
+                batch.select_fixed_decimal(*column, |item| {
+                    let mut found = false;
+                    for &value in &values {
+                        found |= compare_fixed(item, value)?.is_eq();
+                    }
+                    Some(if *negated { !found && !has_null } else { found })
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn select_signed_where(
         values: &[i64],
-        valid: &[bool],
+        valid: Option<&[u64]>,
         predicate: impl Fn(i64) -> bool,
     ) -> Vec<u32> {
         let mut selected = Vec::with_capacity(values.len());
-        if valid.iter().all(|value| *value) {
+        if let Some(valid) = valid {
             for (row, &value) in values.iter().enumerate() {
-                if predicate(value) {
+                if valid[row / 64] & (1 << (row % 64)) != 0 && predicate(value) {
                     selected.push(row as u32);
                 }
             }
         } else {
-            for (row, (&value, &valid)) in values.iter().zip(valid).enumerate() {
-                if valid && predicate(value) {
+            for (row, &value) in values.iter().enumerate() {
+                if predicate(value) {
                     selected.push(row as u32);
                 }
             }
@@ -1302,24 +1565,23 @@ impl CompiledFilter {
 
     fn select_signed(
         values: &[i64],
-        valid: &[bool],
+        valid: Option<&[u64]>,
         constant: i64,
         op: &BinaryOperator,
         reversed: bool,
     ) -> Option<Vec<u32>> {
         let mut selected = Vec::with_capacity(values.len());
-        let no_nulls = valid.iter().all(|value| *value);
         macro_rules! collect {
             ($operator:tt) => {{
-                if no_nulls {
+                if let Some(valid) = valid {
                     for (index, value) in values.iter().enumerate() {
-                        if *value $operator constant {
+                        if valid[index / 64] & (1 << (index % 64)) != 0 && *value $operator constant {
                             selected.push(index as u32);
                         }
                     }
                 } else {
-                    for (index, (value, valid)) in values.iter().zip(valid).enumerate() {
-                        if *valid && *value $operator constant {
+                    for (index, value) in values.iter().enumerate() {
+                        if *value $operator constant {
                             selected.push(index as u32);
                         }
                     }
@@ -1529,6 +1791,11 @@ impl CompiledFilter {
                 } else {
                     Ok(Some(*negated))
                 }
+            }
+            CompiledFilterKind::Other(expr) if Self::null_column(expr).is_some() => {
+                let (name, negated) = Self::null_column(expr).unwrap();
+                let index = field_index(schema.ok_or_else(|| bad("missing batch schema"))?, name)?;
+                Ok(Some(row.value(index)?.is_null() != negated))
             }
             CompiledFilterKind::InSubquery { .. }
             | CompiledFilterKind::ExistsFilter { .. }
@@ -3578,6 +3845,12 @@ mod compact_filter_tests {
             BinaryOperator::GtEq,
         ];
         for valid in [[true; 5], [true, false, true, false, true], [false; 5]] {
+            let bits = valid
+                .iter()
+                .enumerate()
+                .fold(0u64, |bits, (i, value)| bits | (u64::from(*value) << i));
+            let words = [bits];
+            let mask = (!valid.iter().all(|v| *v)).then_some(words.as_slice());
             for constant in [i64::MIN, 0, i64::MAX] {
                 for op in &operators {
                     for reversed in [false, true] {
@@ -3603,7 +3876,7 @@ mod compact_filter_tests {
                             })
                             .collect();
                         assert_eq!(
-                            CompiledFilter::select_signed(&values, &valid, constant, op, reversed),
+                            CompiledFilter::select_signed(&values, mask, constant, op, reversed),
                             Some(expected)
                         );
                     }
@@ -3611,8 +3884,7 @@ mod compact_filter_tests {
             }
         }
         assert!(
-            CompiledFilter::select_signed(&values, &[true; 5], 0, &BinaryOperator::Plus, false)
-                .is_none()
+            CompiledFilter::select_signed(&values, None, 0, &BinaryOperator::Plus, false).is_none()
         );
     }
 
@@ -3819,6 +4091,250 @@ mod compact_filter_tests {
                     .collect();
                 assert_eq!(filter.select_signed_filter(&batch), Some(expected));
             }
+        }
+
+        let mut decimal_schema = schema.clone();
+        decimal_schema.fields[0].kind = Kind::Decimal(38, 2);
+        let mut decimals = crate::batch::DataBatch::new_empty(&decimal_schema, None).unwrap();
+        for value in [
+            Cell::Decimal("-12.30".into()),
+            Cell::Null,
+            Cell::Decimal("0.00".into()),
+            Cell::Decimal("7.10".into()),
+        ] {
+            decimals.push_projected_value(0, &value).unwrap();
+            decimals.finish_projected_row();
+        }
+        let make = |value: &str| constant(Cell::Decimal(value.into()));
+        let filters = vec![
+            CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Comparison {
+                    left: CompiledExpr::Column(0),
+                    right: make("-12.3"),
+                    op: BinaryOperator::Eq,
+                },
+            },
+            CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Between {
+                    value: CompiledExpr::Column(0),
+                    low: make("-12.30"),
+                    high: make("7.1"),
+                    negated: false,
+                },
+            },
+            CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::InList {
+                    value: CompiledExpr::Column(0),
+                    list: vec![make("7.10"), constant(Cell::Null)],
+                    negated: true,
+                },
+            },
+            CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Or(vec![
+                    CompiledFilter {
+                        source: None,
+                        kind: CompiledFilterKind::Comparison {
+                            left: make("0.00"),
+                            right: CompiledExpr::Column(0),
+                            op: BinaryOperator::Gt,
+                        },
+                    },
+                    CompiledFilter {
+                        source: None,
+                        kind: CompiledFilterKind::Comparison {
+                            left: CompiledExpr::Column(0),
+                            right: make("7.10"),
+                            op: BinaryOperator::Eq,
+                        },
+                    },
+                ]),
+            },
+        ];
+        for filter in filters {
+            let expected: Vec<_> = (0..decimals.rows())
+                .filter_map(|row| {
+                    (filter
+                        .eval_batch(Some(&decimal_schema), decimals.row(row), context)
+                        .unwrap()
+                        == Some(true))
+                    .then_some(row as u32)
+                })
+                .collect();
+            assert_eq!(filter.select_signed_filter(&decimals), Some(expected));
+        }
+        let overflow = CompiledFilter {
+            source: None,
+            kind: CompiledFilterKind::Comparison {
+                left: CompiledExpr::Column(0),
+                right: make("0.00000000000000000000000000000000000001"),
+                op: BinaryOperator::Lt,
+            },
+        };
+        assert!(overflow.select_signed_filter(&decimals).is_none());
+        let expected: Vec<_> = (0..decimals.rows())
+            .filter_map(|row| {
+                (overflow
+                    .eval_batch(Some(&decimal_schema), decimals.row(row), context)
+                    .unwrap()
+                    == Some(true))
+                .then_some(row as u32)
+            })
+            .collect();
+        assert_eq!(
+            overflow
+                .select_batch(&decimals, Some(&decimal_schema), context)
+                .unwrap(),
+            expected
+        );
+
+        for (kind, values, constants) in [
+            (
+                Kind::Uint64,
+                vec![Cell::UInt(0), Cell::Null, Cell::UInt(u64::MAX)],
+                vec![Cell::Int(-1), Cell::UInt(u64::MAX)],
+            ),
+            (
+                Kind::Float,
+                vec![Cell::Float(-1.5), Cell::Null, Cell::Float(0.5)],
+                vec![Cell::Float(-1.5), Cell::Float(2.0)],
+            ),
+            (
+                Kind::Varchar(32),
+                vec![
+                    Cell::Text("alpha".into()),
+                    Cell::Null,
+                    Cell::Text("longer than twelve bytes".into()),
+                ],
+                vec![Cell::Text("alpha".into()), Cell::Text("z".into())],
+            ),
+        ] {
+            let mut typed_schema = schema.clone();
+            typed_schema.fields[0].kind = kind;
+            let mut typed = crate::batch::DataBatch::new_empty(&typed_schema, None).unwrap();
+            for value in values {
+                typed.push_projected_value(0, &value).unwrap();
+                typed.finish_projected_row();
+            }
+            let mut filters = Vec::new();
+            for op in [
+                BinaryOperator::Eq,
+                BinaryOperator::NotEq,
+                BinaryOperator::Lt,
+                BinaryOperator::LtEq,
+                BinaryOperator::Gt,
+                BinaryOperator::GtEq,
+            ] {
+                for reversed in [false, true] {
+                    let column = CompiledExpr::Column(0);
+                    let constant = constant(constants[0].clone());
+                    let (left, right) = if reversed {
+                        (constant, column)
+                    } else {
+                        (column, constant)
+                    };
+                    filters.push(CompiledFilter {
+                        source: None,
+                        kind: CompiledFilterKind::Comparison {
+                            left,
+                            right,
+                            op: op.clone(),
+                        },
+                    });
+                }
+            }
+            filters.push(CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Between {
+                    value: CompiledExpr::Column(0),
+                    low: constant(constants[0].clone()),
+                    high: constant(constants[1].clone()),
+                    negated: false,
+                },
+            });
+            filters.push(CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::InList {
+                    value: CompiledExpr::Column(0),
+                    list: vec![constant(constants[0].clone()), constant(Cell::Null)],
+                    negated: true,
+                },
+            });
+            filters.push(CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Other(Expr::IsNull(Box::new(Expr::Identifier(
+                    Ident::new("v"),
+                )))),
+            });
+            filters.push(CompiledFilter {
+                source: None,
+                kind: CompiledFilterKind::Other(Expr::IsNotNull(Box::new(Expr::Identifier(
+                    Ident::new("v"),
+                )))),
+            });
+            for filter in filters {
+                let expected: Vec<_> = (0..typed.rows())
+                    .filter_map(|row| {
+                        (filter
+                            .eval_batch(Some(&typed_schema), typed.row(row), context)
+                            .unwrap()
+                            == Some(true))
+                        .then_some(row as u32)
+                    })
+                    .collect();
+                assert_eq!(
+                    filter.select_vector_filter(&typed, Some(&typed_schema), context),
+                    Some(expected)
+                );
+            }
+        }
+
+        let mut date_schema = schema.clone();
+        date_schema.fields[0].kind = Kind::Date;
+        let mut dates = crate::batch::DataBatch::new_empty(&date_schema, None).unwrap();
+        for value in [
+            Cell::Date("1998-08-10".into()),
+            Cell::Null,
+            Cell::Date("1998-08-11".into()),
+            Cell::Date("1998-12-01".into()),
+        ] {
+            dates.push_projected_value(0, &value).unwrap();
+            dates.finish_projected_row();
+        }
+        for sql in [
+            "SELECT v FROM t WHERE v >= DATE '1998-12-01' - INTERVAL '112' DAY",
+            "SELECT v FROM t WHERE v < DATE '1998-12-01' OR v = DATE '1998-12-01'",
+        ] {
+            let mut statements =
+                sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::MySqlDialect {}, sql)
+                    .unwrap();
+            let sqlparser::ast::Statement::Query(query) = statements.remove(0) else {
+                panic!()
+            };
+            let sqlparser::ast::SetExpr::Select(select) = *query.body else {
+                panic!()
+            };
+            let filter = CompiledFilter::compile(
+                select.selection.as_ref().unwrap(),
+                Some(&date_schema),
+                context,
+            );
+            let expected: Vec<_> = (0..dates.rows())
+                .filter_map(|row| {
+                    (filter
+                        .eval_batch(Some(&date_schema), dates.row(row), context)
+                        .unwrap()
+                        == Some(true))
+                    .then_some(row as u32)
+                })
+                .collect();
+            assert_eq!(
+                filter.select_vector_filter(&dates, Some(&date_schema), context),
+                Some(expected)
+            );
         }
     }
 }

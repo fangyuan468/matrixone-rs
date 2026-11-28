@@ -4398,10 +4398,12 @@ fn execute_node(
                         batch_count += 1;
                         input_rows += batch.rows();
                         if let [column] = prefilter.columns.as_slice()
-                            && let Some((values, valid)) = batch.signed_column(*column)
+                            && let Some((values, valid)) = batch.signed_column_bits(*column)
                         {
-                            for (offset, (&value, &valid)) in values.iter().zip(valid).enumerate() {
-                                if valid {
+                            for (offset, &value) in values.iter().enumerate() {
+                                if valid.is_none_or(|bits| {
+                                    bits[offset / 64] & (1 << (offset % 64)) != 0
+                                }) {
                                     let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
                                     selections[offset] = table.get(&key).map(Vec::as_slice);
                                 }
