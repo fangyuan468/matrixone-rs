@@ -588,6 +588,98 @@ fn column_view_and_insert_select_sources() {
 }
 
 #[test]
+fn column_insert_select_commit_rollback_and_duplicate() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-insert-select-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut writer = engine.session();
+    let mut reader = engine.session();
+    sql(&mut writer, "CREATE TABLE src(id INT PRIMARY KEY, v INT)");
+    sql(
+        &mut writer,
+        "CREATE TABLE dst(id INT PRIMARY KEY, v INT, UNIQUE KEY uv(v))",
+    );
+    sql(&mut writer, "INSERT INTO src VALUES (1,10),(2,20)");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO dst SELECT id,v FROM src");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut writer, "ROLLBACK");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "INSERT INTO dst SELECT id,v FROM src");
+    sql(&mut writer, "COMMIT");
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        writer
+            .execute("INSERT INTO dst SELECT id+10,v FROM src", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(
+        &mut writer,
+        "CREATE TABLE auto_dst(id INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+    );
+    sql(&mut writer, "INSERT INTO auto_dst(v) SELECT v FROM src");
+    assert_eq!(
+        sql(&mut writer, "SELECT COUNT(*),MIN(id),MAX(id) FROM auto_dst").rows,
+        vec![vec![Cell::Int(2), Cell::Int(1), Cell::Int(2)]]
+    );
+    sql(
+        &mut writer,
+        "CREATE TABLE conflict(id INT PRIMARY KEY, v INT)",
+    );
+    sql(&mut writer, "INSERT INTO conflict VALUES (2,99)");
+    assert_eq!(
+        writer
+            .execute("INSERT INTO conflict SELECT id,v FROM src", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut writer, "SELECT id,v FROM conflict").rows,
+        vec![vec![Cell::Int(2), Cell::Int(99)]]
+    );
+    assert!(
+        writer
+            .execute("CREATE TABLE inferred AS SELECT id,v FROM src", &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        writer
+            .execute("INSERT INTO dst SELECT id,v FROM src", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut reader, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_sql_transaction_update_delete_and_reopen() {
     use crate::storage::column_format::{KeyKind, table_prefix};
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

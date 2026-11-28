@@ -4231,10 +4231,12 @@ fn execute_with_columns(
                             || (!load_input
                                 && !insert.source.as_ref().is_some_and(|source| {
                                     matches!(source.body.as_ref(), SetExpr::Values(_))
+                                        || (matches!(source.body.as_ref(), SetExpr::Select(_))
+                                            && selected_rows.is_some())
                                 })))
                     {
                         return Err(Error::unsupported(
-                            "column candidate supports INSERT VALUES only",
+                            "column candidate supports ordinary INSERT only",
                         ));
                     }
                     let indices = insert_assignments(insert, &schema, context)?;
