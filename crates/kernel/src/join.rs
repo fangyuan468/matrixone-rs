@@ -63,6 +63,7 @@ fn batch_probe_enabled() -> bool {
     #[cfg(test)]
     {
         BATCH_PROBE_DISABLED.with(|disabled| !disabled.get())
+            && !crate::exec_guard::batch_probe_disabled()
     }
     #[cfg(not(test))]
     {
@@ -3057,6 +3058,10 @@ struct ProbePrefilter<'a> {
 
 impl ProbePrefilter<'_> {
     fn date_may_match(&self, zones: &[Option<(String, String)>]) -> bool {
+        #[cfg(test)]
+        if crate::exec_guard::block_pruning_disabled() {
+            return true;
+        }
         let may_match = self.date_range.is_none_or(|(column, low, high)| {
             zones
                 .get(column)
@@ -3066,6 +3071,7 @@ impl ProbePrefilter<'_> {
         #[cfg(test)]
         if !may_match {
             RUNTIME_BLOCK_TRACE.with(|count| count.set(count.get() + 1));
+            crate::exec_guard::record_rf_pruned_block();
         }
         may_match
     }
@@ -4166,9 +4172,9 @@ fn execute_node(
                     .map(|source| source.alias.clone())
                     .collect()
             };
-            trace
-                .borrow_mut()
-                .push((aliases(build_node), aliases(probe_node)));
+            let build: Vec<String> = aliases(build_node);
+            crate::exec_guard::record_hash_build(build.clone());
+            trace.borrow_mut().push((build, aliases(probe_node)));
         });
         let (build_columns, probe_columns) = if build_right {
             (&plan.right, &plan.left)
@@ -4189,10 +4195,18 @@ fn execute_node(
             && let Input::Stored(name, false) = &inputs[index]
             && view.virtual_system_table(name)?.is_none()
         {
-            check_cancel(cancel)?;
             #[cfg(test)]
-            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
-            return Ok(true);
+            if !crate::exec_guard::runtime_filter_disabled() {
+                check_cancel(cancel)?;
+                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().0 += 1);
+                crate::exec_guard::record_rf_drop_op();
+                return Ok(true);
+            }
+            #[cfg(not(test))]
+            {
+                check_cancel(cancel)?;
+                return Ok(true);
+            }
         }
         // Once built, the hash table gives the exact number of distinct,
         // non-NULL build keys. Probe row count remains the general heuristic;
@@ -4205,6 +4219,10 @@ fn execute_node(
             && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
+        #[cfg(test)]
+        if crate::exec_guard::runtime_filter_disabled() {
+            probe_prefilter = None;
+        }
         if let Some(prefilter) = &probe_prefilter
             && let Some(ndv) = complete_probe_ndv(
                 probe_node, inputs, sources, scan_stats, prefilter, view, cancel,
@@ -4214,14 +4232,21 @@ fn execute_node(
             probe_prefilter = None;
         }
         #[cfg(test)]
-        RUNTIME_FILTER_TRACE.with(|trace| {
-            let mut trace = trace.borrow_mut();
+        {
+            RUNTIME_FILTER_TRACE.with(|trace| {
+                let mut trace = trace.borrow_mut();
+                if probe_prefilter.is_some() {
+                    trace.1 += 1;
+                } else {
+                    trace.2 += 1;
+                }
+            });
             if probe_prefilter.is_some() {
-                trace.1 += 1;
+                crate::exec_guard::record_rf_in_op();
             } else {
-                trace.2 += 1;
+                crate::exec_guard::record_rf_unfiltered_op();
             }
-        });
+        }
         // Outer joins must retain every probe row; this mapping is used only
         // to locate key columns and never filters the scan.
         let outer_batch_keys = (!matches!(mode, Mode::Inner)
@@ -4433,7 +4458,10 @@ fn execute_node(
                                 continue;
                             }
                             #[cfg(test)]
-                            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                            {
+                                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                                crate::exec_guard::record_rf_probe_rows(1);
+                            }
                             let mut any = false;
                             for &index in bucket.unwrap_or(&[]) {
                                 let build = &build_rows[index];
@@ -4513,12 +4541,15 @@ fn execute_node(
                 #[cfg(test)]
                 BATCH_LEAF_FILTER_TRACE.with(|trace| trace.set(trace.get() + typed_filter_rows));
                 #[cfg(test)]
-                BATCH_PROBE_TRACE.with(|trace| {
-                    let mut trace = trace.borrow_mut();
-                    trace.0 += batch_count;
-                    trace.1 += input_rows;
-                    trace.2 += materialized;
-                });
+                {
+                    BATCH_PROBE_TRACE.with(|trace| {
+                        let mut trace = trace.borrow_mut();
+                        trace.0 += batch_count;
+                        trace.1 += input_rows;
+                        trace.2 += materialized;
+                    });
+                    crate::exec_guard::record_batch_probe(batch_count, input_rows, materialized);
+                }
                 if crate::batch::telemetry_enabled() {
                     let query_id = crate::batch::telemetry_query_id();
                     eprintln!(
@@ -4800,7 +4831,10 @@ fn execute_node(
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
                 #[cfg(test)]
-                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                {
+                    RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                    crate::exec_guard::record_rf_probe_rows(1);
+                }
                 let mut any = false;
                 if let Some(key) = hash_key(&probe, probe_columns)?
                     && let Some(bucket) = table.get(&key)
@@ -5303,9 +5337,9 @@ fn select_impl(
     }
     #[cfg(test)]
     if !prepare {
-        JOIN_ORDER_TRACE.with(|trace| {
-            *trace.borrow_mut() = sources.iter().map(|source| source.alias.clone()).collect()
-        });
+        let order: Vec<String> = sources.iter().map(|source| source.alias.clone()).collect();
+        JOIN_ORDER_TRACE.with(|trace| *trace.borrow_mut() = order.clone());
+        crate::exec_guard::set_join_source_order(order);
     }
     let query = &normalized;
     let scope_columns = outer_columns(&sources);
@@ -5896,6 +5930,9 @@ fn select_impl(
             && batch_filter
                 .as_ref()
                 .is_none_or(|filter| filter.batch_where_support());
+        #[cfg(test)]
+        let batch_group =
+            batch_group && !crate::exec_guard::batch_aggregate_disabled() && batch_probe_enabled();
         return crate::query::json_result_metadata(
             &rewritten,
             Some(&combined),
@@ -5916,8 +5953,11 @@ fn select_impl(
                                 input(
                                     Some(&mut |batch| {
                                         #[cfg(test)]
-                                        BATCH_JOIN_GROUP_TRACE
-                                            .with(|trace| trace.set(trace.get() + 1));
+                                        {
+                                            BATCH_JOIN_GROUP_TRACE
+                                                .with(|trace| trace.set(trace.get() + 1));
+                                            crate::exec_guard::record_batch_join_group_hit();
+                                        }
                                         if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                                             eprintln!(
                                                 "batch_join_group_input rows={}",
@@ -5955,8 +5995,11 @@ fn select_impl(
                             }
                             Err(error) if row_fallback.get() || error.code == 1037 => {
                                 #[cfg(test)]
-                                BATCH_JOIN_GROUP_FALLBACK_TRACE
-                                    .with(|trace| trace.set(trace.get() + 1));
+                                {
+                                    BATCH_JOIN_GROUP_FALLBACK_TRACE
+                                        .with(|trace| trace.set(trace.get() + 1));
+                                    crate::exec_guard::record_batch_join_group_fallback();
+                                }
                                 if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                                     eprintln!("batch_join_group_fallback");
                                 }

@@ -442,10 +442,17 @@ pub(super) fn scan(
         cursor = block_end;
         blocks += 1;
         if !may_match(&header.dates, &header.integers) {
-            pruned_rows += header.rows;
             #[cfg(test)]
-            PRUNED_ROWS.with(|value| value.set(value.get() + header.rows));
-            continue;
+            if !crate::exec_guard::block_pruning_disabled() {
+                pruned_rows += header.rows;
+                PRUNED_ROWS.with(|value| value.set(value.get() + header.rows));
+                continue;
+            }
+            #[cfg(not(test))]
+            {
+                pruned_rows += header.rows;
+                continue;
+            }
         }
         let previous_read_time = read_time;
         let started = telemetry.then(Instant::now);

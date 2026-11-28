@@ -75,6 +75,10 @@ mod binary_storage_tests;
 #[cfg(test)]
 mod comment_storage_tests;
 #[cfg(test)]
+mod exec_guard;
+#[cfg(test)]
+mod exec_guard_tests;
+#[cfg(test)]
 mod text_tests;
 #[cfg(test)]
 mod unicode_name_storage_tests;

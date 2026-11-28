@@ -2172,7 +2172,10 @@ impl Plan {
             );
         }
         #[cfg(test)]
-        GROUP_BATCH_TRACE.with(|trace| trace.set((batches, rows)));
+        {
+            GROUP_BATCH_TRACE.with(|trace| trace.set((batches, rows)));
+            crate::exec_guard::record_batch_agg_batches(batches);
+        }
         groups
             .into_iter()
             .map(|group| {

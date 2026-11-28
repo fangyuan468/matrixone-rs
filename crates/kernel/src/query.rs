@@ -24,6 +24,10 @@ pub(crate) fn secondary_integer_lookup(
     schema: &Schema,
     context: EvalContext<'_>,
 ) -> Option<(Index, Vec<Cell>)> {
+    #[cfg(test)]
+    if crate::exec_guard::secondary_index_lookup_disabled() {
+        return None;
+    }
     fn conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         match crate::bind::unparenthesized(expr) {
             Expr::BinaryOp {
@@ -870,6 +874,14 @@ where
             && !ordered_groups
             && plan_batch_support
             && selection_batch_support;
+        #[cfg(test)]
+        let batch_enabled = {
+            let disabled = crate::exec_guard::batch_aggregate_disabled();
+            if !batch_enabled && !disabled && !ordered_groups && batch_storage {
+                crate::exec_guard::record_batch_agg_fallback();
+            }
+            batch_enabled && !disabled
+        };
         if crate::batch::telemetry_enabled() && !batch_enabled {
             let query_id = crate::batch::telemetry_query_id();
             eprintln!(
@@ -953,8 +965,11 @@ where
                                 }
                                 Err(error) if error.code == 1037 => {
                                     #[cfg(test)]
-                                    crate::aggregate::GROUP_BATCH_FALLBACK_TRACE
-                                        .with(|trace| trace.set(trace.get() + 1));
+                                    {
+                                        crate::aggregate::GROUP_BATCH_FALLBACK_TRACE
+                                            .with(|trace| trace.set(trace.get() + 1));
+                                        crate::exec_guard::record_batch_agg_fallback();
+                                    }
                                     if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                                         eprintln!(
                                             "batch_group_fallback reason=resource_or_unsupported_batch"
@@ -1027,6 +1042,8 @@ where
                                 context,
                                 cancel,
                             )?;
+                            #[cfg(test)]
+                            crate::exec_guard::record_batch_agg_batches(input_batches);
                             if crate::batch::telemetry_enabled() {
                                 let query_id = crate::batch::telemetry_query_id();
                                 eprintln!(

@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-11-28 — 反特判静态门禁、统一执行观测开关与 5 层通用机制守护套件
+
+- Added：扩展 `scripts/code_inventory.py` 对 `crates/kernel/src/` 非测试生产代码（自动排除 `*_tests.rs`、`tests.rs`、`bin/`、注释及 `#[cfg(test)]` 条目/语句）执行 benchmark 专属表名、列名与查询号特判静态拦截，并在 `scripts/test_code_inventory.py` 补全正反例单测。
+- Added：新增测试期零上游内核依赖叶节点 `crates/kernel/src/exec_guard.rs`，收口 `ExecutionStats`（冷块裁剪与投影、批聚合/批探测及回退、Runtime Filter、子查询去关联/批半连接及内表扫描次数、JOIN 来源顺序与实际哈希构建侧、二级整数索引查找）与 RAII `ExecutionKnobs`/`KnobGuard`，并在 `#[cfg(test)]` 下接入 `query.rs`、`join.rs`、`aggregate.rs`、`storage.rs`、`storage/column_engine/read.rs`、`storage/column_blocks.rs` 与 `engine/subquery.rs`，不改变 release 行为与公开 ABI。
+- Added：新增 `crates/kernel/src/exec_guard_tests.rs` 5 层通用机制守护套件，覆盖向量化扫描与分组聚合、列式引擎冷块裁剪与投影、Runtime Filter/批 Hash Probe/连接顺序与 EXPLAIN 一致性、子查询去关联与批 SEMI/ANTI/MARK（含 O(1) 内表扫描定量断言）、二级整数索引定位的等价变体不变性、异构场景、保守反例与关闭优化的标量差分基线，全部纳入 `make check`。
+- Fixed：修正模块内 `#![cfg(test)]` 误跳过后续生产代码，补齐常见 benchmark 列名、查询号、转义字符串及执行器/计划器直接表名分支检查；守护句柄绑定线程，避免跨线程丢失开关恢复。增强冷块字节、Runtime Filter 探测行数及 EXPLAIN 与实际构建侧的定量断言。
+- Validation：`make inventory` 成功生成 571 个文件的物理行数报告；在 Python 3.14、`RUST_MIN_STACK=8388608` 及工作树内临时目录/Go 缓存下完整 `make check` 退出码 0，包含 36 项 Python 测试、严格 Clippy、Rust 工作区测试（含 6 项执行守护）、release 构建、Go race/vet 与版本命令。系统 Python 3.9 缺少 `tomllib`，默认 Rust 测试线程栈不足以运行既有深层嵌套表达式测试；构建日志还有第三方代码警告和 macOS 目标版本链接警告。
+- Limitations：静态反特判门禁基于词法和有限标识列表，任意表名分支仅在指定执行器/计划器文件中按常见变量名及直接比较或 match 模式检查；动态拼接、别名及隐式数据分布假设仍需代码评审。测试文件按命名约定排除；`exec_guard` 的统计和优化开关仅在 `#[cfg(test)]` 编译，统计限定当前线程，不覆盖并行执行。
+
 ### 2026-11-27 — 列布局 RC 并发点写与全路径多类型冷块裁剪（第十四轮合流）
 
 - Changed：符合行锁及索引约束的列式表 RC 点写可共享执行，封存块上的修改保留行头版本校验，自增主键显式非零插入由既有序列 owner 同步；普通列扫描、聚合批扫描与 JOIN 批探测全面接入多类型（各宽度整型、`DATE`/`DATETIME`/`TIMESTAMP`/`TIME`/`DECIMAL`/有限浮点/文本及 `IS NULL`/`IS NOT NULL`）与多合取 `AND`/`BETWEEN` 冷块 ZoneMap+Bloom 裁剪，复合主键前缀接入冷块排序键范围裁剪。
