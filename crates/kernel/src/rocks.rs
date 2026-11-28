@@ -11,8 +11,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 mod codec;
@@ -41,6 +42,10 @@ struct Inner {
     writing: Mutex<WriterState>,
     ready: Condvar,
     commit: Mutex<()>,
+    foreground_reads: AtomicUsize,
+    foreground_writes: AtomicUsize,
+    last_foreground_write: AtomicU64,
+    activity_start: Instant,
     // True after an auxiliary write has an uncertain sync outcome.
     column_aux: Mutex<bool>,
     column_candidate: AtomicBool,
@@ -198,6 +203,10 @@ impl Builder {
             writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
             commit: Mutex::new(()),
+            foreground_reads: AtomicUsize::new(0),
+            foreground_writes: AtomicUsize::new(0),
+            last_foreground_write: AtomicU64::new(0),
+            activity_start: Instant::now(),
             column_aux: Mutex::new(false),
             column_candidate: AtomicBool::new(false),
             column_protection: Mutex::new(ColumnProtection::default()),
@@ -261,6 +270,18 @@ fn service_creation_checkpoint(stage: &str) -> Result<()> {
 }
 
 impl Database {
+    // The maintenance worker is dedicated to this role for its entire lifetime.
+    pub(crate) fn mark_maintenance_thread() {
+        MAINTENANCE_THREAD.with(|value| value.set(true));
+    }
+
+    pub(crate) fn foreground_busy(&self) -> bool {
+        let recent = self.0.last_foreground_write.load(Ordering::Relaxed);
+        self.0.foreground_writes.load(Ordering::Relaxed) != 0
+            || self.0.foreground_reads.load(Ordering::Relaxed) >= 4
+            || (recent != 0 && self.0.activity_millis().saturating_sub(recent) < 200)
+    }
+
     pub(crate) fn enable_column_candidate(&self) {
         self.0.column_candidate.store(true, Ordering::Release);
     }
@@ -435,7 +456,12 @@ impl Database {
     }
 
     fn write_with_lease(&self, shared: bool) -> WriteTransaction {
-        let lease = WriterLease(self.0.clone(), shared);
+        let foreground = !MAINTENANCE_THREAD.with(Cell::get);
+        if foreground {
+            self.0.foreground_writes.fetch_add(1, Ordering::Relaxed);
+            self.0.record_foreground_write();
+        }
+        let lease = WriterLease(self.0.clone(), shared, foreground);
         let mut options = WriteOptions::default();
         options.set_sync(true);
         let tx = self
@@ -477,10 +503,31 @@ pub(crate) trait ReadableDatabase {
 }
 impl ReadableDatabase for Database {
     fn begin_read(&self) -> Result<ReadTransaction> {
-        Ok(ReadTransaction::new(self.0.clone()))
+        let mut snapshot = ReadTransaction::new(self.0.clone());
+        if !MAINTENANCE_THREAD.with(Cell::get) {
+            self.0.foreground_reads.fetch_add(1, Ordering::Relaxed);
+            snapshot.foreground = true;
+        }
+        Ok(snapshot)
     }
 }
-struct WriterLease(Arc<Inner>, bool);
+thread_local! {
+    static MAINTENANCE_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+impl Inner {
+    fn activity_millis(&self) -> u64 {
+        self.activity_start
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX - 1)) as u64
+            + 1
+    }
+    fn record_foreground_write(&self) {
+        self.last_foreground_write
+            .fetch_max(self.activity_millis(), Ordering::Relaxed);
+    }
+}
+struct WriterLease(Arc<Inner>, bool, bool);
 impl Drop for WriterLease {
     fn drop(&mut self) {
         let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
@@ -490,6 +537,10 @@ impl Drop for WriterLease {
             state.exclusive = false;
         }
         self.0.ready.notify_all();
+        if self.2 {
+            self.0.record_foreground_write();
+            self.0.foreground_writes.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 pub(crate) struct ReadTransaction {
@@ -497,6 +548,7 @@ pub(crate) struct ReadTransaction {
     _owner: Arc<Inner>,
     pub(crate) column_access: AtomicBool,
     column_watermark: u64,
+    foreground: bool,
 }
 
 pub(crate) struct PendingSeal {
@@ -520,6 +572,9 @@ impl Drop for PendingSeal {
 
 impl Drop for ReadTransaction {
     fn drop(&mut self) {
+        if self.foreground {
+            self._owner.foreground_reads.fetch_sub(1, Ordering::Relaxed);
+        }
         let mut state = self
             ._owner
             .column_protection
@@ -593,6 +648,7 @@ impl ReadTransaction {
             _owner: owner,
             column_access: AtomicBool::new(false),
             column_watermark: watermark,
+            foreground: false,
         }
     }
 }
