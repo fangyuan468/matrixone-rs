@@ -14,12 +14,14 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+mod codec;
 mod external;
 mod fulltext;
 mod planner;
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
+const MAX_JOIN_BUILD_BYTES: usize = 128 * 1024 * 1024;
 // MO's default non-primary-key IN filter cardinality limit.
 const RUNTIME_FILTER_MAX_KEYS: usize = 10_000;
 type BatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch) -> Result<bool> + 'a;
@@ -46,16 +48,26 @@ thread_local! {
     static BATCH_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn join_build_limit() -> usize {
+fn join_build_limit() -> Result<usize> {
+    let limit = match std::env::var("MORS_JOIN_BUILD_BYTES") {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|v| (1..=MAX_JOIN_BUILD_BYTES).contains(v))
+            .ok_or_else(|| bad("MORS_JOIN_BUILD_BYTES must be between 1 and 134217728"))?,
+        Err(std::env::VarError::NotPresent) => MAX_JOIN_BUILD_BYTES,
+        Err(std::env::VarError::NotUnicode(_)) => return Err(bad("invalid MORS_JOIN_BUILD_BYTES")),
+    };
     #[cfg(test)]
     {
-        MAX_RESULT.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get()))
+        Ok(limit.min(TEST_JOIN_BUILD_LIMIT.with(|limit| limit.get())))
     }
     #[cfg(not(test))]
     {
-        MAX_RESULT
+        Ok(limit)
     }
 }
 
@@ -1458,6 +1470,7 @@ pub(crate) fn row_size(row: &Row) -> usize {
             | Cell::Text(s) => s.len(),
             Cell::Vector(v) => v.len().saturating_mul(4),
             Cell::Vector64(v) => v.len().saturating_mul(8),
+            Cell::Binary(v) => v.len(),
             _ => 0,
         })
         .sum();
@@ -1472,6 +1485,39 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
     }
     rows.push(row);
     Ok(())
+}
+
+// Reserve conservatively for hash-map growth, grouped row indexes and owned
+// equality keys, including duplicate keys. This also covers Vec capacity growth.
+fn hash_row_charge(row: &Row, columns: &[usize]) -> usize {
+    let key_payload = columns.iter().fold(0usize, |sum, &column| {
+        sum.saturating_add(crate::aggregate::payload(&row[column]))
+            .saturating_add(std::mem::size_of::<crate::keys::EqualityKey>())
+    });
+    let spare_cells = row.capacity().saturating_sub(row.len()) * std::mem::size_of::<Cell>();
+    let spare_payload = row.iter().fold(0usize, |sum, cell| {
+        let extra = match cell {
+            Cell::Decimal(v)
+            | Cell::Date(v)
+            | Cell::DateTime(v)
+            | Cell::Timestamp(v)
+            | Cell::Json(v)
+            | Cell::Text(v) => v.capacity().saturating_sub(v.len()),
+            Cell::Binary(v) => v.capacity().saturating_sub(v.len()),
+            Cell::Vector(v) => v.capacity().saturating_sub(v.len()).saturating_mul(4),
+            Cell::Vector64(v) => v.capacity().saturating_sub(v.len()).saturating_mul(8),
+            _ => 0,
+        };
+        sum.saturating_add(extra)
+    });
+    row_size(row)
+        .saturating_add(spare_cells)
+        .saturating_add(spare_payload)
+        .saturating_add(4 * std::mem::size_of::<Row>())
+        .saturating_add(4 * (std::mem::size_of::<HashKey>() + std::mem::size_of::<usize>()))
+        .saturating_add(4 * std::mem::size_of::<Vec<usize>>())
+        .saturating_add(4 * std::mem::size_of::<usize>())
+        .saturating_add(key_payload)
 }
 enum Input<'a> {
     Stored(String, bool),
@@ -2439,10 +2485,11 @@ fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema) -> HashPla
                 } else {
                     return plan;
                 };
-            if hash_compatible(
-                &schema.fields[left].kind,
-                &schema.fields[left_width + right].kind,
-            ) {
+            let left_kind = &schema.fields[left].kind;
+            let right_kind = &schema.fields[left_width + right].kind;
+            let fixed_decimal = left_kind == right_kind
+                && matches!(left_kind, Kind::Decimal(precision, _) if *precision <= 38);
+            if hash_compatible(left_kind, right_kind) || fixed_decimal {
                 plan.left.push(left);
                 plan.right.push(right);
             }
@@ -2463,13 +2510,30 @@ pub(crate) enum HashKey {
     Row(Vec<crate::keys::EqualityKey>),
 }
 
+fn join_equality_key(cell: &Cell) -> Result<crate::keys::EqualityKey> {
+    if let Cell::Decimal(value) = cell {
+        let Some(mut value) = crate::decimal::FixedDecimal::parse(value) else {
+            return crate::keys::equality_key(cell);
+        };
+        while value.scale > 0 && value.coefficient % 10 == 0 {
+            value.coefficient /= 10;
+            value.scale -= 1;
+        }
+        let Cell::Decimal(value) = value.into_cell() else {
+            unreachable!();
+        };
+        return Ok(crate::keys::EqualityKey::Decimal(value));
+    }
+    crate::keys::equality_key(cell)
+}
+
 pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey>> {
     if let [column] = columns {
         let cell = &row[*column];
         if *cell == Cell::Null {
             return Ok(None);
         }
-        return Ok(Some(HashKey::Scalar(crate::keys::equality_key(cell)?)));
+        return Ok(Some(HashKey::Scalar(join_equality_key(cell)?)));
     }
     let mut key = Vec::with_capacity(columns.len());
     for &column in columns {
@@ -2477,7 +2541,7 @@ pub(crate) fn hash_key(row: &[Cell], columns: &[usize]) -> Result<Option<HashKey
         if *cell == Cell::Null {
             return Ok(None);
         }
-        key.push(crate::keys::equality_key(cell)?);
+        key.push(join_equality_key(cell)?);
     }
     Ok(Some(HashKey::Row(key)))
 }
@@ -2494,7 +2558,7 @@ pub(crate) fn batch_hash_key(
         return if value.is_null() {
             Ok(None)
         } else {
-            Ok(Some(HashKey::Scalar(crate::keys::equality_key(
+            Ok(Some(HashKey::Scalar(join_equality_key(
                 &value.into_cell(),
             )?)))
         };
@@ -2505,7 +2569,7 @@ pub(crate) fn batch_hash_key(
         if value.is_null() {
             return Ok(None);
         }
-        key.push(crate::keys::equality_key(&value.into_cell())?);
+        key.push(join_equality_key(&value.into_cell())?);
     }
     Ok(Some(HashKey::Row(key)))
 }
@@ -2752,6 +2816,7 @@ fn build_hash(
     columns: &[usize],
     schema: &Schema,
     row_bytes: usize,
+    batch_allowance: usize,
     cancel: &AtomicBool,
 ) -> Result<HashTable> {
     let mut table = HashTable::default();
@@ -2760,9 +2825,7 @@ fn build_hash(
     for &column in columns {
         projection[column] = true;
     }
-    let allowance = MAX_RESULT
-        .saturating_sub(row_bytes)
-        .min(crate::batch::BATCH_BYTES);
+    let allowance = batch_allowance.min(crate::batch::BATCH_BYTES);
     let use_batch = batch_probe_enabled()
         && allowance > 0
         && crate::batch::DataBatch::supports(schema, Some(&projection));
@@ -2777,8 +2840,8 @@ fn build_hash(
                 .saturating_add(std::mem::size_of::<crate::keys::EqualityKey>())
                 .saturating_add(crate::aggregate::payload(&rows[index][column]));
         }
-        if bytes > MAX_RESULT {
-            return Err(Error::resource("join hash build exceeds 4 MiB"));
+        if row_bytes.saturating_add(bytes) > MAX_JOIN_BUILD_BYTES {
+            return Err(Error::resource("join hash build exceeds 128 MiB"));
         }
         table.insert(key, index);
         Ok(())
@@ -3054,6 +3117,65 @@ struct ProbePrefilter<'a> {
     table: &'a HashTable,
     cache_key: Option<crate::storage::ScanCacheKey>,
     date_range: Option<(usize, &'a str, &'a str)>,
+    column_prune: Vec<(usize, crate::storage::column_engine_read::PruneOp)>,
+}
+
+fn runtime_column_prune(
+    rows: &[Row],
+    build_columns: &[usize],
+    build_schema: &Schema,
+    probe_columns: &[usize],
+    probe_schema: &Schema,
+    storage_columns: &[usize],
+    cancel: &AtomicBool,
+) -> Result<Vec<(usize, crate::storage::column_engine_read::PruneOp)>> {
+    use crate::storage::column_engine_read::{PruneOp, PrunePredicate};
+    let mut result = Vec::new();
+    for ((&build, &probe), &storage) in build_columns.iter().zip(probe_columns).zip(storage_columns)
+    {
+        let kind = &build_schema.fields[build].kind;
+        if *kind != probe_schema.fields[probe].kind {
+            continue;
+        }
+        let mut bounds: Option<(Vec<u8>, Cell, Vec<u8>, Cell)> = None;
+        let mut supported = true;
+        for row in rows {
+            check_cancel(cancel)?;
+            let value = &row[build];
+            if matches!(value, Cell::Null) {
+                continue;
+            }
+            if !PrunePredicate::supports(kind, value) {
+                supported = false;
+                break;
+            }
+            let Ok(key) = crate::storage::column_format::sort_key_field(kind, value) else {
+                supported = false;
+                break;
+            };
+            if let Some((low, low_value, high, high_value)) = &mut bounds {
+                if key < *low {
+                    *low = key.clone();
+                    *low_value = value.clone();
+                }
+                if key > *high {
+                    *high = key;
+                    *high_value = value.clone();
+                }
+            } else {
+                bounds = Some((key.clone(), value.clone(), key, value.clone()));
+            }
+        }
+        if supported && let Some((low, low_value, high, high_value)) = bounds {
+            if low == high {
+                result.push((storage, PruneOp::Eq(low_value)));
+            } else {
+                result.push((storage, PruneOp::Ge(low_value)));
+                result.push((storage, PruneOp::Le(high_value)));
+            }
+        }
+    }
+    Ok(result)
 }
 
 impl ProbePrefilter<'_> {
@@ -3119,18 +3241,29 @@ fn join_probe_prefilter<'a>(
         .iter()
         .map(|&column| sources[*index].fields[column].kind.clone())
         .collect::<Vec<_>>();
-    let cache_key = crate::storage::ScanCacheKey::from_keys(
-        storage_columns.clone(),
-        nullable,
-        table
-            .keys()
-            .map(|key| match key {
-                HashKey::Scalar(key) => vec![key.clone()],
-                HashKey::Row(key) => key.clone(),
-            })
-            .collect(),
-        &kinds,
-    );
+    let cache_key = (table.len() <= RUNTIME_FILTER_MAX_KEYS
+        && !nullable
+        && kinds.iter().all(|kind| {
+            matches!(
+                kind,
+                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
+            )
+        }))
+    .then(|| {
+        crate::storage::ScanCacheKey::from_keys(
+            storage_columns.clone(),
+            nullable,
+            table
+                .keys()
+                .map(|key| match key {
+                    HashKey::Scalar(key) => vec![key.clone()],
+                    HashKey::Row(key) => key.clone(),
+                })
+                .collect(),
+            &kinds,
+        )
+    })
+    .flatten();
     let date_range = (|| {
         let [column] = storage_columns.as_slice() else {
             return None;
@@ -3155,6 +3288,7 @@ fn join_probe_prefilter<'a>(
         table,
         cache_key,
         date_range,
+        column_prune: Vec::new(),
     })
 }
 
@@ -3375,7 +3509,7 @@ fn execute_node(
                         cancel,
                         projection,
                         &|zones, _| prefilter.date_may_match(zones),
-                        &[],
+                        &prefilter.column_prune,
                         &mut |batch| {
                             for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
@@ -3384,8 +3518,7 @@ fn execute_node(
                                 if value.is_null() {
                                     continue;
                                 }
-                                let key =
-                                    HashKey::Scalar(crate::keys::equality_key(&value.into_cell())?);
+                                let key = HashKey::Scalar(join_equality_key(&value.into_cell())?);
                                 if !prefilter.table.contains_key(&key) {
                                     continue;
                                 }
@@ -3411,6 +3544,7 @@ fn execute_node(
                 crate::storage::RowScan {
                     projection: storage_projection.as_deref(),
                     reuse,
+                    column_prune: &prefilter.column_prune,
                     ..Default::default()
                 },
                 Some(crate::storage::ScanPrefilter {
@@ -3979,7 +4113,9 @@ fn execute_node(
             },
         );
     }
+    let build_limit = join_build_limit()?;
     let mut build_overflow = false;
+    let mut build_workspace = 0usize;
     execute_node(
         build_node,
         None,
@@ -3998,19 +4134,30 @@ fn execute_node(
         pair_bytes,
         None,
         &mut |(_, row)| {
-            if (retry_left || hash.is_some())
-                && build_bytes.saturating_add(row_size(&row)) > join_build_limit()
-            {
-                build_overflow = true;
-                return Ok(false);
+            if let Some(plan) = &hash {
+                let columns = if build_right { &plan.right } else { &plan.left };
+                let charge = hash_row_charge(&row, columns);
+                if charge > build_limit.saturating_sub(build_workspace) {
+                    build_overflow = true;
+                    return Ok(false);
+                }
+                build_workspace += charge;
+                build_bytes = build_bytes.saturating_add(row_size(&row));
+                build_rows.push(row);
+            } else {
+                if retry_left && build_bytes.saturating_add(row_size(&row)) > build_limit {
+                    build_overflow = true;
+                    return Ok(false);
+                }
+                push(&mut build_rows, row, &mut build_bytes)?;
             }
-            push(&mut build_rows, row, &mut build_bytes)?;
             Ok(true)
         },
     )?;
     if build_overflow && retry_left {
         build_rows.clear();
         build_bytes = 0;
+        build_workspace = 0;
         build_right = false;
         build_node = left;
         probe_node = right;
@@ -4033,11 +4180,20 @@ fn execute_node(
             pair_bytes,
             None,
             &mut |(_, row)| {
-                if build_bytes.saturating_add(row_size(&row)) > join_build_limit() {
+                let charge = hash
+                    .as_ref()
+                    .map_or_else(|| row_size(&row), |plan| hash_row_charge(&row, &plan.left));
+                if charge > build_limit.saturating_sub(build_workspace) {
                     build_overflow = true;
                     return Ok(false);
                 }
-                push(&mut build_rows, row, &mut build_bytes)?;
+                build_workspace += charge;
+                if hash.is_some() {
+                    build_bytes = build_bytes.saturating_add(row_size(&row));
+                    build_rows.push(row);
+                } else {
+                    push(&mut build_rows, row, &mut build_bytes)?;
+                }
                 Ok(true)
             },
         )?;
@@ -4191,6 +4347,7 @@ fn execute_node(
             build_columns,
             &build_schema,
             build_bytes,
+            build_limit.saturating_sub(build_workspace),
             cancel,
         )?;
         if matches!(mode, Mode::Inner)
@@ -4218,8 +4375,16 @@ fn execute_node(
         // Missing estimates keep the existing fallback; EXPLAIN reports estimates.
         let estimate = runtime_filter_estimate(build_node, probe_node, inputs, scan_stats)
             .map(|(_, probe, reduced)| (table.len() as f64, probe, reduced));
+        let column_filter = if table.len() > RUNTIME_FILTER_MAX_KEYS
+            && let Some(index) = stored_leaf(probe_node, inputs)
+            && let Input::Stored(name, false) = &inputs[index]
+        {
+            view.column_table(name)?.is_some()
+        } else {
+            false
+        };
         let mut probe_prefilter = (matches!(mode, Mode::Inner)
-            && table.len() <= RUNTIME_FILTER_MAX_KEYS
+            && (table.len() <= RUNTIME_FILTER_MAX_KEYS || column_filter)
             && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
@@ -4234,6 +4399,18 @@ fn execute_node(
             && (ndv == 0 || table.len() as f64 / ndv as f64 >= 0.1)
         {
             probe_prefilter = None;
+        }
+        if let Some(prefilter) = &mut probe_prefilter {
+            let probe_schema = schema(&sources[probe_node.start..probe_node.end]);
+            prefilter.column_prune = runtime_column_prune(
+                &build_rows,
+                build_columns,
+                &build_schema,
+                probe_columns,
+                &probe_schema,
+                &prefilter.columns,
+                cancel,
+            )?;
         }
         #[cfg(test)]
         {
@@ -4340,7 +4517,8 @@ fn execute_node(
                 .saturating_add(text_allowance.unwrap_or(usize::MAX))
                 .saturating_add(crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>());
             if bounded_projection
-                && scan_allowance <= MAX_RESULT.saturating_sub(build_bytes)
+                && scan_allowance <= MAX_RESULT
+                && scan_allowance <= build_limit.saturating_sub(build_workspace)
                 && crate::batch::DataBatch::supports(&stored, projection)
             {
                 let source_schema = schema(&sources[*index..*index + 1]);
@@ -4350,11 +4528,14 @@ fn execute_node(
                 let batch_predicate = predicate.as_deref().and_then(|predicate| {
                     batch_leaf_filter(predicate, columns.as_deref(), &stored, context)
                 });
-                let column_prune = batch_predicate
+                let mut column_prune = batch_predicate
                     .as_ref()
                     .map_or_else(Vec::new, |(filter, schema)| {
                         filter.column_prune(schema, context)
                     });
+                if matches!(mode, Mode::Inner) {
+                    column_prune.extend(prefilter.column_prune.iter().cloned());
+                }
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4365,8 +4546,8 @@ fn execute_node(
                 let mut input_rows = 0usize;
                 let mut materialized = 0usize;
                 let mut typed_filter_rows = 0usize;
-                let output_allowance = MAX_RESULT
-                    .saturating_sub(build_bytes)
+                let output_allowance = build_limit
+                    .saturating_sub(build_workspace)
                     .saturating_sub(scan_allowance)
                     .min(crate::batch::BATCH_BYTES);
                 let gather = batch_emit.is_some()
@@ -5673,7 +5854,7 @@ fn select_impl(
                                 None => "candidate (statistics unavailable)".to_owned(),
                             }
                         };
-                        output.push(format!("{indent}  Runtime Filter keys [{keys}] (build-left: {}; build-right: {}; actual side and DROP/IN/PASS at execution; DATE block bounds when available)", decision(left, right), decision(right, left)));
+                        output.push(format!("{indent}  Runtime Filter keys [{keys}] (build-left: {}; build-right: {}; actual side and DROP/IN/PASS at execution; column block bounds when available)", decision(left, right), decision(right, left)));
                     }
                     describe(left, sources, inputs, stats, depth + 1, output);
                     describe(right, sources, inputs, stats, depth + 1, output);
@@ -6071,3 +6252,6 @@ fn select_impl(
 
 #[cfg(test)]
 mod runtime_filter_tests;
+
+#[cfg(test)]
+mod round18_tests;

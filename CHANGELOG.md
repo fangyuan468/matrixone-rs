@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-28 — Hash Join 工作区与二进制溢写（第十八轮候选）
+
+- Changed：复用既有安全投影，哈希构建使用包含行、键及索引开销的保守预算，默认每算子 128 MiB；`MORS_JOIN_BUILD_BYTES` 可设为 1 至 134217728 字节。小预算仍回退外部 JOIN。
+- Changed：内连接将同类型、安全可比较的构建键范围传入列扫描已有的块裁剪，复用哈希键集过滤探测行；外连接不使用该过滤。外部 JOIN 临时行改用带版本、长度和 CRC32 的紧凑二进制，spill 总上限 512 MiB。
+- Validation：inventory、格式和严格 Clippy 通过；`exec_guard_tests` 六项通过。真实 RocksDB Join 差分和二进制损坏、清理测试已运行；全量检查未通过，既有测试断言与新裁剪行为冲突，详见 round-18 本路阻塞记录。
+- Limitations：工作区按算子保守估计而非进程 RSS 或跨算子统一额度；热点分区仍受原有上限约束。存储接口尚不能区分 RF 与普通条件的块裁剪计数，也不能对保留块先读取键再选择性解码宽列；不声明 TPC-H 性能或完整 MO 兼容。
+
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
 - Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。

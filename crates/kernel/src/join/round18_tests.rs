@@ -1,0 +1,253 @@
+use super::*;
+use crate::engine::Engine;
+
+#[test]
+fn fixed_decimal_hash_keys_follow_numeric_equality() {
+    let key = |value: &str| join_equality_key(&Cell::Decimal(value.into())).unwrap();
+    assert!(key("1.00") == key("1.0"));
+    assert!(key("-0.00") == key("0"));
+    assert!(key("-12.340") == key("-12.34"));
+    assert!(key("1.01") != key("1.10"));
+    for left in ["-12.340", "-0.00", "0", "0.001", "1.00", "1.10"] {
+        for right in ["-12.34", "0.0", "0.0010", "1", "1.1", "9.99"] {
+            let a = Cell::Decimal(left.into());
+            let b = Cell::Decimal(right.into());
+            assert_eq!(
+                key(left) == key(right),
+                crate::expr::compare(&a, &b).unwrap() == std::cmp::Ordering::Equal,
+                "{left} / {right}"
+            );
+        }
+    }
+    assert!(
+        key("1234567890123456789012345678901234567890")
+            == crate::keys::EqualityKey::Decimal("1234567890123456789012345678901234567890".into())
+    );
+}
+
+#[test]
+fn large_three_way_join_matches_forced_binary_spill() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-r18-join-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    for sql in [
+        "CREATE TABLE r18_probe(k INT, payload TEXT)",
+        "CREATE TABLE r18_build(k INT)",
+        "CREATE TABLE r18_dim(k INT)",
+        "INSERT INTO r18_build SELECT result FROM generate_series(1,50000) g",
+        "INSERT INTO r18_dim SELECT result FROM generate_series(1,50000) g",
+    ] {
+        run(&mut session, sql);
+    }
+    run(
+        &mut session,
+        &format!(
+            "INSERT INTO r18_probe SELECT result,'{}' FROM generate_series(1,50000) g",
+            "x".repeat(96)
+        ),
+    );
+    let sql = "SELECT p.k FROM r18_probe p JOIN r18_build b ON p.k=b.k JOIN r18_dim d ON b.k=d.k WHERE LENGTH(p.payload)>0";
+    let values = |rows: Vec<Row>| {
+        let mut values = rows
+            .into_iter()
+            .map(|row| match row[0] {
+                Cell::Int(value) => value,
+                ref other => panic!("unexpected value {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values
+    };
+    EXTERNAL_JOIN_TRACE.with(|trace| trace.set(0));
+    let expected = values(run(&mut session, sql).rows);
+    assert_eq!(expected, (1..=50000).collect::<Vec<_>>());
+    assert_eq!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()), 0);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4096));
+    EXTERNAL_JOIN_TRACE.with(|trace| trace.set(0));
+    let actual = values(run(&mut session, sql).rows);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(actual, expected);
+    assert!(EXTERNAL_JOIN_TRACE.with(|trace| trace.get()) > 0);
+    println!(
+        "three-way join: {} identical rows; default spills=0, forced spill operators={}",
+        actual.len(),
+        EXTERNAL_JOIN_TRACE.with(|trace| trace.get())
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn cold_multikey_runtime_filter_matches_disabled_scan() {
+    use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+    use crate::rocks::ReadableDatabase;
+    use crate::storage::{View, column_layout, column_mvcc::CommitOutcome};
+    let path = std::env::temp_dir().join(format!(
+        "mors-r18-cold-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    for sql in [
+        "CREATE TABLE r18_cold(id INT PRIMARY KEY, k INT, s VARCHAR(16), payload VARCHAR(256), d DATE, v DECIMAL(10,2))",
+        "CREATE TABLE r18_keys(id INT PRIMARY KEY, k INT, s VARCHAR(16), d DATE, v DECIMAL(10,2))",
+        "INSERT INTO r18_cold SELECT result,result,CASE WHEN result<=2000 THEN 'low' ELSE 'key' END,'wide payload',CASE WHEN result<=2000 THEN CAST('2020-01-01' AS DATE) ELSE CAST('2030-01-01' AS DATE) END,CAST(result AS DECIMAL(10,2)) FROM generate_series(1,3000) g",
+        "INSERT INTO r18_keys VALUES(1,2500,'key','2030-01-01',2500)",
+    ] {
+        run(&mut session, sql);
+    }
+    let db = engine.test_db();
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let access = view.column_access();
+    let schema = view.schema("default.r18_cold").unwrap();
+    drop(access);
+    drop(snapshot);
+    for _ in 0..3 {
+        let mut sealed = false;
+        for _ in 0..100 {
+            match column_layout::try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1,
+                65536,
+                column_layout::SealBudget {
+                    max_rows: 1000,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 32,
+                },
+            )
+            .unwrap()
+            {
+                Some(CommitOutcome::Committed(_)) => {
+                    sealed = true;
+                    break;
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Some(_) => panic!("unexpected seal outcome"),
+            }
+        }
+        assert!(sealed);
+    }
+    let sql = "SELECT p.k,p.s FROM r18_cold p JOIN r18_keys b ON p.k=b.k AND p.s=b.s";
+    reset_stats();
+    let actual = run(&mut session, sql).rows;
+    let enabled = snapshot_stats();
+    let (baseline, disabled) = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        reset_stats();
+        let rows = run(&mut session, sql).rows;
+        (rows, snapshot_stats())
+    };
+    assert_eq!(
+        actual,
+        vec![vec![Cell::Int(2500), Cell::Text("key".into())]]
+    );
+    assert_eq!(actual, baseline);
+    println!(
+        "cold multikey RF: enabled blocks seen={}, pruned={}, RF-specific counter={}; disabled blocks seen={}, pruned={}; matching rows={}",
+        enabled.blocks_total,
+        enabled.blocks_pruned,
+        enabled.rf_pruned_blocks,
+        disabled.blocks_total,
+        disabled.blocks_pruned,
+        actual.len()
+    );
+    assert!(
+        enabled.blocks_pruned > disabled.blocks_pruned,
+        "enabled={enabled:?} disabled={disabled:?}"
+    );
+    for (label, sql, expected_count) in [
+        (
+            "date",
+            "SELECT COUNT(*) FROM r18_cold p JOIN r18_keys b ON p.d=b.d",
+            1000,
+        ),
+        (
+            "decimal",
+            "SELECT COUNT(*) FROM r18_cold p JOIN r18_keys b ON p.v=b.v",
+            1,
+        ),
+        (
+            "text",
+            "SELECT COUNT(*) FROM r18_cold p JOIN r18_keys b ON p.s=b.s",
+            1000,
+        ),
+    ] {
+        reset_stats();
+        let actual = run(&mut session, sql).rows;
+        let enabled = snapshot_stats();
+        let (baseline, disabled) = {
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_runtime_filter: true,
+                ..Default::default()
+            });
+            reset_stats();
+            let rows = run(&mut session, sql).rows;
+            (rows, snapshot_stats())
+        };
+        assert_eq!(actual, vec![vec![Cell::Int(expected_count)]]);
+        assert_eq!(actual, baseline);
+        assert!(
+            enabled.blocks_pruned > disabled.blocks_pruned,
+            "{label}: enabled={enabled:?}, disabled={disabled:?}"
+        );
+        println!(
+            "cold {label} RF: enabled pruned={}, disabled pruned={}",
+            enabled.blocks_pruned, disabled.blocks_pruned
+        );
+    }
+    for sql in [
+        "CREATE TABLE r18_many_probe(id INT PRIMARY KEY, k INT)",
+        "CREATE TABLE r18_many_build(id INT PRIMARY KEY, k INT)",
+        "INSERT INTO r18_many_probe SELECT result,result FROM generate_series(1,12000) g",
+        "INSERT INTO r18_many_build SELECT result,result FROM generate_series(1,10001) g",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT COUNT(*) FROM r18_many_probe p JOIN r18_many_build b ON p.k=b.k";
+    reset_stats();
+    let actual = run(&mut session, sql).rows;
+    let enabled = snapshot_stats();
+    let baseline = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        run(&mut session, sql).rows
+    };
+    assert_eq!(actual, vec![vec![Cell::Int(10001)]]);
+    assert_eq!(actual, baseline);
+    assert!(enabled.rf_in_ops > 0, "{enabled:?}");
+    println!("column RF: 10001 build keys, matching rows=10001");
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

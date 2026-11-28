@@ -12,7 +12,9 @@ use std::{
 };
 
 const PARTITIONS: usize = 64;
-const MAX_SPILL_BYTES: usize = 256 * 1024 * 1024;
+const MAX_SPILL_BYTES: usize = 512 * 1024 * 1024;
+const RECORD_MAGIC: [u8; 4] = *b"MJR\x01";
+const RECORD_HEADER: usize = 12;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn temporary(error: impl std::fmt::Display) -> Error {
@@ -97,18 +99,20 @@ impl Partitions {
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
         let index = hasher.finish() as usize % PARTITIONS;
-        let encoded = serde_json::to_vec(row).map_err(temporary)?;
-        if encoded.len() > MAX_RESULT {
-            return Err(Error::resource("external join row exceeds 4 MiB"));
-        }
-        let charge = encoded.len().saturating_add(8);
-        self.spilled = self.spilled.saturating_add(charge);
-        self.budget.set(self.budget.get().saturating_add(charge));
-        if self.budget.get() > MAX_SPILL_BYTES {
+        let encoded = codec::encode(row)?;
+        let charge = encoded.len().saturating_add(RECORD_HEADER);
+        let Some(next_budget) = self.budget.get().checked_add(charge) else {
             return Err(Error::resource(
-                "external join exceeds 256 MiB spill budget",
+                "external join exceeds 512 MiB spill budget",
+            ));
+        };
+        if next_budget > MAX_SPILL_BYTES {
+            return Err(Error::resource(
+                "external join exceeds 512 MiB spill budget",
             ));
         }
+        self.spilled += charge;
+        self.budget.set(next_budget);
         let partition = &mut self.side_mut(right)[index];
         if !partition.created {
             let mut options = OpenOptions::new();
@@ -128,7 +132,9 @@ impl Partitions {
             .as_mut()
             .expect("external join writer closed");
         writer
-            .write_all(&(encoded.len() as u64).to_be_bytes())
+            .write_all(&RECORD_MAGIC)
+            .and_then(|_| writer.write_all(&(encoded.len() as u32).to_be_bytes()))
+            .and_then(|_| writer.write_all(&crc32fast::hash(&encoded).to_be_bytes()))
             .and_then(|_| writer.write_all(&encoded))
             .map_err(temporary)
     }
@@ -154,22 +160,32 @@ fn read(
     if !partition.created {
         return Ok(true);
     }
-    let mut reader = BufReader::new(File::open(&partition.path).map_err(temporary)?);
+    let file = File::open(&partition.path).map_err(temporary)?;
+    if file.metadata().map_err(temporary)?.len() != partition.bytes as u64 {
+        return Err(temporary("external join partition length mismatch"));
+    }
+    let mut reader = BufReader::new(file);
     loop {
         check_cancel(cancel)?;
-        let mut length = [0u8; 8];
-        if reader.read(&mut length[..1]).map_err(temporary)? == 0 {
+        let mut header = [0u8; RECORD_HEADER];
+        if reader.read(&mut header[..1]).map_err(temporary)? == 0 {
             return Ok(true);
         }
-        reader.read_exact(&mut length[1..]).map_err(temporary)?;
-        let length = usize::try_from(u64::from_be_bytes(length))
-            .map_err(|_| bad("invalid external join record length"))?;
+        reader.read_exact(&mut header[1..]).map_err(temporary)?;
+        if header[..4] != RECORD_MAGIC {
+            return Err(temporary("invalid external join record magic or version"));
+        }
+        let length = u32::from_be_bytes(header[4..8].try_into().unwrap()) as usize;
         if length > MAX_RESULT {
             return Err(temporary("external join record exceeds 4 MiB"));
         }
         let mut encoded = vec![0; length];
         reader.read_exact(&mut encoded).map_err(temporary)?;
-        let row = serde_json::from_slice(&encoded).map_err(temporary)?;
+        let checksum = u32::from_be_bytes(header[8..12].try_into().unwrap());
+        if crc32fast::hash(&encoded) != checksum {
+            return Err(temporary("external join record checksum mismatch"));
+        }
+        let row = codec::decode(&encoded).map_err(|error| temporary(error.message))?;
         if !emit(row)? {
             return Ok(false);
         }
@@ -199,6 +215,8 @@ pub(super) fn execute(
     pair: &JoinPair<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
+    #[cfg(test)]
+    EXTERNAL_JOIN_TRACE.with(|count| count.set(count.get() + 1));
     let budget = context.spill_budget.cloned().unwrap_or_default();
     let mut partitions = Partitions::new(budget);
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {
@@ -250,11 +268,15 @@ pub(super) fn execute(
         })?;
         let build_node = if build_right { right } else { left };
         let build_schema = schema(&sources[build_node.start..build_node.end]);
+        let workspace = build_rows.iter().fold(0usize, |total, row| {
+            total.saturating_add(hash_row_charge(row, build_columns))
+        });
         let table = build_hash(
             &build_rows,
             build_columns,
             &build_schema,
             build_bytes,
+            MAX_JOIN_BUILD_BYTES.saturating_sub(workspace),
             cancel,
         )?;
         let mut matched = vec![false; build_rows.len()];
@@ -496,5 +518,53 @@ mod tests {
         drop(partitions);
         assert!(paths.iter().all(|path| !path.exists()));
         assert_eq!(budget.get(), other_charges);
+    }
+
+    #[test]
+    fn binary_rows_round_trip_and_corruption_fails_closed() {
+        let budget = SpillBudget::default();
+        let mut partitions = Partitions::new(budget.clone());
+        let key = Some(HashKey::Scalar(Key::Int(1)));
+        let row = vec![
+            Cell::Null,
+            Cell::Int(-9),
+            Cell::UInt(u64::MAX),
+            Cell::Float(-1.25),
+            Cell::Decimal("-12.30".into()),
+            Cell::Date("2020-01-02".into()),
+            Cell::DateTime("2020-01-02 03:04:05".into()),
+            Cell::Timestamp("2020-01-02 03:04:05".into()),
+            Cell::Time(-42),
+            Cell::Json("{\"x\":1}".into()),
+            Cell::Text("你好".into()),
+            Cell::Binary(vec![0, 255]),
+            Cell::Vector(vec![1.25, -2.0]),
+            Cell::Vector64(vec![3.25, -4.0]),
+        ];
+        partitions.write(false, &key, &row).unwrap();
+        partitions.finish_writers().unwrap();
+        let partition = partitions.left.iter().find(|p| p.created).unwrap();
+        let original = std::fs::read(&partition.path).unwrap();
+        let mut actual = Vec::new();
+        read(partition, &AtomicBool::new(false), &mut |row| {
+            actual.push(row);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(actual, vec![row]);
+        for index in [0, 4, 8, RECORD_HEADER] {
+            let mut corrupted = original.clone();
+            corrupted[index] ^= 1;
+            std::fs::write(&partition.path, corrupted).unwrap();
+            assert!(read(partition, &AtomicBool::new(false), &mut |_| Ok(true)).is_err());
+        }
+        for length in [0, 1, RECORD_HEADER - 1, original.len() - 1] {
+            std::fs::write(&partition.path, &original[..length]).unwrap();
+            assert!(read(partition, &AtomicBool::new(false), &mut |_| Ok(true)).is_err());
+        }
+        let paths = paths(&partitions);
+        drop(partitions);
+        assert!(paths.iter().all(|path| !path.exists()));
+        assert_eq!(budget.get(), 0);
     }
 }

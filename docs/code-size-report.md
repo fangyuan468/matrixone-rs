@@ -89,10 +89,12 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 839 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1978 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 6073 |
-| [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 500 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 6257 |
+| [crates/kernel/src/join/codec.rs](../crates/kernel/src/join/codec.rs) | 214 |
+| [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 570 |
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 271 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 252 |
+| [crates/kernel/src/join/round18_tests.rs](../crates/kernel/src/join/round18_tests.rs) | 253 |
 | [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 883 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 750 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 50 |
@@ -579,6 +581,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 16 |
 
-合计 572 个代码文件，253734 行。
+合计 574 个代码文件，254455 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。
