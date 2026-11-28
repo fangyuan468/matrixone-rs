@@ -29,10 +29,12 @@ pub(crate) struct StagedRow {
 }
 
 /// One buffer belongs to one table within one transaction.
-/// Counts the row array and owned key/value bytes. Callers must separately
+/// Counts the row and index arrays and owned key/value bytes. Callers must separately
 /// budget allocator bookkeeping, encoder scratch space, and external buffers.
 pub(crate) struct WriteBuffer {
     pub(crate) rows: Vec<StagedRow>,
+    by_id: Vec<usize>,
+    by_key: Vec<usize>,
     has_primary_key: bool,
     pub(crate) byte_limit: usize,
     pub(crate) row_limit: usize,
@@ -47,7 +49,7 @@ impl WriteBuffer {
         byte_limit: usize,
     ) -> Result<Self, BufferError> {
         let array_bytes = row_limit
-            .checked_mul(size_of::<StagedRow>())
+            .checked_mul(size_of::<StagedRow>() + 2 * size_of::<usize>())
             .ok_or(BufferError::InvalidBudget)?;
         if row_limit == 0 || array_bytes > byte_limit {
             return Err(BufferError::InvalidBudget);
@@ -55,15 +57,37 @@ impl WriteBuffer {
         let mut rows = Vec::new();
         rows.try_reserve_exact(row_limit)
             .map_err(|_| BufferError::InvalidBudget)?;
+        let mut by_id = Vec::<usize>::new();
+        let mut by_key = Vec::<usize>::new();
+        by_id
+            .try_reserve_exact(row_limit)
+            .map_err(|_| BufferError::InvalidBudget)?;
+        by_key
+            .try_reserve_exact(row_limit)
+            .map_err(|_| BufferError::InvalidBudget)?;
         let bytes = rows
             .capacity()
             .checked_mul(size_of::<StagedRow>())
+            .and_then(|n| {
+                by_id
+                    .capacity()
+                    .checked_mul(size_of::<usize>())
+                    .and_then(|b| n.checked_add(b))
+            })
+            .and_then(|n| {
+                by_key
+                    .capacity()
+                    .checked_mul(size_of::<usize>())
+                    .and_then(|b| n.checked_add(b))
+            })
             .ok_or(BufferError::InvalidBudget)?;
         if bytes > byte_limit {
             return Err(BufferError::InvalidBudget);
         }
         Ok(Self {
             rows,
+            by_id,
+            by_key,
             has_primary_key,
             byte_limit,
             row_limit,
@@ -123,17 +147,81 @@ impl WriteBuffer {
             expected,
             mutation,
         });
+        self.index_last();
         Ok(sequence)
     }
 
+    fn index_last(&mut self) {
+        let index = self.rows.len() - 1;
+        let row = &self.rows[index];
+        let id_pos = self.by_id.partition_point(|&i| {
+            (self.rows[i].mutation.row_id, self.rows[i].sequence)
+                < (row.mutation.row_id, row.sequence)
+        });
+        self.by_id.insert(id_pos, index);
+        let key_pos = self.by_key.partition_point(|&i| {
+            (&self.rows[i].mutation.sort_key, self.rows[i].sequence)
+                < (&row.mutation.sort_key, row.sequence)
+        });
+        self.by_key.insert(key_pos, index);
+    }
+
+    fn rebuild_index(&mut self) {
+        self.by_id.clear();
+        self.by_key.clear();
+        self.by_id.extend(0..self.rows.len());
+        self.by_key.extend(0..self.rows.len());
+        self.by_id
+            .sort_unstable_by_key(|&i| (self.rows[i].mutation.row_id, self.rows[i].sequence));
+        self.by_key.sort_unstable_by(|&a, &b| {
+            self.rows[a]
+                .mutation
+                .sort_key
+                .cmp(&self.rows[b].mutation.sort_key)
+                .then(self.rows[a].sequence.cmp(&self.rows[b].sequence))
+        });
+    }
+
+    fn base_bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<StagedRow>()
+            + (self.by_id.capacity() + self.by_key.capacity()) * size_of::<usize>()
+    }
+
     /// The most recent private mutation for a row, including a tombstone.
-    // ponytail: linear scan within the bounded L0; add a charged index if profiling requires it.
     /// Persisted fragments must also be consulted by the transaction owner.
     pub(crate) fn get(&self, row_id: u64) -> Option<&StagedRow> {
-        self.rows
+        let end = self
+            .by_id
+            .partition_point(|&i| self.rows[i].mutation.row_id <= row_id);
+        end.checked_sub(1)
+            .map(|i| &self.rows[self.by_id[i]])
+            .filter(|r| r.mutation.row_id == row_id)
+    }
+
+    pub(crate) fn by_row_id(&self, row_id: u64) -> impl Iterator<Item = &StagedRow> {
+        let start = if self.get(row_id).is_some() {
+            self.by_id
+                .partition_point(|&i| self.rows[i].mutation.row_id < row_id)
+        } else {
+            self.by_id.len()
+        };
+        self.by_id[start..]
             .iter()
-            .filter(|row| row.mutation.row_id == row_id)
-            .max_by_key(|row| row.sequence)
+            .map(|&i| &self.rows[i])
+            .take_while(move |r| r.mutation.row_id == row_id)
+    }
+
+    pub(crate) fn by_sort_key<'a>(
+        &'a self,
+        key: &'a [u8],
+    ) -> impl Iterator<Item = &'a StagedRow> + 'a {
+        let start = self
+            .by_key
+            .partition_point(|&i| self.rows[i].mutation.sort_key.as_ref() < key);
+        self.by_key[start..]
+            .iter()
+            .map(|&i| &self.rows[i])
+            .take_while(move |r| r.mutation.sort_key.as_ref() == key)
     }
 
     pub(crate) fn rollback(&mut self, savepoint: u64) -> Result<(), BufferError> {
@@ -141,7 +229,8 @@ impl WriteBuffer {
             return Err(BufferError::InvalidSavepoint);
         }
         self.rows.retain(|row| row.sequence < savepoint);
-        self.bytes = self.rows.capacity() * size_of::<StagedRow>()
+        self.rebuild_index();
+        self.bytes = self.base_bytes()
             + self
                 .rows
                 .iter()
@@ -167,9 +256,12 @@ impl WriteBuffer {
                 .then(a.mutation.row_id.cmp(&b.mutation.row_id))
                 .then(a.sequence.cmp(&b.sequence))
         });
+        self.rebuild_index();
         sink(&self.rows)?;
         self.rows.clear();
-        self.bytes = self.rows.capacity() * size_of::<StagedRow>();
+        self.by_id.clear();
+        self.by_key.clear();
+        self.bytes = self.base_bytes();
         Ok(())
     }
 }
@@ -417,5 +509,243 @@ impl PrivateWrites {
             }
         });
         Ok(())
+    }
+}
+
+/// Versioned transaction-private row encoding. Fragment checksums cover this payload.
+pub(crate) fn encode_row(row: &crate::types::Row) -> io::Result<Vec<u8>> {
+    use crate::types::Cell;
+    fn length(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
+        out.extend_from_slice(
+            &u32::try_from(len)
+                .map_err(|_| invalid("private row field too large"))?
+                .to_le_bytes(),
+        );
+        Ok(())
+    }
+    let mut out = vec![1];
+    length(&mut out, row.len())?;
+    for cell in row {
+        match cell {
+            Cell::Null => out.push(0),
+            Cell::Int(v) | Cell::Time(v) => {
+                out.push(if matches!(cell, Cell::Int(_)) { 1 } else { 8 });
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            Cell::UInt(v) => {
+                out.push(2);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            Cell::Float(v) => {
+                out.push(3);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            Cell::Decimal(v)
+            | Cell::Date(v)
+            | Cell::DateTime(v)
+            | Cell::Timestamp(v)
+            | Cell::Json(v)
+            | Cell::Text(v) => {
+                out.push(match cell {
+                    Cell::Decimal(_) => 4,
+                    Cell::Date(_) => 5,
+                    Cell::DateTime(_) => 6,
+                    Cell::Timestamp(_) => 7,
+                    Cell::Json(_) => 9,
+                    _ => 10,
+                });
+                length(&mut out, v.len())?;
+                out.extend_from_slice(v.as_bytes());
+            }
+            Cell::Binary(v) => {
+                out.push(11);
+                length(&mut out, v.len())?;
+                out.extend_from_slice(v);
+            }
+            Cell::Vector(v) => {
+                out.push(12);
+                length(&mut out, v.len())?;
+                for n in v {
+                    out.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+            Cell::Vector64(v) => {
+                out.push(13);
+                length(&mut out, v.len())?;
+                for n in v {
+                    out.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn decode_row(data: &[u8]) -> io::Result<crate::types::Row> {
+    use crate::types::Cell;
+    struct Reader<'a>(&'a [u8]);
+    impl<'a> Reader<'a> {
+        fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+            if n > self.0.len() {
+                return Err(invalid("truncated private row"));
+            }
+            let (head, tail) = self.0.split_at(n);
+            self.0 = tail;
+            Ok(head)
+        }
+        fn byte(&mut self) -> io::Result<u8> {
+            Ok(self.take(1)?[0])
+        }
+        fn count(&mut self) -> io::Result<usize> {
+            Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize)
+        }
+        fn word(&mut self) -> io::Result<u64> {
+            Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        }
+        fn bytes(&mut self) -> io::Result<&'a [u8]> {
+            let n = self.count()?;
+            self.take(n)
+        }
+    }
+    let mut r = Reader(data);
+    if r.byte()? != 1 {
+        return Err(invalid("invalid private row version"));
+    }
+    let count = r.count()?;
+    if count > r.0.len() {
+        return Err(invalid("invalid private row cell count"));
+    }
+    let mut cells = Vec::new();
+    cells
+        .try_reserve_exact(count)
+        .map_err(|_| invalid("private row allocation failed"))?;
+    for _ in 0..count {
+        let tag = r.byte()?;
+        cells.push(match tag {
+            0 => Cell::Null,
+            1 => Cell::Int(r.word()? as i64),
+            2 => Cell::UInt(r.word()?),
+            3 => Cell::Float(f64::from_bits(r.word()?)),
+            8 => Cell::Time(r.word()? as i64),
+            4..=7 | 9 | 10 => {
+                let s = std::str::from_utf8(r.bytes()?)
+                    .map_err(|_| invalid("invalid private row string"))?
+                    .to_owned();
+                match tag {
+                    4 => Cell::Decimal(s),
+                    5 => Cell::Date(s),
+                    6 => Cell::DateTime(s),
+                    7 => Cell::Timestamp(s),
+                    9 => Cell::Json(s),
+                    _ => Cell::Text(s),
+                }
+            }
+            11 => Cell::Binary(r.bytes()?.to_vec()),
+            12 | 13 => {
+                let count = r.count()?;
+                let width = if tag == 12 { 4 } else { 8 };
+                let bytes = r.take(
+                    count
+                        .checked_mul(width)
+                        .ok_or_else(|| invalid("private vector overflow"))?,
+                )?;
+                if tag == 12 {
+                    Cell::Vector(
+                        bytes
+                            .chunks_exact(4)
+                            .map(|n| f32::from_le_bytes(n.try_into().unwrap()))
+                            .collect(),
+                    )
+                } else {
+                    Cell::Vector64(
+                        bytes
+                            .chunks_exact(8)
+                            .map(|n| f64::from_le_bytes(n.try_into().unwrap()))
+                            .collect(),
+                    )
+                }
+            }
+            _ => return Err(invalid("unknown private row cell type")),
+        });
+    }
+    if !r.0.is_empty() {
+        return Err(invalid("trailing private row data"));
+    }
+    Ok(cells)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Cell;
+
+    #[test]
+    fn row_codec_roundtrip_and_rejects_corruption() {
+        let row = vec![
+            Cell::Null,
+            Cell::Int(i64::MIN),
+            Cell::UInt(u64::MAX),
+            Cell::Float(-1.5),
+            Cell::Decimal("-1.25".into()),
+            Cell::Date("2026-01-01".into()),
+            Cell::DateTime("2026-01-01 01:02:03".into()),
+            Cell::Timestamp("2026-01-01 01:02:03".into()),
+            Cell::Time(-42),
+            Cell::Json("{\"x\":1}".into()),
+            Cell::Text("世界".into()),
+            Cell::Binary(vec![0, 255]),
+            Cell::Vector(vec![1.0, -2.5]),
+            Cell::Vector64(vec![3.0, -4.5]),
+        ];
+        let encoded = encode_row(&row).unwrap();
+        assert_eq!(decode_row(&encoded).unwrap(), row);
+        for end in 0..encoded.len() {
+            assert!(decode_row(&encoded[..end]).is_err(), "truncation {end}");
+        }
+        let mut bad = encoded.clone();
+        bad[0] = 2;
+        assert!(decode_row(&bad).is_err());
+        let mut bad = encoded.clone();
+        bad[5] = 255;
+        assert!(decode_row(&bad).is_err());
+        let mut bad = encoded.clone();
+        bad.push(0);
+        assert!(decode_row(&bad).is_err());
+        assert!(decode_row(&[1, 1, 0, 0, 0, 10, 1, 0, 0, 0, 255]).is_err());
+        assert!(decode_row(&[1, 1, 0, 0, 0, 12, 255, 255, 255, 255]).is_err());
+    }
+
+    #[test]
+    fn index_tracks_overwrites_rollback_failed_flush_and_budget() {
+        let base = 4 * (size_of::<StagedRow>() + 2 * size_of::<usize>());
+        assert!(matches!(
+            WriteBuffer::new(true, 4, base - 1),
+            Err(BufferError::InvalidBudget)
+        ));
+        let mut b = WriteBuffer::new(true, 4, base + 8).unwrap();
+        let m = |key: &'static [u8], val: &'static [u8]| Mutation {
+            row_id: 1,
+            sort_key: key.into(),
+            value: Some(val.into()),
+        };
+        b.push(m(b"a", b"1")).unwrap();
+        let point = b.savepoint();
+        b.push(m(b"b", b"2")).unwrap();
+        b.push(m(b"a", b"3")).unwrap();
+        assert_eq!(b.get(1).unwrap().mutation.value.as_deref(), Some(&b"3"[..]));
+        assert_eq!(b.by_sort_key(b"a").count(), 2);
+        assert!(b.flush(|_| Err::<(), _>(())).is_err());
+        assert_eq!(b.get(1).unwrap().mutation.value.as_deref(), Some(&b"3"[..]));
+        b.rollback(point).unwrap();
+        assert_eq!(b.get(1).unwrap().mutation.value.as_deref(), Some(&b"1"[..]));
+        assert_eq!(b.by_sort_key(b"b").count(), 0);
+        assert_eq!(
+            b.push(m(b"toolong", b"1")).unwrap_err().0,
+            BufferError::Full
+        );
+        b.flush(|_| Ok::<_, ()>(())).unwrap();
+        assert_eq!(b.bytes(), base);
+        assert!(b.get(1).is_none());
+        assert_eq!(b.by_sort_key(b"a").count(), 0);
     }
 }

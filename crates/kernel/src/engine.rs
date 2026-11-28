@@ -2099,6 +2099,8 @@ impl Session {
                             crate::sql::Command::Insert(..)
                                 | crate::sql::Command::Update(..)
                                 | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::Create(..)
+                                | crate::sql::Command::CreateView(..)
                                 | crate::sql::Command::Load(..)
                         )
                         .then(|| view.column_access())
@@ -2171,6 +2173,17 @@ impl Session {
                     let versions = self.temporary_versions(&versions_guard)?;
                     drop(versions_guard);
                     self.with_view(|view| {
+                        let _source_access = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::Create(..)
+                                | crate::sql::Command::CreateView(..)
+                                | crate::sql::Command::Load(..)
+                        )
+                        .then(|| view.column_access())
+                        .flatten();
                         self.check_ctes(&cte_checks, &view, context, false)?;
                         if let Some(principal) = &self.principal {
                             roles::authorize(
@@ -2233,6 +2246,9 @@ impl Session {
                             )?;
                         }
                         let view = View::Write(tx, self.tenant, temporary.as_ref());
+                        let _view_access = matches!(command, crate::sql::Command::CreateView(..))
+                            .then(|| view.column_access())
+                            .flatten();
                         let generation_context = context;
                         if matches!(command, crate::sql::Command::CreateView(..)) {
                             self.check_ctes(
@@ -2262,9 +2278,16 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let _load_access = matches!(command, crate::sql::Command::Load(..))
-                            .then(|| view.column_access())
-                            .flatten();
+                        let _load_access = matches!(
+                            command,
+                            crate::sql::Command::Insert(..)
+                                | crate::sql::Command::Update(..)
+                                | crate::sql::Command::Delete(..)
+                                | crate::sql::Command::Create(..)
+                                | crate::sql::Command::Load(..)
+                        )
+                        .then(|| view.column_access())
+                        .flatten();
                         let (command, selected_rows) = insert_select::materialize(
                             self,
                             command,
@@ -2283,6 +2306,7 @@ impl Session {
                         drop(_load_access);
                         if let Some(plan) = generation_plan {
                             drop(subqueries);
+                            drop(_view_access);
                             let Some(Transaction::Write(tx)) = &mut self.transaction else {
                                 unreachable!("write transaction disappeared")
                             };
@@ -2338,6 +2362,9 @@ impl Session {
                         .map(temporary::Temporary::read)
                         .transpose()?;
                     let view = View::Write(&tx, self.tenant, temporary.as_ref());
+                    let _view_access = matches!(command, crate::sql::Command::CreateView(..))
+                        .then(|| view.column_access())
+                        .flatten();
                     let _ddl_access = matches!(
                         command,
                         crate::sql::Command::Drop(..)
@@ -2389,9 +2416,16 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
-                    let _load_access = matches!(command, crate::sql::Command::Load(..))
-                        .then(|| view.column_access())
-                        .flatten();
+                    let _load_access = matches!(
+                        command,
+                        crate::sql::Command::Insert(..)
+                            | crate::sql::Command::Update(..)
+                            | crate::sql::Command::Delete(..)
+                            | crate::sql::Command::Create(..)
+                            | crate::sql::Command::Load(..)
+                    )
+                    .then(|| view.column_access())
+                    .flatten();
                     let (command, selected_rows) = insert_select::materialize(
                         self,
                         command,
@@ -2413,6 +2447,7 @@ impl Session {
                         if let Some(plan) = generation_plan {
                             drop(subqueries);
                             drop(_ddl_access);
+                            drop(_view_access);
                             let reply = crate::write::execute_generation_load(
                                 plan,
                                 command,
@@ -2507,6 +2542,7 @@ impl Session {
                         })
                         .transpose()?;
                         drop(_ddl_access);
+                        drop(_view_access);
                         commit_sql_write(tx)?;
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {

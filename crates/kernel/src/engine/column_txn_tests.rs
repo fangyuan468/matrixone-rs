@@ -409,12 +409,6 @@ fn column_sql_local_load_transaction_atomicity() {
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
     assert_eq!(
-        a.execute("LOAD DATA INFILE 'synthetic.csv' INTO TABLE t", &[], false)
-            .unwrap_err()
-            .code,
-        1235
-    );
-    assert_eq!(
         a.local_infile(load).unwrap().as_deref(),
         Some("synthetic.csv")
     );
@@ -499,6 +493,94 @@ fn column_sql_local_load_transaction_atomicity() {
     assert_eq!(
         sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
         vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(6)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_server_load_composite_key_and_duplicate_rollback() {
+    let base = std::env::temp_dir().join(format!(
+        "mors-column-server-load-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let input = base.join("input.csv");
+    std::fs::write(&input, b"1,1,11\n1,2,12\n2,1,21\n").unwrap();
+    let engine = Engine::open_column_candidate(&base.join("db")).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(a INT, b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    let load = format!(
+        "LOAD DATA INFILE '{}' INTO TABLE t FIELDS TERMINATED BY ','",
+        input.display()
+    );
+    sql(&mut session, &load);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    std::fs::write(&input, b"3,1,31\n1,2,999\n").unwrap();
+    assert_eq!(session.execute(&load, &[], false).unwrap_err().code, 1062);
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert!(
+        sql(&mut session, "SELECT * FROM t WHERE a=3")
+            .rows
+            .is_empty()
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn column_view_and_insert_select_sources() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-view-source-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE src(id INT PRIMARY KEY, grp INT, v INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE other(id INT PRIMARY KEY, v INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO src VALUES(1,1,10),(2,1,20),(3,2,30)",
+    );
+    sql(&mut session, "INSERT INTO other VALUES(1,100),(3,300)");
+    sql(
+        &mut session,
+        "CREATE VIEW grouped AS SELECT grp, SUM(v) AS total FROM src GROUP BY grp",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM grouped ORDER BY grp")
+            .rows
+            .len(),
+        2
+    );
+    sql(
+        &mut session,
+        "CREATE VIEW joined AS SELECT src.id, other.v FROM src JOIN other ON src.id=other.id",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM joined ORDER BY id")
+            .rows
+            .len(),
+        2
     );
     drop(session);
     drop(engine);
@@ -3991,6 +4073,144 @@ fn column_round14_temporal_and_narrow_integer_pruning() {
     assert_eq!(rows, vec![vec![Cell::Int(2)]]);
     assert_eq!(round14_trace().0, vec![blocks[1]]);
     drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_large_composite_private_merge_reads_each_fragment_twice() {
+    crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(4096);
+    let path = std::env::temp_dir().join(format!(
+        "mors-composite-merge-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(a BIGINT, b INT, v INT, PRIMARY KEY(a,b))",
+    );
+    sql(&mut session, "BEGIN");
+    let input = (1..=23_000)
+        .map(|n| format!("1,{n},{n}\n"))
+        .collect::<String>();
+    session
+        .execute_local(
+            "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','",
+            Box::new(std::io::Cursor::new(input)),
+        )
+        .unwrap();
+    sql(&mut session, "SAVEPOINT s");
+    sql(&mut session, "UPDATE t SET v=99 WHERE a=1 AND b=10");
+    sql(&mut session, "DELETE FROM t WHERE a=1 AND b=11");
+    let later = (23_001..=25_000)
+        .map(|n| format!("1,{n},{n}\n"))
+        .collect::<String>();
+    let load = "LOAD DATA LOCAL INFILE 'synthetic.csv' INTO TABLE t FIELDS TERMINATED BY ','";
+    session
+        .execute_local(load, Box::new(std::io::Cursor::new(later.clone())))
+        .unwrap();
+    sql(&mut session, "ROLLBACK TO SAVEPOINT s");
+    session
+        .execute_local(load, Box::new(std::io::Cursor::new(later)))
+        .unwrap();
+    sql(&mut session, "UPDATE t SET b=25001 WHERE a=1 AND b=1");
+    assert_eq!(
+        session
+            .execute("INSERT INTO t VALUES(1,2,999)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    let Some(Transaction::Write(tx)) = session.transaction.as_ref() else {
+        panic!("missing SQL writer")
+    };
+    let fragments = tx.sql_private_fragment_count_for_test();
+    assert!(fragments >= 6);
+    crate::rocks::WriteTransaction::take_sql_merge_reads_for_test();
+    let mut visited = 0;
+    let mut tombstones = 0;
+    tx.for_each_column_row(|_, _, _, row| {
+        if row.row.is_some() {
+            visited += 1;
+        } else {
+            tombstones += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(visited, 25_000);
+    assert_eq!(tombstones, 1);
+    assert_eq!(
+        crate::rocks::WriteTransaction::take_sql_merge_reads_for_test(),
+        2 * fragments
+    );
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        crate::rocks::WriteTransaction::take_sql_merge_reads_for_test(),
+        4 * fragments
+    );
+    let rows = sql(&mut session, "SELECT a,b,v FROM t ORDER BY b").rows;
+    assert_eq!(rows.len(), 25_000);
+    for (i, row) in rows.iter().enumerate() {
+        let b = i as i64 + 2;
+        let value = if b == 25_001 { 1 } else { b };
+        assert_eq!(row, &vec![Cell::Int(1), Cell::Int(b), Cell::Int(value)]);
+    }
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(4);
+}
+
+#[test]
+fn column_private_merge_same_row_moves_keys_across_fragments() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-private-move-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let tx = engine.db.begin_write().unwrap();
+    let stage = |key: &[u8], value: Option<i64>| {
+        tx.stage_column_row(
+            1,
+            2,
+            3,
+            crate::rocks::ColumnRowMutation {
+                row_id: 42,
+                expected: Some(7),
+                sort_key: key.to_vec(),
+                row: value.map(|v| vec![Cell::Int(v)]),
+            },
+        )
+        .unwrap();
+    };
+    stage(b"a", Some(1));
+    stage(b"z", None);
+    stage(b"x", Some(2));
+    stage(b"y", Some(3));
+    assert_eq!(tx.sql_private_fragment_count_for_test(), 1);
+    tx.sql_savepoint("s".into()).unwrap();
+    stage(b"a", Some(4));
+    stage(b"b", None);
+    stage(b"c", Some(5));
+    stage(b"d", Some(6));
+    assert_eq!(tx.sql_private_fragment_count_for_test(), 2);
+    assert!(tx.sql_rollback_to("s").unwrap());
+    stage(b"b", Some(7));
+    let mut rows = Vec::new();
+    tx.for_each_column_row(|_, _, _, row| {
+        rows.push(row);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].sort_key, b"b");
+    assert_eq!(rows[0].row, Some(vec![Cell::Int(7)]));
+    assert_eq!(rows[0].expected, Some(7));
+    drop(tx);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
