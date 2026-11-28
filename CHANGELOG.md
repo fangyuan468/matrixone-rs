@@ -3357,3 +3357,9 @@
 - Fixed：合取项均须证明无错误后才下推，保留现有各执行路径的 AND 报错行为；热增量和私有插入独立读取，私有更新或删除时保守扫描。
 - Validation：真实 RocksDB SQL 定向测试及项目门禁的结果见本轮协调目录。
 - Limitations：不能精确编码的转换及存在未知或可能报错合取项时保守回退；存在私有更新或删除时不裁剪冷块；未声明性能收益或完整持久恢复。
+
+### 2026-11-28 — 列存目标 INSERT SELECT（第十六轮部分工作）
+
+- Changed：普通列存目标 INSERT SELECT 使用已物化的 SELECT 行进入现有列式写事务；INSERT IGNORE、REPLACE、冲突更新及 CTAS 的既有拒绝保持不变。
+- Validation：真实 RocksDB 定向测试覆盖事务、主键/唯一索引冲突、自增和 CTAS 拒绝；`make inventory`、格式、严格 Clippy 和完整 `make check` 均通过，详情见本轮 `bulk-load-mobj/RESULT.md`。
+- Limitations：本轮 MOBJ 批量直写未实现；现有原生 RocksDB 事务在发布期间积累逐行元数据，整体导入内存界限尚无满足要求的方案。

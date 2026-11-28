@@ -579,3 +579,14 @@
 合计 569 个代码文件，243162 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
+
+## 第十六轮部分工作（2026-11-28）
+
+基线清单中以下文件行数有变化，其余文件不变。语言边界及内核依赖环检查通过。
+
+| 文件 | 物理行数 |
+|---|---:|
+| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 4308 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 4603 |
+
+合计 569 个代码文件，243256 行。
