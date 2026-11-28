@@ -1,6 +1,8 @@
 //! Packed fixed-width vectors. The row count and logical type belong to the
 //! block header. Other representations retain their original JSON decoder.
-use super::{DecimalValue, FixedDecimal, Result, Vector, VectorData, storage};
+use super::{
+    DateColumn, DecimalColumn, DecimalValue, FixedDecimal, Result, Vector, VectorData, storage,
+};
 
 const MAGIC: u8 = 0xd2;
 const INT: u8 = 1;
@@ -65,6 +67,8 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
         Vector::UInt(v) => Some(pack(v, UINT, 0, 8, |out, v| out.extend(v.to_le_bytes()))),
         Vector::Time(v) => Some(pack(v, TIME, 0, 8, |out, v| out.extend(v.to_le_bytes()))),
         Vector::Date(v) => {
+            let legacy = v.legacy();
+            let v = &legacy;
             if v.values
                 .iter()
                 .enumerate()
@@ -77,6 +81,8 @@ pub(super) fn encode(vector: &Vector) -> Option<Vec<u8>> {
             }))
         }
         Vector::Decimal(v) => {
+            let legacy = v.legacy();
+            let v = &legacy;
             let mut scale = None;
             let mut narrow = true;
             for (row, value) in v.values.iter().enumerate() {
@@ -176,10 +182,12 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
         INT => Vector::Int(values(data, validity, i64::from_le_bytes)),
         UINT => Vector::UInt(values(data, validity, u64::from_le_bytes)),
         TIME => Vector::Time(values(data, validity, i64::from_le_bytes)),
-        DEC64 => Vector::Decimal(values(data, validity, |b| {
+        DEC64 => Vector::Decimal(DecimalColumn::Legacy(values(data, validity, |b| {
             fixed(i128::from(i64::from_le_bytes(b)))
-        })),
-        DEC128 => Vector::Decimal(values(data, validity, |b| fixed(i128::from_le_bytes(b)))),
+        }))),
+        DEC128 => Vector::Decimal(DecimalColumn::Legacy(values(data, validity, |b| {
+            fixed(i128::from_le_bytes(b))
+        }))),
         DATE => {
             let mut dates = Vec::with_capacity(rows);
             for (fields, valid) in data.chunks_exact(4).zip(&validity) {
@@ -206,7 +214,7 @@ pub(super) fn decode(template: &Vector, input: &[u8], rows: usize) -> Result<Opt
                 legacy_validity: Default::default(),
             };
             vector.set_validity(&validity);
-            Vector::Date(vector)
+            Vector::Date(DateColumn::Legacy(vector))
         }
         _ => unreachable!(),
     }))
@@ -262,10 +270,11 @@ mod tests {
         for value in ["0001-01-01", "2024-02-29", "9999-12-31", "0000-00-00"] {
             input.push(Some(value.to_owned()));
         }
-        let column = Vector::Date(input);
+        let column = Vector::Date(DateColumn::Legacy(input));
         let encoded = encode(&column).unwrap();
         assert_eq!(encoded.len(), 4 + 1 + 4 * 5);
-        let Vector::Date(out) = decode(&column, &encoded, 5).unwrap().unwrap() else {
+        let Vector::Date(DateColumn::Legacy(out)) = decode(&column, &encoded, 5).unwrap().unwrap()
+        else {
             panic!()
         };
         assert!(out.get(0).unwrap().is_none());
@@ -282,7 +291,7 @@ mod tests {
 
         let mut unusual = VectorData::new(1);
         unusual.push(Some("2024-2-29".to_owned()));
-        assert!(encode(&Vector::Date(unusual)).is_none());
+        assert!(encode(&Vector::Date(DateColumn::Legacy(unusual))).is_none());
     }
 
     #[test]
@@ -294,9 +303,11 @@ mod tests {
                 coefficient,
                 scale: 3,
             })));
-            let column = Vector::Decimal(input);
+            let column = Vector::Decimal(DecimalColumn::Legacy(input));
             let bytes = encode(&column).unwrap();
-            let Vector::Decimal(out) = decode(&column, &bytes, 2).unwrap().unwrap() else {
+            let Vector::Decimal(DecimalColumn::Legacy(out)) =
+                decode(&column, &bytes, 2).unwrap().unwrap()
+            else {
                 panic!()
             };
             assert!(out.get(0).unwrap().is_none());
@@ -313,6 +324,6 @@ mod tests {
                 scale,
             })));
         }
-        assert!(encode(&Vector::Decimal(input)).is_none());
+        assert!(encode(&Vector::Decimal(DecimalColumn::Legacy(input))).is_none());
     }
 }

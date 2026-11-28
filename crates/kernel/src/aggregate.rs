@@ -1113,7 +1113,8 @@ mod compact_group_tests {
 
 #[cfg(test)]
 thread_local! {
-    static GROUP_BATCH_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    pub(crate) static GROUP_BATCH_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    pub(crate) static FIXED_DECIMAL_BATCH_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     pub(crate) static GROUP_BATCH_FALLBACK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1173,6 +1174,360 @@ impl Plan {
         );
         Ok(group)
     }
+    pub(crate) fn vector_batch_support(&self) -> bool {
+        !self.aggregates.is_empty()
+            && self.aggregates.iter().all(|a| {
+                !a.distinct
+                    && match a.operation {
+                        Operation::Count => {
+                            a.argument.is_none()
+                                || a.constant.is_some()
+                                || matches!(a.compiled, Some(crate::expr::CompiledExpr::Column(_)))
+                        }
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg => {
+                            matches!(
+                                a.argument_kind,
+                                Some(
+                                    Kind::Decimal(1..=38, _)
+                                        | Kind::Int
+                                        | Kind::Int8
+                                        | Kind::Int16
+                                        | Kind::Int24
+                                        | Kind::Int32
+                                        | Kind::Uint8
+                                        | Kind::Uint16
+                                        | Kind::Uint24
+                                        | Kind::Uint32
+                                        | Kind::Uint64
+                                        | Kind::Float
+                                        | Kind::Float32
+                                )
+                            ) && (a.constant.is_some() || a.compiled.is_some())
+                        }
+                        _ => false,
+                    }
+            })
+    }
+
+    // Speculatively accumulate a whole selected batch without materializing
+    // numeric cells. If any operation needs the wide evaluator, replay the
+    // original rows in order so its precision and error behavior remains owner.
+    fn add_vector_batch(
+        &self,
+        groups: &mut [Group],
+        batch: &crate::batch::DataBatch,
+        rows: (&[u32], &[usize]),
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        bytes: &mut usize,
+    ) -> Result<bool> {
+        use crate::batch::BatchValue;
+        use crate::decimal::{FixedDecimal, compare_fixed};
+        #[derive(Clone, Copy)]
+        enum State {
+            Count(i64),
+            Empty,
+            Signed(i64),
+            Unsigned(u64),
+            Float(f64),
+            Decimal(FixedDecimal),
+        }
+        fn decimal_size(value: FixedDecimal) -> usize {
+            let digits = value
+                .coefficient
+                .unsigned_abs()
+                .checked_ilog10()
+                .unwrap_or(0) as usize
+                + 1;
+            usize::from(value.coefficient < 0)
+                + if value.scale == 0 {
+                    digits
+                } else if digits <= value.scale {
+                    value.scale + 2
+                } else {
+                    digits + 1
+                }
+        }
+        let n = self.aggregates.len();
+        let Some(scratch) = groups
+            .len()
+            .checked_mul(n)
+            .and_then(|n| n.checked_mul(std::mem::size_of::<(State, i64)>()))
+        else {
+            return Ok(false);
+        };
+        if bytes.saturating_add(scratch) > MAX_RESULT {
+            return Ok(false);
+        }
+        if !self.vector_batch_support() {
+            return Ok(false);
+        }
+        let mut states = Vec::with_capacity(groups.len() * n);
+        for group in groups.iter() {
+            for (i, aggregate) in self.aggregates.iter().enumerate() {
+                let state = match (&aggregate.operation, &group.values[i]) {
+                    (Operation::Count, Cell::Int(v)) => State::Count(*v),
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        Cell::Null,
+                    ) => State::Empty,
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        Cell::Decimal(v),
+                    ) => {
+                        let Some(value) = FixedDecimal::parse(v) else {
+                            return Ok(false);
+                        };
+                        State::Decimal(value)
+                    }
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        Cell::Int(v),
+                    ) => State::Signed(*v),
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        Cell::UInt(v),
+                    ) => State::Unsigned(*v),
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        Cell::Float(v),
+                    ) => State::Float(*v),
+                    _ => return Ok(false),
+                };
+                states.push((state, group.counts[i]));
+            }
+        }
+        let mut next_bytes = *bytes;
+        for (&offset, &id) in rows.0.iter().zip(rows.1) {
+            check_cancel(cancel)?;
+            let row = batch.row(offset as usize);
+            for (index, aggregate) in self.aggregates.iter().enumerate() {
+                let (state, count) = &mut states[id * n + index];
+                if matches!(aggregate.operation, Operation::Count)
+                    && aggregate.argument.is_none()
+                    && aggregate.constant.is_none()
+                {
+                    let State::Count(value) = state else {
+                        unreachable!()
+                    };
+                    let Some(next) = value.checked_add(1) else {
+                        return Ok(false);
+                    };
+                    *value = next;
+                    continue;
+                }
+                let evaluated;
+                let value = if let Some(value) = &aggregate.constant {
+                    BatchValue::from_cell(value)
+                } else if let Some(crate::expr::CompiledExpr::Column(column)) = &aggregate.compiled
+                {
+                    match row.value(*column) {
+                        Ok(value) => value,
+                        Err(_) => return Ok(false),
+                    }
+                } else if let Some(compiled) = &aggregate.compiled {
+                    evaluated = match compiled.eval_batch(row, context) {
+                        Ok(value) => value,
+                        Err(_) => return Ok(false),
+                    };
+                    match &evaluated {
+                        crate::expr::CompiledValue::Decimal(value) => BatchValue::Decimal(*value),
+                        crate::expr::CompiledValue::Cell(
+                            value @ (Cell::Null | Cell::Int(_) | Cell::UInt(_) | Cell::Float(_)),
+                        ) => BatchValue::from_cell(value),
+                        _ => {
+                            #[cfg(test)]
+                            FIXED_DECIMAL_BATCH_TRACE.with(|trace| {
+                                let (ok, fallback) = trace.get();
+                                trace.set((ok, fallback + 1));
+                            });
+                            return Ok(false);
+                        }
+                    }
+                } else {
+                    return Ok(false);
+                };
+                if value.is_null() {
+                    continue;
+                }
+                if matches!(aggregate.operation, Operation::Count) {
+                    let State::Count(value) = state else {
+                        unreachable!()
+                    };
+                    let Some(next) = value.checked_add(1) else {
+                        return Ok(false);
+                    };
+                    *value = next;
+                    continue;
+                }
+                let old = *state;
+                let unsigned_sum = matches!(aggregate.operation, Operation::Sum | Operation::Avg)
+                    && matches!(
+                        aggregate.argument_kind,
+                        Some(
+                            Kind::Uint8 | Kind::Uint16 | Kind::Uint24 | Kind::Uint32 | Kind::Uint64
+                        )
+                    );
+                let value = if unsigned_sum {
+                    match value {
+                        BatchValue::Int(v) => match u64::try_from(v) {
+                            Ok(v) => BatchValue::UInt(v),
+                            Err(_) => return Ok(false),
+                        },
+                        value => value,
+                    }
+                } else {
+                    value
+                };
+                let next = match (aggregate.operation, old, value) {
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        State::Empty,
+                        BatchValue::Int(v),
+                    ) => State::Signed(v),
+                    (
+                        Operation::Min | Operation::Max | Operation::Sum | Operation::Avg,
+                        State::Empty,
+                        BatchValue::UInt(v),
+                    ) => State::Unsigned(v),
+                    (Operation::Min | Operation::Max, State::Empty, BatchValue::Float(v))
+                        if v.is_finite() =>
+                    {
+                        State::Float(v)
+                    }
+                    (Operation::Sum | Operation::Avg, State::Empty, BatchValue::Float(v))
+                        if v.is_finite() =>
+                    {
+                        State::Float(0.0 + v)
+                    }
+                    (Operation::Min | Operation::Max, State::Empty, BatchValue::Decimal(v)) => {
+                        State::Decimal(v)
+                    }
+                    (Operation::Min, State::Signed(a), BatchValue::Int(b)) => {
+                        State::Signed(a.min(b))
+                    }
+                    (Operation::Max, State::Signed(a), BatchValue::Int(b)) => {
+                        State::Signed(a.max(b))
+                    }
+                    (Operation::Sum | Operation::Avg, State::Signed(a), BatchValue::Int(b)) => {
+                        let Some(v) = a.checked_add(b) else {
+                            return Ok(false);
+                        };
+                        State::Signed(v)
+                    }
+                    (Operation::Min, State::Unsigned(a), BatchValue::UInt(b)) => {
+                        State::Unsigned(a.min(b))
+                    }
+                    (Operation::Max, State::Unsigned(a), BatchValue::UInt(b)) => {
+                        State::Unsigned(a.max(b))
+                    }
+                    (Operation::Sum | Operation::Avg, State::Unsigned(a), BatchValue::UInt(b)) => {
+                        let Some(v) = a.checked_add(b) else {
+                            return Ok(false);
+                        };
+                        State::Unsigned(v)
+                    }
+                    (Operation::Min, State::Float(a), BatchValue::Float(b))
+                        if a.is_finite() && b.is_finite() =>
+                    {
+                        State::Float(if b < a { b } else { a })
+                    }
+                    (Operation::Max, State::Float(a), BatchValue::Float(b))
+                        if a.is_finite() && b.is_finite() =>
+                    {
+                        State::Float(if b > a { b } else { a })
+                    }
+                    (Operation::Sum | Operation::Avg, State::Float(a), BatchValue::Float(b))
+                        if (a + b).is_finite() =>
+                    {
+                        State::Float(a + b)
+                    }
+                    (
+                        Operation::Min | Operation::Max,
+                        State::Decimal(a),
+                        BatchValue::Decimal(b),
+                    ) => {
+                        let Some(order) = compare_fixed(b, a) else {
+                            return Ok(false);
+                        };
+                        State::Decimal(
+                            if (matches!(aggregate.operation, Operation::Min) && order.is_lt())
+                                || (matches!(aggregate.operation, Operation::Max) && order.is_gt())
+                            {
+                                b
+                            } else {
+                                a
+                            },
+                        )
+                    }
+                    (
+                        Operation::Sum | Operation::Avg,
+                        old @ (State::Empty | State::Decimal(_)),
+                        BatchValue::Decimal(value),
+                    ) => {
+                        let Some(Kind::Decimal(_, scale)) = aggregate.argument_kind else {
+                            return Ok(false);
+                        };
+                        let previous = match old {
+                            State::Decimal(v) if v.scale == scale => v.coefficient,
+                            State::Empty => 0,
+                            _ => return Ok(false),
+                        };
+                        if value.scale != scale {
+                            return Ok(false);
+                        }
+                        let Some(coefficient) = previous.checked_add(value.coefficient) else {
+                            return Ok(false);
+                        };
+                        if coefficient.unsigned_abs() >= 10u128.pow(38) {
+                            return Ok(false);
+                        }
+                        State::Decimal(FixedDecimal { coefficient, scale })
+                    }
+                    _ => return Ok(false),
+                };
+                let old_size = match old {
+                    State::Decimal(v) => decimal_size(v),
+                    _ => 0,
+                };
+                let new_size = match next {
+                    State::Decimal(v) => decimal_size(v),
+                    _ => 0,
+                };
+                if charge(&mut next_bytes, new_size.saturating_sub(old_size)).is_err() {
+                    return Ok(false);
+                }
+                *state = next;
+                if matches!(aggregate.operation, Operation::Avg) {
+                    let Some(next) = count.checked_add(1) else {
+                        return Ok(false);
+                    };
+                    *count = next;
+                }
+            }
+        }
+        for (id, group) in groups.iter_mut().enumerate() {
+            for index in 0..n {
+                let (state, count) = states[id * n + index];
+                group.values[index] = match state {
+                    State::Count(v) | State::Signed(v) => Cell::Int(v),
+                    State::Unsigned(v) => Cell::UInt(v),
+                    State::Float(v) => Cell::Float(v),
+                    State::Empty => Cell::Null,
+                    State::Decimal(v) => v.into_cell(),
+                };
+                group.counts[index] = count;
+            }
+        }
+        *bytes = next_bytes;
+        #[cfg(test)]
+        FIXED_DECIMAL_BATCH_TRACE.with(|trace| {
+            let (ok, fallback) = trace.get();
+            trace.set((ok + 1, fallback));
+        });
+        Ok(true)
+    }
+
     fn add_row(
         &self,
         group: &mut Group,
@@ -2294,6 +2649,10 @@ impl Plan {
         let mut bytes = 0;
         let mut batches = 0usize;
         let mut rows = 0usize;
+        if columns.is_empty() {
+            groups.push(self.group(Vec::new(), &mut bytes)?);
+            indices.insert(Vec::new(), 0);
+        }
         let count_star_only = !self.aggregates.is_empty()
             && self.aggregates.iter().all(|aggregate| {
                 matches!(aggregate.operation, Operation::Count)
@@ -2304,6 +2663,61 @@ impl Plan {
             });
         input(&mut |batch, selection| {
             check_cancel(cancel)?;
+            if columns.is_empty()
+                && self
+                    .aggregates
+                    .iter()
+                    .all(|a| matches!(a.operation, Operation::Count) && !a.distinct)
+            {
+                let counts = self
+                    .aggregates
+                    .iter()
+                    .map(|aggregate| {
+                        if let Some(value) = &aggregate.constant {
+                            Some(if *value == Cell::Null {
+                                0
+                            } else {
+                                selection.len()
+                            })
+                        } else if aggregate.argument.is_none() {
+                            Some(selection.len())
+                        } else if let Some(crate::expr::CompiledExpr::Column(index)) =
+                            &aggregate.compiled
+                        {
+                            batch.count_valid(*index, selection)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(counts) = counts {
+                    for (value, count) in groups[0].values.iter_mut().zip(counts) {
+                        let Cell::Int(value) = value else {
+                            unreachable!("COUNT state")
+                        };
+                        *value = value
+                            .checked_add(i64::try_from(count).map_err(|_| bad("COUNT overflow"))?)
+                            .ok_or_else(|| bad("COUNT overflow"))?;
+                    }
+                    batches += 1;
+                    rows += selection.len();
+                    return Ok(true);
+                }
+            }
+            if count_star_only && columns.is_empty() {
+                let count = i64::try_from(selection.len()).map_err(|_| bad("COUNT overflow"))?;
+                for value in &mut groups[0].values {
+                    let Cell::Int(value) = value else {
+                        unreachable!("COUNT state")
+                    };
+                    *value = value
+                        .checked_add(count)
+                        .ok_or_else(|| bad("COUNT overflow"))?;
+                }
+                batches += 1;
+                rows += selection.len();
+                return Ok(true);
+            }
             let id_bytes = selection.len().saturating_mul(std::mem::size_of::<usize>());
             charge(&mut bytes, id_bytes)?;
             let mut ids = Vec::with_capacity(selection.len());
@@ -2346,7 +2760,14 @@ impl Plan {
             }
             if count_star_only {
                 add_count_star_batch(&mut groups, &mut ids, cancel)?;
-            } else {
+            } else if !self.add_vector_batch(
+                &mut groups,
+                batch,
+                (selection, &ids),
+                context,
+                cancel,
+                &mut bytes,
+            )? {
                 for (&offset, &id) in selection.iter().zip(&ids) {
                     check_cancel(cancel)?;
                     self.add_row(

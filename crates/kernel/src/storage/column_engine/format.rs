@@ -916,6 +916,10 @@ pub(crate) fn decode_fixed_column_bounded(
             });
             match raw {
                 None => column.push(crate::batch::BatchValue::Null),
+                Some(raw) if code == 5 => {
+                    let text = std::str::from_utf8(raw).map_err(storage)?;
+                    column.push(crate::batch::BatchValue::Date(text))
+                }
                 Some(raw) if code == 4 => {
                     let Kind::Decimal(precision, scale) = kind else {
                         unreachable!()
@@ -1620,6 +1624,250 @@ mod tests {
             decode_column_cell_at(&Kind::Int, 4, &encoded.bytes, 4096, 4095, 256).unwrap(),
             Cell::Int(4095)
         );
+    }
+
+    #[test]
+    fn sealed_decimal_60000_matches_scalar_queries() {
+        use crate::aggregate::FIXED_DECIMAL_BATCH_TRACE;
+        use crate::engine::Engine;
+        use crate::kv::{Database, ReadableDatabase};
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::column_mvcc::CommitOutcome;
+        use crate::storage::{DATABASE_FILE, View, column_catalog, column_layout, column_mvcc};
+        let path = std::env::temp_dir().join(format!(
+            "mors-decimal-cold-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut crate::engine::Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+        };
+        run(
+            &mut session,
+            "CREATE TABLE cold_decimal(id INT PRIMARY KEY, day DATE, a DECIMAL(15,2), b DECIMAL(15,2), c DECIMAL(15,2), d DECIMAL(15,2), flag VARCHAR(1), status VARCHAR(1))",
+        );
+        for start in (0..60_000).step_by(250) {
+            let rows = (start..start + 250)
+                .map(|i| {
+                    format!(
+                        "({i},'{}',{}.00,0.{:02},0.05,5.00,'{}','{}')",
+                        if i % 5 == 0 {
+                            "1999-01-10"
+                        } else if i % 3 == 0 {
+                            "1998-08-10"
+                        } else {
+                            "1998-11-10"
+                        },
+                        i % 17 + 1,
+                        (i % 3 + 1) * 10,
+                        if i % 2 == 0 { "A" } else { "B" },
+                        if i % 4 < 2 { "X" } else { "Y" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            run(
+                &mut session,
+                &format!("INSERT INTO cold_decimal VALUES {rows}"),
+            );
+        }
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let schema = {
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.cold_decimal").unwrap()
+        };
+        drop(snapshot);
+        loop {
+            match try_auto_seal_table(
+                &db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                256,
+                1,
+                SealBudget {
+                    max_rows: 256,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 1024,
+                },
+            )
+            .unwrap()
+            {
+                Some(CommitOutcome::Committed(_)) => {}
+                None => break,
+                Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                    panic!("seal failed: {error}")
+                }
+            }
+        }
+        let snapshot = db.begin_read().unwrap();
+        let read = column_mvcc::ReadView::borrow_snapshot(&snapshot).unwrap();
+        let inputs =
+            column_layout::scan_inputs(&read, 0, schema.id.unwrap(), 100_000, 16 * 1024 * 1024)
+                .unwrap();
+        assert!(inputs.deltas.is_empty());
+        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+        assert!(catalog.block_count > 0);
+        let blocks = catalog.block_count;
+        drop(read);
+        drop(snapshot);
+        drop(db);
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let group = "SELECT flag,status,SUM(a),SUM(d),SUM(a-b),SUM(a*(1-b)),SUM(a*(1-b)*(1+c)),AVG(a),COUNT(*) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01' GROUP BY flag,status ORDER BY flag,status";
+        let scalar_group = "SELECT flag,status,SUM(CASE WHEN 1=1 THEN a ELSE NULL END),SUM(CASE WHEN 1=1 THEN d ELSE NULL END),SUM(CASE WHEN 1=1 THEN a-b ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b) ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b)*(1+c) ELSE NULL END),AVG(CASE WHEN 1=1 THEN a ELSE NULL END),COUNT(*) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01' GROUP BY flag,status ORDER BY flag,status";
+        let global = "SELECT SUM(a*b) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01'";
+        let scalar_global = "SELECT SUM(CASE WHEN 1=1 THEN a*b ELSE NULL END) FROM cold_decimal WHERE day >= DATE '1998-08-01' AND day < DATE '1998-12-01'";
+        for (name, vector, scalar) in [
+            ("group", group, scalar_group),
+            ("global", global, scalar_global),
+        ] {
+            let started = std::time::Instant::now();
+            let expected = run(&mut session, scalar).rows;
+            let scalar_elapsed = started.elapsed();
+            FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+            let started = std::time::Instant::now();
+            let actual = run(&mut session, vector).rows;
+            let vector_elapsed = started.elapsed();
+            assert_eq!(actual, expected, "{name}");
+            assert!(
+                FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().0) > 0,
+                "{name} did not use fixed aggregation"
+            );
+            println!(
+                "sealed decimal rows=60000 blocks={blocks} query={name} scalar={scalar_elapsed:?} vector={vector_elapsed:?}"
+            );
+        }
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn decimal_group_and_global_batches_match_scalar_case_expressions() {
+        use crate::aggregate::{FIXED_DECIMAL_BATCH_TRACE, GROUP_BATCH_TRACE};
+        let path = std::env::temp_dir().join(format!(
+            "mors-decimal-batch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = crate::engine::Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut crate::engine::Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+        };
+        run(
+            &mut session,
+            "CREATE TABLE va(k VARCHAR(1), s VARCHAR(1), a DECIMAL(15,2), b DECIMAL(15,2), c DECIMAL(15,2))",
+        );
+        run(
+            &mut session,
+            "INSERT INTO va VALUES ('a','x',10.00,0.10,0.20),('a','x',20.00,0.20,0.30),('b','y',NULL,0.10,0.10),('b','y',-5.00,0.50,0.10)",
+        );
+        for suffix in [" GROUP BY k,s ORDER BY k,s", ""] {
+            let keys = if suffix.is_empty() { "" } else { "k,s," };
+            let vector = format!(
+                "SELECT {keys}COUNT(*),COUNT(a),SUM(a),AVG(a),MIN(a),MAX(a),SUM(a*(1-b)),SUM(a*(1-b)*(1+c)) FROM va{suffix}"
+            );
+            let scalar = format!(
+                "SELECT {keys}COUNT(*),COUNT(a),SUM(CASE WHEN 1=1 THEN a ELSE NULL END),AVG(CASE WHEN 1=1 THEN a ELSE NULL END),MIN(CASE WHEN 1=1 THEN a ELSE NULL END),MAX(CASE WHEN 1=1 THEN a ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b) ELSE NULL END),SUM(CASE WHEN 1=1 THEN a*(1-b)*(1+c) ELSE NULL END) FROM va{suffix}"
+            );
+            GROUP_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+            FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+            let expected = run(&mut session, &scalar).rows;
+            let actual = run(&mut session, &vector).rows;
+            assert_eq!(actual, expected, "{vector}");
+            assert!(GROUP_BATCH_TRACE.with(|trace| trace.get().0) > 0);
+            assert!(FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().0) > 0);
+        }
+        run(
+            &mut session,
+            "CREATE TABLE vn(k INT, i BIGINT, u BIGINT UNSIGNED, f DOUBLE)",
+        );
+        run(
+            &mut session,
+            "INSERT INTO vn VALUES (1,-2,3,1.5),(1,4,5,-0.5),(2,NULL,NULL,NULL)",
+        );
+        assert_eq!(
+            run(
+                &mut session,
+                "SELECT COUNT(*),COUNT(k),COUNT(i),COUNT(u),COUNT(NULL) FROM vn"
+            )
+            .rows,
+            vec![vec![
+                Cell::Int(3),
+                Cell::Int(3),
+                Cell::Int(2),
+                Cell::Int(2),
+                Cell::Int(0)
+            ]]
+        );
+        let scalar_numeric = run(&mut session, "SELECT k,COUNT(i),SUM(CASE WHEN 1=1 THEN i ELSE NULL END),AVG(CASE WHEN 1=1 THEN i ELSE NULL END),MIN(CASE WHEN 1=1 THEN i ELSE NULL END),MAX(CASE WHEN 1=1 THEN i ELSE NULL END),SUM(CASE WHEN 1=1 THEN u ELSE NULL END),AVG(CASE WHEN 1=1 THEN u ELSE NULL END),MIN(CASE WHEN 1=1 THEN u ELSE NULL END),MAX(CASE WHEN 1=1 THEN u ELSE NULL END),SUM(CASE WHEN 1=1 THEN f ELSE NULL END),AVG(CASE WHEN 1=1 THEN f ELSE NULL END),MIN(CASE WHEN 1=1 THEN f ELSE NULL END),MAX(CASE WHEN 1=1 THEN f ELSE NULL END) FROM vn GROUP BY k ORDER BY k").rows;
+        FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+        let vector_numeric = run(&mut session, "SELECT k,COUNT(i),SUM(i),AVG(i),MIN(i),MAX(i),SUM(u),AVG(u),MIN(u),MAX(u),SUM(f),AVG(f),MIN(f),MAX(f) FROM vn GROUP BY k ORDER BY k").rows;
+        assert_eq!(vector_numeric, scalar_numeric);
+        assert!(FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().0) > 0);
+        run(
+            &mut session,
+            "CREATE TABLE vw(a DECIMAL(38,19), b DECIMAL(38,19))",
+        );
+        run(
+            &mut session,
+            "INSERT INTO vw VALUES (9999999999999999999.0000000000000000000,0.5000000000000000000)",
+        );
+        let scalar = run(
+            &mut session,
+            "SELECT SUM(CASE WHEN 1=1 THEN a*b ELSE NULL END) FROM vw",
+        )
+        .rows;
+        FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+        let vector = run(&mut session, "SELECT SUM(a*b) FROM vw").rows;
+        assert_eq!(vector, scalar);
+        assert!(FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().1) > 0);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn fixed_date_column_decodes_canonical_and_legacy_text() {
+        for values in [
+            vec![
+                Cell::Date("0000-01-01".into()),
+                Cell::Null,
+                Cell::Date("2024-02-29".into()),
+                Cell::Date("9999-12-31".into()),
+            ],
+            vec![
+                Cell::Date("0000-00-00".into()),
+                Cell::Date("2024-2-29".into()),
+            ],
+        ] {
+            let encoded = encode_column(&Kind::Date, 3, &values).unwrap();
+            let decoded =
+                decode_fixed_column_bounded(&Kind::Date, 3, &encoded.bytes, 1024 * 1024).unwrap();
+            assert_eq!(decoded.len(), values.len());
+            for (row, expected) in values.into_iter().enumerate() {
+                assert_eq!(decoded.value(row).unwrap().into_cell(), expected);
+            }
+        }
     }
 
     #[test]
