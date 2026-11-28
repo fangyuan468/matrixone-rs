@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 455 100" width="455" height="100">
+  <title>matrixone-rs</title>
+  <style>
+    text { fill: #18223a; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f3f8; }
+    }
+  </style>
+  <rect x="8" y="10" width="80" height="80" rx="20" fill="#bd4d34"/>
+  <path d="M25 67V33h10l13 13 13-13h10v34H60V48L48 60 36 48v19z" fill="#fff"/>
+  <text x="110" y="69" textLength="337" lengthAdjust="spacing"
+        font-family="system-ui, -apple-system, sans-serif" font-size="56" font-weight="750">matrixone-rs</text>
+</svg>
