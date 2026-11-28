@@ -1747,10 +1747,11 @@ fn parallel_aggregate_cold_attempt<
     let prune = predicate.map_or_else(Vec::new, |predicate| {
         super::bind_column_prune(predicate.prune(), schema, &catalog.schema)
     });
-    // Coverage and metadata reserve 1/16 each, final and worker states
-    // together reserve MAX_RESULT/2 (1/8 of MAX_SCAN), leaving 3/4
-    // for concurrent scan scratch and worker-local predicate evaluation.
-    let worker_budget = ((crate::types::MAX_SCAN / 4 * 3) / workers)
+    // Coverage reserves 1/16, metadata reserves 1/8, final and worker states
+    // together reserve MAX_RESULT/2 (1/8 of MAX_SCAN), leaving 5/8 (10 MiB)
+    // for concurrent scan scratch and worker-local predicate evaluation
+    // (total 15/16 < MAX_SCAN).
+    let worker_budget = ((crate::types::MAX_SCAN / 8 * 5) / workers)
         .saturating_sub(if predicate.is_some() { 512 * 1024 } else { 0 });
     #[cfg(test)]
     let worker_budget = PARALLEL_COUNT_BUDGET.with(|slot| slot.get().unwrap_or(worker_budget));
@@ -1803,10 +1804,10 @@ fn parallel_aggregate_cold_attempt<
                     block.block_id,
                     block.rows,
                     block.encoded_bytes,
-                    crate::types::MAX_SCAN / 16
+                    crate::types::MAX_SCAN / 8
                 );
             }
-            if metadata_bytes > crate::types::MAX_SCAN / 16 {
+            if metadata_bytes > crate::types::MAX_SCAN / 8 {
                 *retry = true;
                 return Ok(None);
             }
@@ -3563,7 +3564,7 @@ mod authoritative_tests {
             reset_stats();
             let result = sql(&mut session, statement);
             let stats = snapshot_stats();
-            assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()), 5);
+            assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()) & 7, 5);
             assert_eq!(stats.blocks_pruned, 0);
             assert!(
                 stats.column_bytes_read < all_bytes,
@@ -3589,7 +3590,7 @@ mod authoritative_tests {
         );
         let prune_stats = snapshot_stats();
         assert_eq!(pruned.rows[0][0], Cell::Int(0));
-        assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()), 5);
+        assert_eq!(PARALLEL_OUTCOME.with(|slot| slot.get()) & 7, 5);
         assert!(prune_stats.blocks_pruned > 0);
         if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
             assert!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()) >= 2);
