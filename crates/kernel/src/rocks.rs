@@ -276,9 +276,12 @@ impl Database {
     }
 
     pub(crate) fn foreground_busy(&self) -> bool {
+        self.foreground_writing() || self.0.foreground_reads.load(Ordering::Relaxed) >= 4
+    }
+
+    pub(crate) fn foreground_writing(&self) -> bool {
         let recent = self.0.last_foreground_write.load(Ordering::Relaxed);
         self.0.foreground_writes.load(Ordering::Relaxed) != 0
-            || self.0.foreground_reads.load(Ordering::Relaxed) >= 4
             || (recent != 0 && self.0.activity_millis().saturating_sub(recent) < 200)
     }
 

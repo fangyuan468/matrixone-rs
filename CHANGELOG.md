@@ -6,6 +6,12 @@
 - Validation：格式测试 14 项及内嵌列版本门禁测试通过，清单、格式与严格 Clippy 通过；LZ4 定向集 2 项通过、3 项因 MOBJ 拒绝压缩码失败。
 - Limitations：MOBJ owner 当前拒绝压缩码 2，且引擎打开上限仍为 86；压缩对象持久化崩溃恢复、旧 reader 和端到端测试尚未完成。未声明兼容性或性能收益，详见 RESULT.md。
 
+### 2026-11-28 — 后台列维护节奏（第十九轮部分工作）
+
+- Changed：区分近期前台写入与纯读繁忙；纯读繁忙时暂停封存、合并和回收，写入繁忙时提高封存触发阈值并限制单轮配额，空闲时连续处理封存积压。
+- Validation：真实 RocksDB 纯读退避、多批次空闲清理和 `configure_test` 并发重开定向测试通过；`make inventory`、格式检查、严格 Clippy 与使用 Python 3.14 的串行 `make check` 通过。详见本轮 RESULT/BLOCKED。
+- Limitations：封存仍要求排他写入准入，持续共享写事务可能饿死维护；WAL Group Commit 未实现，不声明性能或持久性收益。
+
 ### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
 
 - Changed：`engine/subquery.rs` 将同一语句内多个只读相关 `EXISTS`/`NOT EXISTS` 紧凑半连接/反连接索引共享的 `EXISTS_HASH_BUDGET` 从 `128 MiB` 提升至 `256 MiB`，避免含多个百万级高基数内表相关子查询的复合语句（两个各 ~70 MiB 紧凑整数索引合计 ~142 MiB）因差 ~8 MiB 触发第二条子查询回退逐行扫描。

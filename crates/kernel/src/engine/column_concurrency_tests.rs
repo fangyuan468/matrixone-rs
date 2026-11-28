@@ -311,7 +311,7 @@ fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
     let engine = Engine::open_column_candidate(&path).unwrap();
     let mut s = rc(&engine);
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
-    sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut s, "INSERT INTO t VALUES(1,10),(2,20),(3,30),(4,40)");
     let initial = generation(&engine);
     let readers: Vec<_> = (0..4).map(|_| engine.db.begin_read().unwrap()).collect();
     assert!(engine.db.foreground_busy());
@@ -320,7 +320,7 @@ fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
         .as_ref()
         .unwrap()
         .configure_test_pacing(2, 2, Duration::from_millis(20), true);
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(
         generation(&engine),
         initial,
@@ -337,6 +337,41 @@ fn maintenance_backs_off_for_readers_and_resumes_when_idle() {
         std::thread::sleep(Duration::from_millis(10));
     }
     eprintln!("maintenance resumed after {:?}", idle_at.elapsed());
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn maintenance_drains_multiple_batches_without_waiting_for_period() {
+    let path = path("maintenance-drain");
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut s = rc(&engine);
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
+    let values = (1..=513)
+        .map(|id| format!("({id},{id})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut s, &format!("INSERT INTO t VALUES {values}"));
+    let initial = generation(&engine);
+    std::thread::sleep(Duration::from_millis(250));
+    engine
+        .column_maintenance
+        .as_ref()
+        .unwrap()
+        .configure_test_pacing(2, 100, Duration::from_secs(30), true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while generation(&engine) < initial + 3 {
+        assert!(
+            Instant::now() < deadline,
+            "maintenance did not drain the hot rows"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(513)]]
+    );
     drop(s);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

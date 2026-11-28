@@ -112,8 +112,8 @@ fn interrupted(shared: &Shared, stopped: &AtomicBool) -> bool {
 }
 fn budget(busy: bool) -> column_layout::SealBudget {
     column_layout::SealBudget {
-        max_rows: if busy { 4096 } else { 16384 },
-        max_bytes: if busy { 8 } else { 16 } * 1024 * 1024,
+        max_rows: if busy { 8192 } else { 16384 },
+        max_bytes: 16 * 1024 * 1024,
         max_blocks: if busy { 256 } else { 16384 },
     }
 }
@@ -200,6 +200,7 @@ fn outcome(result: io::Result<Option<CommitOutcome>>, stopped: &AtomicBool) -> b
 fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
     Database::mark_maintenance_thread();
     let mut next_table = 0usize;
+    let mut draining = false;
     loop {
         let config = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,6 +224,10 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
         if config.pacing && !pace(&db, &shared, &stopped) {
             return;
         }
+        if config.pacing && db.foreground_busy() && !db.foreground_writing() {
+            shared.state.lock().unwrap_or_else(|e| e.into_inner()).wake = true;
+            continue;
+        }
         let tables = match tables(&db) {
             Ok(tables) => tables,
             Err(error) => {
@@ -238,6 +243,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             tables.len()
         };
         let mut processed = 0;
+        let mut sealed = false;
         for offset in 0..count {
             if offset != 0 && config.pacing && db.foreground_busy() {
                 break;
@@ -247,24 +253,33 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             if interrupted(&shared, &stopped) {
                 return;
             }
-            if !outcome(
-                column_layout::try_auto_seal_table(
-                    &db,
-                    *tenant,
-                    *table,
-                    primary,
-                    config.min_rows,
-                    config.min_bytes,
-                    budget(busy),
-                ),
-                &stopped,
-            ) {
+            let result = column_layout::try_auto_seal_table(
+                &db,
+                *tenant,
+                *table,
+                primary,
+                if busy {
+                    config.min_rows.saturating_mul(2).min(budget(true).max_rows)
+                } else if config.pacing && draining {
+                    1
+                } else {
+                    config.min_rows
+                },
+                if busy {
+                    budget(true).max_bytes
+                } else {
+                    config.min_bytes
+                },
+                budget(busy),
+            );
+            sealed |= matches!(&result, Ok(Some(CommitOutcome::Committed(_))));
+            if !outcome(result, &stopped) {
                 return;
             }
             if interrupted(&shared, &stopped) {
                 return;
             }
-            if config.pacing && db.foreground_busy() {
+            if config.pacing && (sealed || db.foreground_busy()) {
                 continue;
             }
             if !outcome(
@@ -283,8 +298,10 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
         if !tables.is_empty() {
             next_table = (next_table + processed) % tables.len();
         }
+        draining = config.pacing && !db.foreground_busy() && sealed;
         if !tables.is_empty()
             && !interrupted(&shared, &stopped)
+            && (!config.pacing || !sealed)
             && (!config.pacing || !db.foreground_busy())
         {
             match column_catalog::try_reclaim_unreachable_objects(&db) {
@@ -299,7 +316,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
         }
         // Keep polling after a throttled round, even without another write wake,
         // so a read-heavy workload becoming idle does not wait the normal period.
-        if config.pacing && db.foreground_busy() {
+        if config.pacing && (sealed || db.foreground_busy()) {
             shared.state.lock().unwrap_or_else(|e| e.into_inner()).wake = true;
         }
     }
