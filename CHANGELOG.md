@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — MCOL LZ4 与延迟物化审计（第十八轮未完成）
+
+- Added：真实 RocksDB 三谓词列和宽投影列的扫描读取量回归，覆盖零命中和跨块低命中。
+- Validation：具体命令、退出状态与限制见本轮 `mcol-lz4-morsel-parallel/RESULT.md`；未通过或未运行的检查不视为通过。
+- Limitations：未实现 LZ4 编解码；Format 86 无法使现有 86 reader 在打开时拒绝码 2，需格式门禁 owner 协调。SQL 批聚合谓词未传至列扫描，且多核聚合未实现；详见 `BLOCKED.md`。不声明持久恢复或性能收益。
+
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
 - Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。

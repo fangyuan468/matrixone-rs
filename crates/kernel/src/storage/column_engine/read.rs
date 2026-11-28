@@ -1022,10 +1022,185 @@ pub(crate) fn scan_rows(
 #[cfg(test)]
 mod rocks_scan_tests {
     use super::*;
-    use crate::kv::Database;
-    use crate::storage::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
+    use crate::kv::{Database, ReadableDatabase};
+    use crate::storage::{
+        column_catalog as catalog, column_format as format, column_mvcc as mvcc, column_objects,
+    };
     use crate::types::{Cell, Field, Kind, Schema};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn three_predicates_only_read_wide_column_for_matching_blocks() {
+        let dir = std::env::temp_dir().join(format!(
+            "mors-column-late-three-predicates-{}",
+            std::process::id()
+        ));
+        let db = Database::builder().create(&dir).unwrap();
+        let publisher = mvcc::Publisher::open(&db).unwrap();
+        let fields: Vec<Field> = [
+            ("a", Kind::Int),
+            ("b", Kind::Int),
+            ("c", Kind::Int),
+            ("wide", Kind::Binary),
+        ]
+        .into_iter()
+        .map(|(name, kind)| {
+            serde_json::from_value(
+                serde_json::json!({"name": name, "kind": kind, "nullable": true}),
+            )
+            .unwrap()
+        })
+        .collect();
+        let schema: Schema =
+            serde_json::from_value(serde_json::json!({"fields": fields, "primary": null})).unwrap();
+        let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
+        let sizes = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        let snapshot = db.begin_read().unwrap();
+        let objects =
+            column_objects::ColumnObjects::open(snapshot.create_column_object_root().unwrap())
+                .unwrap();
+        assert!(matches!(
+            publisher.publish(1, None, None, |tx, seq| {
+                catalog::create(tx, 1, 2, &cs)?;
+                let mut blocks = Vec::new();
+                for block_id in [10u64, 11] {
+                    let mut encoded = Vec::new();
+                    for col in 0..6 {
+                        let kind = match col {
+                            0 | 1 => Kind::Uint64,
+                            2..=4 => Kind::Int,
+                            _ => Kind::Binary,
+                        };
+                        let values: Vec<Cell> = (0..128)
+                            .map(|row| match col {
+                                0 => Cell::UInt((block_id - 10) * 128 + row + 1),
+                                1 => Cell::UInt(seq),
+                                2 => Cell::Int(row as i64),
+                                3 => Cell::Int(block_id as i64),
+                                4 => Cell::Int((row % 7) as i64),
+                                _ => Cell::Binary(vec![row as u8; 1024]),
+                            })
+                            .collect();
+                        let payload = format::encode_column(&kind, 1, &values).unwrap().bytes;
+                        sizes.borrow_mut().insert((block_id, col), payload.len());
+                        encoded.push(payload);
+                    }
+                    let columns: Vec<_> = encoded
+                        .iter()
+                        .enumerate()
+                        .map(|(col, bytes)| (block_id, col as u32, bytes.as_slice()))
+                        .collect();
+                    let ranges = objects.persist(block_id, &columns, 1_000_000)?;
+                    catalog::mark_object_block(tx, 1, 2, block_id)?;
+                    let mut refs = Vec::new();
+                    for range in ranges {
+                        tx.column_put(
+                            format::column_key(1, 2, block_id, range.column_id),
+                            catalog::encode_object_location(&catalog::ObjectLocation {
+                                object_id: range.object_id,
+                                block_id,
+                                column_id: range.column_id,
+                                offset: range.offset,
+                                len: range.len,
+                                checksum: range.checksum,
+                                directory_index: range.directory_index,
+                            })?,
+                        )?;
+                        refs.push(catalog::ColumnRef {
+                            column_id: range.column_id,
+                            bytes: range.len,
+                            checksum: range.checksum,
+                        });
+                    }
+                    blocks.push(catalog::BlockMeta {
+                        block_id,
+                        schema_version: 1,
+                        rows: 128,
+                        encoded_bytes: refs.iter().map(|v| v.bytes).sum(),
+                        block_indexed: false,
+                        primary_columns: Vec::new(),
+                        min_row_id: None,
+                        max_row_id: None,
+                        min_sort_key: None,
+                        max_sort_key: None,
+                        coverage_token: None,
+                        statistics: None,
+                        filter: None,
+                        column_statistics: Vec::new(),
+                        columns: refs,
+                    });
+                }
+                catalog::publish(tx, 1, 2, 0, &cs, &blocks)
+            }),
+            mvcc::CommitOutcome::Committed(1)
+        ));
+        let view = publisher.read_view().unwrap();
+        let cancel = AtomicBool::new(false);
+        let inputs = ScanInputs::default();
+        let request = || ScanRequest {
+            schema: &schema,
+            projection: &[false, false, false, true],
+            predicate_columns: &[true, true, true, false],
+            inputs: &inputs,
+            budget: 4_000_000,
+            cancel: &cancel,
+        };
+        let mut output = Vec::new();
+        crate::exec_guard::reset_stats();
+        let trace = scan(
+            &view,
+            1,
+            2,
+            request(),
+            |_| Ok(true),
+            |row| Ok(row[0] == Cell::Int(7) && row[1] == Cell::Int(10) && row[2] == Cell::Int(0)),
+            |batch| {
+                for row in 0..batch.rows() {
+                    output.push(batch.row(row).value(3)?.into_cell());
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(output, vec![Cell::Binary(vec![7; 1024])]);
+        assert!(trace.columns.contains(&(10, 5)));
+        assert!(!trace.columns.contains(&(11, 5)));
+        let sizes = sizes.borrow();
+        let expected: usize = trace.columns.iter().map(|key| sizes[key]).sum();
+        assert_eq!(trace.column_bytes, expected);
+        let wide_size = sizes[&(10, 5)];
+        drop(sizes);
+        let stats = crate::exec_guard::snapshot_stats();
+        assert_eq!(stats.blocks_total, 2);
+        assert_eq!(stats.columns_read, trace.columns.len());
+        assert_eq!(stats.column_bytes_read, trace.column_bytes);
+        crate::exec_guard::reset_stats();
+        let empty = scan(
+            &view,
+            1,
+            2,
+            request(),
+            |_| Ok(true),
+            |_| Ok(false),
+            |_| panic!("empty selection must not emit"),
+        )
+        .unwrap();
+        assert!(empty.columns.iter().all(|(_, column)| *column != 5));
+        assert_eq!(trace.column_bytes - empty.column_bytes, wide_size);
+        let stats = crate::exec_guard::snapshot_stats();
+        assert_eq!(stats.blocks_total, 2);
+        assert_eq!(stats.columns_read, empty.columns.len());
+        assert_eq!(stats.column_bytes_read, empty.column_bytes);
+        eprintln!(
+            "three-predicate scan: zero-match={} bytes, one-match={} bytes, wide-column={} bytes",
+            empty.column_bytes, trace.column_bytes, wide_size
+        );
+        drop(view);
+        drop(objects);
+        drop(snapshot);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn prune_exact_decimal_text_and_float_boundaries() {
