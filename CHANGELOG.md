@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
+
+- Changed：`engine/subquery.rs` 将同一语句内多个只读相关 `EXISTS`/`NOT EXISTS` 紧凑半连接/反连接索引共享的 `EXISTS_HASH_BUDGET` 从 `128 MiB` 提升至 `256 MiB`，避免含多个百万级高基数内表相关子查询的复合语句（两个各 ~70 MiB 紧凑整数索引合计 ~142 MiB）因差 ~8 MiB 触发第二条子查询回退逐行扫描。
+- Validation：运行 `make inventory`、`cargo fmt`、严格 Clippy、`subquery` / `exec_guard` 定向回归及 `RUST_TEST_THREADS=1 make check`。
+- Limitations：高基数非定宽索引超 `256 MiB` 时仍保守回退原路径；不改变写视图回退语义或分布式 HA 边界。
+
 ### 2026-11-28 — Hash Join 工作区与二进制 Spill、相关 EXISTS 紧凑半连接、无显式主键列存、热行分页与后台维护前台让核（第十八轮合流）
 
 - Added/Changed（Hash Join 与 Runtime Filter）：`join.rs` 复用安全投影并将内存 Hash Build 预算提升至每算子默认 `128 MiB`（`MORS_JOIN_BUILD_BYTES` 可设 `1–134217728` 字节，保留小预算测试溢出钩子）；内连接将同类型安全键范围（含整型/日期/定宽小数/文本）传入既有列块裁剪并复用哈希键集过滤探测行（外连接保守不裁剪）；新增 `join/codec.rs`，将 `join/external.rs` 临时溢写从 `serde_json` 替换为带版本/长度/CRC32 的全 `Cell` 紧凑二进制格式，共享溢出上限提升至 `512 MiB`。

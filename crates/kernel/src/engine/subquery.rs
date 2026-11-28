@@ -39,7 +39,7 @@ struct NotEqualFilter {
 
 // Optional read-view indexes have their own statement-wide budget, separate
 // from the mandatory subquery-result materialization limit.
-const EXISTS_HASH_BUDGET: usize = 128 * 1024 * 1024;
+const EXISTS_HASH_BUDGET: usize = 256 * 1024 * 1024;
 
 struct NotEqualIntegerFilter {
     rows: HashMap<u64, Option<u64>>,
