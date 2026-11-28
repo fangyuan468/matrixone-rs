@@ -785,7 +785,12 @@ impl BulkLoader {
             (format::ROW_ID_COLUMN, row_id_cells),
             (format::BEGIN_SEQ_COLUMN, begin_seq_cells),
         ] {
-            let enc = format::encode_column(&Kind::Uint64, self.catalog_schema.version, &values)?;
+            let enc = format::encode_column_with_bloom(
+                &Kind::Uint64,
+                self.catalog_schema.version,
+                &values,
+                false,
+            )?;
             let stats = format::encode_stats(&enc.stats)?;
             total_encoded_bytes = checked_add(total_encoded_bytes, stats.len())?;
             total_encoded_bytes = checked_add(total_encoded_bytes, enc.bytes.len())?;
@@ -961,8 +966,13 @@ impl BulkLoader {
                 }
                 values.push(cell.clone());
             }
-            let encoded =
-                format::encode_column(&col.field.kind, self.catalog_schema.version, &values)?;
+            let include_bloom = self.primary_columns.contains(&col.id);
+            let encoded = format::encode_column_with_bloom(
+                &col.field.kind,
+                self.catalog_schema.version,
+                &values,
+                include_bloom,
+            )?;
             if encoded.bytes.len() < 32 {
                 return Err(storage("invalid encoded bulk column header"));
             }

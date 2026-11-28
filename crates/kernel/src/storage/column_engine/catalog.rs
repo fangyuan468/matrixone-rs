@@ -14,6 +14,7 @@ use std::{
 type Result<T> = io::Result<T>;
 const MAGIC: &[u8; 4] = b"MCAT";
 const VERSION: u16 = 1;
+const BLOCK_BINARY_VERSION: u16 = 2;
 const HEADER: usize = 10;
 /// Version 83 is the highest version understood by the baseline SQL reader.
 /// SQL startup must stay closed to 84 until every route understands this layout.
@@ -50,6 +51,261 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         return Err(invalid("catalog record checksum mismatch"));
     }
     serde_json::from_slice(&bytes[HEADER..]).map_err(|error| invalid(error.to_string()))
+}
+
+fn push_len(out: &mut Vec<u8>, len: usize) -> Result<()> {
+    let n = u32::try_from(len).map_err(|_| invalid("catalog binary length overflow"))?;
+    out.extend_from_slice(&n.to_le_bytes());
+    Ok(())
+}
+
+fn push_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
+    match value {
+        Some(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+fn push_opt_bytes(out: &mut Vec<u8>, value: Option<&[u8]>) -> Result<()> {
+    match value {
+        Some(bytes) => {
+            out.push(1);
+            push_len(out, bytes.len())?;
+            out.extend_from_slice(bytes);
+        }
+        None => out.push(0),
+    }
+    Ok(())
+}
+
+fn read_bytes<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+    if input.len() < len {
+        return Err(invalid("truncated binary catalog record"));
+    }
+    let (head, tail) = input.split_at(len);
+    *input = tail;
+    Ok(head)
+}
+
+fn read_u8(input: &mut &[u8]) -> Result<u8> {
+    Ok(read_bytes(input, 1)?[0])
+}
+
+fn read_u32(input: &mut &[u8]) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        read_bytes(input, 4)?.try_into().unwrap(),
+    ))
+}
+
+fn read_u64(input: &mut &[u8]) -> Result<u64> {
+    Ok(u64::from_le_bytes(
+        read_bytes(input, 8)?.try_into().unwrap(),
+    ))
+}
+
+fn read_opt_u64(input: &mut &[u8]) -> Result<Option<u64>> {
+    match read_u8(input)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_u64(input)?)),
+        _ => Err(invalid("invalid optional u64 tag in binary catalog record")),
+    }
+}
+
+fn read_opt_bytes(input: &mut &[u8]) -> Result<Option<Vec<u8>>> {
+    match read_u8(input)? {
+        0 => Ok(None),
+        1 => {
+            let len = read_u32(input)? as usize;
+            Ok(Some(read_bytes(input, len)?.to_vec()))
+        }
+        _ => Err(invalid(
+            "invalid optional bytes tag in binary catalog record",
+        )),
+    }
+}
+
+fn binary_block_payload_len(block: &BlockMeta) -> Result<usize> {
+    let add = |a: usize, b: usize| {
+        a.checked_add(b)
+            .ok_or_else(|| invalid("catalog record size overflow"))
+    };
+    let mul = |a: usize, b: usize| {
+        a.checked_mul(b)
+            .ok_or_else(|| invalid("catalog record size overflow"))
+    };
+    // block_id(8) + schema_version(8) + rows(4) + encoded_bytes(8) + block_indexed(1)
+    let mut len = 29usize;
+    len = add(len, add(4, mul(block.primary_columns.len(), 4)?)?)?;
+    len = add(len, if block.min_row_id.is_some() { 9 } else { 1 })?;
+    len = add(len, if block.max_row_id.is_some() { 9 } else { 1 })?;
+    for opt in [block.min_sort_key.as_deref(), block.max_sort_key.as_deref()] {
+        len = add(
+            len,
+            match opt {
+                Some(b) => add(5, b.len())?,
+                None => 1,
+            },
+        )?;
+    }
+    len = add(len, if block.coverage_token.is_some() { 9 } else { 1 })?;
+    for opt in [block.statistics.as_deref(), block.filter.as_deref()] {
+        len = add(
+            len,
+            match opt {
+                Some(b) => add(5, b.len())?,
+                None => 1,
+            },
+        )?;
+    }
+    len = add(len, 4)?;
+    for stats in &block.column_statistics {
+        // column_id(4) + schema_version(8) + payload_len(4) + payload
+        len = add(len, add(16, stats.payload.len())?)?;
+    }
+    // columns count(4) + each ColumnRef (column_id(4) + bytes(8) + checksum(4) = 16)
+    len = add(len, add(4, mul(block.columns.len(), 16)?)?)?;
+    Ok(len)
+}
+
+fn encode_block(block: &BlockMeta) -> Result<Vec<u8>> {
+    if !block.block_indexed {
+        return encode(block);
+    }
+    let payload_len = binary_block_payload_len(block)?;
+    let mut payload = Vec::with_capacity(payload_len);
+    payload.extend_from_slice(&block.block_id.to_le_bytes());
+    payload.extend_from_slice(&block.schema_version.to_le_bytes());
+    payload.extend_from_slice(&block.rows.to_le_bytes());
+    payload.extend_from_slice(&block.encoded_bytes.to_le_bytes());
+    payload.push(u8::from(block.block_indexed));
+    push_len(&mut payload, block.primary_columns.len())?;
+    for &col in &block.primary_columns {
+        payload.extend_from_slice(&col.to_le_bytes());
+    }
+    push_opt_u64(&mut payload, block.min_row_id);
+    push_opt_u64(&mut payload, block.max_row_id);
+    push_opt_bytes(&mut payload, block.min_sort_key.as_deref())?;
+    push_opt_bytes(&mut payload, block.max_sort_key.as_deref())?;
+    push_opt_u64(&mut payload, block.coverage_token);
+    push_opt_bytes(&mut payload, block.statistics.as_deref())?;
+    push_opt_bytes(&mut payload, block.filter.as_deref())?;
+    push_len(&mut payload, block.column_statistics.len())?;
+    for stats in &block.column_statistics {
+        payload.extend_from_slice(&stats.column_id.to_le_bytes());
+        payload.extend_from_slice(&stats.schema_version.to_le_bytes());
+        push_len(&mut payload, stats.payload.len())?;
+        payload.extend_from_slice(&stats.payload);
+    }
+    push_len(&mut payload, block.columns.len())?;
+    for col in &block.columns {
+        payload.extend_from_slice(&col.column_id.to_le_bytes());
+        payload.extend_from_slice(&col.bytes.to_le_bytes());
+        payload.extend_from_slice(&col.checksum.to_le_bytes());
+    }
+    let mut out = Vec::with_capacity(HEADER + payload.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&BLOCK_BINARY_VERSION.to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+fn decode_block(bytes: &[u8]) -> Result<BlockMeta> {
+    if bytes.len() < HEADER || &bytes[..4] != MAGIC {
+        return Err(invalid("invalid catalog record header"));
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if crc32fast::hash(&bytes[HEADER..]) != u32::from_le_bytes(bytes[6..10].try_into().unwrap()) {
+        return Err(invalid("catalog record checksum mismatch"));
+    }
+    match version {
+        VERSION => {
+            serde_json::from_slice(&bytes[HEADER..]).map_err(|error| invalid(error.to_string()))
+        }
+        BLOCK_BINARY_VERSION => {
+            let mut input = &bytes[HEADER..];
+            let block_id = read_u64(&mut input)?;
+            let schema_version = read_u64(&mut input)?;
+            let rows = read_u32(&mut input)?;
+            let encoded_bytes = read_u64(&mut input)?;
+            let block_indexed = match read_u8(&mut input)? {
+                0 => false,
+                1 => true,
+                _ => return Err(invalid("invalid boolean in binary catalog record")),
+            };
+            let pk_len = read_u32(&mut input)? as usize;
+            if input.len() < pk_len.saturating_mul(4) {
+                return Err(invalid(
+                    "truncated primary_columns in binary catalog record",
+                ));
+            }
+            let mut primary_columns = Vec::with_capacity(pk_len);
+            for _ in 0..pk_len {
+                primary_columns.push(read_u32(&mut input)?);
+            }
+            let min_row_id = read_opt_u64(&mut input)?;
+            let max_row_id = read_opt_u64(&mut input)?;
+            let min_sort_key = read_opt_bytes(&mut input)?;
+            let max_sort_key = read_opt_bytes(&mut input)?;
+            let coverage_token = read_opt_u64(&mut input)?;
+            let statistics = read_opt_bytes(&mut input)?;
+            let filter = read_opt_bytes(&mut input)?;
+            let stats_len = read_u32(&mut input)? as usize;
+            if input.len() < stats_len.saturating_mul(16) {
+                return Err(invalid(
+                    "truncated column_statistics in binary catalog record",
+                ));
+            }
+            let mut column_statistics = Vec::with_capacity(stats_len);
+            for _ in 0..stats_len {
+                let column_id = read_u32(&mut input)?;
+                let col_schema = read_u64(&mut input)?;
+                let payload_len = read_u32(&mut input)? as usize;
+                let payload = read_bytes(&mut input, payload_len)?.to_vec();
+                column_statistics.push(ColumnStatistics {
+                    column_id,
+                    schema_version: col_schema,
+                    payload,
+                });
+            }
+            let cols_len = read_u32(&mut input)? as usize;
+            if input.len() != cols_len.saturating_mul(16) {
+                return Err(invalid("invalid columns tail in binary catalog record"));
+            }
+            let mut columns = Vec::with_capacity(cols_len);
+            for _ in 0..cols_len {
+                let column_id = read_u32(&mut input)?;
+                let col_bytes = read_u64(&mut input)?;
+                let checksum = read_u32(&mut input)?;
+                columns.push(ColumnRef {
+                    column_id,
+                    bytes: col_bytes,
+                    checksum,
+                });
+            }
+            Ok(BlockMeta {
+                block_id,
+                schema_version,
+                rows,
+                encoded_bytes,
+                block_indexed,
+                primary_columns,
+                min_row_id,
+                max_row_id,
+                min_sort_key,
+                max_sort_key,
+                coverage_token,
+                statistics,
+                filter,
+                column_statistics,
+                columns,
+            })
+        }
+        _ => Err(invalid("unsupported catalog record version")),
+    }
 }
 fn head_key(tenant: u64, table: u64) -> Vec<u8> {
     let mut key = table_prefix(KeyKind::Table, tenant, table);
@@ -520,7 +776,7 @@ impl BlockPages<'_> {
                 .and_then(|suffix| suffix.try_into().ok())
                 .map(u64::from_be_bytes)
                 .ok_or_else(|| invalid("invalid block directory key"))?;
-            let block: BlockMeta = decode(&value)?;
+            let block: BlockMeta = decode_block(&value)?;
             if block.block_id != id || block.schema_version > catalog.schema.version {
                 return Err(invalid("block ID or schema version mismatch"));
             }
@@ -780,7 +1036,7 @@ pub(crate) fn publish(
     for block in blocks {
         tx.column_put(
             block_key(tenant, table, generation, block.block_id),
-            encode(block)?,
+            encode_block(block)?,
         )?;
     }
     tx.column_put(
@@ -852,6 +1108,11 @@ pub(crate) fn block_schema(
 }
 
 pub(crate) fn encoded_block_bytes(block: &BlockMeta) -> Result<usize> {
+    if block.block_indexed {
+        return HEADER
+            .checked_add(binary_block_payload_len(block)?)
+            .ok_or_else(|| invalid("catalog record size overflow"));
+    }
     struct Counter(usize);
     impl io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> Result<usize> {
@@ -1725,7 +1986,7 @@ mod tests {
         let mut block = stage(&tx, 9, &[0, 1, 2]);
         assert_eq!(
             encoded_block_bytes(&block).unwrap(),
-            encode(&block).unwrap().len()
+            encode_block(&block).unwrap().len()
         );
         let legacy = serde_json::to_value(&block).unwrap();
         assert!(legacy.get("block_indexed").is_none());
@@ -1738,7 +1999,7 @@ mod tests {
         block.min_sort_key = Some(vec![0, 42, 255]);
         assert_eq!(
             encoded_block_bytes(&block).unwrap(),
-            encode(&block).unwrap().len()
+            encode_block(&block).unwrap().len()
         );
         assert!(validate_block(&block, &schema).is_err());
         block.primary_columns = vec![2];
@@ -2116,5 +2377,83 @@ mod tests {
         assert!(object_location(b"MCOL", 8, &reference).unwrap().is_none());
         assert!(resolve_location(Some(&[1]), b"MCOL", 8, &reference).is_err());
         assert!(resolve_location(Some(&[2]), b"MCOL", 8, &reference).is_err());
+    }
+
+    #[test]
+    fn block_meta_v2_binary_roundtrip_and_damage_rejection() {
+        let block = BlockMeta {
+            block_id: 42,
+            schema_version: 3,
+            rows: 8192,
+            encoded_bytes: 1_234_567,
+            block_indexed: true,
+            primary_columns: vec![1, 2],
+            min_row_id: Some(100),
+            max_row_id: Some(8291),
+            min_sort_key: Some(vec![0, 1, 2, 3]),
+            max_sort_key: Some(vec![9, 8, 7, 6]),
+            coverage_token: Some(77),
+            statistics: Some(vec![11, 22]),
+            filter: None,
+            column_statistics: vec![ColumnStatistics {
+                column_id: 1,
+                schema_version: 3,
+                payload: vec![0xAA; 64],
+            }],
+            columns: vec![
+                ColumnRef {
+                    column_id: 1,
+                    bytes: 4096,
+                    checksum: 0x1234_5678,
+                },
+                ColumnRef {
+                    column_id: 2,
+                    bytes: 2048,
+                    checksum: 0x9ABC_DEF0,
+                },
+            ],
+        };
+        let encoded = encode_block(&block).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([encoded[4], encoded[5]]),
+            BLOCK_BINARY_VERSION
+        );
+        assert_eq!(encoded_block_bytes(&block).unwrap(), encoded.len());
+        let decoded = decode_block(&encoded).unwrap();
+        assert_eq!(decoded.block_id, block.block_id);
+        assert_eq!(decoded.schema_version, block.schema_version);
+        assert_eq!(decoded.rows, block.rows);
+        assert_eq!(decoded.encoded_bytes, block.encoded_bytes);
+        assert_eq!(decoded.block_indexed, block.block_indexed);
+        assert_eq!(decoded.primary_columns, block.primary_columns);
+        assert_eq!(decoded.min_row_id, block.min_row_id);
+        assert_eq!(decoded.max_row_id, block.max_row_id);
+        assert_eq!(decoded.min_sort_key, block.min_sort_key);
+        assert_eq!(decoded.max_sort_key, block.max_sort_key);
+        assert_eq!(decoded.coverage_token, block.coverage_token);
+        assert_eq!(decoded.statistics, block.statistics);
+        assert_eq!(decoded.filter, block.filter);
+        assert_eq!(decoded.column_statistics.len(), 1);
+        assert_eq!(decoded.column_statistics[0].payload, vec![0xAA; 64]);
+        assert_eq!(decoded.columns.len(), 2);
+        assert_eq!(decoded.columns[1].checksum, 0x9ABC_DEF0);
+
+        // Bit-flip CRC rejection
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(decode_block(&damaged).is_err());
+
+        // Truncated payload with recomputed CRC must fail
+        let mut trunc = encoded[..encoded.len() - 4].to_vec();
+        let crc = crc32fast::hash(&trunc[HEADER..]).to_le_bytes();
+        trunc[6..10].copy_from_slice(&crc);
+        assert!(decode_block(&trunc).is_err());
+
+        // Trailing garbage with recomputed CRC must fail
+        let mut trailing = encoded;
+        trailing.push(0);
+        let crc = crc32fast::hash(&trailing[HEADER..]).to_le_bytes();
+        trailing[6..10].copy_from_slice(&crc);
+        assert!(decode_block(&trailing).is_err());
     }
 }

@@ -698,19 +698,32 @@ pub(crate) fn encode_column(
     schema_version: u64,
     values: &[Cell],
 ) -> Result<EncodedColumn> {
+    encode_column_with_bloom(kind, schema_version, values, true)
+}
+
+pub(crate) fn encode_column_with_bloom(
+    kind: &Kind,
+    schema_version: u64,
+    values: &[Cell],
+    include_bloom: bool,
+) -> Result<EncodedColumn> {
     let (code, encoding, width) = type_code(kind)?;
     let rows = u32::try_from(values.len()).map_err(storage)?;
     let bitmap_len = values.len().div_ceil(8);
     let mut validity = vec![0u8; bitmap_len];
     let mut data = Vec::new();
     let mut offsets = vec![0u8; if encoding == 1 { 4 } else { 0 }];
-    let bloom_bytes = values.len().saturating_mul(10).div_ceil(8).max(8);
+    let bloom_bytes = if include_bloom {
+        values.len().saturating_mul(10).div_ceil(8).max(8)
+    } else {
+        8
+    };
     let mut stats = ColumnStats {
         null_count: 0,
         row_count: rows,
         min: None,
         max: None,
-        bloom: vec![0; bloom_bytes],
+        bloom: vec![if include_bloom { 0 } else { 0xFF }; bloom_bytes],
     };
     for (i, value) in values.iter().enumerate() {
         if matches!(value, Cell::Null) {
@@ -732,9 +745,11 @@ pub(crate) fn encode_column(
             if stats.max.as_ref().is_none_or(|v| order > *v) {
                 stats.max = Some(order);
             }
-            let key = equality_key(kind, value)?;
-            for bit in bloom_positions(&key, bloom_bytes) {
-                stats.bloom[bit / 8] |= 1 << (bit % 8);
+            if include_bloom {
+                let key = equality_key(kind, value)?;
+                for bit in bloom_positions(&key, bloom_bytes) {
+                    stats.bloom[bit / 8] |= 1 << (bit % 8);
+                }
             }
             data.extend_from_slice(&value_bytes(kind, value)?);
         }

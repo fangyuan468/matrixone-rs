@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
+
+- Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。
+- Changed：`format.rs` 新增 `encode_column_with_bloom`（默认 `encode_column` 行为不变），`bulk_load.rs` 仅为业务主键列生成 10-bit Bloom，隐藏列（`ROW_ID`/`BEGIN_SEQ`）与非主键列保留完整 ZoneMap `min`/`max`/`null_count` 与保守 8 字节全 1 哨兵 Bloom，避免 16 列 600 万行宽表导入触发 256 MiB 暂存元数据上限。
+- Validation：新增 `block_meta_v2_binary_roundtrip_and_damage_rejection` 往返/CRC/截断/尾垃圾测试；运行 `make inventory`、`cargo fmt`、严格 Clippy 与 `RUST_TEST_THREADS=1 make check`。
+- Limitations：`bulk_load` 暂存元数据 256 MiB 峰值账本仍未覆盖旧目录迭代器与发布副本全部峰值；不声明真实断电、满盘或分布式 HA 完成。
+
 ### 2026-11-28 — 紧凑批次按需位图/定宽 DATE·DECIMAL 向量过滤与聚合、纯块级索引冷块（Format 86）与流式 `LOAD DATA` 直写 `MOBJ v2`（第十七轮合流）
 
 - Added/Changed（向量执行与内存列数据面）：行存/列存 `DataBatch` 全部列向量转为按需 `Option<Bitmask>`（维持既有 JSON 与 packed 格式兼容）；`DATE`（`0000-01-01..9999-12-31` 定宽 `i32` 天数，保留非常规旧文本回退）与 1–38 位 `DECIMAL`（`i64`/`i128` 定标系数，宽小数与溢出自动回退）定宽化；`MCOL` 数值/日期/小数直接解码并在 `read.rs::ScanColumn::payload` 补齐 `DateDays`（10B）与旧 `Date`/文本变体的内存预算计费；扩展安全向量列过滤（Int/UInt/Float/Date/Decimal/Text 与 NULL）及全局/双键分组批量聚合（`COUNT`/`SUM`/`AVG`/`MIN`/`MAX` 及线性/乘加 Decimal 聚合，含 60,000 行冷块标量等价验证）。
