@@ -721,7 +721,15 @@ pub(crate) fn scan_rows(
         if block.schema_version != catalog.schema.version {
             return Err(corrupt("historical column schema mapping is unavailable"));
         }
+        #[cfg(test)]
+        crate::exec_guard::record_block_seen();
         if !may_match(&block)? {
+            #[cfg(test)]
+            if !crate::exec_guard::block_pruning_disabled() {
+                crate::exec_guard::record_block_pruned();
+                continue;
+            }
+            #[cfg(not(test))]
             continue;
         }
         #[cfg(test)]
@@ -759,6 +767,7 @@ pub(crate) fn scan_rows(
             #[cfg(test)]
             {
                 trace.column_bytes = trace.column_bytes.saturating_add(bytes.len());
+                crate::exec_guard::record_column_read(bytes.len());
             }
             // Decoder checks its peak expansion against the remaining budget. Charge
             // its conservative estimate while the decoded vectors remain live.

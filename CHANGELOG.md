@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-11-28 — 反特判静态门禁、统一执行观测开关与 5 层通用机制守护套件
+
+- Added：扩展 `scripts/code_inventory.py` 对 `crates/kernel/src/` 非测试生产代码（自动排除 `*_tests.rs`、`tests.rs`、`bin/`、注释及 `#[cfg(test)]` 条目/语句）执行 benchmark 专属表名、列名与查询号特判静态拦截，并在 `scripts/test_code_inventory.py` 补全正反例单测。
+- Added：新增测试期零上游内核依赖叶节点 `crates/kernel/src/exec_guard.rs`，收口 `ExecutionStats`（冷块裁剪与投影、批聚合/批探测及回退、Runtime Filter、子查询去关联/批半连接及内表扫描次数、JOIN 来源顺序与实际哈希构建侧、二级整数索引查找）与 RAII `ExecutionKnobs`/`KnobGuard`，并在 `#[cfg(test)]` 下接入 `query.rs`、`join.rs`、`aggregate.rs`、`storage.rs`、`storage/column_engine/read.rs`、`storage/column_blocks.rs` 与 `engine/subquery.rs`，不改变 release 行为与公开 ABI。
+- Added：新增 `crates/kernel/src/exec_guard_tests.rs` 5 层通用机制守护套件，覆盖向量化扫描与分组聚合、列式引擎冷块裁剪与投影、Runtime Filter/批 Hash Probe/连接顺序与 EXPLAIN 一致性、子查询去关联与批 SEMI/ANTI/MARK（含 O(1) 内表扫描定量断言）、二级整数索引定位的等价变体不变性、异构场景、保守反例与关闭优化的标量差分基线，全部纳入 `make check`。
+- Fixed：修正模块内 `#![cfg(test)]` 误跳过后续生产代码，补齐常见 benchmark 列名、查询号、转义字符串及执行器/计划器直接表名分支检查；守护句柄绑定线程，避免跨线程丢失开关恢复。增强冷块字节、Runtime Filter 探测行数及 EXPLAIN 与实际构建侧的定量断言。
+- Validation：合流后在本地 `main` 通过 `make inventory`（零模块依赖环、内核生产代码反特判检查通过）与完整 `make check`（Python 3.14 36 项测试、格式、严格 Clippy、Rust 工作区测试含 6 项执行守护、release 构建、Go race/vet 与版本检查）。系统 Python 3.9 缺少 `tomllib`，既有深层嵌套表达式测试需 8 MiB 测试线程栈（`RUST_MIN_STACK=8388608`）。
+- Limitations：静态反特判门禁基于词法和有限标识列表，任意表名分支仅在指定执行器/计划器文件中按常见变量名及直接比较或 match 模式检查；动态拼接、别名及隐式数据分布假设仍需代码评审。测试文件按命名约定排除；`exec_guard` 的统计和优化开关仅在 `#[cfg(test)]` 编译，统计限定当前线程，不覆盖并行执行。
+
 ### 2026-11-28 — 列存 INSERT SELECT、16B StringView 紧凑文本列、MCOL 直解与整型向量过滤/分组（第十六轮合流）
 
 - Added/Changed：普通列存目标解锁 `INSERT ... SELECT`（复用既有物化、行校验、二级索引、自增、列私有写集与 `Publisher`，`IGNORE`/`REPLACE`/`ON DUPLICATE KEY`/`CTAS` 保留既有显式拒绝）；`DataBatch` 文本列升级为 16 字节 `StringView`（<=12B 内联 + 长串连续 arena + 按需空值位图，兼容旧行存 JSON 布局）；`MCOL` 整数/浮点/`TIME`/最高 38 位 `Decimal`（`i64`/`i128` 系数）与文本列直接解入紧凑扫描中间列；冷块零命中过滤跳过其余投影列；有符号整数列常量比较/`BETWEEN`/`IN`/`AND`/`OR` 走紧凑列过滤循环，至多双键紧凑分组借用列值查组并对纯 `COUNT(*)` 批量计数。

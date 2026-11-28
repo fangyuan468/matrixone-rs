@@ -2349,6 +2349,8 @@ pub(crate) fn lookup(
     values: &[Cell],
     cancel: &AtomicBool,
 ) -> Result<Vec<String>> {
+    #[cfg(test)]
+    crate::exec_guard::record_secondary_index_lookup();
     let table = view.read_key(name)?;
     if values.len() != index.columns.len() {
         return Err(storage("invalid secondary index lookup"));

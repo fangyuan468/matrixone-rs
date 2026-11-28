@@ -433,6 +433,10 @@ impl Engine {
     pub fn session(self: &Arc<Self>) -> Session {
         self.new_session(0)
     }
+    #[cfg(test)]
+    pub(crate) fn test_db(&self) -> &Database {
+        &self.db
+    }
     fn new_session(self: &Arc<Self>, tenant: u64) -> Session {
         Session {
             engine: self.clone(),

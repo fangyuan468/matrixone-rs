@@ -990,6 +990,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: &[Cell],
         for_in: bool,
     ) -> Result<Option<ExistsFilter>> {
+        #[cfg(test)]
+        if crate::exec_guard::batch_subquery_disabled() {
+            return Ok(None);
+        }
         let Some(source) = source else {
             return Ok(None);
         };
@@ -1302,6 +1306,8 @@ impl<'a, 'v> Execution<'a, 'v> {
             Ok(true)
         };
         let _depth = self.enter()?;
+        #[cfg(test)]
+        crate::exec_guard::record_subquery_inner_scan();
         let result = if self.view_definition {
             let durable = self.view.without_temporary();
             crate::query::select_ordered(
@@ -1364,6 +1370,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: Option<&[crate::types::Cell]>,
     ) -> Result<(Reply, Schema, bool)> {
         let _depth = self.enter()?;
+        #[cfg(test)]
+        if !prepare {
+            crate::exec_guard::record_subquery_inner_scan();
+        }
         // Parentheses can introduce a Query around the actual SELECT/UNION.
         // Remove only clause-free wrappers; clauses on either level must keep
         // their original evaluation order and validation.
@@ -1941,6 +1951,8 @@ impl<'a, 'v> Execution<'a, 'v> {
             rows.push(row);
             Ok(true)
         };
+        #[cfg(test)]
+        crate::exec_guard::record_subquery_inner_scan();
         let (_, grouped_schema) = derived_query::execute(
             self.session,
             &grouped,
@@ -2148,6 +2160,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: &[Cell],
         expected: &Schema,
     ) -> Result<Option<Rc<Vec<Row>>>> {
+        #[cfg(test)]
+        if crate::exec_guard::batch_subquery_disabled() {
+            return Ok(None);
+        }
         let retry_joined = {
             let mut entries = self.entries.borrow_mut();
             let entry = entries
@@ -3119,6 +3135,10 @@ impl Subqueries for Execution<'_, '_> {
         expr: &Expr,
         negated: bool,
     ) -> Result<Option<Vec<Option<bool>>>> {
+        #[cfg(test)]
+        if crate::exec_guard::batch_subquery_disabled() {
+            return Ok(None);
+        }
         let Some(schema) = schema else {
             return Ok(None);
         };
@@ -3184,10 +3204,13 @@ impl Subqueries for Execution<'_, '_> {
             return Ok(None);
         }
         #[cfg(test)]
-        BATCH_MARK_TRACE.with(|trace| {
-            let (batches, rows) = trace.get();
-            trace.set((batches + 1, rows + batch.rows()));
-        });
+        {
+            BATCH_MARK_TRACE.with(|trace| {
+                let (batches, rows) = trace.get();
+                trace.set((batches + 1, rows + batch.rows()));
+            });
+            crate::exec_guard::record_batch_mark(batch.rows());
+        }
         if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
             eprintln!(
                 "batch_mark_probe rows={} true={} null={}",
@@ -3341,6 +3364,10 @@ impl Subqueries for Execution<'_, '_> {
         schema: Option<&Schema>,
         batch: &crate::batch::DataBatch,
     ) -> Result<Option<Vec<bool>>> {
+        #[cfg(test)]
+        if crate::exec_guard::batch_subquery_disabled() {
+            return Ok(None);
+        }
         let plan = plan
             .downcast_ref::<ExistsFilter>()
             .ok_or_else(|| bad("invalid semi join plan"))?;
@@ -3408,10 +3435,13 @@ impl Subqueries for Execution<'_, '_> {
             }
         }
         #[cfg(test)]
-        BATCH_EXISTS_TRACE.with(|trace| {
-            let (batches, rows) = trace.get();
-            trace.set((batches + 1, rows + batch.rows()));
-        });
+        {
+            BATCH_EXISTS_TRACE.with(|trace| {
+                let (batches, rows) = trace.get();
+                trace.set((batches + 1, rows + batch.rows()));
+            });
+            crate::exec_guard::record_batch_exists(batch.rows());
+        }
         if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
             eprintln!(
                 "batch_semi_probe rows={} matched={}",
