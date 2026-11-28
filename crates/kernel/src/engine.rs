@@ -2965,9 +2965,11 @@ impl Session {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
             None => return Ok(()),
         };
-        let (tx, permit) = if self.permit.is_some() {
+        // Keep the permit declared before the transaction so failure drops the
+        // native transaction before admitting another writer.
+        let (permit, tx) = if self.permit.is_some() {
             // A preceding locking read already owns this transaction's permit.
-            (self.engine.open_write_transaction()?, None)
+            (None, self.engine.open_write_transaction()?)
         } else {
             let (tx, permit) = if let Some(logical) = &self.logical {
                 self.engine.write_wait(
@@ -2983,7 +2985,7 @@ impl Session {
                     self.lock_wait_timeout,
                 )?
             };
-            (tx, Some(permit))
+            (Some(permit), tx)
         };
         if self.isolation == TransactionIsolation::Snapshot
             && self.engine.write_epoch.load(Ordering::Acquire) != write_epoch
@@ -2996,11 +2998,13 @@ impl Session {
         for name in &self.logical_savepoints {
             tx.sql_savepoint(name.clone()).map_err(storage)?;
         }
+        #[cfg(test)]
+        if FAIL_FIRST_WRITE_CHECKPOINT.with(|fail| fail.replace(false)) {
+            return Err(storage("injected first write checkpoint failure"));
+        }
+        tx.begin_statement().map_err(storage)?;
         self.logical_savepoints.clear();
         self.transaction = Some(Transaction::Write(Box::new(tx)));
-        if let Some(Transaction::Write(tx)) = &self.transaction {
-            tx.begin_statement().map_err(storage)?;
-        }
         if let Some(permit) = &mut self.permit {
             permit.may_publish = true;
         }
@@ -3081,6 +3085,56 @@ impl Session {
             temporary.finish(commit && result.is_ok())?;
         }
         result
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_FIRST_WRITE_CHECKPOINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod write_checkpoint_failure_tests {
+    use super::*;
+
+    #[test]
+    fn first_write_checkpoint_failure_preserves_snapshot_and_releases_permit() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-first-write-checkpoint-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut writer = engine.session();
+        let mut other = engine.session();
+        writer
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        writer.execute("BEGIN", &[], false).unwrap();
+        FAIL_FIRST_WRITE_CHECKPOINT.with(|fail| fail.set(true));
+        assert!(writer.ensure_write_transaction(false).is_err());
+        assert!(matches!(
+            writer.transaction,
+            Some(Transaction::Snapshot { .. })
+        ));
+        assert!(writer.permit.is_none());
+        assert!(!engine.writing.load(Ordering::Acquire));
+        other
+            .execute("CREATE DATABASE available", &[], false)
+            .unwrap();
+        writer.execute("ROLLBACK", &[], false).unwrap();
+        writer.execute("BEGIN", &[], false).unwrap();
+        writer
+            .execute("INSERT INTO t VALUES (2)", &[], false)
+            .unwrap();
+        writer.execute("COMMIT", &[], false).unwrap();
+        drop(writer);
+        drop(other);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }
 impl Drop for Session {

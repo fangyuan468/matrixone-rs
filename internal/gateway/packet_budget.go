@@ -21,6 +21,7 @@ type boundedConn struct {
 	net.Conn
 	remaining int
 	reader    *bufio.Reader
+	ahead     []byte
 	header    [4]byte
 	headerPos int
 	bodyLeft  int
@@ -34,6 +35,22 @@ type boundedConn struct {
 	commandOp byte
 	hasID     bool
 	longData  map[uint32]int
+}
+
+// boundedInput replays bytes observed while a query was running, after bytes
+// already buffered by reader. Only the connection goroutine accesses ahead.
+type boundedInput struct{ c *boundedConn }
+
+func (r boundedInput) Read(p []byte) (int, error) {
+	if len(r.c.ahead) != 0 {
+		n := copy(p, r.c.ahead)
+		r.c.ahead = r.c.ahead[n:]
+		if len(r.c.ahead) == 0 {
+			r.c.ahead = nil
+		}
+		return n, nil
+	}
+	return r.c.Conn.Read(p)
 }
 
 func (c *boundedConn) beginCommand() {
@@ -106,7 +123,7 @@ func (c *boundedConn) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if c.reader == nil {
-		c.reader = bufio.NewReader(c.Conn)
+		c.reader = bufio.NewReader(boundedInput{c})
 	}
 	if !c.active {
 		if c.remaining < len(c.header) {
