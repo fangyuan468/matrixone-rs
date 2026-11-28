@@ -1157,6 +1157,9 @@ impl CompiledFilter {
         schema: Option<&Schema>,
         context: EvalContext<'_>,
     ) -> Result<Vec<u32>> {
+        if let Some(selected) = self.select_signed_filter(batch) {
+            return Ok(selected);
+        }
         if self.has_batch_subquery() {
             let values = self.eval_where_batch(batch, schema, context)?;
             return Ok(values
@@ -1172,6 +1175,167 @@ impl CompiledFilter {
             }
         }
         Ok(selected)
+    }
+
+    // Only combine pure signed column predicates and constants. Arbitrary expressions
+    // retain the established per-row evaluation and its error ordering.
+    fn select_signed_filter(&self, batch: &crate::batch::DataBatch) -> Option<Vec<u32>> {
+        if let CompiledFilterKind::Comparison { left, right, op } = &self.kind {
+            let operands = match (left, right) {
+                (
+                    CompiledExpr::Column(column),
+                    CompiledExpr::Constant {
+                        value: Cell::Int(value),
+                        ..
+                    },
+                ) => Some((*column, *value, false)),
+                (
+                    CompiledExpr::Constant {
+                        value: Cell::Int(value),
+                        ..
+                    },
+                    CompiledExpr::Column(column),
+                ) => Some((*column, *value, true)),
+                _ => None,
+            };
+            if let Some((column, value, reversed)) = operands
+                && let Some((values, valid)) = batch.signed_column(column)
+                && let Some(selected) = Self::select_signed(values, valid, value, op, reversed)
+            {
+                return Some(selected);
+            }
+        }
+        if let CompiledFilterKind::Between {
+            value: CompiledExpr::Column(column),
+            low:
+                CompiledExpr::Constant {
+                    value: Cell::Int(low),
+                    ..
+                },
+            high:
+                CompiledExpr::Constant {
+                    value: Cell::Int(high),
+                    ..
+                },
+            negated,
+        } = &self.kind
+            && let Some((values, valid)) = batch.signed_column(*column)
+        {
+            return Some(Self::select_signed_where(values, valid, |value| {
+                (value >= *low && value <= *high) ^ *negated
+            }));
+        }
+        if let CompiledFilterKind::InList {
+            value: CompiledExpr::Column(column),
+            list,
+            negated,
+        } = &self.kind
+            && let Some((values, valid)) = batch.signed_column(*column)
+        {
+            let mut members = Vec::with_capacity(list.len());
+            let mut has_null = false;
+            for item in list {
+                match item {
+                    CompiledExpr::Constant {
+                        value: Cell::Int(value),
+                        ..
+                    } => members.push(*value),
+                    CompiledExpr::Constant {
+                        value: Cell::Null, ..
+                    } => has_null = true,
+                    _ => return None,
+                }
+            }
+            return Some(Self::select_signed_where(values, valid, |value| {
+                let found = members.contains(&value);
+                if *negated { !found && !has_null } else { found }
+            }));
+        }
+        if let CompiledFilterKind::And(operands) | CompiledFilterKind::Or(operands) = &self.kind {
+            let and = matches!(&self.kind, CompiledFilterKind::And(_));
+            let mut mask = vec![and; batch.rows()];
+            for operand in operands {
+                let selected = operand.select_signed_filter(batch)?;
+                let mut child = vec![false; batch.rows()];
+                for row in selected {
+                    child[row as usize] = true;
+                }
+                for (value, child) in mask.iter_mut().zip(child) {
+                    if and {
+                        *value &= child;
+                    } else {
+                        *value |= child;
+                    }
+                }
+            }
+            return Some(
+                mask.into_iter()
+                    .enumerate()
+                    .filter_map(|(row, value)| value.then_some(row as u32))
+                    .collect(),
+            );
+        }
+        None
+    }
+
+    fn select_signed_where(
+        values: &[i64],
+        valid: &[bool],
+        predicate: impl Fn(i64) -> bool,
+    ) -> Vec<u32> {
+        let mut selected = Vec::with_capacity(values.len());
+        if valid.iter().all(|value| *value) {
+            for (row, &value) in values.iter().enumerate() {
+                if predicate(value) {
+                    selected.push(row as u32);
+                }
+            }
+        } else {
+            for (row, (&value, &valid)) in values.iter().zip(valid).enumerate() {
+                if valid && predicate(value) {
+                    selected.push(row as u32);
+                }
+            }
+        }
+        selected
+    }
+
+    fn select_signed(
+        values: &[i64],
+        valid: &[bool],
+        constant: i64,
+        op: &BinaryOperator,
+        reversed: bool,
+    ) -> Option<Vec<u32>> {
+        let mut selected = Vec::with_capacity(values.len());
+        let no_nulls = valid.iter().all(|value| *value);
+        macro_rules! collect {
+            ($operator:tt) => {{
+                if no_nulls {
+                    for (index, value) in values.iter().enumerate() {
+                        if *value $operator constant {
+                            selected.push(index as u32);
+                        }
+                    }
+                } else {
+                    for (index, (value, valid)) in values.iter().zip(valid).enumerate() {
+                        if *valid && *value $operator constant {
+                            selected.push(index as u32);
+                        }
+                    }
+                }
+            }};
+        }
+        match (op, reversed) {
+            (BinaryOperator::Eq, _) => collect!(==),
+            (BinaryOperator::NotEq, _) => collect!(!=),
+            (BinaryOperator::Lt, false) | (BinaryOperator::Gt, true) => collect!(<),
+            (BinaryOperator::LtEq, false) | (BinaryOperator::GtEq, true) => collect!(<=),
+            (BinaryOperator::Gt, false) | (BinaryOperator::Lt, true) => collect!(>),
+            (BinaryOperator::GtEq, false) | (BinaryOperator::LtEq, true) => collect!(>=),
+            _ => return None,
+        }
+        Some(selected)
     }
 
     fn eval_where_batch(
@@ -3395,5 +3559,266 @@ pub(crate) fn primary_key(
             Some((id ^ (1 << 63)) as i64)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod compact_filter_tests {
+    use super::*;
+
+    #[test]
+    fn signed_selection_matches_scalar_comparisons_and_nulls() {
+        let values = [i64::MIN, -1, 0, 1, i64::MAX];
+        let operators = [
+            BinaryOperator::Eq,
+            BinaryOperator::NotEq,
+            BinaryOperator::Lt,
+            BinaryOperator::LtEq,
+            BinaryOperator::Gt,
+            BinaryOperator::GtEq,
+        ];
+        for valid in [[true; 5], [true, false, true, false, true], [false; 5]] {
+            for constant in [i64::MIN, 0, i64::MAX] {
+                for op in &operators {
+                    for reversed in [false, true] {
+                        let expected: Vec<u32> = values
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, &value)| {
+                                let order = if reversed {
+                                    constant.cmp(&value)
+                                } else {
+                                    value.cmp(&constant)
+                                };
+                                let matches = match op {
+                                    BinaryOperator::Eq => order.is_eq(),
+                                    BinaryOperator::NotEq => !order.is_eq(),
+                                    BinaryOperator::Lt => order.is_lt(),
+                                    BinaryOperator::LtEq => !order.is_gt(),
+                                    BinaryOperator::Gt => order.is_gt(),
+                                    BinaryOperator::GtEq => !order.is_lt(),
+                                    _ => unreachable!(),
+                                };
+                                (valid[i] && matches).then_some(i as u32)
+                            })
+                            .collect();
+                        assert_eq!(
+                            CompiledFilter::select_signed(&values, &valid, constant, op, reversed),
+                            Some(expected)
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            CompiledFilter::select_signed(&values, &[true; 5], 0, &BinaryOperator::Plus, false)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn signed_batch_filter_matches_row_evaluation() {
+        let schema: Schema = serde_json::from_value(serde_json::json!({
+            "fields": [{"name":"v", "kind":"Int", "nullable":true}], "primary":null
+        }))
+        .unwrap();
+        let mut batch = crate::batch::DataBatch::new_empty(&schema, None).unwrap();
+        for value in [Cell::Int(-3), Cell::Null, Cell::Int(0), Cell::Int(7)] {
+            batch.push_projected_value(0, &value).unwrap();
+            batch.finish_projected_row();
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let patterns = crate::like::Patterns::default();
+        let regexps = crate::regexp::Patterns::default();
+        let zone = crate::time_zone::TimeZone::utc();
+        let context = EvalContext {
+            database: "default",
+            current_role: "moadmin",
+            tenant: 0,
+            last_insert_id: 0,
+            autocommit: true,
+            transaction_isolation: "REPEATABLE-READ",
+            sql_mode: "",
+            character_set_results: "utf8mb4",
+            auto_increment_offset: 1,
+            lock_wait_timeout: 1,
+            privilege_cache_enabled: false,
+            privilege_cache_global: false,
+            remap_hint: false,
+            protected_databases: "",
+            protected_databases_global: "",
+            query_results: None,
+            view_security_invoker: false,
+            time_zone: &zone,
+            block_encryption_mode: "",
+            fulltext_relevancy_algorithm: "",
+            fulltext_bloom_filter_pushdown: false,
+            ivf_probe_limit: 0,
+            ivf_preload_entries: false,
+            fulltext: None,
+            fulltext_filter: false,
+            user_variables: None,
+            statement_time: std::time::SystemTime::UNIX_EPOCH,
+            password_policy: Default::default(),
+            division_by_zero_is_error: false,
+            cancel: &cancel,
+            like_patterns: &patterns,
+            regexp_patterns: &regexps,
+            subqueries: None,
+            candidate_primary_in: None,
+            outer: None,
+            scope_columns: None,
+            exists_only: false,
+            evaluation_cache: None,
+            spill_budget: None,
+        };
+        for op in [
+            BinaryOperator::Eq,
+            BinaryOperator::NotEq,
+            BinaryOperator::Lt,
+            BinaryOperator::LtEq,
+            BinaryOperator::Gt,
+            BinaryOperator::GtEq,
+        ] {
+            for reversed in [false, true] {
+                let column = CompiledExpr::Column(0);
+                let constant = CompiledExpr::Constant {
+                    value: Cell::Int(0),
+                    fixed: None,
+                };
+                let (left, right) = if reversed {
+                    (constant, column)
+                } else {
+                    (column, constant)
+                };
+                let filter = CompiledFilter {
+                    source: None,
+                    kind: CompiledFilterKind::Comparison {
+                        left,
+                        right,
+                        op: op.clone(),
+                    },
+                };
+                let expected: Vec<u32> = (0..batch.rows())
+                    .filter_map(|row| {
+                        (filter
+                            .eval_batch(Some(&schema), batch.row(row), context)
+                            .unwrap()
+                            == Some(true))
+                        .then_some(row as u32)
+                    })
+                    .collect();
+                assert_eq!(
+                    filter.select_batch(&batch, Some(&schema), context).unwrap(),
+                    expected
+                );
+            }
+        }
+        let compare = |op, value| CompiledFilter {
+            source: None,
+            kind: CompiledFilterKind::Comparison {
+                left: CompiledExpr::Column(0),
+                right: CompiledExpr::Constant {
+                    value: Cell::Int(value),
+                    fixed: None,
+                },
+                op,
+            },
+        };
+        let filter = CompiledFilter {
+            source: None,
+            kind: CompiledFilterKind::Or(vec![
+                CompiledFilter {
+                    source: None,
+                    kind: CompiledFilterKind::And(vec![
+                        compare(BinaryOperator::GtEq, -3),
+                        compare(BinaryOperator::Lt, 0),
+                    ]),
+                },
+                compare(BinaryOperator::Eq, 7),
+            ]),
+        };
+        let expected: Vec<u32> = (0..batch.rows())
+            .filter_map(|row| {
+                (filter
+                    .eval_batch(Some(&schema), batch.row(row), context)
+                    .unwrap()
+                    == Some(true))
+                .then_some(row as u32)
+            })
+            .collect();
+        assert_eq!(expected, [0, 3]);
+        assert_eq!(filter.select_signed_filter(&batch), Some(expected));
+        let fallback = CompiledFilter {
+            source: None,
+            kind: CompiledFilterKind::And(vec![
+                compare(BinaryOperator::Eq, 0),
+                CompiledFilter {
+                    source: None,
+                    kind: CompiledFilterKind::Between {
+                        value: CompiledExpr::Column(0),
+                        low: CompiledExpr::Column(0),
+                        high: CompiledExpr::Column(0),
+                        negated: false,
+                    },
+                },
+            ]),
+        };
+        assert!(fallback.select_signed_filter(&batch).is_none());
+        assert_eq!(
+            fallback
+                .select_batch(&batch, Some(&schema), context)
+                .unwrap(),
+            [2]
+        );
+        let constant = |value| CompiledExpr::Constant { value, fixed: None };
+        for negated in [false, true] {
+            for (low, high) in [(-3, 0), (7, -3)] {
+                let filter = CompiledFilter {
+                    source: None,
+                    kind: CompiledFilterKind::Between {
+                        value: CompiledExpr::Column(0),
+                        low: constant(Cell::Int(low)),
+                        high: constant(Cell::Int(high)),
+                        negated,
+                    },
+                };
+                let expected: Vec<u32> = (0..batch.rows())
+                    .filter_map(|row| {
+                        (filter
+                            .eval_batch(Some(&schema), batch.row(row), context)
+                            .unwrap()
+                            == Some(true))
+                        .then_some(row as u32)
+                    })
+                    .collect();
+                assert_eq!(filter.select_signed_filter(&batch), Some(expected));
+            }
+            for values in [
+                vec![],
+                vec![Cell::Null],
+                vec![Cell::Int(0), Cell::Null],
+                vec![Cell::Int(-3), Cell::Int(7)],
+            ] {
+                let filter = CompiledFilter {
+                    source: None,
+                    kind: CompiledFilterKind::InList {
+                        value: CompiledExpr::Column(0),
+                        list: values.into_iter().map(&constant).collect(),
+                        negated,
+                    },
+                };
+                let expected: Vec<u32> = (0..batch.rows())
+                    .filter_map(|row| {
+                        (filter
+                            .eval_batch(Some(&schema), batch.row(row), context)
+                            .unwrap()
+                            == Some(true))
+                        .then_some(row as u32)
+                    })
+                    .collect();
+                assert_eq!(filter.select_signed_filter(&batch), Some(expected));
+            }
+        }
     }
 }

@@ -11,6 +11,7 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{
     collections::{BTreeSet, HashMap},
+    hash::{BuildHasher, Hash, Hasher},
     ops::ControlFlow,
     sync::atomic::AtomicBool,
 };
@@ -945,6 +946,170 @@ struct Group {
 
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
 type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
+
+fn compact_group_hash(
+    row: crate::batch::BatchRow<'_>,
+    columns: &[usize],
+    state: &std::collections::hash_map::RandomState,
+) -> Result<Option<u64>> {
+    let mut hasher = state.build_hasher();
+    for &column in columns {
+        match row.value(column)? {
+            crate::batch::BatchValue::Null => 0u8.hash(&mut hasher),
+            crate::batch::BatchValue::Int(v) => {
+                1u8.hash(&mut hasher);
+                v.hash(&mut hasher);
+            }
+            crate::batch::BatchValue::UInt(v) => {
+                2u8.hash(&mut hasher);
+                v.hash(&mut hasher);
+            }
+            crate::batch::BatchValue::Time(v) => {
+                3u8.hash(&mut hasher);
+                v.hash(&mut hasher);
+            }
+            crate::batch::BatchValue::Text(v) => {
+                4u8.hash(&mut hasher);
+                v.hash(&mut hasher);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(hasher.finish()))
+}
+
+fn compact_group_match(
+    row: crate::batch::BatchRow<'_>,
+    columns: &[usize],
+    candidates: &[usize],
+    groups: &[Group],
+) -> Result<Option<usize>> {
+    for &id in candidates {
+        let mut equal = true;
+        for (&column, key) in columns.iter().zip(&groups[id].keys) {
+            if !row.value(column)?.equals_cell(key)? {
+                equal = false;
+                break;
+            }
+        }
+        if equal {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+fn add_count_star_batch(
+    groups: &mut [Group],
+    ids: &mut [usize],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    ids.sort_unstable();
+    let mut start = 0;
+    while start < ids.len() {
+        check_cancel(cancel)?;
+        let id = ids[start];
+        let mut end = start + 1;
+        while end < ids.len() && ids[end] == id {
+            end += 1;
+        }
+        let count = i64::try_from(end - start).map_err(|_| bad("COUNT overflow"))?;
+        for value in &mut groups[id].values {
+            let Cell::Int(value) = value else {
+                unreachable!("COUNT state")
+            };
+            *value = value
+                .checked_add(count)
+                .ok_or_else(|| bad("COUNT overflow"))?;
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod compact_group_tests {
+    use super::*;
+
+    #[test]
+    fn compact_group_hash_compares_collision_candidates_and_nulls() {
+        let schema: Schema = serde_json::from_value(serde_json::json!({
+            "fields": [
+                {"name":"s", "kind":"Text", "nullable":true},
+                {"name":"i", "kind":"Int", "nullable":true}
+            ], "primary":null
+        }))
+        .unwrap();
+        let mut batch = crate::batch::DataBatch::new_empty(&schema, None).unwrap();
+        for row in [
+            vec![
+                Cell::Text("long value with unicode 中文".into()),
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Text("long value with unicode 中文".into()),
+                Cell::Int(1),
+            ],
+            vec![Cell::Null, Cell::Int(1)],
+        ] {
+            for (column, value) in row.iter().enumerate() {
+                batch.push_projected_value(column, value).unwrap();
+            }
+            batch.finish_projected_row();
+        }
+        let make_group = |keys| Group {
+            keys,
+            values: Vec::new(),
+            counts: Vec::new(),
+            seen: Vec::new(),
+            prefixes: None,
+        };
+        let groups = vec![
+            make_group(vec![Cell::Text("different".into()), Cell::Int(1)]),
+            make_group(vec![
+                Cell::Text("long value with unicode 中文".into()),
+                Cell::Int(1),
+            ]),
+            make_group(vec![Cell::Null, Cell::Int(1)]),
+        ];
+        let columns = [0, 1];
+        let state = std::collections::hash_map::RandomState::new();
+        assert_eq!(
+            compact_group_hash(batch.row(0), &columns, &state).unwrap(),
+            compact_group_hash(batch.row(1), &columns, &state).unwrap()
+        );
+        assert_eq!(
+            compact_group_match(batch.row(0), &columns, &[0, 1, 2], &groups).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            compact_group_match(batch.row(2), &columns, &[0, 1, 2], &groups).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            compact_group_match(batch.row(0), &columns, &[0, 2], &groups).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn count_star_batch_uses_selected_group_lengths_and_checks_overflow() {
+        let make_group = |count| Group {
+            keys: Vec::new(),
+            values: vec![Cell::Int(count), Cell::Int(count)],
+            counts: Vec::new(),
+            seen: Vec::new(),
+            prefixes: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut groups = vec![make_group(2), make_group(4)];
+        add_count_star_batch(&mut groups, &mut [1, 0, 1, 1], &cancel).unwrap();
+        assert_eq!(groups[0].values, [Cell::Int(3), Cell::Int(3)]);
+        assert_eq!(groups[1].values, [Cell::Int(7), Cell::Int(7)]);
+        groups[0].values[0] = Cell::Int(i64::MAX);
+        assert!(add_count_star_batch(&mut groups, &mut [0], &cancel).is_err());
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -2124,9 +2289,19 @@ impl Plan {
             .collect::<Result<Vec<_>>>()?;
         let mut groups = Vec::<Group>::new();
         let mut indices = HashMap::<Vec<Key>, usize>::new();
+        let mut compact_indices = HashMap::<u64, Vec<usize>>::new();
+        let compact_hash_state = std::collections::hash_map::RandomState::new();
         let mut bytes = 0;
         let mut batches = 0usize;
         let mut rows = 0usize;
+        let count_star_only = !self.aggregates.is_empty()
+            && self.aggregates.iter().all(|aggregate| {
+                matches!(aggregate.operation, Operation::Count)
+                    && !aggregate.distinct
+                    && aggregate.argument.is_none()
+                    && aggregate.compiled.is_none()
+                    && aggregate.constant.is_none()
+            });
         input(&mut |batch, selection| {
             check_cancel(cancel)?;
             let id_bytes = selection.len().saturating_mul(std::mem::size_of::<usize>());
@@ -2135,30 +2310,53 @@ impl Plan {
             for &offset in selection {
                 check_cancel(cancel)?;
                 let row = batch.row(offset as usize);
-                let values = columns
-                    .iter()
-                    .map(|&column| row.value(column).map(|v| v.into_cell()))
-                    .collect::<Result<Row>>()?;
-                let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
-                let id = if let Some(&id) = indices.get(&keys) {
+                let hash = if columns.len() <= 2 {
+                    compact_group_hash(row, &columns, &compact_hash_state)?
+                } else {
+                    None
+                };
+                let existing = match hash.and_then(|hash| compact_indices.get(&hash)) {
+                    Some(candidates) => compact_group_match(row, &columns, candidates, &groups)?,
+                    None => None,
+                };
+                let id = if let Some(id) = existing {
                     id
                 } else {
-                    let id = groups.len();
-                    groups.push(self.group(values, &mut bytes)?);
-                    indices.insert(keys, id);
-                    id
+                    let values = columns
+                        .iter()
+                        .map(|&column| row.value(column).map(|v| v.into_cell()))
+                        .collect::<Result<Row>>()?;
+                    let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                    if let Some(&id) = indices.get(&keys) {
+                        id
+                    } else {
+                        if hash.is_some() {
+                            charge(&mut bytes, 64)?;
+                        }
+                        let id = groups.len();
+                        groups.push(self.group(values, &mut bytes)?);
+                        indices.insert(keys, id);
+                        if let Some(hash) = hash {
+                            compact_indices.entry(hash).or_default().push(id);
+                        }
+                        id
+                    }
                 };
                 ids.push(id);
             }
-            for (&offset, &id) in selection.iter().zip(&ids) {
-                check_cancel(cancel)?;
-                self.add_row(
-                    &mut groups[id],
-                    crate::batch::RowRef::Batch(batch.row(offset as usize)),
-                    Some(source),
-                    context,
-                    &mut bytes,
-                )?;
+            if count_star_only {
+                add_count_star_batch(&mut groups, &mut ids, cancel)?;
+            } else {
+                for (&offset, &id) in selection.iter().zip(&ids) {
+                    check_cancel(cancel)?;
+                    self.add_row(
+                        &mut groups[id],
+                        crate::batch::RowRef::Batch(batch.row(offset as usize)),
+                        Some(source),
+                        context,
+                        &mut bytes,
+                    )?;
+                }
             }
             bytes -= id_bytes;
             batches += 1;

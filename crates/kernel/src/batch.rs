@@ -60,6 +60,314 @@ impl<T: Default> VectorData<T> {
     }
 }
 
+// The JSON representation of row-store blocks remains VectorData<String>.
+// These views are an in-memory representation only.
+#[derive(Clone, Copy)]
+struct StringView {
+    len: u32,
+    bytes: [u8; 12],
+}
+
+pub(crate) struct StringColumn {
+    views: Vec<StringView>,
+    arena: Vec<u8>,
+    oversized: Vec<String>,
+    validity: Option<Vec<u64>>,
+}
+
+impl StringColumn {
+    fn new(capacity: usize) -> Self {
+        Self {
+            views: Vec::with_capacity(capacity),
+            arena: Vec::new(),
+            oversized: Vec::new(),
+            validity: None,
+        }
+    }
+
+    pub(crate) fn for_decoding(rows: usize, data_bytes: usize) -> Self {
+        let mut column = Self::new(rows);
+        column.arena.reserve_exact(data_bytes);
+        column
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    fn valid(&self, row: usize) -> bool {
+        self.validity
+            .as_ref()
+            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
+    }
+
+    pub(crate) fn push(&mut self, value: Option<&str>) {
+        let row = self.views.len();
+        if value.is_none() && self.validity.is_none() {
+            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
+        }
+        if let Some(bits) = &mut self.validity {
+            if row.is_multiple_of(64) {
+                bits.push(0);
+            }
+            if value.is_some() {
+                bits[row / 64] |= 1 << (row % 64);
+            } else {
+                bits[row / 64] &= !(1 << (row % 64));
+            }
+        }
+        let value = value.unwrap_or("");
+        let mut bytes = [0; 12];
+        let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
+        if value.len() <= 12 {
+            bytes[..value.len()].copy_from_slice(value.as_bytes());
+        } else {
+            bytes[..4].copy_from_slice(&value.as_bytes()[..4]);
+            let offset = if len == u32::MAX {
+                let offset = self.oversized.len();
+                self.oversized.push(value.to_owned());
+                offset
+            } else {
+                let offset = self.arena.len();
+                self.arena.extend_from_slice(value.as_bytes());
+                offset
+            };
+            bytes[4..].copy_from_slice(&(offset as u64).to_le_bytes());
+        }
+        self.views.push(StringView { len, bytes });
+    }
+
+    pub(crate) fn get(&self, row: usize) -> Result<Option<&str>> {
+        let view = self
+            .views
+            .get(row)
+            .ok_or_else(|| bad("invalid batch row reference"))?;
+        if !self.valid(row) {
+            return Ok(None);
+        }
+        let len = view.len as usize;
+        let bytes = if len <= 12 {
+            &view.bytes[..len]
+        } else {
+            let offset = u64::from_le_bytes(view.bytes[4..].try_into().unwrap()) as usize;
+            if view.len == u32::MAX {
+                return Ok(Some(&self.oversized[offset]));
+            }
+            &self.arena[offset..offset + len]
+        };
+        // All views are created from valid Rust strings.
+        std::str::from_utf8(bytes).map(Some).map_err(storage)
+    }
+
+    fn truncate(&mut self, length: usize) {
+        if length >= self.views.len() {
+            return;
+        }
+        for view in self.views.drain(length..).rev() {
+            if view.len > 12 {
+                let offset = u64::from_le_bytes(view.bytes[4..].try_into().unwrap()) as usize;
+                if view.len == u32::MAX {
+                    self.oversized.truncate(offset);
+                } else {
+                    self.arena.truncate(offset);
+                }
+            }
+        }
+        if let Some(bits) = &mut self.validity {
+            bits.truncate(length.div_ceil(64));
+            if !length.is_multiple_of(64) {
+                *bits.last_mut().unwrap() &= (1 << (length % 64)) - 1;
+            }
+            if (0..length).all(|row| bits[row / 64] & (1 << (row % 64)) != 0) {
+                self.validity = None;
+            }
+        }
+    }
+
+    fn split_off(&mut self, at: usize) -> Self {
+        let mut tail = Self::new(self.views.len() - at);
+        for row in at..self.views.len() {
+            tail.push(self.get(row).expect("valid string column"));
+        }
+        self.truncate(at);
+        tail
+    }
+}
+
+impl serde::Serialize for StringColumn {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("VectorData", 2)?;
+        let values: Vec<&str> = (0..self.views.len())
+            .map(|row| self.get(row).expect("valid string column").unwrap_or(""))
+            .collect();
+        let validity: Vec<bool> = (0..self.views.len()).map(|row| self.valid(row)).collect();
+        state.serialize_field("values", &values)?;
+        state.serialize_field("validity", &validity)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StringColumn {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let legacy = VectorData::<String>::deserialize(deserializer)?;
+        if legacy.values.len() != legacy.validity.len() {
+            return Err(D::Error::custom("invalid batch column length"));
+        }
+        let mut column = Self::new(legacy.values.len());
+        for (value, valid) in legacy.values.iter().zip(legacy.validity) {
+            column.push(valid.then_some(value.as_str()));
+        }
+        Ok(column)
+    }
+}
+
+pub(crate) struct CompactData<T> {
+    values: Vec<T>,
+    validity: Option<Vec<u64>>,
+}
+
+impl<T: Default> CompactData<T> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            values: Vec::with_capacity(capacity),
+            validity: None,
+        }
+    }
+
+    fn push(&mut self, value: Option<T>) {
+        let row = self.values.len();
+        if value.is_none() && self.validity.is_none() {
+            self.validity = Some(vec![u64::MAX; row.div_ceil(64)]);
+        }
+        if let Some(bits) = &mut self.validity {
+            if row.is_multiple_of(64) {
+                bits.push(0);
+            }
+            if value.is_some() {
+                bits[row / 64] |= 1 << (row % 64);
+            } else {
+                bits[row / 64] &= !(1 << (row % 64));
+            }
+        }
+        self.values.push(value.unwrap_or_default());
+    }
+
+    fn get(&self, row: usize) -> Result<Option<&T>> {
+        let value = self
+            .values
+            .get(row)
+            .ok_or_else(|| bad("invalid batch row reference"))?;
+        Ok(self
+            .validity
+            .as_ref()
+            .is_none_or(|bits| bits[row / 64] & (1 << (row % 64)) != 0)
+            .then_some(value))
+    }
+}
+
+// Temporary vectors for directly decoded fixed-width MCOL columns. Legacy
+// row-store vectors remain unchanged for packed.rs and persisted formats.
+pub(crate) enum CompactFixedColumn {
+    Int(CompactData<i64>),
+    UInt(CompactData<u64>),
+    Float(CompactData<f64>),
+    Time(CompactData<i64>),
+    Decimal64(CompactData<i64>, usize),
+    Decimal128(CompactData<i128>, usize),
+}
+
+impl CompactFixedColumn {
+    pub(crate) fn new(kind: &Kind, capacity: usize) -> Option<Self> {
+        Some(match kind {
+            Kind::Uint64 => Self::UInt(CompactData::new(capacity)),
+            Kind::Bool
+            | Kind::Int
+            | Kind::Int32
+            | Kind::Int24
+            | Kind::Int16
+            | Kind::Int8
+            | Kind::Uint32
+            | Kind::Uint24
+            | Kind::Uint16
+            | Kind::Uint8 => Self::Int(CompactData::new(capacity)),
+            Kind::Float | Kind::Float32 => Self::Float(CompactData::new(capacity)),
+            Kind::Time(_) => Self::Time(CompactData::new(capacity)),
+            Kind::Decimal(p, scale) if (1..=18).contains(p) && scale <= p => {
+                Self::Decimal64(CompactData::new(capacity), *scale)
+            }
+            Kind::Decimal(p, scale) if (19..=38).contains(p) && scale <= p => {
+                Self::Decimal128(CompactData::new(capacity), *scale)
+            }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Int(v) | Self::Time(v) => v.values.len(),
+            Self::UInt(v) => v.values.len(),
+            Self::Float(v) => v.values.len(),
+            Self::Decimal64(v, _) => v.values.len(),
+            Self::Decimal128(v, _) => v.values.len(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, value: BatchValue<'_>) -> Result<()> {
+        match (self, value) {
+            (Self::Int(v), BatchValue::Int(n)) => v.push(Some(n)),
+            (Self::UInt(v), BatchValue::UInt(n)) => v.push(Some(n)),
+            (Self::Float(v), BatchValue::Float(n)) => v.push(Some(n)),
+            (Self::Time(v), BatchValue::Time(n)) => v.push(Some(n)),
+            (Self::Decimal64(v, scale), BatchValue::Decimal(n)) if *scale == n.scale => {
+                v.push(Some(i64::try_from(n.coefficient).map_err(storage)?))
+            }
+            (Self::Decimal128(v, scale), BatchValue::Decimal(n)) if *scale == n.scale => {
+                v.push(Some(n.coefficient))
+            }
+            (Self::Int(v) | Self::Time(v), BatchValue::Null) => v.push(None),
+            (Self::UInt(v), BatchValue::Null) => v.push(None),
+            (Self::Float(v), BatchValue::Null) => v.push(None),
+            (Self::Decimal64(v, _), BatchValue::Null) => v.push(None),
+            (Self::Decimal128(v, _), BatchValue::Null) => v.push(None),
+            _ => return Err(storage("invalid compact column value")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
+        Ok(match self {
+            Self::Int(v) => v
+                .get(row)?
+                .map_or(BatchValue::Null, |n| BatchValue::Int(*n)),
+            Self::UInt(v) => v
+                .get(row)?
+                .map_or(BatchValue::Null, |n| BatchValue::UInt(*n)),
+            Self::Float(v) => v
+                .get(row)?
+                .map_or(BatchValue::Null, |n| BatchValue::Float(*n)),
+            Self::Time(v) => v
+                .get(row)?
+                .map_or(BatchValue::Null, |n| BatchValue::Time(*n)),
+            Self::Decimal64(v, scale) => v.get(row)?.map_or(BatchValue::Null, |n| {
+                BatchValue::Decimal(FixedDecimal {
+                    coefficient: i128::from(*n),
+                    scale: *scale,
+                })
+            }),
+            Self::Decimal128(v, scale) => v.get(row)?.map_or(BatchValue::Null, |n| {
+                BatchValue::Decimal(FixedDecimal {
+                    coefficient: *n,
+                    scale: *scale,
+                })
+            }),
+        })
+    }
+}
+
 #[derive(Default, serde::Serialize, Deserialize)]
 struct RawCell(Option<Cell>);
 
@@ -74,7 +382,7 @@ enum Vector {
     DateTime(VectorData<String>),
     Timestamp(VectorData<String>),
     Time(VectorData<i64>),
-    Text(VectorData<String>),
+    Text(StringColumn),
     Binary(VectorData<RawCell>),
     Json(VectorData<RawCell>),
     Float32(VectorData<RawCell>),
@@ -99,7 +407,7 @@ impl Vector {
             Self::DateTime(v) => Self::DateTime(split(v, at)),
             Self::Timestamp(v) => Self::Timestamp(split(v, at)),
             Self::Time(v) => Self::Time(split(v, at)),
-            Self::Text(v) => Self::Text(split(v, at)),
+            Self::Text(v) => Self::Text(v.split_off(at)),
             Self::Binary(v) => Self::Binary(split(v, at)),
             Self::Json(v) => Self::Json(split(v, at)),
             Self::Float32(v) => Self::Float32(split(v, at)),
@@ -117,7 +425,7 @@ impl Vector {
             Self::DateTime(values) => values.validity.len(),
             Self::Timestamp(values) => values.validity.len(),
             Self::Time(values) => values.validity.len(),
-            Self::Text(values) => values.validity.len(),
+            Self::Text(values) => values.views.len(),
             Self::Binary(values) => values.validity.len(),
             Self::Json(values) => values.validity.len(),
             Self::Float32(values) => values.validity.len(),
@@ -142,7 +450,7 @@ impl Vector {
             Self::DateTime(values) => clip(values, length),
             Self::Timestamp(values) => clip(values, length),
             Self::Time(values) => clip(values, length),
-            Self::Text(values) => clip(values, length),
+            Self::Text(values) => values.truncate(length),
             Self::Binary(values) => clip(values, length),
             Self::Json(values) => clip(values, length),
             Self::Float32(values) => clip(values, length),
@@ -173,7 +481,7 @@ impl Vector {
             Kind::DateTime(_) => Self::DateTime(VectorData::new(capacity)),
             Kind::Timestamp(_) => Self::Timestamp(VectorData::new(capacity)),
             Kind::Time(_) => Self::Time(VectorData::new(capacity)),
-            kind if kind.is_text() => Self::Text(VectorData::new(capacity)),
+            kind if kind.is_text() => Self::Text(StringColumn::new(capacity)),
             Kind::Json => Self::Json(VectorData::new(capacity)),
             Kind::Vector(_) => Self::Float32(VectorData::new(capacity)),
             Kind::Vector64(_) => Self::Vector64(VectorData::new(capacity)),
@@ -202,7 +510,7 @@ impl Vector {
             (Self::Time(values), StoredValue::Null) => values.push(None),
             (Self::Time(values), StoredValue::Time(value)) => values.push(Some(value)),
             (Self::Text(values), StoredValue::Null) => values.push(None),
-            (Self::Text(values), StoredValue::Text(value)) => values.push(Some(value)),
+            (Self::Text(values), StoredValue::Text(value)) => values.push(Some(&value)),
             (
                 Self::Binary(values)
                 | Self::Json(values)
@@ -257,9 +565,7 @@ impl Vector {
             Self::Time(values) => values
                 .get(row)?
                 .map_or(BatchValue::Null, |value| BatchValue::Time(*value)),
-            Self::Text(values) => values
-                .get(row)?
-                .map_or(BatchValue::Null, |value| BatchValue::Text(value)),
+            Self::Text(values) => values.get(row)?.map_or(BatchValue::Null, BatchValue::Text),
             Self::Binary(values)
             | Self::Json(values)
             | Self::Float32(values)
@@ -504,6 +810,10 @@ impl DataBatch {
             } else {
                 BatchValue::from_cell(&build[offset])
             };
+            if let (Vector::Text(text), BatchValue::Text(value)) = (&mut *vector, value) {
+                text.push(Some(value));
+                continue;
+            }
             let value = match value {
                 BatchValue::Null => StoredValue::Null,
                 BatchValue::Int(v) => StoredValue::Int(v),
@@ -531,6 +841,11 @@ impl DataBatch {
     // Projection evaluates directly into the destination vectors. A failed
     // expression discards the entire unfinished batch in the caller.
     pub(crate) fn push_projected_value(&mut self, column: usize, value: &Cell) -> Result<()> {
+        if let (Some(Vector::Text(text)), Cell::Text(value)) = (self.columns.get_mut(column), value)
+        {
+            text.push(Some(value));
+            return Ok(());
+        }
         let value = match value {
             Cell::Null => StoredValue::Null,
             Cell::Int(v) => StoredValue::Int(*v),
@@ -556,6 +871,30 @@ impl DataBatch {
             .ok_or_else(|| bad("invalid projected batch column"))?
             .push(value)
             .map_err(storage)
+    }
+
+    pub(crate) fn push_projected_text(&mut self, column: usize, value: Option<&str>) -> Result<()> {
+        match self.columns.get_mut(column) {
+            Some(Vector::Text(text)) => {
+                text.push(value);
+                Ok(())
+            }
+            _ => Err(bad("invalid projected text column")),
+        }
+    }
+
+    pub(crate) fn push_projected_fixed(
+        &mut self,
+        column: usize,
+        value: BatchValue<'_>,
+    ) -> Result<()> {
+        if let (Some(Vector::Decimal(values)), BatchValue::Decimal(value)) =
+            (self.columns.get_mut(column), value)
+        {
+            values.push(Some(DecimalValue::Fixed(value)));
+            return Ok(());
+        }
+        self.push_projected_value(column, &value.into_cell())
     }
 
     pub(crate) fn finish_projected_row(&mut self) {
@@ -996,6 +1335,7 @@ fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
         let Some(tag) = tag else {
             return RowScan::Retry;
         };
+        let mut borrowed_text = None;
         let value = match tag {
             b"null" => StoredValue::Null,
             b"int" => {
@@ -1102,12 +1442,14 @@ fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
                 let Ok(body) = std::str::from_utf8(body) else {
                     return RowScan::Retry;
                 };
-                let value = body.to_string();
                 match tag {
-                    b"date" => StoredValue::Date(value),
-                    b"datetime" => StoredValue::DateTime(value),
-                    b"timestamp" => StoredValue::Timestamp(value),
-                    _ => StoredValue::Text(value),
+                    b"date" => StoredValue::Date(body.to_owned()),
+                    b"datetime" => StoredValue::DateTime(body.to_owned()),
+                    b"timestamp" => StoredValue::Timestamp(body.to_owned()),
+                    _ => {
+                        borrowed_text = Some(body);
+                        StoredValue::Null
+                    }
                 }
             }
             _ => return RowScan::Retry,
@@ -1130,7 +1472,13 @@ fn push_row(bytes: &[u8], columns: &mut [Vector]) -> RowScan {
             }
             return RowScan::Retry;
         }
-        if push_tagged_value(value, column).is_err() {
+        if let Some(text) = borrowed_text {
+            if let Vector::Text(column) = column {
+                column.push(Some(text));
+            } else {
+                return RowScan::Retry;
+            }
+        } else if push_tagged_value(value, column).is_err() {
             return RowScan::Retry;
         }
         index += 1;
@@ -1196,7 +1544,111 @@ pub(crate) fn telemetry_query_id() -> String {
 #[cfg(test)]
 mod fast_scan_tests {
     use super::*;
+
+    #[test]
+    fn compact_fixed_validity_crosses_word_boundaries() {
+        for null_at in [None, Some(0), Some(63), Some(64), Some(129)] {
+            let mut column = CompactFixedColumn::new(&Kind::Int, 130).unwrap();
+            for row in 0..130 {
+                column
+                    .push(if null_at == Some(row) {
+                        BatchValue::Null
+                    } else {
+                        BatchValue::Int(row as i64)
+                    })
+                    .unwrap();
+            }
+            let CompactFixedColumn::Int(data) = &column else {
+                unreachable!()
+            };
+            assert_eq!(data.validity.is_none(), null_at.is_none());
+            for row in 0..130 {
+                assert_eq!(
+                    column.value(row).unwrap().into_cell(),
+                    if null_at == Some(row) {
+                        Cell::Null
+                    } else {
+                        Cell::Int(row as i64)
+                    }
+                );
+            }
+        }
+        let mut nulls = CompactFixedColumn::new(&Kind::Int, 130).unwrap();
+        for _ in 0..130 {
+            nulls.push(BatchValue::Null).unwrap();
+        }
+        assert!((0..130).all(|row| nulls.value(row).unwrap().is_null()));
+    }
     use crate::types::{Field, Kind, Schema};
+
+    #[test]
+    fn compact_text_views_keep_legacy_encoding_and_split_correctly() {
+        assert_eq!(std::mem::size_of::<StringView>(), 16);
+        let mut text = StringColumn::new(0);
+        let values = [
+            Some(""),
+            Some("abcdefghijkl"),
+            Some("长文本😊ab"),
+            None,
+            Some("a long string in the arena"),
+        ];
+        for value in values {
+            text.push(value);
+        }
+        assert_eq!(text.get(0).unwrap(), Some(""));
+        assert_eq!(text.get(1).unwrap(), Some("abcdefghijkl"));
+        assert_eq!(text.get(2).unwrap(), Some("长文本😊ab"));
+        assert_eq!(text.get(3).unwrap(), None);
+        assert_eq!(
+            text.arena.len(),
+            "长文本😊ab".len() + "a long string in the arena".len()
+        );
+        let encoded = serde_json::to_vec(&Vector::Text(text)).unwrap();
+        let legacy: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(legacy["Text"]["values"][3], "");
+        assert_eq!(legacy["Text"]["validity"][3], false);
+        let Vector::Text(mut decoded) = serde_json::from_slice(&encoded).unwrap() else {
+            panic!()
+        };
+        let tail = decoded.split_off(2);
+        assert_eq!(decoded.get(1).unwrap(), values[1]);
+        for (row, expected) in values[2..].iter().enumerate() {
+            assert_eq!(tail.get(row).unwrap(), *expected);
+        }
+        decoded.push(None);
+        decoded.push(Some("later"));
+        assert_eq!(decoded.get(2).unwrap(), None);
+        assert_eq!(decoded.get(3).unwrap(), Some("later"));
+        decoded.push(Some("one long retained string"));
+        decoded.push(Some("another long removed string"));
+        decoded.truncate(5);
+        assert_eq!(decoded.get(4).unwrap(), Some("one long retained string"));
+        assert_eq!(decoded.arena.len(), "one long retained string".len());
+    }
+
+    #[test]
+    fn compact_text_validity_handles_word_boundaries_and_rollback() {
+        let mut text = StringColumn::new(0);
+        for _ in 0..130 {
+            text.push(Some("short"));
+        }
+        assert!(text.validity.is_none());
+        text.push(None);
+        text.push(Some("next"));
+        assert_eq!(text.get(129).unwrap(), Some("short"));
+        assert_eq!(text.get(130).unwrap(), None);
+        assert_eq!(text.get(131).unwrap(), Some("next"));
+        text.truncate(64);
+        assert!(text.validity.is_none());
+        text.push(None);
+        text.push(Some("ok"));
+        assert_eq!(text.get(63).unwrap(), Some("short"));
+        assert_eq!(text.get(64).unwrap(), None);
+        assert_eq!(text.get(65).unwrap(), Some("ok"));
+        assert!(
+            serde_json::from_str::<Vector>(r#"{"Text":{"values":["a"],"validity":[]}}"#).is_err()
+        );
+    }
 
     fn field(name: &str, kind: Kind) -> Field {
         Field {

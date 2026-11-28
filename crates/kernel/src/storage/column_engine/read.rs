@@ -462,35 +462,39 @@ pub(crate) struct PrivateRow {
 
 // Reserve conservative space for vector growth and cloned variable-size cells.
 // The caller separately accounts for its borrowed input and allocator overhead.
-fn charge_batch<'a>(
+fn cell_payload(cell: &crate::types::Cell) -> Result<usize> {
+    use crate::types::Cell;
+    Ok(match cell {
+        Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v)
+        | Cell::Json(v)
+        | Cell::Text(v) => v.len(),
+        Cell::Binary(v) => v.len(),
+        Cell::Vector(v) => v
+            .len()
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
+        Cell::Vector64(v) => v
+            .len()
+            .checked_mul(std::mem::size_of::<f64>())
+            .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
+        _ => 0,
+    })
+}
+
+fn charge_batch_sizes(
     used: &mut usize,
     budget: usize,
-    values: impl Iterator<Item = &'a crate::types::Cell>,
+    sizes: impl Iterator<Item = Result<usize>>,
 ) -> Result<()> {
-    use crate::types::Cell;
     let mut cost = 2 * std::mem::size_of::<RowIdentity>();
-    for cell in values {
-        let payload = match cell {
-            Cell::Decimal(v)
-            | Cell::Date(v)
-            | Cell::DateTime(v)
-            | Cell::Timestamp(v)
-            | Cell::Json(v)
-            | Cell::Text(v) => v.len(),
-            Cell::Binary(v) => v.len(),
-            Cell::Vector(v) => v
-                .len()
-                .checked_mul(std::mem::size_of::<f32>())
-                .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
-            Cell::Vector64(v) => v
-                .len()
-                .checked_mul(std::mem::size_of::<f64>())
-                .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?,
-            _ => 0,
-        };
+    for size in sizes {
+        let size = size?;
         cost = cost
-            .checked_add(std::mem::size_of::<Cell>())
-            .and_then(|n| n.checked_add(payload))
+            .checked_add(std::mem::size_of::<crate::types::Cell>())
+            .and_then(|n| n.checked_add(size))
             .ok_or_else(|| crate::types::Error::resource("column scan budget overflow"))?;
     }
     *used = used
@@ -503,6 +507,80 @@ fn charge_batch<'a>(
         return Err(crate::types::Error::resource("column scan budget exceeded"));
     }
     Ok(())
+}
+
+fn charge_batch<'a>(
+    used: &mut usize,
+    budget: usize,
+    values: impl Iterator<Item = &'a crate::types::Cell>,
+) -> Result<()> {
+    charge_batch_sizes(used, budget, values.map(cell_payload))
+}
+
+enum ScanColumn {
+    Cells(Vec<crate::types::Cell>),
+    Text(crate::batch::StringColumn),
+    Fixed(crate::batch::CompactFixedColumn),
+}
+
+impl ScanColumn {
+    fn len(&self) -> usize {
+        match self {
+            Self::Cells(values) => values.len(),
+            Self::Text(values) => values.len(),
+            Self::Fixed(values) => values.len(),
+        }
+    }
+
+    fn cell(&self, offset: usize) -> Result<crate::types::Cell> {
+        Ok(match self {
+            Self::Cells(values) => values[offset].clone(),
+            Self::Text(values) => values.get(offset)?.map_or(crate::types::Cell::Null, |v| {
+                crate::types::Cell::Text(v.to_owned())
+            }),
+            Self::Fixed(values) => values.value(offset)?.into_cell(),
+        })
+    }
+
+    fn payload(&self, offset: usize) -> Result<usize> {
+        match self {
+            Self::Cells(values) => cell_payload(&values[offset]),
+            Self::Text(values) => Ok(values.get(offset)?.map_or(0, str::len)),
+            Self::Fixed(values) => match values.value(offset)? {
+                crate::batch::BatchValue::Decimal(value) => {
+                    let digits = value
+                        .coefficient
+                        .unsigned_abs()
+                        .checked_ilog10()
+                        .unwrap_or(0) as usize
+                        + 1;
+                    let sign = usize::from(value.coefficient < 0);
+                    Ok(sign
+                        + if value.scale == 0 {
+                            digits
+                        } else if digits <= value.scale {
+                            2 + value.scale
+                        } else {
+                            digits + 1
+                        })
+                }
+                _ => Ok(0),
+            },
+        }
+    }
+
+    fn append(
+        &self,
+        batch: &mut crate::batch::DataBatch,
+        column: usize,
+        offset: usize,
+    ) -> Result<()> {
+        match self {
+            Self::Cells(values) => batch.push_projected_value(column, &values[offset]),
+            Self::Text(values) => batch.push_projected_text(column, values.get(offset)?),
+            Self::Fixed(values) => batch.push_projected_fixed(column, values.value(offset)?),
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -659,7 +737,7 @@ pub(crate) fn scan_rows(
         if used > budget {
             return Err(crate::types::Error::resource("column scan budget exceeded"));
         }
-        let mut load = |id: u32, kind: &Kind| -> Result<Vec<Cell>> {
+        let mut load = |id: u32, kind: &Kind| -> Result<ScanColumn> {
             check_cancel(cancel)?;
             let reference = block
                 .columns
@@ -696,12 +774,28 @@ pub(crate) fn scan_rows(
             if cost > remaining {
                 return Err(crate::types::Error::resource("column scan budget exceeded"));
             }
-            let values = format::decode_column_bounded(
-                kind,
-                block.schema_version,
-                &bytes,
-                remaining - bytes.len(),
-            )?;
+            let values = if kind.is_text() {
+                ScanColumn::Text(format::decode_text_column_bounded(
+                    kind,
+                    block.schema_version,
+                    &bytes,
+                    remaining - bytes.len(),
+                )?)
+            } else if crate::batch::CompactFixedColumn::new(kind, 0).is_some() {
+                ScanColumn::Fixed(format::decode_fixed_column_bounded(
+                    kind,
+                    block.schema_version,
+                    &bytes,
+                    remaining - bytes.len(),
+                )?)
+            } else {
+                ScanColumn::Cells(format::decode_column_bounded(
+                    kind,
+                    block.schema_version,
+                    &bytes,
+                    remaining - bytes.len(),
+                )?)
+            };
             if values.len() != block.rows as usize {
                 return Err(corrupt("column row count mismatch"));
             }
@@ -713,14 +807,16 @@ pub(crate) fn scan_rows(
         let ids = load(format::ROW_ID_COLUMN, &Kind::Uint64)?;
         let versions = load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)?;
         let mut base = Vec::with_capacity(block.rows as usize);
-        for (id, seq) in ids.into_iter().zip(versions) {
-            match (id, seq) {
+        for offset in 0..block.rows as usize {
+            match (ids.cell(offset)?, versions.cell(offset)?) {
                 (Cell::UInt(row_id), Cell::UInt(begin_seq)) => {
                     base.push(BaseVersion { row_id, begin_seq })
                 }
                 _ => return Err(corrupt("invalid internal column value")),
             }
         }
+        drop(ids);
+        drop(versions);
         let mut selected: Vec<u32> = (0..block.rows).collect();
         retain_visible_base(
             &base,
@@ -737,7 +833,7 @@ pub(crate) fn scan_rows(
             let id = base[*offset as usize].row_id;
             !is_private(id) && target.is_none_or(|wanted| wanted == id)
         });
-        let mut columns: Vec<Option<Vec<Cell>>> = (0..schema.fields.len()).map(|_| None).collect();
+        let mut columns: Vec<Option<ScanColumn>> = (0..schema.fields.len()).map(|_| None).collect();
         for (i, required) in predicate_columns.iter().enumerate() {
             if *required && !selected.is_empty() {
                 columns[i] = Some(load(catalog.schema.columns[i].id, &schema.fields[i].kind)?);
@@ -749,7 +845,7 @@ pub(crate) fn scan_rows(
             check_cancel(cancel)?;
             for (i, col) in columns.iter().enumerate() {
                 if let Some(col) = col {
-                    row[i] = col[offset as usize].clone();
+                    row[i] = col.cell(offset as usize)?;
                 }
             }
             if predicate(&row)? {
@@ -766,19 +862,21 @@ pub(crate) fn scan_rows(
         let mut batch_used = 0;
         for offset in filtered {
             check_cancel(cancel)?;
-            charge_batch(
+            charge_batch_sizes(
                 &mut batch_used,
                 budget.saturating_sub(used),
                 projection
                     .iter()
                     .enumerate()
                     .filter(|(_, required)| **required)
-                    .map(|(i, _)| &columns[i].as_ref().unwrap()[offset as usize]),
+                    .map(|(i, _)| columns[i].as_ref().unwrap().payload(offset as usize)),
             )?;
             for (i, required) in projection.iter().enumerate() {
                 if *required {
-                    batch
-                        .push_projected_value(i, &columns[i].as_ref().unwrap()[offset as usize])?;
+                    columns[i]
+                        .as_ref()
+                        .unwrap()
+                        .append(&mut batch, i, offset as usize)?;
                 }
             }
             batch.finish_projected_row();
@@ -1387,6 +1485,27 @@ mod rocks_scan_tests {
                 (10, 8)
             ]
         );
+        // Even a wide projection must not be read when the predicate rejects
+        // every visible base row. Disable block pruning to exercise the scan.
+        let trace = scan(
+            &old,
+            1,
+            2,
+            ScanRequest {
+                schema: &schema,
+                projection: &[false, false, false, true, true, true, true],
+                predicate_columns: &[true, false, false, false, false, false, false],
+                inputs: &ScanInputs::default(),
+                budget: 1_000_000,
+                cancel: &cancel,
+            },
+            |_| Ok(true),
+            |_| Ok(false),
+            |_| panic!("empty selection must not emit a batch"),
+        )
+        .unwrap();
+        assert_eq!(trace.blocks, vec![10]);
+        assert_eq!(trace.columns, vec![(10, 0), (10, 1), (10, 2)]);
         scan(
             &old,
             1,
@@ -1524,7 +1643,7 @@ mod authoritative_tests {
             &mut session,
             "INSERT INTO point_sample VALUES (1,42,'payload','padding')",
         );
-        for (table, count) in [("customer", 1500), ("orders", 15000), ("lineitem", 30000)] {
+        for (table, count) in [("customer", 1500), ("orders", 15000), ("lineitem", 60000)] {
             for start in (0..count).step_by(250) {
                 let rows = (start..(start + 250).min(count))
                     .map(|i| match table {
@@ -1615,7 +1734,7 @@ mod authoritative_tests {
         layout::POINT_COLUMN_TRACE.with(|trace| assert_eq!(&*trace.borrow(), &[0, 1, 2, 3]));
         assert_eq!(
             sql(&mut session, "SELECT COUNT(*), SUM(v) FROM lineitem").rows,
-            vec![vec![Cell::Int(30000), Cell::Int(30000)]]
+            vec![vec![Cell::Int(60000), Cell::Int(60000)]]
         );
         assert_eq!(
             sql(
@@ -1624,6 +1743,33 @@ mod authoritative_tests {
             )
             .rows,
             vec![vec![Cell::Int(200), Cell::Int(200)]]
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT line, COUNT(*), SUM(v) FROM lineitem WHERE oid < 20000 GROUP BY line ORDER BY line"
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(0), Cell::Int(20000), Cell::Int(20000)],
+                vec![Cell::Int(1), Cell::Int(20000), Cell::Int(20000)],
+            ]
+        );
+        println!(
+            "sealed 60000-row filter/group aggregate: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT line, COUNT(*), COUNT(*) FROM lineitem WHERE oid < 20000 GROUP BY line ORDER BY line"
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(0), Cell::Int(20000), Cell::Int(20000)],
+                vec![Cell::Int(1), Cell::Int(20000), Cell::Int(20000)],
+            ]
         );
         crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
         let started = std::time::Instant::now();
@@ -1663,8 +1809,18 @@ mod authoritative_tests {
         let field: Field =
             serde_json::from_value(serde_json::json!({"name":"v","kind":"Int","nullable":false}))
                 .unwrap();
-        let schema: Schema =
-            serde_json::from_value(serde_json::json!({"fields":[field],"primary":null})).unwrap();
+        let wide: Field = serde_json::from_value(
+            serde_json::json!({"name":"wide","kind":"Text","nullable":false}),
+        )
+        .unwrap();
+        let amount: Field = serde_json::from_value(serde_json::json!({
+            "name":"amount", "kind":{"Decimal":[15,2]}, "nullable":true
+        }))
+        .unwrap();
+        let schema: Schema = serde_json::from_value(
+            serde_json::json!({"fields":[field, wide, amount],"primary":null}),
+        )
+        .unwrap();
         let cs = catalog::SchemaVersion::new(1, schema.fields.clone(), vec![]).unwrap();
         let snapshot = db.begin_read().unwrap();
         let objects =
@@ -1681,6 +1837,16 @@ mod authoritative_tests {
                         .collect();
                     let ids: Vec<_> = (0..64).map(|i| Cell::UInt((id - 1) * 64 + i + 1)).collect();
                     let versions = vec![Cell::UInt(seq); 64];
+                    let wide = vec![Cell::Text("wide-payload-".repeat(20)); 64];
+                    let amounts: Vec<_> = (0..64)
+                        .map(|i| {
+                            if i % 2 == 0 {
+                                Cell::Decimal("1.23".into())
+                            } else {
+                                Cell::Null
+                            }
+                        })
+                        .collect();
                     let encoded = [
                         format::encode_column(&crate::types::Kind::Uint64, 1, &ids)
                             .unwrap()
@@ -1689,6 +1855,12 @@ mod authoritative_tests {
                             .unwrap()
                             .bytes,
                         format::encode_column(&crate::types::Kind::Int, 1, &values)
+                            .unwrap()
+                            .bytes,
+                        format::encode_column(&crate::types::Kind::Text, 1, &wide)
+                            .unwrap()
+                            .bytes,
+                        format::encode_column(&crate::types::Kind::Decimal(15, 2), 1, &amounts)
                             .unwrap()
                             .bytes,
                     ];
@@ -1750,8 +1922,8 @@ mod authoritative_tests {
             2,
             ScanRequest {
                 schema: &schema,
-                projection: &[true],
-                predicate_columns: &[true],
+                projection: &[true, false, false],
+                predicate_columns: &[true, false, false],
                 inputs: &ScanInputs::default(),
                 budget,
                 cancel: &cancel,
@@ -1771,6 +1943,67 @@ mod authoritative_tests {
         .unwrap();
         assert_eq!(count, 3200);
         assert_eq!(sum, 3200 * 3199);
+        let no_deltas = ScanInputs::default();
+        let request = || ScanRequest {
+            schema: &schema,
+            projection: &[false, true, true],
+            predicate_columns: &[true, false, false],
+            inputs: &no_deltas,
+            budget: 100_000,
+            cancel: &cancel,
+        };
+        let trace = scan(
+            &view,
+            1,
+            2,
+            request(),
+            |_| Ok(true),
+            |_| Ok(false),
+            |_| panic!("empty selection must not emit"),
+        )
+        .unwrap();
+        assert_eq!(trace.blocks.len(), 100);
+        assert_eq!(trace.columns.len(), 300);
+        assert!(
+            trace
+                .columns
+                .iter()
+                .all(|(_, column)| *column != 3 && *column != 4)
+        );
+
+        let mut selected = 0;
+        let trace = scan(
+            &view,
+            1,
+            2,
+            request(),
+            |_| Ok(true),
+            |row| Ok(matches!(row[0], Cell::Int(n) if n % 64 == 0)),
+            |batch| {
+                for row in 0..batch.rows() {
+                    assert_eq!(
+                        batch.row(row).value(1)?.into_cell(),
+                        Cell::Text("wide-payload-".repeat(20))
+                    );
+                    assert_eq!(
+                        batch.row(row).value(2)?.into_cell(),
+                        Cell::Decimal("1.23".into())
+                    );
+                    selected += 1;
+                }
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(selected, 100); // one of 64 rows per object block
+        assert_eq!(
+            trace.columns.iter().filter(|(_, col)| *col == 3).count(),
+            100
+        );
+        assert_eq!(
+            trace.columns.iter().filter(|(_, col)| *col == 4).count(),
+            100
+        );
         drop(view);
         drop(snapshot);
         drop(objects);

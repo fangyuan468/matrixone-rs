@@ -579,3 +579,42 @@
 合计 569 个代码文件，243162 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
+
+### 第十六轮紧凑文本候选增量（2026-11-28）
+
+以下物理行数覆盖上表同名条目；其余文件行数不变。完整清单由本轮 `make inventory` 留存于交付目录。
+
+| 文件 | 物理行数 |
+|---|---:|
+| [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 1696 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 3617 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 2016 |
+
+合计 569 个代码文件，243641 行；内核模块依赖环检查通过。
+
+### 第十六轮紧凑列直解补充（2026-11-28）
+
+本次 `make inventory` 的物理行数覆盖前述同名条目；完整 569 个代码文件清单保存于本轮交付目录 `inventory-report.md`。
+
+| 文件 | 物理行数 |
+|---|---:|
+| [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 1908 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 3707 |
+| [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 1879 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 2217 |
+
+合计 569 个代码文件，244354 行；跨语言边界和内核模块无环检查通过。
+
+### 第十六轮过滤与分组补充（2026-11-28）
+
+本次清单覆盖前述同名条目，完整清单位于本轮交付目录 `inventory-report.md`。
+
+| 文件 | 物理行数 |
+|---|---:|
+| [crates/kernel/src/aggregate.rs](../crates/kernel/src/aggregate.rs) | 2671 |
+| [crates/kernel/src/batch.rs](../crates/kernel/src/batch.rs) | 1908 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 3824 |
+| [crates/kernel/src/storage/column_engine/format.rs](../crates/kernel/src/storage/column_engine/format.rs) | 1879 |
+| [crates/kernel/src/storage/column_engine/read.rs](../crates/kernel/src/storage/column_engine/read.rs) | 2228 |
+
+合计 569 个代码文件，244680 行；跨语言边界和内核模块无环检查通过。

@@ -846,6 +846,107 @@ pub(crate) fn decode_column_bounded(
     bytes: &[u8],
     max_uncompressed: usize,
 ) -> Result<Vec<Cell>> {
+    let (code, _, _) = type_code(kind)?;
+    let mut out = Vec::new();
+    visit_column_bounded(
+        kind,
+        schema_version,
+        bytes,
+        max_uncompressed,
+        |rows, _, raw| {
+            if out.is_empty() {
+                out.reserve_exact(rows);
+            }
+            out.push(match raw {
+                Some(raw) => decode_cell_value(kind, code, raw)?,
+                None => Cell::Null,
+            });
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// Directly decode a text column without constructing a string per row.
+pub(crate) fn decode_text_column_bounded(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    max_uncompressed: usize,
+) -> Result<crate::batch::StringColumn> {
+    if !kind.is_text() {
+        return Err(bad("expected text column"));
+    }
+    let mut column = None;
+    visit_column_bounded(
+        kind,
+        schema_version,
+        bytes,
+        max_uncompressed,
+        |rows, data_len, raw| {
+            let column = column
+                .get_or_insert_with(|| crate::batch::StringColumn::for_decoding(rows, data_len));
+            column.push(raw.map(std::str::from_utf8).transpose().map_err(storage)?);
+            Ok(())
+        },
+    )?;
+    Ok(column.unwrap_or_else(|| crate::batch::StringColumn::for_decoding(0, 0)))
+}
+
+/// Decode supported fixed-width values without an intermediate Vec<Cell>.
+pub(crate) fn decode_fixed_column_bounded(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    max_uncompressed: usize,
+) -> Result<crate::batch::CompactFixedColumn> {
+    let (code, _, _) = type_code(kind)?;
+    if crate::batch::CompactFixedColumn::new(kind, 0).is_none() {
+        return Err(bad("expected fixed-width column"));
+    }
+    let mut column = None;
+    visit_column_bounded(
+        kind,
+        schema_version,
+        bytes,
+        max_uncompressed,
+        |rows, _, raw| {
+            let column = column.get_or_insert_with(|| {
+                crate::batch::CompactFixedColumn::new(kind, rows).expect("supported kind")
+            });
+            match raw {
+                None => column.push(crate::batch::BatchValue::Null),
+                Some(raw) if code == 4 => {
+                    let Kind::Decimal(precision, scale) = kind else {
+                        unreachable!()
+                    };
+                    let coefficient = i128::from_le_bytes(raw.try_into().unwrap());
+                    if coefficient.unsigned_abs() >= 10u128.pow(*precision as u32) {
+                        return Err(storage("invalid column DECIMAL"));
+                    }
+                    column.push(crate::batch::BatchValue::Decimal(FixedDecimal {
+                        coefficient,
+                        scale: *scale,
+                    }))
+                }
+                Some(raw) => {
+                    let value = decode_cell_value(kind, code, raw)?;
+                    column.push(crate::batch::BatchValue::from_cell(&value))
+                }
+            }
+        },
+    )?;
+    Ok(column
+        .unwrap_or_else(|| crate::batch::CompactFixedColumn::new(kind, 0).expect("supported kind")))
+}
+
+fn visit_column_bounded(
+    kind: &Kind,
+    schema_version: u64,
+    bytes: &[u8],
+    max_uncompressed: usize,
+    mut visit: impl FnMut(usize, usize, Option<&[u8]>) -> Result<()>,
+) -> Result<()> {
     let (code, encoding, width) = type_code(kind)?;
     if bytes.len() < 32 || &bytes[..4] != b"MCOL" {
         return Err(storage("invalid column header"));
@@ -943,7 +1044,15 @@ pub(crate) fn decode_column_bounded(
         }
         data
     };
-    let mut out = Vec::with_capacity(rows);
+    let arena_bytes = if kind.is_text() {
+        offsets
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .filter(|len| *len > 12)
+            .sum()
+    } else {
+        0
+    };
     for row in 0..rows {
         let raw = if encoding == 0 {
             &data[row * width..(row + 1) * width]
@@ -954,13 +1063,12 @@ pub(crate) fn decode_column_bounded(
             if raw.iter().any(|b| *b != 0) || (encoding == 1 && !raw.is_empty()) {
                 return Err(storage("noncanonical NULL column value"));
             }
-            out.push(Cell::Null);
+            visit(rows, arena_bytes, None)?;
             continue;
         }
-        let value = decode_cell_value(kind, code, raw)?;
-        out.push(value);
+        visit(rows, arena_bytes, Some(raw))?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn decode_cell_value(kind: &Kind, code: u16, raw: &[u8]) -> Result<Cell> {
@@ -1161,6 +1269,108 @@ mod tests {
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
+    #[test]
+    fn direct_fixed_columns_match_legacy_and_validate_decimal() {
+        let cases = [
+            (
+                Kind::Int,
+                vec![Cell::Int(i64::MIN), Cell::Null, Cell::Int(i64::MAX)],
+            ),
+            (
+                Kind::Uint64,
+                vec![Cell::UInt(0), Cell::Null, Cell::UInt(u64::MAX)],
+            ),
+            (
+                Kind::Float,
+                vec![Cell::Float(-2.5), Cell::Null, Cell::Float(1.5)],
+            ),
+            (
+                Kind::Time(6),
+                vec![Cell::Time(-1234567), Cell::Null, Cell::Time(1234567)],
+            ),
+            (
+                Kind::Decimal(15, 2),
+                vec![
+                    Cell::Decimal("-123.45".into()),
+                    Cell::Null,
+                    Cell::Decimal("0.01".into()),
+                ],
+            ),
+            (
+                Kind::Decimal(38, 2),
+                vec![
+                    Cell::Decimal("999999999999999999999999999999999999.99".into()),
+                    Cell::Null,
+                    Cell::Decimal("0.01".into()),
+                ],
+            ),
+        ];
+        for (kind, values) in cases {
+            let bytes = encode_column(&kind, 7, &values).unwrap().bytes;
+            let expected = decode_column_bounded(&kind, 7, &bytes, 1_000_000).unwrap();
+            let actual = decode_fixed_column_bounded(&kind, 7, &bytes, 1_000_000).unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (row, expected) in expected.iter().enumerate() {
+                assert_eq!(&actual.value(row).unwrap().into_cell(), expected);
+            }
+        }
+        let mut corrupt = FIXTURE_DECIMAL_COLUMN;
+        corrupt[33..49].copy_from_slice(&10_000_000_000i128.to_le_bytes());
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(&corrupt[..28]);
+        hasher.update(&corrupt[32..]);
+        corrupt[28..32].copy_from_slice(&hasher.finalize().to_le_bytes());
+        let kind = Kind::Decimal(10, 2);
+        assert!(decode_column_bounded(&kind, 7, &corrupt, 1_000_000).is_err());
+        assert!(decode_fixed_column_bounded(&kind, 7, &corrupt, 1_000_000).is_err());
+    }
+
+    #[test]
+    fn direct_text_column_matches_legacy_and_rejects_corruption() {
+        let mut values = Vec::new();
+        for row in 0..130 {
+            values.push(match row % 6 {
+                0 => Cell::Null,
+                1 => Cell::Text(String::new()),
+                2 => Cell::Text("abcdefghijkl".into()),
+                3 => Cell::Text("abcdefghijklm".into()),
+                4 => Cell::Text("多字节字符".into()),
+                _ => Cell::Text("wide-string-".repeat(30)),
+            });
+        }
+        for input in [&values[..], &[][..]] {
+            let bytes = encode_column(&Kind::Text, 7, input).unwrap().bytes;
+            let expected = decode_column_bounded(&Kind::Text, 7, &bytes, 1_000_000).unwrap();
+            let column = decode_text_column_bounded(&Kind::Text, 7, &bytes, 1_000_000).unwrap();
+            assert_eq!(column.len(), expected.len());
+            for (row, expected) in expected.iter().enumerate() {
+                let actual = column
+                    .get(row)
+                    .unwrap()
+                    .map_or(Cell::Null, |s| Cell::Text(s.to_owned()));
+                assert_eq!(&actual, expected);
+            }
+            for end in 0..bytes.len() {
+                assert!(
+                    decode_text_column_bounded(&Kind::Text, 7, &bytes[..end], 1_000_000).is_err()
+                );
+            }
+        }
+        for index in [32, FIXTURE_TEXT_COLUMN.len() - 1] {
+            let mut corrupt = FIXTURE_TEXT_COLUMN;
+            corrupt[index] = 255;
+            let mut hasher = crc32fast::Hasher::new();
+            hasher.update(&corrupt[..28]);
+            hasher.update(&corrupt[32..]);
+            corrupt[28..32].copy_from_slice(&hasher.finalize().to_le_bytes());
+            assert!(decode_column_bounded(&Kind::Text, 7, &corrupt, 1_000_000).is_err());
+            assert!(decode_text_column_bounded(&Kind::Text, 7, &corrupt, 1_000_000).is_err());
+        }
+        assert!(
+            decode_text_column_bounded(&Kind::Int, 7, &FIXTURE_TEXT_COLUMN, 1_000_000).is_err()
+        );
+    }
+
     #[test]
     fn adr_fixtures() {
         assert_eq!(column_key(1, 2, 3, 4), FIXTURE_COLUMN_KEY);
