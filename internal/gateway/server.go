@@ -292,37 +292,58 @@ func (h *handler) updateStatus(reply kernel.Reply) {
 	}
 }
 
-// watchQueryConnection peeks without consuming protocol bytes. EOF and COM_QUIT
-// cancel native execution; a pipelined command remains buffered for HandleCommand.
-func watchQueryConnection(conn net.Conn, cancel context.CancelFunc) func() {
-	syscallConn, ok := conn.(syscall.Conn)
+// watchQueryConnection observes disconnects even when commands are pipelined.
+// It is the only reader until stop returns; later commands are replayed in order.
+func watchQueryConnection(bounded *boundedConn, cancel context.CancelFunc) func() {
+	conn := bounded.Conn
+	_, ok := conn.(syscall.Conn)
 	if !ok {
 		return func() {}
 	}
-	raw, err := syscallConn.SyscallConn()
-	if err != nil {
-		return func() {}
+	var prefix [5]byte
+	prefixLen := 0
+	queued := len(bounded.ahead)
+	if bounded.reader != nil {
+		queued += bounded.reader.Buffered()
+		buffered, _ := bounded.reader.Peek(bounded.reader.Buffered())
+		prefixLen = copy(prefix[:], buffered)
 	}
+	prefixLen += copy(prefix[prefixLen:], bounded.ahead)
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		err := raw.Read(func(fd uintptr) bool {
-			var data [1]byte
-			n, _, receiveErr := syscall.Recvfrom(int(fd), data[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
-			if receiveErr == syscall.EAGAIN || receiveErr == syscall.EINTR {
-				return false
-			}
-			if receiveErr != nil || n == 0 || data[0] == mysql.COM_QUIT {
+		var data [4096]byte
+		for {
+			if prefixLen == len(prefix) && prefix[0] == 1 && prefix[1] == 0 && prefix[2] == 0 && prefix[3] == 0 && prefix[4] == mysql.COM_QUIT {
 				cancel()
+				_ = conn.Close()
+				return
 			}
-			return true
-		})
-		if err != nil {
-			select {
-			case <-done:
-			default:
+			n, err := conn.Read(data[:])
+			if n > 0 {
+				if queued+n > commandWireBudget {
+					cancel()
+					_ = conn.Close()
+					return
+				}
+				bounded.ahead = append(bounded.ahead, data[:n]...)
+				queued += n
+				prefixLen += copy(prefix[prefixLen:], data[:n])
+			}
+			if err != nil {
+				select {
+				case <-done:
+				default:
+					cancel()
+					_ = conn.Close()
+				}
+				return
+			}
+			if n == 0 {
 				cancel()
+				_ = conn.Close()
+				return
 			}
 		}
 	}()
@@ -353,7 +374,7 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 	defer func() { _ = h.bounded.SetWriteDeadline(time.Now().Add(30 * time.Second)) }()
 	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
-	stop := watchQueryConnection(h.bounded.Conn, cancel)
+	stop := watchQueryConnection(h.bounded, cancel)
 	defer stop()
 	reply, err := h.session.Execute(ctx, query, args...)
 	if err != nil {
@@ -397,7 +418,7 @@ func (h *handler) HandleQuery(query string) (*mysql.Result, error) {
 		}
 		// After the terminator, no upload read is active. Continue observing a
 		// disconnected client while native execution finishes and commits.
-		stopWatch = watchQueryConnection(h.bounded.Conn, cancel)
+		stopWatch = watchQueryConnection(h.bounded, cancel)
 		return inputErr
 	})
 	stopWatch()
