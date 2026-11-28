@@ -237,3 +237,10 @@ SQL 写事务将序号、原始版本、主键和行缓冲至单批最多 4096 �
 - **块级读写、MVCC 与压实**：`bulk_load.rs` 以单块上限 `8192` 行 / `16 MiB` 流式落盘不可变 `MOBJ v2`，零逐行 RocksDB 键（不写 `PrimaryIndex`/`RowPosition`/`RowHead`/`HotRow`/`TABLE_HOT_INDEX`）；`layout.rs` 在 `lookup`/`visible_version`/`position`/`read_version_projected` 中按 `[min_sort_key, max_sort_key]`、单列主键 Bloom 及 `[min_row_id, max_row_id]` 定位块与块内二分有序主键槽位；首次 `UPDATE`/`DELETE`/改主键在 `commit_row` 中按块重建 `Head` 并原子写入 `Head.blocks`、`Overlay`、`PrimaryIndex`、`RowPosition`、`HotRow` 与 `TABLE_HOT_INDEX`，维持既有 `retain_visible_base` 旧快照 MVCC；`prepare_compact`/`publish_compact` 按 `(block_indexed, primary_columns)` 分组压实（含解码内存估算与 `TABLE_CHANGE_TOKEN` 并发校验），并由既有两阶段 GC 回收不可达 `.mobj`。
 - **提交与资源边界**：单次导入上限 `16,384` 块，流式落盘在 `with_commit_lock` 之外执行，由 `Publisher::publish_bulk_in` 在提交锁内校验预期 `commit_seq` 与 `Generation`；失败、取消、`1062` 或 `CommitOutcome::Rejected` 立即 `remove_file` + `ColumnObjects::evict` 清理未发布对象并报告清理错误；`CommitOutcome::Unknown` 严禁删除对象并触发引擎停机保护。自增仍由自治序列 owner 按解析批次分配，不破坏 4 条分布式高可用边界。
 - **已知缺口（资源峰值计费）**：`256 MiB` 暂存元数据限制目前覆盖已追踪暂存元数据与 checked 算术，尚未覆盖目录迭代器复制键值、反序列化及发布阶段事务副本的全部峰值；待后续在 `rocks/column_space.rs` 接入按剩余预算借用读取与全阶段预留后再声明峰值硬上限闭环。
+
+
+## 第十八轮：无显式主键与热行分页
+
+无显式主键的列式普通表不修改 SQL 列清单，以持久预留的全局单调 RowId 作为内部行身份和 Uint64 物理排序键，使用表内保留索引身份维护行版本；普通、唯一二级索引暂不准入，`CREATE INDEX` 同样显式拒绝；索引回填、唯一性与按 RowId 回表的完整链路尚未验证。现有外键、特殊索引、非主键自增和 CTAS/CLONE 护栏不变。格式 86 直接块导入仍要求显式主键，无主键导入走普通写集路径。
+
+热行按同一快照上的有界候选页处理，冷块使用现有覆盖及 MVCC 判断，事务私有更新按 RowId 合并。覆盖记录仍有既有全量 100000 项及 16 MiB 上限；不能因此声明任意数量冷块覆盖记录可无界扫描。单行、单批及其它算子预算继续适用。预留身份、Publisher、不可变对象和 GC 边界不变；真实断电、满盘与分布式 HA 未验收。真实 RocksDB/SQL 生命周期、105000 行热表计数/条件聚合/JOIN、重开与进程强杀恢复测试及串行 `make check` 已通过。

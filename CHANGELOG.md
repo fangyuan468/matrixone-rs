@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-28 — 无显式主键列存及热行分页
+
+- Added/Changed：候选无主键表使用持久 RowId 作为内部排序与行身份；热行扫描在同一快照中分批，冷块覆盖继续使用现有读取协议。
+- Validation：真实 RocksDB/SQL 生命周期、105000 行热表扫描及进程强杀恢复测试通过；`make inventory`、fmt、严格 Clippy 和串行 `make check` 通过。
+- Limitations：无主键二级索引显式拒绝，导入回退普通写集；冷块覆盖仍受 100000 项及 16 MiB 上限约束；真实断电、满盘及分布式 HA 尚未验收。
+
 ### 2026-11-28 — Format 86 块目录紧凑二进制 `MCAT v2` 与批量导入选择性 Bloom 策略（第十七轮补强）
 
 - Changed：`catalog.rs` 对 Format 86 的 `block_indexed` 块目录写入紧凑小端二进制 `MCAT v2`（带 CRC32 与精确尾长校验，`decode_block` 兼容读取 `MCAT v1` JSON 与 `MCAT v2` 二进制，Format 84/85 仍写 `MCAT v1`）；消除 `serde_json` 对 `ColumnStatistics.payload` 等 `Vec<u8>` 字段约 3.6× 字节膨胀及 `BlockPages` JSON 反序列化开销。

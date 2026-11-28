@@ -1247,6 +1247,7 @@ fn read_hot_key(
 /// Complete, bounded inputs for `column_engine_read::scan`. Physical relocation
 /// is resolved by the position index from this same snapshot, so a block version
 /// is never also emitted as a hot delta. The limits include metadata records.
+#[allow(dead_code)] // Bounded all-at-once interface retained for low-level callers and tests.
 pub(crate) fn scan_inputs(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -1254,7 +1255,7 @@ pub(crate) fn scan_inputs(
     max_items: usize,
     max_bytes: usize,
 ) -> Result<super::column_engine_read::ScanInputs> {
-    use super::column_engine_read::{Coverage, DeltaRow, ScanInputs};
+    use super::column_engine_read::{DeltaRow, ScanInputs};
     let indexed = hot_index_enabled(
         view.snapshot()
             .column_get(meta_key(tenant, table, format::TABLE_HOT_INDEX_MARKER, &[]))?,
@@ -1316,6 +1317,20 @@ pub(crate) fn scan_inputs(
             });
         }
     }
+    inputs.coverage = scan_coverage(view, tenant, table, max_items, max_bytes)?.coverage;
+    Ok(inputs)
+}
+
+/// Read coverage separately so SQL scans can stream hot rows in bounded pages.
+pub(crate) fn scan_coverage(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<super::column_engine_read::ScanInputs> {
+    use super::column_engine_read::{Coverage, ScanInputs};
+    let mut inputs = ScanInputs::default();
     let prefix = format::table_prefix(format::KeyKind::Overlay, tenant, table);
     for (key, bytes) in page_all(view, &prefix, max_items, max_bytes)? {
         let suffix = &key[prefix.len()..];
@@ -1642,7 +1657,16 @@ pub(crate) fn prepare_seal(
             kinds.push(col.field.kind.clone());
             keys.push(value.clone());
         }
-        let expected = format::sort_key(&kinds, &keys).map_err(|e| invalid(e.message))?;
+        let expected = if primary.is_empty() && row.sort_key.is_empty() {
+            // The low-level unindexed layout predates SQL's synthetic key.
+            // Its committed rows have no sort key and remain sealable.
+            Vec::new()
+        } else if primary.is_empty() {
+            format::sort_key_field(&Kind::Uint64, &Cell::UInt(id))
+                .map_err(|e| invalid(e.message))?
+        } else {
+            format::sort_key(&kinds, &keys).map_err(|e| invalid(e.message))?
+        };
         if row.sort_key != expected {
             return Err(invalid("row sort key mismatch"));
         }
