@@ -842,7 +842,8 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
         "SELECT COUNT(*) FROM rf_decimal_probe p JOIN rf_decimal_build b ON p.k=b.k",
     );
     assert_eq!(rows, vec![vec![Cell::Int(1)]]);
-    assert_eq!(trace, (0, 0, 0, 0));
+    // Round 18: safe same-type DECIMAL equality keys now participate in Runtime Filter pruning.
+    assert_eq!(trace, (0, 0, 1, 2));
     let (rows, trace) = check(
         &mut session,
         "SELECT COUNT(*) FROM rf_probe p LEFT JOIN rf_build b ON p.k=b.k AND b.flag=0",
