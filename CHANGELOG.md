@@ -1,22 +1,13 @@
 # Changelog
 
-### 2026-11-28 — Format 87 与 MCOL LZ4 压缩端到端接线（第十九轮合流中）
+### 2026-11-29 — MCOL LZ4（Format 87）、SQL 延迟物化与 Morsel 多核聚合、Join 诊断、断连写事务修复与高水位维护节奏（第十九轮合流）
 
-- Added/Changed：在合流 `r19-mcol-lz4-format87`、`r19-oltp-group-commit-watermark`、`r19-write-tx-leak-and-disconnect` 后，补齐跨文件 MCOL LZ4 压缩码 `2` 接线：`object.rs::mcol` 安全支持压缩码 `2`（`persist` 校验头/CRC32/预算与精确 LZ4 解压长度，`read` 校验头/CRC32/预算避免重复解压），`engine.rs` 打开上限升至 `COMPRESSED_MCOL_FORMAT_VERSION`（`87`），开启 `ENABLE_MCOL_LZ4_WRITE = true`；同时修复 `layout.rs::select_compact_group` 在 LZ4 压缩后按盘上字节低估解码内存导致 50k 行压实触发 `compact input budget exceeded` 的问题（改为优先合并小块并加入压缩块解码下界估算）。
-- Validation：`cargo fmt --all -- --check`、严格 Clippy、`make inventory`（零环 + 反特判门禁）、`lz4_` 6/6（含 50,000 行 6 列 5.3× 压缩、Format 87 旧/未来 reader 拒绝及 `SIGKILL` 恢复）、`storage::column_objects::tests`、`r17b_` 8/8 与 `compact` 14/14 全部通过；全量 `RUST_TEST_THREADS=1 make check` 待第四路 `r19-sql-latemat-morsel-join-diag` 合流后统一执行。
-- Limitations：WAL Group Commit 未实现，`write.rs` 慢写取消持锁析构热点待后续专项治理；不声明真实断电、满盘或分布式 HA 验证完成。
-
-### 2026-11-28 — 后台列维护节奏（第十九轮部分工作）
-
-- Changed：区分近期前台写入与纯读繁忙；纯读繁忙时暂停封存、合并和回收，写入繁忙时提高封存触发阈值并限制单轮配额，空闲时连续处理封存积压。
-- Validation：真实 RocksDB 纯读退避、多批次空闲清理和 `configure_test` 并发重开定向测试通过；`make inventory`、格式检查、严格 Clippy 与使用 Python 3.14 的串行 `make check` 通过。详见本轮 RESULT/BLOCKED。
-- Limitations：封存仍要求排他写入准入，持续共享写事务可能饿死维护；WAL Group Commit 未实现，不声明性能或持久性收益。
-
-### 2026-11-28 — 断连写事务生命周期（第十九轮候选）
-
-- Fixed：执行期间持续读取并有界缓存流水线命令，发现 FIN/RST 后取消并关闭连接，使会话回滚释放事务和行锁；按完整包识别 COM_QUIT。首次写事务 checkpoint 失败时保留快照并在释放许可前销毁原生写事务。
-- Validation：真实 TCP 显式事务空闲、在途写及排队命令后强关的回归；命令重放、COM_QUIT 和故障注入见本轮 RESULT，完整门禁和官方三域以实测结果为准。
-- Limitations：执行期间排队协议数据总量超过 4 MiB 时连接关闭；取消及原生回滚的速度依赖下层协作，不声明分布式 HA 或完整 MO 兼容。
+- Added/Changed（MCOL LZ4 压缩与 Format 87）：接入纯安全 Rust `lz4_flex 0.14.2`（`safe-encode` + `safe-decode`，零 `unsafe`），在 `format.rs`/`catalog.rs`/`bulk_load.rs`/`layout.rs`/`object.rs`/`engine.rs` 端到端贯通 MCOL 压缩码 `2` 与 Format 87 原子升级及旧/未来 reader fail-closed 拒绝（原始载荷 >= 256 B 且压缩收益 >= 10% 时压缩，50k 行 6 列实测 5.3× 压缩；`object.rs` `persist` 校验头/CRC32/预算与精确解压长度，`read` 校验头/CRC32/预算避免二次解压）；同步修复 `layout.rs::select_compact_group` 在压缩后低估解码内存的问题（优先合并小块并加入压缩块解码内存下界估算）。
+- Added/Changed（SQL 延迟物化、Morsel 多核聚合与 Join 诊断）：只读列式扫描与批聚合将安全整型比较及已有块裁剪准入的整数、DATE、DECIMAL 合取谓词传至冷块扫描先滤谓词列再读其余投影；只读单表受限全局与整型双键分组聚合（含固定栈 8 节点无堆分配整型谓词）接入冷块 Morsel 多核并行，并在扫描/目录预算不足时逐级降低 worker 数重试（零模块依赖环，`storage` 不反向依赖 `aggregate`/`query`）；`join.rs` 新增 `MORS_JOIN_DIAG=1` 内存 Hash Join probe JSON 诊断（const 泛型分流）。
+- Fixed（断连写事务生命周期）：`internal/gateway/server.go` 改为单读协程 + 4 MiB 有界缓冲重放流水线命令，在途查询持续监听 FIN/RST 并按完整包识别 `COM_QUIT`；`engine.rs::ensure_write_transaction` 修复首次写事务 checkpoint 失败残留 native 事务的不一致。
+- Changed（后台维护高水位节奏）：`rocks.rs` + `engine/column_maintenance.rs` 区分前台写入繁忙（提高封存触发阈值与单轮有界配额）、纯读繁忙（暂停封存/合并/GC）与空闲期连续清尾批，保持 `sync=true` 持久语义不变。
+- Validation：合流后在本地 `main` 执行 `make inventory`（零模块依赖环 + 反特判静态门禁通过）、`cargo fmt --all -- --check`、严格 Clippy 与完整 `RUST_TEST_THREADS=1 make check`，日志见 `round-19/integration/make-check.log`。
+- Limitations：WAL Group Commit（需跨 `rocks/table.rs`/`rocks/history.rs` 建立耐久可见性屏障）、`write.rs` 慢写取消持锁析构热点、DATE/DECIMAL 谓词多核并行与 `join/external.rs` 溢写 Join 诊断留待后续专项闭环；不声明真实断电、满盘或分布式 HA 验证完成。
 
 ### 2026-11-28 — 语句级相关 EXISTS 索引共享预算调优至 256 MiB（第十八轮补强）
 

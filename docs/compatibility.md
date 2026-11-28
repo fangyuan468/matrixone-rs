@@ -1,8 +1,6 @@
 # MO 替代能力矩阵
 
-**第十九轮 Format 87（2026-11-28）：** 已启用纯安全 Rust `lz4_flex`（`safe-encode` + `safe-decode`，零 `unsafe`）MCOL 压缩码 2 与 Format 87 发布/读取门禁（`object.rs`、`engine.rs`、`catalog.rs`、`layout.rs` 已贯通并通过真实 MOBJ 持久化、50k 行压实/MVCC/GC 及 `SIGKILL` 恢复定向测试；待第十九轮全路合流后执行完整 `make check` 与容器对照）。旧 reader 与未来格式版本保持 fail-closed 拒绝，不声明真实断电、满盘或分布式 HA 完成。
-
-**第十九轮断连候选（2026-11-28）：** 在途查询期间保序暂存流水线命令并继续检测连接关闭；排队的未处理协议数据超过 4 MiB 时关闭连接。完整 COM_QUIT 包会取消执行，其他长度为 1 的命令不应误取消。真实 TCP 断连、错误路径和官方三域验证结果见本轮 RESULT；此限定不代表完整 MySQL 流水线或分布式 HA 兼容。
+**第十九轮合流（2026-11-29）：** 已启用纯安全 Rust `lz4_flex`（零 `unsafe`）MCOL 压缩码 2 与 Format 87 发布/读取门禁（旧 reader 与未来格式版本 fail-closed 拒绝）；只读单表列式扫描与批聚合支持受限整数、DATE、DECIMAL 合取谓词下推延迟物化，受限全局与整型双键分组聚合接入冷块 Morsel 多核并行（worker 仅支持最多 8 节点固定栈整型谓词，DATE/DECIMAL 与写视图/相关子查询保守回退，预算不足逐级降级 worker 数）；`MORS_JOIN_DIAG=1` 输出内存 Hash Join probe JSON 诊断；网关在途查询持续监听 FIN/RST 并按 4 MiB 有界重放流水线命令（完整 `COM_QUIT` 触发取消）；后台列维护按读写负载实施高水位节奏并保持 `sync=true`。WAL Group Commit、`write.rs` 慢写取消持锁析构、DATE/DECIMAL 多核并行与溢写 Join 诊断尚未交付；不宣称完整 MO 兼容、真实断电、满盘或分布式 HA 完成。
 
 **第十八轮合流（2026-11-28）：** Hash Join 内存构建默认每算子 `128 MiB`（`MORS_JOIN_BUILD_BYTES` 可配）、内连接安全键范围接入列块裁剪、外部溢写改为带 CRC32 的紧凑二进制并设 `512 MiB` 上限；只读快照上可安全哈希的等值相关键与单列 `<>` 残余相关 `EXISTS`/`NOT EXISTS` 构建紧凑半连接/反连接索引（语句共享 `256 MiB` 有界预算，写视图回退）；后台列维护新增前台活跃感知让核限速（保留既有同步持久语义，未放宽 `sync=true`）；无显式主键列存表与热行分页扫描见文末第十八轮条目。WAL Group Commit、MCOL LZ4 格式门禁、SQL 谓词下推延迟物化、Morsel 多核聚合与批量 AND 空集短路留待后续跨模块闭环；不宣称完整 MO 兼容、真实断电或分布式 HA 完成。
 

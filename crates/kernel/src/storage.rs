@@ -74,6 +74,17 @@ fn for_each_column_hot(
     tenant: u64,
     table: u64,
     cancel: &AtomicBool,
+    emit: impl FnMut(u64, u64, Row) -> Result<bool>,
+) -> Result<()> {
+    for_each_column_hot_bounded(view, tenant, table, cancel, MAX_SCAN, emit)
+}
+
+fn for_each_column_hot_bounded(
+    view: &column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    cancel: &AtomicBool,
+    budget: usize,
     mut emit: impl FnMut(u64, u64, Row) -> Result<bool>,
 ) -> Result<()> {
     let mut cursor = None;
@@ -85,7 +96,7 @@ fn for_each_column_hot(
             table,
             cursor.as_deref(),
             1024,
-            MAX_SCAN,
+            budget,
         )
         .map_err(storage)?;
         for (id, seq) in page.rows {
@@ -104,6 +115,38 @@ fn for_each_column_hot(
             Some(_) => return Err(storage("hot scan cursor did not advance")),
         }
     }
+}
+
+fn parallel_count_workers() -> Option<usize> {
+    parallel_workers(2)
+}
+
+fn parallel_workers(minimum: usize) -> Option<usize> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    let workers = std::env::var("MORS_PARALLEL_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .map_or(workers, |limit| workers.min(limit));
+    #[cfg(test)]
+    let workers = column_engine_read::PARALLEL_COUNT_TEST_LIMIT
+        .with(|slot| slot.get().map_or(workers, |limit| workers.min(limit)));
+    if workers < minimum {
+        return None;
+    }
+    #[cfg(test)]
+    if !column_engine_read::PARALLEL_COUNT_TEST_ENABLED.with(|slot| slot.get())
+        || crate::exec_guard::batch_aggregate_disabled()
+        || crate::exec_guard::block_pruning_disabled()
+        || crate::exec_guard::runtime_filter_disabled()
+        || crate::exec_guard::batch_probe_disabled()
+        || crate::exec_guard::batch_subquery_disabled()
+        || crate::exec_guard::secondary_index_lookup_disabled()
+    {
+        return None;
+    }
+    Some(workers)
 }
 
 #[cfg(test)]
@@ -192,6 +235,33 @@ fn bind_column_prune(
             })
         })
         .collect()
+}
+
+pub(crate) type RowPredicate<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
+
+// SQL owns predicate compilation; storage only invokes a worker-local callback.
+pub(crate) trait ParallelScanPredicate: Sync {
+    fn columns(&self) -> &[bool];
+    fn prune(&self) -> &[(usize, column_engine_read::PruneOp)];
+    fn with_filter<T>(
+        &self,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        f: impl FnOnce(&mut RowPredicate<'_>) -> T,
+    ) -> T;
+}
+
+// SQL owns the state and its semantics; storage schedules and orders blocks.
+pub(crate) trait ParallelBlockReducer: Sync {
+    type State: Send;
+    fn new_state(&self, budget: usize) -> Self::State;
+    fn add_row(&self, state: &mut Self::State, row: crate::batch::RowRef<'_>) -> Result<()>;
+    fn validate(
+        &self,
+        state: &Self::State,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<()>;
+    fn merge(&self, state: &mut Self::State, partial: Self::State) -> Result<()>;
 }
 
 pub(crate) struct ScanPrefilter<'a> {
@@ -802,6 +872,7 @@ impl View<'_> {
             prefilter,
             &[],
             None,
+            None,
             emit,
         )
     }
@@ -818,6 +889,7 @@ impl View<'_> {
         mut prefilter: Option<ScanPrefilter<'_>>,
         column_prune: &[(usize, column_engine_read::PruneOp)],
         prefix: Option<&[u8]>,
+        mut early_filter: Option<ScanPrefilter<'_>>,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
         let snapshot = match self {
@@ -904,7 +976,13 @@ impl View<'_> {
         }
         let inputs = column_layout::scan_coverage(&view, tenant, table, 100_000, MAX_SCAN)
             .map_err(storage)?;
-        let predicates = vec![false; schema.fields.len()];
+        if !matches!(self, Self::Read(..)) || pending.is_some() {
+            early_filter = None;
+        }
+        let predicates = early_filter.as_ref().map_or_else(
+            || vec![false; schema.fields.len()],
+            |filter| filter.projection.to_vec(),
+        );
         let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
         let prune = bind_column_prune(column_prune, schema, &catalog.schema);
         // Insertions have no old block identity and are emitted independently.
@@ -955,7 +1033,10 @@ impl View<'_> {
                         .iter()
                         .all(|p| p.may_match_block(block, &catalog.schema)))
             },
-            |_| Ok(true),
+            |row| match early_filter.as_mut() {
+                Some(filter) => (filter.filter)(row),
+                None => Ok(true),
+            },
             |batch, identities| {
                 for (i, identity) in identities.iter().enumerate() {
                     if let Some(tx) = pending
@@ -1674,6 +1755,258 @@ impl View<'_> {
             .is_some())
     }
 
+    pub(crate) fn parallel_count(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        columns: &[Option<usize>],
+    ) -> Result<Option<Vec<i64>>> {
+        let Self::Read(snapshot, _, _) = self else {
+            return Ok(None);
+        };
+        let Some(workers) = parallel_count_workers() else {
+            return Ok(None);
+        };
+        let Some((tenant, stored_schema)) = self.column_table(name)? else {
+            return Ok(None);
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let table = stored_schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        // Reserve most of the total budget for worker scratch and catalog pages.
+        let inputs = match column_layout::scan_coverage(&view, tenant, table, 8192, MAX_SCAN / 16) {
+            Ok(inputs) => inputs,
+            Err(_) => return Ok(None),
+        };
+        let Some(mut counts) = column_engine_read::parallel_count_cold(
+            &view, tenant, table, schema, &inputs, cancel, workers, columns,
+        )?
+        else {
+            return Ok(None);
+        };
+        let mut projection = vec![false; schema.fields.len()];
+        for &column in columns.iter().flatten() {
+            projection[column] = true;
+        }
+        let mut batch = crate::batch::DataBatch::new(schema, Some(&projection))?;
+        let mut bytes = 0usize;
+        let mut budget_used = 0usize;
+        for_each_column_hot(&view, tenant, table, cancel, |_, _, row| {
+            if row.len() != schema.fields.len() {
+                return Err(storage("invalid hot row width"));
+            }
+            budget_used = budget_used
+                .checked_add(check_column_hot_row(&row, &projection)?)
+                .ok_or_else(|| Error::resource("column scan budget overflow"))?;
+            if budget_used > MAX_SCAN {
+                return Err(Error::resource("column scan budget exceeded"));
+            }
+            bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+            for (i, value) in row.iter().enumerate() {
+                if projection[i] {
+                    batch.push_projected_value(i, value)?;
+                }
+            }
+            batch.finish_projected_row();
+            for (count, column) in counts.iter_mut().zip(columns) {
+                if column.is_none_or(|i| row[i] != Cell::Null) {
+                    *count = count
+                        .checked_add(1)
+                        .ok_or_else(|| storage("COUNT overflow"))?;
+                }
+            }
+            if batch.rows() >= crate::batch::BATCH_ROWS || bytes >= crate::batch::BATCH_BYTES {
+                batch = crate::batch::DataBatch::new(schema, Some(&projection))?;
+                bytes = 0;
+                budget_used = 0;
+            }
+            Ok(true)
+        })?;
+        #[cfg(test)]
+        column_engine_read::PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(true));
+        Ok(Some(counts))
+    }
+
+    pub(crate) fn parallel_group_count<R: ParallelBlockReducer>(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        groups: &[usize],
+        columns: &[Option<usize>],
+        reducer: &R,
+    ) -> Result<Option<R::State>> {
+        let Self::Read(snapshot, _, _) = self else {
+            return Ok(None);
+        };
+        let Some(workers) = parallel_count_workers() else {
+            return Ok(None);
+        };
+        let Some((tenant, stored_schema)) = self.column_table(name)? else {
+            return Ok(None);
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let table = stored_schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let inputs = match column_layout::scan_coverage(&view, tenant, table, 8192, MAX_SCAN / 16) {
+            Ok(inputs) => inputs,
+            Err(_) => return Ok(None),
+        };
+        #[cfg(test)]
+        column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 1));
+        let Some(mut state) = column_engine_read::parallel_group_count_cold(
+            &view, tenant, table, schema, &inputs, cancel, workers, groups, columns, reducer,
+        )?
+        else {
+            #[cfg(test)]
+            column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
+            return Ok(None);
+        };
+        let mut projection = vec![false; schema.fields.len()];
+        for &column in groups.iter().chain(columns.iter().flatten()) {
+            projection[column] = true;
+        }
+        let mut budget_used = 0usize;
+        let mut rows = 0usize;
+        let hot = for_each_column_hot(&view, tenant, table, cancel, |_, _, row| {
+            if row.len() != schema.fields.len() {
+                return Err(storage("invalid hot row width"));
+            }
+            budget_used = budget_used
+                .checked_add(check_column_hot_row(&row, &projection)?)
+                .ok_or_else(|| Error::resource("column scan budget overflow"))?;
+            if budget_used > MAX_SCAN {
+                return Err(Error::resource("column scan budget exceeded"));
+            }
+            reducer.add_row(&mut state, crate::batch::RowRef::Cells(&row))?;
+            rows += 1;
+            if rows == crate::batch::BATCH_ROWS {
+                rows = 0;
+                budget_used = 0;
+            }
+            Ok(true)
+        });
+        match hot {
+            Ok(()) => {
+                #[cfg(test)]
+                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 4));
+                Ok(Some(state))
+            }
+            Err(error) if error.code == 1037 => {
+                #[cfg(test)]
+                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn parallel_aggregate<P: ParallelScanPredicate, R: ParallelBlockReducer>(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        projection_columns: &[usize],
+        reducer: &R,
+        predicate: Option<&P>,
+    ) -> Result<Option<R::State>> {
+        let Self::Read(snapshot, _, _) = self else {
+            return Ok(None);
+        };
+        let Some(workers) = parallel_workers(if cfg!(test) { 1 } else { 2 }) else {
+            return Ok(None);
+        };
+        let Some((tenant, stored_schema)) = self.column_table(name)? else {
+            return Ok(None);
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let table = stored_schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let inputs = match column_layout::scan_coverage(&view, tenant, table, 8192, MAX_SCAN / 16) {
+            Ok(inputs) => inputs,
+            Err(_) => return Ok(None),
+        };
+        #[cfg(test)]
+        column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 1));
+        let Some(mut state) = column_engine_read::parallel_aggregate_cold(
+            &view,
+            tenant,
+            table,
+            schema,
+            &inputs,
+            cancel,
+            workers,
+            projection_columns,
+            reducer,
+            predicate,
+        )?
+        else {
+            #[cfg(test)]
+            column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
+            return Ok(None);
+        };
+        let mut projection = vec![false; schema.fields.len()];
+        for &column in projection_columns {
+            projection[column] = true;
+        }
+        if let Some(predicate) = predicate {
+            for (selected, required) in projection.iter_mut().zip(predicate.columns()) {
+                *selected |= *required;
+            }
+        }
+        let mut budget_used = 0usize;
+        let mut rows = 0usize;
+        let mut scan_hot = |mut filter: Option<&mut RowPredicate<'_>>| {
+            for_each_column_hot_bounded(&view, tenant, table, cancel, MAX_SCAN / 4, |_, _, row| {
+                if row.len() != schema.fields.len() {
+                    return Err(storage("invalid hot row width"));
+                }
+                budget_used = budget_used
+                    .checked_add(check_column_hot_row(&row, &projection)?)
+                    .ok_or_else(|| Error::resource("column scan budget overflow"))?;
+                if budget_used > MAX_SCAN / 4 {
+                    return Err(Error::resource("column scan budget exceeded"));
+                }
+                rows += 1;
+                if rows == crate::batch::BATCH_ROWS {
+                    rows = 0;
+                    budget_used = 0;
+                }
+                if let Some(filter) = filter.as_mut()
+                    && !filter(&row)?
+                {
+                    return Ok(true);
+                }
+                let mut single = reducer.new_state(MAX_RESULT / 4);
+                reducer.add_row(&mut single, crate::batch::RowRef::Cells(&row))?;
+                reducer.merge(&mut state, single)?;
+                Ok(true)
+            })
+        };
+        let hot = if let Some(predicate) = predicate {
+            predicate.with_filter(schema, cancel, |filter| scan_hot(Some(filter)))
+        } else {
+            scan_hot(None)
+        };
+        match hot {
+            Ok(()) => {
+                #[cfg(test)]
+                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 4));
+                Ok(Some(state))
+            }
+            Err(_) => {
+                #[cfg(test)]
+                column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
+                check_cancel(cancel)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Decode a persistent range directly into typed columns in the same view.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_each_batch(
@@ -1684,6 +2017,30 @@ impl View<'_> {
         projection: Option<&[bool]>,
         may_match: &column_blocks::MayMatch<'_>,
         column_prune: &[(usize, column_engine_read::PruneOp)],
+        emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
+    ) -> Result<()> {
+        self.for_each_batch_filtered(
+            name,
+            schema,
+            cancel,
+            projection,
+            may_match,
+            column_prune,
+            None,
+            emit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_each_batch_filtered(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        projection: Option<&[bool]>,
+        may_match: &column_blocks::MayMatch<'_>,
+        column_prune: &[(usize, column_engine_read::PruneOp)],
+        mut prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
@@ -1702,6 +2059,7 @@ impl View<'_> {
                     projection,
                     None,
                     column_prune,
+                    None,
                     None,
                     &mut |(_, row)| {
                         bytes =
@@ -1746,7 +2104,15 @@ impl View<'_> {
             let projection = (0..schema.fields.len())
                 .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
                 .collect::<Vec<_>>();
-            let predicate_columns = vec![false; schema.fields.len()];
+            // The write path can replace or delete a base row after the cold
+            // scan, so it must never filter on the old version.
+            if !matches!(self, Self::Read(..)) {
+                prefilter = None;
+            }
+            let predicate_columns = prefilter.as_ref().map_or_else(
+                || vec![false; schema.fields.len()],
+                |filter| filter.projection.to_vec(),
+            );
             let mut accepting = true;
             let trace = column_engine_read::scan_rows(
                 &view,
@@ -1769,7 +2135,10 @@ impl View<'_> {
                         .iter()
                         .all(|p| p.may_match_block(block, &catalog.schema)))
                 },
-                |_| Ok(true),
+                |row| match prefilter.as_mut() {
+                    Some(filter) => (filter.filter)(row),
+                    None => Ok(true),
+                },
                 |batch, _| {
                     accepting = emit(batch)?;
                     Ok(accepting)
@@ -1994,6 +2363,7 @@ impl View<'_> {
                 prefilter,
                 options.column_prune,
                 None,
+                None,
                 emit,
             );
         }
@@ -2173,6 +2543,39 @@ impl View<'_> {
         }
     }
 
+    /// The caller must prove the early predicate is deterministic and cannot
+    /// raise an error for any stored row. Residual filtering remains upstream.
+    pub(crate) fn scan_rows_early(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        options: RowScan<'_>,
+        early_filter: ScanPrefilter<'_>,
+        emit: &mut RowVisitor<'_>,
+    ) -> Result<()> {
+        if matches!(self, Self::Read(..))
+            && options.point.is_none()
+            && options.reuse.is_none()
+            && self.temporary(name)?.is_none()
+            && let Some((tenant, schema)) = self.column_table(name)?
+        {
+            return self.column_scan_pruned(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                None,
+                options.projection,
+                None,
+                options.column_prune,
+                None,
+                Some(early_filter),
+                emit,
+            );
+        }
+        self.scan_rows(name, cancel, options, None, emit)
+    }
+
     /// Visit rows whose persisted primary key starts with `values`.
     /// The original join predicate remains responsible for the full equality check.
     pub(crate) fn for_each_primary_prefix(
@@ -2206,6 +2609,7 @@ impl View<'_> {
                     None,
                     &[],
                     Some(&prefix),
+                    None,
                     &mut |(key, mut row)| {
                         let fields = schema
                             .primary
