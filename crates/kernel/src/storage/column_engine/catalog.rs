@@ -21,6 +21,8 @@ const HEADER: usize = 10;
 pub(crate) const AUTHORITATIVE_FORMAT_VERSION: u64 = 84;
 pub(crate) const HOT_V2_FORMAT_VERSION: u64 = 85;
 pub(crate) const BLOCK_INDEX_FORMAT_VERSION: u64 = 86;
+pub(crate) const COMPRESSED_MCOL_FORMAT_VERSION: u64 = 87;
+pub(crate) const ENABLE_MCOL_LZ4_WRITE: bool = false;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -377,6 +379,7 @@ pub(crate) fn table_layout<'a>(
                     AUTHORITATIVE_FORMAT_VERSION
                         | HOT_V2_FORMAT_VERSION
                         | BLOCK_INDEX_FORMAT_VERSION
+                        | COMPRESSED_MCOL_FORMAT_VERSION
                 )
             ) {
                 return Err(invalid("column layout requires supported database format"));
@@ -422,12 +425,17 @@ pub(crate) fn activate_new_table(tx: &WriteTransaction, tenant: u64, table: u64)
     }
     let mut format = tx.open_table(crate::storage::FORMAT)?;
     let version = format.get("version")?.map_or(1, |v| v.value());
-    if !(1..=BLOCK_INDEX_FORMAT_VERSION).contains(&version) {
+    if !(1..=COMPRESSED_MCOL_FORMAT_VERSION).contains(&version) {
         return Err(invalid("unsupported database format"));
     }
     format.insert(
         "version",
-        if version == AUTHORITATIVE_FORMAT_VERSION || version == BLOCK_INDEX_FORMAT_VERSION {
+        if matches!(
+            version,
+            AUTHORITATIVE_FORMAT_VERSION
+                | BLOCK_INDEX_FORMAT_VERSION
+                | COMPRESSED_MCOL_FORMAT_VERSION
+        ) {
             version
         } else {
             HOT_V2_FORMAT_VERSION
@@ -786,7 +794,10 @@ impl BlockPages<'_> {
                 }
                 let format = catalog.view.open_table(crate::storage::FORMAT)?;
                 let version = format.get("version")?.map(|v| v.value());
-                if version != Some(BLOCK_INDEX_FORMAT_VERSION) {
+                if !matches!(
+                    version,
+                    Some(BLOCK_INDEX_FORMAT_VERSION | COMPRESSED_MCOL_FORMAT_VERSION)
+                ) {
                     return Err(invalid("block-indexed layout requires database format 86"));
                 }
                 self.indexed_seen = self
@@ -982,8 +993,13 @@ pub(crate) fn publish(
     let generation = expected
         .checked_add(1)
         .ok_or_else(|| invalid("layout generation exhausted"))?;
+    let current_version = tx
+        .open_table(crate::storage::FORMAT)?
+        .get("version")?
+        .map_or(1, |v| v.value());
     let mut ids = BTreeSet::new();
     let mut block_indexed_count = 0u64;
+    let mut compressed = false;
     for block in blocks {
         if block.block_indexed {
             block_indexed_count += 1;
@@ -1015,19 +1031,40 @@ pub(crate) fn publish(
             ))?;
             let payload = payload.ok_or_else(|| invalid("missing published column location"))?;
             let object = resolve_location(marker.as_deref(), &payload, block.block_id, reference)?;
-            if object.is_none() {
-                check_payload(Some(payload), reference)?;
+            let bytes = match object {
+                None => check_payload(Some(payload), reference)?,
+                Some(location) => read_object_column(
+                    tx.column_read_snapshot(),
+                    &location,
+                    reference,
+                    crate::types::MAX_SCAN,
+                )?,
+            };
+            if bytes.starts_with(b"MCOL") && bytes.get(9) == Some(&2) {
+                if current_version < COMPRESSED_MCOL_FORMAT_VERSION
+                    && tx
+                        .column_get(block_key(tenant, table, head.generation, block.block_id))?
+                        .is_some()
+                {
+                    return Err(invalid("compressed MCOL requires database format 87"));
+                }
+                compressed = true;
             }
         }
     }
-    if block_indexed_count != 0 {
+    if block_indexed_count != 0 || compressed {
         let mut format = tx.open_table(crate::storage::FORMAT)?;
         let version = format.get("version")?.map_or(1, |v| v.value());
-        if !(1..=BLOCK_INDEX_FORMAT_VERSION).contains(&version) {
+        if !(1..=COMPRESSED_MCOL_FORMAT_VERSION).contains(&version) {
             return Err(invalid("unsupported database format"));
         }
-        if version < BLOCK_INDEX_FORMAT_VERSION {
-            format.insert("version", BLOCK_INDEX_FORMAT_VERSION)?;
+        let required = if compressed {
+            COMPRESSED_MCOL_FORMAT_VERSION
+        } else {
+            BLOCK_INDEX_FORMAT_VERSION
+        };
+        if version < required {
+            format.insert("version", required)?;
         }
     }
     if schema.version != previous.version {
@@ -1156,22 +1193,37 @@ pub(crate) fn read_column(
         .ok_or_else(|| invalid("missing published column location"))?;
     let marker = view.column_get(object_block_key(tenant, table, block))?;
     let location = resolve_location(marker.as_deref(), &bytes, block, reference)?;
-    match location {
+    let payload = match location {
         None => check_payload(Some(bytes), reference),
-        Some(location) => {
-            let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
-            let range = super::column_objects::ObjectRange {
-                object_id: location.object_id,
-                block_id: location.block_id,
-                column_id: location.column_id,
-                offset: location.offset,
-                len: location.len,
-                checksum: location.checksum,
-                directory_index: location.directory_index,
-            };
-            check_payload(Some(objects.read(&range, budget)?), reference)
+        Some(location) => read_object_column(view, &location, reference, budget),
+    }?;
+    if payload.starts_with(b"MCOL") && payload.get(9) == Some(&2) {
+        let format = view.open_table(crate::storage::FORMAT)?;
+        let version = format.get("version")?.map_or(1, |v| v.value());
+        if version < COMPRESSED_MCOL_FORMAT_VERSION {
+            return Err(invalid("compressed MCOL requires database format 87"));
         }
     }
+    Ok(payload)
+}
+
+fn read_object_column(
+    view: &ReadTransaction,
+    location: &ObjectLocation,
+    reference: &ColumnRef,
+    budget: usize,
+) -> Result<Vec<u8>> {
+    let objects = super::column_objects::ColumnObjects::open(view.column_object_root()?)?;
+    let range = super::column_objects::ObjectRange {
+        object_id: location.object_id,
+        block_id: location.block_id,
+        column_id: location.column_id,
+        offset: location.offset,
+        len: location.len,
+        checksum: location.checksum,
+        directory_index: location.directory_index,
+    };
+    check_payload(Some(objects.read(&range, budget)?), reference)
 }
 
 /// Validate every persistent SQL relation against the same pre-start snapshot.
@@ -1204,6 +1256,7 @@ pub(crate) fn inspect_sql_catalog(tx: &WriteTransaction, version: u64) -> Result
                     AUTHORITATIVE_FORMAT_VERSION
                         | HOT_V2_FORMAT_VERSION
                         | BLOCK_INDEX_FORMAT_VERSION
+                        | COMPRESSED_MCOL_FORMAT_VERSION
                 ) {
                     return Err(invalid("column layout requires supported database format"));
                 }
@@ -1233,8 +1286,9 @@ pub(crate) fn inspect_table(
             break;
         }
         for block in blocks {
+            let schema = block_schema(view, tenant, table, block.schema_version)?;
             for reference in &block.columns {
-                read_column(
+                let bytes = read_column(
                     view,
                     tenant,
                     table,
@@ -1242,6 +1296,29 @@ pub(crate) fn inspect_table(
                     reference,
                     column_budget,
                 )?;
+                if bytes.starts_with(b"MCOL") && bytes.get(9) == Some(&2) {
+                    let kind = if reference.column_id < super::column_format::FIRST_USER_COLUMN {
+                        &crate::types::Kind::Uint64
+                    } else {
+                        &schema
+                            .columns
+                            .iter()
+                            .find(|column| column.id == reference.column_id)
+                            .ok_or_else(|| invalid("unknown compressed column identity"))?
+                            .field
+                            .kind
+                    };
+                    let values = super::column_format::decode_column_bounded(
+                        kind,
+                        schema.version,
+                        &bytes,
+                        column_budget,
+                    )
+                    .map_err(|error| invalid(error.message))?;
+                    if values.len() != block.rows as usize {
+                        return Err(invalid("compressed column row count mismatch"));
+                    }
+                }
             }
         }
     }
@@ -1975,6 +2052,385 @@ mod tests {
             filter: None,
             column_statistics: Vec::new(),
             columns,
+        }
+    }
+
+    #[test]
+    fn lz4_inline_publication_upgrades_format_and_rejects_downgrade() {
+        use crate::types::{Cell, Kind};
+        let root = TestDir::new();
+        let db = root.open();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let mut block = stage(&tx, 9, &[0, 1, 2]);
+        let values = vec![Cell::Int(42); 256];
+        let bytes =
+            super::super::column_format::encode_column_compressed(&Kind::Int, 1, &values, false)
+                .unwrap()
+                .bytes;
+        assert_eq!(bytes[9], 2);
+        tx.column_put(column_key(1, 2, 9, 2), &bytes).unwrap();
+        block.rows = 256;
+        block.columns[2].bytes = bytes.len() as u64;
+        block.columns[2].checksum = crc32fast::hash(&bytes);
+        block.encoded_bytes = block.columns.iter().map(|c| c.bytes).sum();
+        publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        assert_eq!(
+            view.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value(),
+            COMPRESSED_MCOL_FORMAT_VERSION
+        );
+        inspect_table(&view, 1, 2, 1, crate::types::MAX_SCAN).unwrap();
+        drop(view);
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", BLOCK_INDEX_FORMAT_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        assert!(read_column(&view, 1, 2, 9, &block.columns[2], crate::types::MAX_SCAN).is_err());
+        drop(view);
+        let tx = db.begin_write().unwrap();
+        assert!(publish(&tx, 1, 2, 1, &schema, std::slice::from_ref(&block)).is_err());
+    }
+
+    #[test]
+    fn lz4_object_publish_version_gate_and_old_engine_reject() {
+        use super::super::column_format as format;
+        use super::super::column_objects::ColumnObjects;
+        use crate::types::{Cell, Kind, Schema};
+        let child_mode = std::env::var("MORS_LZ4_CATALOG_CHILD").ok();
+        let root = match child_mode {
+            Some(_) => TestDir(std::env::var_os("MORS_LZ4_CATALOG_ROOT").unwrap().into()),
+            None => TestDir::new(),
+        };
+        let checkpoint = |point: &str| {
+            if child_mode.as_deref() == Some(point) {
+                std::fs::write(root.0.join("ready"), point).unwrap();
+                loop {
+                    std::thread::park();
+                }
+            }
+        };
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let sql = Schema {
+            fields: vec![field("a")],
+            primary: vec![0],
+            primary_id: Some(7),
+            id: Some(2),
+            database_id: None,
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            sequence: None,
+            view: false,
+            created_time: None,
+            comment: String::new(),
+        };
+        {
+            std::fs::create_dir_all(&root.0).unwrap();
+            let db = Database::builder()
+                .create(root.0.join(crate::storage::DATABASE_FILE))
+                .unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", HOT_V2_FORMAT_VERSION)
+                .unwrap();
+            create(&tx, 0, 2, &schema).unwrap();
+            activate_new_table(&tx, 0, 2).unwrap();
+            tx.open_table(crate::storage::CATALOG)
+                .unwrap()
+                .insert("default.t", serde_json::to_vec(&sql).unwrap().as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+            let view = db.begin_read().unwrap();
+            let objects = ColumnObjects::open(view.create_column_object_root().unwrap()).unwrap();
+            let mut blocks = Vec::new();
+            let tx = db.begin_write().unwrap();
+            for block_id in [9, 10] {
+                let mut cols = Vec::new();
+                for id in 0..3 {
+                    let kind = if id < 2 { Kind::Uint64 } else { Kind::Int };
+                    let value = if id < 2 { Cell::UInt(7) } else { Cell::Int(7) };
+                    let values = vec![value; 256];
+                    let bytes =
+                        format::encode_cold_column(&kind, 1, &values, false, block_id == 10)
+                            .unwrap()
+                            .bytes;
+                    assert_eq!(bytes[9], if block_id == 10 { 2 } else { 0 });
+                    cols.push((id, bytes));
+                }
+                let inputs: Vec<_> = cols
+                    .iter()
+                    .map(|(id, bytes)| (block_id, *id, bytes.as_slice()))
+                    .collect();
+                let ranges = objects.persist(block_id, &inputs, 1024 * 1024).unwrap();
+                mark_object_block(&tx, 0, 2, block_id).unwrap();
+                let mut refs = Vec::new();
+                for (range, (id, bytes)) in ranges.iter().zip(&cols) {
+                    let loc = ObjectLocation {
+                        object_id: range.object_id,
+                        block_id,
+                        column_id: *id,
+                        offset: range.offset,
+                        len: range.len,
+                        checksum: range.checksum,
+                        directory_index: range.directory_index,
+                    };
+                    tx.column_put(
+                        column_key(0, 2, block_id, *id),
+                        encode_object_location(&loc).unwrap(),
+                    )
+                    .unwrap();
+                    refs.push(ColumnRef {
+                        column_id: *id,
+                        bytes: bytes.len() as u64,
+                        checksum: crc32fast::hash(bytes),
+                    });
+                }
+                blocks.push(BlockMeta {
+                    block_id,
+                    schema_version: 1,
+                    rows: 256,
+                    encoded_bytes: refs.iter().map(|r| r.bytes).sum(),
+                    block_indexed: false,
+                    primary_columns: Vec::new(),
+                    min_row_id: None,
+                    max_row_id: None,
+                    min_sort_key: None,
+                    max_sort_key: None,
+                    coverage_token: None,
+                    statistics: None,
+                    filter: None,
+                    column_statistics: Vec::new(),
+                    columns: refs,
+                });
+            }
+            publish(&tx, 0, 2, 0, &schema, &blocks).unwrap();
+            assert_eq!(
+                tx.open_table(crate::storage::FORMAT)
+                    .unwrap()
+                    .get("version")
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                COMPRESSED_MCOL_FORMAT_VERSION
+            );
+            checkpoint("before");
+            tx.commit().unwrap();
+            checkpoint("after");
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            inspect_sql_catalog(&tx, COMPRESSED_MCOL_FORMAT_VERSION).unwrap();
+            drop(tx);
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", BLOCK_INDEX_FORMAT_VERSION)
+                .unwrap();
+            tx.commit().unwrap();
+            let view = db.begin_read().unwrap();
+            assert!(read_column(&view, 0, 2, 10, &blocks[1].columns[2], 1024 * 1024).is_err());
+            assert!(read_column(&view, 0, 2, 9, &blocks[0].columns[2], 1024 * 1024).is_ok());
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            tx.open_table(crate::storage::FORMAT)
+                .unwrap()
+                .insert("version", COMPRESSED_MCOL_FORMAT_VERSION)
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let error = match crate::engine::Engine::open_column_candidate(&root.0) {
+            Ok(_) => panic!("old candidate reader opened format 87"),
+            Err(error) => error,
+        };
+        assert!(error.message.contains("unsupported storage format"));
+    }
+
+    #[test]
+    fn lz4_object_publication_sigkill_recovery() {
+        use std::os::unix::process::ExitStatusExt;
+        for mode in ["before", "after"] {
+            let root = TestDir::new();
+            std::fs::create_dir_all(&root.0).unwrap();
+            let child_root = root.0.join("child");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("storage::column_catalog::tests::lz4_object_publish_version_gate_and_old_engine_reject")
+                .env("MORS_LZ4_CATALOG_CHILD", mode)
+                .env("MORS_LZ4_CATALOG_ROOT", &child_root)
+                .spawn().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !child_root.join("ready").exists() && std::time::Instant::now() < deadline {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("child exited before checkpoint: {status}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let reached = child_root.join("ready").exists();
+            child.kill().unwrap();
+            assert_eq!(child.wait().unwrap().signal(), Some(9));
+            assert!(reached, "child did not reach checkpoint");
+            let db = Database::builder()
+                .open(child_root.join(crate::storage::DATABASE_FILE))
+                .unwrap();
+            let view = db.begin_read().unwrap();
+            let version = view
+                .open_table(crate::storage::FORMAT)
+                .unwrap()
+                .get("version")
+                .unwrap()
+                .unwrap()
+                .value();
+            assert_eq!(
+                version,
+                if mode == "after" {
+                    COMPRESSED_MCOL_FORMAT_VERSION
+                } else {
+                    HOT_V2_FORMAT_VERSION
+                }
+            );
+            let cat = catalog_snapshot(&view, 0, 2).unwrap();
+            assert_eq!(cat.block_count, if mode == "after" { 2 } else { 0 });
+            drop(view);
+            let tx = db.begin_write().unwrap();
+            inspect_sql_catalog(&tx, version).unwrap();
+        }
+    }
+
+    #[test]
+    fn lz4_wide_50000_rows_object_measurement() {
+        use super::super::{column_format as format, column_objects::ColumnObjects};
+        use crate::types::{Cell, Kind};
+        let root = TestDir::new();
+        let db = root.open();
+        let kinds = [
+            Kind::Uint64,
+            Kind::Uint64,
+            Kind::Int,
+            Kind::Decimal(15, 2),
+            Kind::Date,
+            Kind::Text,
+        ];
+        let mut fields = Vec::new();
+        for (i, kind) in kinds[2..].iter().enumerate() {
+            let mut f = field(&format!("c{i}"));
+            f.kind = kind.clone();
+            f.nullable = true;
+            fields.push(f);
+        }
+        let schema = SchemaVersion::new(1, fields, vec![]).unwrap();
+        let view = db.begin_read().unwrap();
+        let objects = ColumnObjects::open(view.create_column_object_root().unwrap()).unwrap();
+        let mut columns = Vec::new();
+        let mut original = 0usize;
+        let mut compressed = 0usize;
+        for (id, kind) in kinds.iter().enumerate() {
+            let values: Vec<Cell> = (0..50_000)
+                .map(|row| {
+                    if id >= 2 && row % 19 == 0 {
+                        return Cell::Null;
+                    }
+                    match id {
+                        0 => Cell::UInt(row as u64 + 1),
+                        1 => Cell::UInt(10),
+                        2 => Cell::Int((row % 1000) as i64),
+                        3 => Cell::Decimal(format!("{}.00", row % 100)),
+                        4 => Cell::Date(format!("2024-{:02}-{:02}", row % 12 + 1, row % 28 + 1)),
+                        _ => Cell::Text(format!("category-{:02}", row % 16)),
+                    }
+                })
+                .collect();
+            let raw = format::encode_column(kind, 1, &values).unwrap();
+            let packed = format::encode_column_compressed(kind, 1, &values, true).unwrap();
+            original += raw.bytes.len();
+            compressed += packed.bytes.len();
+            assert_eq!(
+                format::decode_column_bounded(kind, 1, &packed.bytes, crate::types::MAX_SCAN)
+                    .unwrap(),
+                values
+            );
+            columns.push((id as u32, packed.bytes));
+        }
+        eprintln!(
+            "50000 rows, six MCOL columns: raw={original} compressed={compressed} ratio={:.4}",
+            compressed as f64 / original as f64
+        );
+        assert!(compressed < original);
+        let inputs: Vec<_> = columns
+            .iter()
+            .map(|(id, bytes)| (42, *id, bytes.as_slice()))
+            .collect();
+        let ranges = objects
+            .persist(42, &inputs, crate::types::MAX_SCAN)
+            .unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(crate::storage::FORMAT)
+            .unwrap()
+            .insert("version", HOT_V2_FORMAT_VERSION)
+            .unwrap();
+        create(&tx, 0, 2, &schema).unwrap();
+        mark_object_block(&tx, 0, 2, 42).unwrap();
+        let mut refs = Vec::new();
+        for (range, (id, bytes)) in ranges.iter().zip(&columns) {
+            let loc = ObjectLocation {
+                object_id: range.object_id,
+                block_id: 42,
+                column_id: *id,
+                offset: range.offset,
+                len: range.len,
+                checksum: range.checksum,
+                directory_index: range.directory_index,
+            };
+            tx.column_put(
+                column_key(0, 2, 42, *id),
+                encode_object_location(&loc).unwrap(),
+            )
+            .unwrap();
+            refs.push(ColumnRef {
+                column_id: *id,
+                bytes: bytes.len() as u64,
+                checksum: crc32fast::hash(bytes),
+            });
+        }
+        let block = BlockMeta {
+            block_id: 42,
+            schema_version: 1,
+            rows: 50_000,
+            encoded_bytes: refs.iter().map(|r| r.bytes).sum(),
+            block_indexed: false,
+            primary_columns: Vec::new(),
+            min_row_id: None,
+            max_row_id: None,
+            min_sort_key: None,
+            max_sort_key: None,
+            coverage_token: None,
+            statistics: None,
+            filter: None,
+            column_statistics: Vec::new(),
+            columns: refs,
+        };
+        publish(&tx, 0, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
+        tx.commit().unwrap();
+        drop(view);
+        let view = db.begin_read().unwrap();
+        for (reference, (_, expected)) in block.columns.iter().zip(&columns) {
+            assert_eq!(
+                read_column(&view, 0, 2, 42, reference, crate::types::MAX_SCAN).unwrap(),
+                *expected
+            );
         }
     }
     #[test]
