@@ -564,6 +564,13 @@ impl ScanColumn {
                             digits + 1
                         })
                 }
+                crate::batch::BatchValue::DateDays(_) => Ok(10),
+                crate::batch::BatchValue::DecimalText(text)
+                | crate::batch::BatchValue::Date(text)
+                | crate::batch::BatchValue::DateTime(text)
+                | crate::batch::BatchValue::Timestamp(text)
+                | crate::batch::BatchValue::Text(text) => Ok(text.len()),
+                crate::batch::BatchValue::Cell(cell) => cell_payload(cell),
                 _ => Ok(0),
             },
         }
@@ -1233,6 +1240,10 @@ mod rocks_scan_tests {
                 schema_version: 1,
                 rows: 2,
                 encoded_bytes: refs.iter().map(|v| v.bytes).sum(),
+                block_indexed: false,
+                primary_columns: Vec::new(),
+                min_row_id: None,
+                max_row_id: None,
                 min_sort_key: None,
                 max_sort_key: None,
                 coverage_token: None,
@@ -1906,6 +1917,10 @@ mod authoritative_tests {
                         schema_version: 1,
                         rows: 64,
                         encoded_bytes: refs.iter().map(|r| r.bytes).sum(),
+                        block_indexed: false,
+                        primary_columns: Vec::new(),
+                        min_row_id: None,
+                        max_row_id: None,
                         min_sort_key: None,
                         max_sort_key: None,
                         coverage_token: None,
@@ -2233,5 +2248,51 @@ mod authoritative_tests {
             assert!(run(&view, &unordered, None, 1, 1_000_000).is_err());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scan_column_date_payload_and_budget_accounting() {
+        use crate::storage::column_format as format;
+        use crate::types::Kind;
+
+        let cells = vec![
+            Cell::Date("1998-09-02".to_string()),
+            Cell::Null,
+            Cell::Date("2026-11-28".to_string()),
+        ];
+        let encoded = format::encode_column(&Kind::Date, 1, &cells).unwrap();
+        let decoded =
+            format::decode_fixed_column_bounded(&Kind::Date, 1, &encoded.bytes, 1_000_000).unwrap();
+        let col = ScanColumn::Fixed(decoded);
+        assert_eq!(col.payload(0).unwrap(), 10);
+        assert_eq!(col.payload(1).unwrap(), 0);
+        assert_eq!(col.payload(2).unwrap(), 10);
+
+        let legacy = vec![Cell::Date("legacy-date-text-value".to_string())];
+        let legacy_encoded = format::encode_column(&Kind::Date, 1, &legacy).unwrap();
+        let legacy_decoded =
+            format::decode_fixed_column_bounded(&Kind::Date, 1, &legacy_encoded.bytes, 1_000_000)
+                .unwrap();
+        let legacy_col = ScanColumn::Fixed(legacy_decoded);
+        assert_eq!(
+            legacy_col.payload(0).unwrap(),
+            "legacy-date-text-value".len()
+        );
+
+        let exact_one_row = (2 * std::mem::size_of::<RowIdentity>()
+            + std::mem::size_of::<crate::types::Cell>()
+            + 10)
+            * 2;
+        let mut used = 0usize;
+        charge_batch_sizes(&mut used, exact_one_row, std::iter::once(col.payload(0))).unwrap();
+        assert_eq!(used, exact_one_row);
+        let mut tight = 0usize;
+        let err = charge_batch_sizes(
+            &mut tight,
+            exact_one_row - 1,
+            std::iter::once(col.payload(0)),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("budget"));
     }
 }

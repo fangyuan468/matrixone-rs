@@ -189,6 +189,15 @@ impl<'a> Publisher<'a> {
         ReadView::from_snapshot(self.db.begin_read()?)
     }
 
+    pub(crate) fn current_watermark_in(tx: &WriteTransaction) -> io::Result<u64> {
+        read_u64(tx.column_get(WATERMARK)?)?
+            .ok_or_else(|| invalid("missing column commit watermark"))
+    }
+
+    pub(crate) fn current_generation_in(tx: &WriteTransaction, scope: u64) -> io::Result<u64> {
+        Ok(read_u64(tx.column_get(generation_key(scope))?)?.unwrap_or(0))
+    }
+
     /// After an unknown commit result, reopen the database before resolving
     /// the original transaction ID. An I/O failure can leave a visible
     /// in-memory write without a confirmed WAL sync.
@@ -225,6 +234,29 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
+        Self::publish_checked_in(tx, id, generation, root, None, apply)
+    }
+
+    /// Publish objects encoded with a predetermined sequence only if the
+    /// sequence still matches under the commit lock.
+    pub(crate) fn publish_bulk_in(
+        tx: WriteTransaction,
+        id: u64,
+        generation: Option<Generation>,
+        expected_seq: u64,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+    ) -> CommitOutcome {
+        Self::publish_checked_in(tx, id, generation, None, Some(expected_seq), apply)
+    }
+
+    fn publish_checked_in(
+        tx: WriteTransaction,
+        id: u64,
+        generation: Option<Generation>,
+        root: Option<u64>,
+        expected_seq: Option<u64>,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+    ) -> CommitOutcome {
         match tx.with_commit_lock(|tx| {
             let prepare = || -> io::Result<(u64, bool)> {
                 let current = read_u64(tx.column_lock(WATERMARK)?)?
@@ -233,6 +265,9 @@ impl<'a> Publisher<'a> {
                 if let Some(existing) = read_u64(tx.column_get(&result_key)?)? {
                     if existing == 0 || existing > current {
                         return Err(invalid("column transaction result exceeds watermark"));
+                    }
+                    if expected_seq.is_some_and(|expected| expected != existing) {
+                        return Err(io::Error::other("column bulk commit sequence conflict"));
                     }
                     return Ok((existing, false));
                 }
@@ -246,6 +281,9 @@ impl<'a> Publisher<'a> {
                 let seq = current
                     .checked_add(1)
                     .ok_or_else(|| invalid("column commit sequence exhausted"))?;
+                if expected_seq.is_some_and(|expected| expected != seq) {
+                    return Err(io::Error::other("column bulk commit sequence conflict"));
+                }
                 apply(&tx, seq)?;
                 if let Some(generation) = generation {
                     tx.column_put(
@@ -296,6 +334,50 @@ mod tests {
             CommitOutcome::Committed(seq) => seq,
             CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error) => panic!("{error}"),
         }
+    }
+
+    #[test]
+    fn bulk_publication_checks_sequence_before_applying() {
+        let db = memory_db();
+        let publisher = Publisher::open(&db).unwrap();
+        let tx = db.begin_write().unwrap();
+        assert!(matches!(
+            Publisher::publish_bulk_in(tx, 1, None, 2, |_, _| {
+                panic!("stale bulk object must not be applied")
+            }),
+            CommitOutcome::Rejected(_)
+        ));
+        assert_eq!(publisher.read_view().unwrap().read_seq, 0);
+        let tx = db.begin_write().unwrap();
+        assert_eq!(
+            committed(Publisher::publish_bulk_in(tx, 1, None, 1, |tx, seq| {
+                tx.open_table(DATA)?.insert("bulk-sequence", seq)?;
+                Ok(())
+            })),
+            1
+        );
+        let tx = db.begin_write().unwrap();
+        assert!(matches!(
+            Publisher::publish_bulk_in(tx, 1, None, 2, |_, _| {
+                panic!("mismatched retry must not be applied")
+            }),
+            CommitOutcome::Rejected(_)
+        ));
+        let tx = db.begin_write().unwrap();
+        assert_eq!(
+            committed(Publisher::publish_bulk_in(tx, 1, None, 1, |_, _| {
+                panic!("committed retry must not be applied twice")
+            })),
+            1
+        );
+        let tx = db.begin_write().unwrap();
+        assert!(matches!(
+            Publisher::publish_bulk_in(tx, 2, None, 1, |_, _| {
+                panic!("intervening publication must invalidate encoded objects")
+            }),
+            CommitOutcome::Rejected(_)
+        ));
+        assert_eq!(publisher.read_view().unwrap().read_seq, 1);
     }
 
     #[test]
@@ -670,6 +752,10 @@ mod tests {
                 schema_version: 7,
                 rows: 2,
                 encoded_bytes: columns.iter().map(|column| column.bytes).sum(),
+                block_indexed: false,
+                primary_columns: Vec::new(),
+                min_row_id: None,
+                max_row_id: None,
                 min_sort_key: None,
                 max_sort_key: None,
                 coverage_token: None,

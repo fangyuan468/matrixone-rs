@@ -2,11 +2,18 @@
 //! SQL owns key locks, uniqueness, constraints, and allocation of durable IDs.
 #![allow(dead_code)]
 
+#[path = "bulk_load.rs"]
+pub(crate) mod bulk_load;
+
 use super::{column_catalog as catalog, column_format as format, column_mvcc as mvcc};
-use crate::kv::{ReadableDatabase, ReadableTable, WriteTransaction};
+use crate::kv::{ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 use crate::types::{Cell, Kind, Row};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, io};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 type Result<T> = io::Result<T>;
 
@@ -329,7 +336,26 @@ pub(crate) fn commit_row(
     let tk = token_key(tenant, table);
     let old_token = token(tx.column_lock(&tk)?)?;
     let hk = head_key(tenant, table, row_id);
-    let old: Option<Head> = tx.column_lock(&hk)?.map(|v| decode(&v)).transpose()?;
+    let mut old: Option<Head> = tx.column_lock(&hk)?.map(|v| decode(&v)).transpose()?;
+    if old.is_none()
+        && let Some(expected_seq) = expected
+    {
+        if expected_seq == 0 || expected_seq >= seq {
+            return Err(invalid("row version conflict"));
+        }
+        if tx
+            .column_get(format::row_position_key(
+                tenant,
+                table,
+                row_id,
+                expected_seq,
+            ))?
+            .is_some()
+        {
+            return Err(invalid("missing row head for positioned row"));
+        }
+        old = synthesize_block_indexed_head(tx, tenant, table, index, row_id, expected_seq)?;
+    }
     if old.as_ref().map(|h| h.begin_seq) != expected
         || old.as_ref().is_some_and(|h| h.begin_seq >= seq)
     {
@@ -388,7 +414,9 @@ pub(crate) fn commit_row(
         .get("version")?
         .map(|v| v.value());
     let encoded = match version {
-        Some(catalog::HOT_V2_FORMAT_VERSION) => encode_hot(&hot)?,
+        Some(catalog::HOT_V2_FORMAT_VERSION | catalog::BLOCK_INDEX_FORMAT_VERSION) => {
+            encode_hot(&hot)?
+        }
         Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
         None => encode(&hot)?,
         _ => return Err(invalid("unsupported hot row database format")),
@@ -461,9 +489,570 @@ fn page_all(
     Ok(out)
 }
 
-/// Visible index entries for an exact, complete canonical key. SQL uniqueness
-/// must be enforced by the caller under the key lock before committing.
-pub(crate) fn lookup(
+pub(crate) fn catalog_if_present(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+) -> Result<Option<catalog::CatalogSnapshot<'_>>> {
+    match snapshot
+        .column_get(catalog::layout_key(tenant, table))?
+        .as_deref()
+    {
+        Some([1]) => Ok(Some(catalog::catalog_snapshot(snapshot, tenant, table)?)),
+        Some(_) => Err(invalid("unknown or damaged table layout marker")),
+        None => {
+            if catalog::has_catalog(snapshot, tenant, table)? {
+                Ok(Some(catalog::catalog_snapshot(snapshot, tenant, table)?))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn block_schema_for<'a>(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    catalog: &'a catalog::CatalogSnapshot<'_>,
+    block: &catalog::BlockMeta,
+) -> Result<Cow<'a, catalog::SchemaVersion>> {
+    if block.schema_version == catalog.schema.version {
+        Ok(Cow::Borrowed(&catalog.schema))
+    } else {
+        Ok(Cow::Owned(catalog::block_schema(
+            snapshot,
+            tenant,
+            table,
+            block.schema_version,
+        )?))
+    }
+}
+
+pub(crate) fn block_column_stats(
+    block: &catalog::BlockMeta,
+    column_id: u32,
+) -> Result<Option<format::ColumnStats>> {
+    let mut entries = block
+        .column_statistics
+        .iter()
+        .filter(|s| s.column_id == column_id);
+    let Some(entry) = entries.next() else {
+        return Ok(None);
+    };
+    if entries.next().is_some() || entry.schema_version != block.schema_version {
+        return Err(invalid("invalid block column statistics"));
+    }
+    format::decode_stats(&entry.payload, block.rows)
+        .map(Some)
+        .map_err(|e| invalid(e.message))
+}
+
+pub(crate) fn read_and_decode_column(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: &catalog::BlockMeta,
+    column_id: u32,
+    kind: &Kind,
+    remaining_budget: usize,
+) -> Result<(Vec<Cell>, usize)> {
+    let reference = block
+        .columns
+        .iter()
+        .find(|c| c.column_id == column_id)
+        .ok_or_else(|| invalid("missing block column"))?;
+    if reference.bytes > remaining_budget as u64 {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "block column read budget exceeded",
+        )));
+    }
+    let encoded = catalog::read_column(
+        snapshot,
+        tenant,
+        table,
+        block.block_id,
+        reference,
+        remaining_budget,
+    )?;
+    if encoded.len() < 32 {
+        return Err(invalid("invalid block column header"));
+    }
+    let uncompressed = u32::from_le_bytes(encoded[24..28].try_into().unwrap()) as usize;
+    let cost = (block.rows as usize)
+        .checked_mul(std::mem::size_of::<Cell>())
+        .and_then(|n| uncompressed.checked_mul(2).and_then(|v| n.checked_add(v)))
+        .and_then(|n| n.checked_add(encoded.len()))
+        .ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "block column budget overflow",
+            ))
+        })?;
+    if cost > remaining_budget {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "block column read budget exceeded",
+        )));
+    }
+    let values = format::decode_column_bounded(
+        kind,
+        block.schema_version,
+        &encoded,
+        remaining_budget - encoded.len(),
+    )
+    .map_err(|e| {
+        if e.code == 1037 {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "block column decode budget exceeded",
+            ))
+        } else {
+            invalid(e.message)
+        }
+    })?;
+    if values.len() != block.rows as usize {
+        return Err(invalid("block column row count mismatch"));
+    }
+    Ok((values, cost))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_column_cell(
+    snapshot: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    block: &catalog::BlockMeta,
+    column_id: u32,
+    kind: &Kind,
+    offset: u32,
+    remaining_budget: usize,
+) -> Result<(Cell, usize)> {
+    let reference = block
+        .columns
+        .iter()
+        .find(|c| c.column_id == column_id)
+        .ok_or_else(|| invalid("missing block column"))?;
+    if reference.bytes > remaining_budget as u64 {
+        return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+            "row read budget exceeded",
+        )));
+    }
+    let bytes = catalog::read_column(
+        snapshot,
+        tenant,
+        table,
+        block.block_id,
+        reference,
+        remaining_budget,
+    )?;
+    let value = format::decode_column_cell_at(
+        kind,
+        block.schema_version,
+        &bytes,
+        block.rows,
+        offset,
+        remaining_budget.saturating_sub(bytes.len()),
+    )
+    .map_err(|e| {
+        if e.code == 1037 {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "row decode budget exceeded",
+            ))
+        } else {
+            invalid(e.message)
+        }
+    })?;
+    Ok((value, bytes.len()))
+}
+
+fn latest_visible_position(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    max_bytes: usize,
+) -> Result<Option<(u64, Position)>> {
+    let start = format::row_position_key(tenant, table, row_id, view.read_seq);
+    let prefix = &start[..start.len() - 8];
+    let mut page = view.snapshot().column_page(prefix, &start, 1)?;
+    let Some(item) = page.next() else {
+        return Ok(None);
+    };
+    let (key, value) = item?;
+    if key.len() != start.len()
+        || key
+            .len()
+            .checked_add(value.len())
+            .is_none_or(|n| n > max_bytes)
+    {
+        return Err(invalid("invalid or oversized row position"));
+    }
+    let seq = !u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+    if seq == 0 || seq > view.read_seq {
+        return Err(invalid("invalid row position sequence"));
+    }
+    Ok(Some((seq, decode(&value)?)))
+}
+
+fn latest_visible_overlay(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    block_id: u64,
+    offset: u32,
+) -> Result<Option<(u64, u64)>> {
+    let start = format::overlay_key(tenant, table, block_id, offset, view.read_seq);
+    let prefix = &start[..start.len() - 8];
+    let mut page = view.snapshot().column_page(prefix, &start, 1)?;
+    let Some(item) = page.next() else {
+        return Ok(None);
+    };
+    let (key, value) = item?;
+    if key.len() != start.len() || value.len() != 8 {
+        return Err(invalid("invalid coverage record"));
+    }
+    let seq = !u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
+    if seq == 0 || seq > view.read_seq {
+        return Err(invalid("invalid coverage sequence"));
+    }
+    let row_id = u64::from_be_bytes(value.as_ref().try_into().unwrap());
+    Ok(Some((seq, row_id)))
+}
+
+fn primary_kinds_for_block(
+    block: &catalog::BlockMeta,
+    schema: &catalog::SchemaVersion,
+) -> Result<Vec<Kind>> {
+    let mut kinds = Vec::with_capacity(block.primary_columns.len());
+    for &col_id in &block.primary_columns {
+        let col = schema
+            .columns
+            .iter()
+            .find(|c| c.id == col_id)
+            .ok_or_else(|| invalid("missing block primary key column"))?;
+        kinds.push(col.field.kind.clone());
+    }
+    Ok(kinds)
+}
+
+fn binary_search_block_indexed(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    catalog: &catalog::CatalogSnapshot<'_>,
+    block: &catalog::BlockMeta,
+    target_key: &[u8],
+    block_budget: usize,
+) -> Result<Option<(u32, u64, u64)>> {
+    let (Some(min_key), Some(max_key)) =
+        (block.min_sort_key.as_deref(), block.max_sort_key.as_deref())
+    else {
+        return Err(invalid("block-indexed block missing sort bounds"));
+    };
+    if target_key < min_key || target_key > max_key {
+        return Ok(None);
+    }
+    if block.primary_columns.len() == 1
+        && let Some(stats) = block_column_stats(block, block.primary_columns[0])?
+        && (!stats.may_intersect(Some((target_key, true)), Some((target_key, true)))
+            || !stats.may_contain(target_key))
+    {
+        return Ok(None);
+    }
+    let schema = block_schema_for(view.snapshot(), tenant, table, catalog, block)?;
+    let pk_kinds = primary_kinds_for_block(block, &schema)?;
+    let mut used = 0usize;
+    let mut pk_cols = Vec::with_capacity(pk_kinds.len());
+    for (&col_id, kind) in block.primary_columns.iter().zip(&pk_kinds) {
+        let remaining = block_budget.checked_sub(used).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "block lookup budget exceeded",
+            ))
+        })?;
+        let (values, cost) = read_and_decode_column(
+            view.snapshot(),
+            tenant,
+            table,
+            block,
+            col_id,
+            kind,
+            remaining,
+        )?;
+        used = used.checked_add(cost).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "block lookup budget overflow",
+            ))
+        })?;
+        pk_cols.push(values);
+    }
+    let key_at = |offset: usize| -> Result<Vec<u8>> {
+        let mut vals = Vec::with_capacity(pk_cols.len());
+        for col in &pk_cols {
+            let cell = &col[offset];
+            if matches!(cell, Cell::Null) {
+                return Err(invalid("NULL primary key in block"));
+            }
+            vals.push(cell.clone());
+        }
+        format::sort_key(&pk_kinds, &vals).map_err(|e| invalid(e.message))
+    };
+    let rows = block.rows as usize;
+    let first_key = key_at(0)?;
+    let last_key = if rows == 1 {
+        first_key.clone()
+    } else {
+        key_at(rows - 1)?
+    };
+    if first_key.as_slice() != min_key || last_key.as_slice() != max_key {
+        return Err(invalid("block primary key bounds mismatch"));
+    }
+    if rows > 1 && first_key >= last_key {
+        return Err(invalid("block primary key order corrupted"));
+    }
+    let found_offset = if target_key == first_key.as_slice() {
+        Some(0usize)
+    } else if target_key == last_key.as_slice() {
+        Some(rows - 1)
+    } else {
+        let mut lo = 0usize;
+        let mut hi = rows - 1;
+        let mut lo_key = first_key;
+        let mut hi_key = last_key;
+        let mut found = None;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mid_key = key_at(mid)?;
+            if mid_key <= lo_key || mid_key >= hi_key {
+                return Err(invalid("block primary key order corrupted"));
+            }
+            match mid_key.as_slice().cmp(target_key) {
+                std::cmp::Ordering::Equal => {
+                    found = Some(mid);
+                    break;
+                }
+                std::cmp::Ordering::Less => {
+                    lo = mid;
+                    lo_key = mid_key;
+                }
+                std::cmp::Ordering::Greater => {
+                    hi = mid;
+                    hi_key = mid_key;
+                }
+            }
+        }
+        found
+    };
+    drop(pk_cols);
+    let Some(offset) = found_offset else {
+        return Ok(None);
+    };
+    let offset_u32 = u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?;
+    let (id_cell, id_cost) = read_column_cell(
+        view.snapshot(),
+        tenant,
+        table,
+        block,
+        format::ROW_ID_COLUMN,
+        &Kind::Uint64,
+        offset_u32,
+        block_budget,
+    )?;
+    let (seq_cell, _) = read_column_cell(
+        view.snapshot(),
+        tenant,
+        table,
+        block,
+        format::BEGIN_SEQ_COLUMN,
+        &Kind::Uint64,
+        offset_u32,
+        block_budget.saturating_sub(id_cost),
+    )?;
+    let (Cell::UInt(row_id), Cell::UInt(begin_seq)) = (id_cell, seq_cell) else {
+        return Err(invalid("invalid hidden block column value"));
+    };
+    if begin_seq == 0 || begin_seq > view.read_seq {
+        return Err(invalid("invalid block row sequence"));
+    }
+    let (Some(min_rid), Some(max_rid)) = (block.min_row_id, block.max_row_id) else {
+        return Err(invalid("block-indexed block missing row ID bounds"));
+    };
+    if row_id < min_rid || row_id > max_rid {
+        return Err(invalid("block row ID outside bounds"));
+    }
+    Ok(Some((offset_u32, row_id, begin_seq)))
+}
+
+fn locate_block_indexed_row(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    row_id: u64,
+    expected_seq: Option<u64>,
+    max_bytes: usize,
+) -> Result<Option<(catalog::BlockMeta, u32, u64)>> {
+    let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)? else {
+        return Ok(None);
+    };
+    if cat.block_indexed_count == 0 {
+        return Ok(None);
+    }
+    let rid_key = format::sort_key_field(&Kind::Uint64, &Cell::UInt(row_id))
+        .map_err(|e| invalid(e.message))?;
+    let mut pages = cat.block_pages();
+    let mut found: Option<(catalog::BlockMeta, u32, u64)> = None;
+    loop {
+        let blocks = pages.next_page(128)?;
+        if blocks.is_empty() {
+            break;
+        }
+        for block in blocks {
+            if !block.block_indexed {
+                continue;
+            }
+            let (Some(min_rid), Some(max_rid)) = (block.min_row_id, block.max_row_id) else {
+                return Err(invalid("block-indexed block missing row ID bounds"));
+            };
+            if row_id < min_rid || row_id > max_rid {
+                continue;
+            }
+            if let Some(stats) = block_column_stats(&block, format::ROW_ID_COLUMN)?
+                && (!stats.may_intersect(Some((&rid_key, true)), Some((&rid_key, true)))
+                    || !stats.may_contain(&rid_key))
+            {
+                continue;
+            }
+            let (ids, _) = read_and_decode_column(
+                view.snapshot(),
+                tenant,
+                table,
+                &block,
+                format::ROW_ID_COLUMN,
+                &Kind::Uint64,
+                max_bytes,
+            )?;
+            let mut matched = None;
+            for (offset, cell) in ids.iter().enumerate() {
+                let Cell::UInt(id) = *cell else {
+                    return Err(invalid("invalid hidden row ID value"));
+                };
+                if id < min_rid || id > max_rid {
+                    return Err(invalid("block row ID outside bounds"));
+                }
+                if id == row_id {
+                    if matched.is_some() {
+                        return Err(invalid("duplicate row ID in block"));
+                    }
+                    matched =
+                        Some(u32::try_from(offset).map_err(|_| invalid("block offset overflow"))?);
+                }
+            }
+            drop(ids);
+            let Some(offset) = matched else {
+                continue;
+            };
+            let (seq_cell, _) = read_column_cell(
+                view.snapshot(),
+                tenant,
+                table,
+                &block,
+                format::BEGIN_SEQ_COLUMN,
+                &Kind::Uint64,
+                offset,
+                max_bytes,
+            )?;
+            let Cell::UInt(begin_seq) = seq_cell else {
+                return Err(invalid("invalid hidden begin sequence value"));
+            };
+            if begin_seq == 0 || begin_seq > view.read_seq {
+                return Err(invalid("invalid block row sequence"));
+            }
+            if expected_seq.is_some_and(|want| want != begin_seq) {
+                continue;
+            }
+            if let Some((_, _, existing_seq)) = &found {
+                if *existing_seq == begin_seq {
+                    return Err(invalid("duplicate block row version"));
+                }
+                if begin_seq > *existing_seq {
+                    found = Some((block, offset, begin_seq));
+                }
+            } else {
+                found = Some((block, offset, begin_seq));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn synthesize_block_indexed_head(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    index: Option<u64>,
+    row_id: u64,
+    expected_seq: u64,
+) -> Result<Option<Head>> {
+    let Some(tx_generation) = catalog::current_generation_in(tx, tenant, table)? else {
+        return Ok(None);
+    };
+    let view = mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot())?;
+    let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+    if cat.generation != tx_generation {
+        return Err(invalid("layout generation changed during row commit"));
+    }
+    let Some((meta, offset, begin_seq)) = locate_block_indexed_row(
+        &view,
+        tenant,
+        table,
+        row_id,
+        Some(expected_seq),
+        crate::types::MAX_SCAN,
+    )?
+    else {
+        return Ok(None);
+    };
+    if begin_seq != expected_seq {
+        return Err(invalid("row version conflict"));
+    }
+    if index.is_none() {
+        return Err(invalid("block-indexed row requires primary index"));
+    }
+    let schema = block_schema_for(view.snapshot(), tenant, table, &cat, &meta)?;
+    let pk_kinds = primary_kinds_for_block(&meta, &schema)?;
+    let mut pk_values = Vec::with_capacity(pk_kinds.len());
+    let mut consumed = 0usize;
+    for (&col_id, kind) in meta.primary_columns.iter().zip(&pk_kinds) {
+        let remaining = crate::types::MAX_SCAN
+            .checked_sub(consumed)
+            .ok_or_else(|| invalid("block primary key read budget exceeded"))?;
+        let (cell, bytes) = read_column_cell(
+            view.snapshot(),
+            tenant,
+            table,
+            &meta,
+            col_id,
+            kind,
+            offset,
+            remaining,
+        )?;
+        if matches!(cell, Cell::Null) {
+            return Err(invalid("NULL primary key in block"));
+        }
+        consumed = consumed.saturating_add(bytes);
+        pk_values.push(cell);
+    }
+    let old_sort_key = format::sort_key(&pk_kinds, &pk_values).map_err(|e| invalid(e.message))?;
+    Ok(Some(Head {
+        begin_seq: expected_seq,
+        sort_key: old_sort_key,
+        deleted: false,
+        blocks: vec![BlockPosition {
+            block: meta.block_id,
+            offset,
+            begin_seq: expected_seq,
+        }],
+    }))
+}
+
+pub(crate) fn lookup_primary_index_only(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
     table: u64,
@@ -471,7 +1060,7 @@ pub(crate) fn lookup(
     key: &[u8],
     max_items: usize,
     max_bytes: usize,
-) -> Result<Option<(u64, u64)>> {
+) -> Result<BTreeMap<u64, (u64, bool)>> {
     let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
     prefix.extend_from_slice(&index.to_be_bytes());
     prefix.extend_from_slice(key);
@@ -485,6 +1074,93 @@ pub(crate) fn lookup(
         let seq = !u64::from_be_bytes(suffix[8..].try_into().unwrap());
         if seq <= view.read_seq && latest.get(&id).is_none_or(|(s, _)| seq > *s) {
             latest.insert(id, (seq, v[0] == 1));
+        }
+    }
+    Ok(latest)
+}
+
+/// Visible index entries for an exact, complete canonical key. SQL uniqueness
+/// must be enforced by the caller under the key lock before committing.
+pub(crate) fn lookup(
+    view: &mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    index: u64,
+    key: &[u8],
+    max_items: usize,
+    max_bytes: usize,
+) -> Result<Option<(u64, u64)>> {
+    let mut latest =
+        lookup_primary_index_only(view, tenant, table, index, key, max_items, max_bytes)?;
+    if !key.is_empty()
+        && let Some(cat) = catalog_if_present(view.snapshot(), tenant, table)?
+        && cat.block_indexed_count != 0
+    {
+        let mut pages = cat.block_pages();
+        loop {
+            let blocks = pages.next_page(128)?;
+            if blocks.is_empty() {
+                break;
+            }
+            for block in blocks {
+                if !block.block_indexed {
+                    continue;
+                }
+                let Some((offset, row_id, begin_seq)) =
+                    binary_search_block_indexed(view, tenant, table, &cat, &block, key, max_bytes)?
+                else {
+                    continue;
+                };
+                if let Some((pos_seq, pos)) =
+                    latest_visible_position(view, tenant, table, row_id, max_bytes)?
+                {
+                    if pos_seq > begin_seq {
+                        if !latest
+                            .get(&row_id)
+                            .is_some_and(|(idx_seq, _)| *idx_seq >= pos_seq)
+                        {
+                            return Err(invalid("missing primary index update for block row"));
+                        }
+                        continue;
+                    }
+                    if pos_seq == begin_seq
+                        && pos
+                            != (Position::Block {
+                                block: block.block_id,
+                                offset,
+                            })
+                    {
+                        return Err(invalid("block row position mismatch"));
+                    }
+                }
+                if let Some((ov_seq, ov_row_id)) =
+                    latest_visible_overlay(view, tenant, table, block.block_id, offset)?
+                {
+                    if ov_row_id != row_id {
+                        return Err(invalid("overlay row identity mismatch"));
+                    }
+                    if ov_seq > begin_seq {
+                        if !latest
+                            .get(&row_id)
+                            .is_some_and(|(idx_seq, _)| *idx_seq >= ov_seq)
+                        {
+                            return Err(invalid(
+                                "missing primary index update for covered block row",
+                            ));
+                        }
+                        continue;
+                    }
+                }
+                match latest.get(&row_id) {
+                    Some(&(idx_seq, _)) if idx_seq > begin_seq => {}
+                    Some(&(idx_seq, _)) if idx_seq == begin_seq => {
+                        return Err(invalid("duplicate primary key version"));
+                    }
+                    _ => {
+                        latest.insert(row_id, (begin_seq, true));
+                    }
+                }
+            }
         }
     }
     let mut found = latest
@@ -504,11 +1180,22 @@ pub(crate) fn position(
     row: u64,
     seq: u64,
 ) -> Result<Position> {
-    let bytes = view
+    if let Some(bytes) = view
         .snapshot()
         .column_get(format::row_position_key(tenant, table, row, seq))?
-        .ok_or_else(|| invalid("missing row position"))?;
-    decode(&bytes)
+    {
+        return decode(&bytes);
+    }
+    if seq <= view.read_seq
+        && let Some((meta, offset, _)) =
+            locate_block_indexed_row(view, tenant, table, row, Some(seq), crate::types::MAX_SCAN)?
+    {
+        return Ok(Position::Block {
+            block: meta.block_id,
+            offset,
+        });
+    }
+    Err(invalid("missing row position"))
 }
 pub(crate) fn hot_row(
     view: &mvcc::ReadView<'_>,
@@ -1001,7 +1688,35 @@ fn encode_sealed_rows(
     rows: &mut [HotRow],
     max_bytes: usize,
 ) -> Result<EncodedSeal> {
+    encode_sealed_rows_with_index(view, block, schema, rows, max_bytes, None)
+}
+
+fn encode_sealed_rows_with_index(
+    view: &mvcc::ReadView<'_>,
+    block: u64,
+    schema: &catalog::SchemaVersion,
+    rows: &mut [HotRow],
+    max_bytes: usize,
+    block_indexed_primary: Option<&[u32]>,
+) -> Result<EncodedSeal> {
     rows.sort_unstable_by(|a, b| a.sort_key.cmp(&b.sort_key).then(a.row_id.cmp(&b.row_id)));
+    let (block_indexed, primary_columns, min_row_id, max_row_id) =
+        if let Some(primary) = block_indexed_primary {
+            if primary.is_empty()
+                || rows.is_empty()
+                || rows.iter().any(|r| r.sort_key.is_empty())
+                || rows.windows(2).any(|w| w[0].sort_key == w[1].sort_key)
+            {
+                return Err(invalid(
+                    "invalid or duplicate primary keys in block-indexed block",
+                ));
+            }
+            let min_rid = rows.iter().map(|r| r.row_id).min().unwrap();
+            let max_rid = rows.iter().map(|r| r.row_id).max().unwrap();
+            (true, primary.to_vec(), Some(min_rid), Some(max_rid))
+        } else {
+            (false, Vec::new(), None, None)
+        };
     let mut columns = Vec::new();
     let mut references = Vec::new();
     let mut column_statistics = Vec::new();
@@ -1071,6 +1786,10 @@ fn encode_sealed_rows(
         schema_version: schema.version,
         rows: rows.len() as u32,
         encoded_bytes: references.iter().map(|r| r.bytes).sum(),
+        block_indexed,
+        primary_columns,
+        min_row_id,
+        max_row_id,
         min_sort_key: Some(rows.first().unwrap().sort_key.clone()),
         max_sort_key: Some(rows.last().unwrap().sort_key.clone()),
         coverage_token: None,
@@ -1106,7 +1825,7 @@ fn encode_sealed_rows(
         .open_table(crate::storage::FORMAT)?
         .get("version")?
         .map(|v| v.value());
-    let ranges = if version == Some(catalog::AUTHORITATIVE_FORMAT_VERSION) {
+    let ranges = if !block_indexed && version == Some(catalog::AUTHORITATIVE_FORMAT_VERSION) {
         objects.persist_v1(block, &inputs, object_budget)?
     } else {
         objects.persist(block, &inputs, object_budget)?
@@ -1265,10 +1984,86 @@ pub(crate) struct CompactCandidate {
     generation: u64,
     schema: catalog::SchemaVersion,
     blocks: Vec<catalog::BlockMeta>,
-    selected: std::collections::BTreeSet<u64>,
+    selected: BTreeSet<u64>,
+    block_indexed: bool,
+    observed_token: u64,
+    observed_unheaded: BTreeSet<u64>,
     observed: ObservedRows,
     rows: Vec<HotRow>,
     output: Option<EncodedSeal>,
+}
+
+type CompactGroup = (bool, Vec<u32>, BTreeSet<u64>);
+type CompactGroupKey = (bool, Vec<u32>);
+
+#[derive(Default)]
+struct CompactGroupAcc {
+    rows: usize,
+    bytes: usize,
+    mem: usize,
+    count: usize,
+    selected: BTreeSet<u64>,
+}
+
+fn compact_block_memory_estimate(block: &catalog::BlockMeta) -> Option<usize> {
+    let rows = block.rows as usize;
+    let encoded = usize::try_from(block.encoded_bytes).ok()?;
+    let cells = rows
+        .checked_mul(block.columns.len())?
+        .checked_mul(std::mem::size_of::<Cell>())?;
+    let payload = encoded.checked_mul(3)?;
+    let meta = rows.checked_mul(128)?;
+    cells.checked_add(payload)?.checked_add(meta)
+}
+
+fn select_compact_group(
+    blocks: &[catalog::BlockMeta],
+    schema_version: u64,
+    min_blocks: usize,
+    budget: &SealBudget,
+) -> Option<CompactGroup> {
+    let mut groups: BTreeMap<CompactGroupKey, CompactGroupAcc> = BTreeMap::new();
+    for b in blocks {
+        if b.schema_version != schema_version {
+            continue;
+        }
+        let Some(mem) = compact_block_memory_estimate(b) else {
+            continue;
+        };
+        let key = (b.block_indexed, b.primary_columns.clone());
+        let entry = groups.entry(key).or_default();
+        let Some(next_rows) = entry.rows.checked_add(b.rows as usize) else {
+            continue;
+        };
+        let Some(next_bytes) = entry
+            .bytes
+            .checked_add(usize::try_from(b.encoded_bytes).unwrap_or(usize::MAX))
+        else {
+            continue;
+        };
+        let Some(next_mem) = entry.mem.checked_add(mem) else {
+            continue;
+        };
+        if next_rows <= budget.max_rows
+            && next_bytes <= budget.max_bytes / 2
+            && next_mem <= budget.max_bytes
+        {
+            entry.rows = next_rows;
+            entry.bytes = next_bytes;
+            entry.mem = next_mem;
+            entry.count += 1;
+            entry.selected.insert(b.block_id);
+        }
+    }
+    groups
+        .into_iter()
+        .find_map(|((block_indexed, primary_columns), acc)| {
+            (acc.selected.len() >= min_blocks).then_some((
+                block_indexed,
+                primary_columns,
+                acc.selected,
+            ))
+        })
 }
 
 /// Select small blocks and build their replacement from one physical snapshot.
@@ -1289,6 +2084,7 @@ pub(crate) fn prepare_compact(
         return Err(invalid("invalid compact budget"));
     }
     let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+    let observed_token = token(view.snapshot().column_get(token_key(tenant, table))?)?;
     let mut pages = cat.block_pages();
     let mut blocks = Vec::new();
     loop {
@@ -1306,30 +2102,27 @@ pub(crate) fn prepare_compact(
     if blocks.iter().any(|b| b.block_id == block) {
         return Err(invalid("block ID reused"));
     }
-    let mut selected = std::collections::BTreeSet::new();
-    let (mut row_count, mut bytes) = (0usize, 0usize);
-    for b in &blocks {
-        let Some(next_rows) = row_count.checked_add(b.rows as usize) else {
-            break;
-        };
-        let Some(next_bytes) =
-            bytes.checked_add(usize::try_from(b.encoded_bytes).unwrap_or(usize::MAX))
-        else {
-            break;
-        };
-        if b.schema_version == cat.schema.version
-            && next_rows <= budget.max_rows
-            && next_bytes <= budget.max_bytes / 2
-        {
-            selected.insert(b.block_id);
-            row_count = next_rows;
-            bytes = next_bytes;
+    let Some((block_indexed, primary_columns, selected)) =
+        select_compact_group(&blocks, cat.schema.version, min_blocks, &budget)
+    else {
+        return Ok(None);
+    };
+    let mut primary_positions = Vec::new();
+    let mut primary_kinds = Vec::new();
+    if block_indexed {
+        for &col_id in &primary_columns {
+            let pos = cat
+                .schema
+                .columns
+                .iter()
+                .position(|c| c.id == col_id)
+                .ok_or_else(|| invalid("missing compact primary key column"))?;
+            primary_positions.push(pos);
+            primary_kinds.push(cat.schema.columns[pos].field.kind.clone());
         }
     }
-    if selected.len() < min_blocks {
-        return Ok(None);
-    }
     let mut observed = ObservedRows::new();
+    let mut observed_unheaded = BTreeSet::new();
     let mut rows = Vec::new();
     let mut used = 0usize;
     for b in blocks.iter().filter(|b| selected.contains(&b.block_id)) {
@@ -1433,6 +2226,78 @@ pub(crate) fn prepare_compact(
                         }
                     })
             };
+            if block_indexed {
+                if seq == 0 || seq > view.read_seq {
+                    return Err(invalid("invalid compact block row sequence"));
+                }
+                if !matches!(
+                    (b.min_row_id, b.max_row_id),
+                    (Some(min), Some(max)) if min <= id && id <= max
+                ) {
+                    return Err(invalid("compact block row ID outside bounds"));
+                }
+                match bounded(head_key(tenant, table, id))? {
+                    None => {
+                        if bounded(format::row_position_key(tenant, table, id, seq))?.is_some() {
+                            return Err(invalid("unexpected row position without head"));
+                        }
+                        if latest_visible_overlay(view, tenant, table, b.block_id, offset as u32)?
+                            .is_some()
+                        {
+                            return Err(invalid("unexpected overlay without head"));
+                        }
+                        used = used
+                            .checked_add(64)
+                            .filter(|n| *n <= budget.max_bytes)
+                            .ok_or_else(budget_error)?;
+                        if observed.contains_key(&id) || !observed_unheaded.insert(id) {
+                            return Err(invalid("duplicate compact row version"));
+                        }
+                        let row_cells: Vec<Cell> =
+                            columns[2..].iter().map(|c| c[offset].clone()).collect();
+                        let pk_values: Vec<Cell> = primary_positions
+                            .iter()
+                            .map(|&pos| row_cells[pos].clone())
+                            .collect();
+                        if pk_values.iter().any(|v| matches!(v, Cell::Null)) {
+                            return Err(invalid("NULL primary key in compact block"));
+                        }
+                        let sort_key = format::sort_key(&primary_kinds, &pk_values)
+                            .map_err(|e| invalid(e.message))?;
+                        rows.push(HotRow {
+                            row_id: id,
+                            begin_seq: seq,
+                            sort_key,
+                            row: Some(row_cells),
+                        });
+                    }
+                    Some(head_bytes) => {
+                        let head: Head = decode(&head_bytes)?;
+                        let metadata_cost = head_bytes
+                            .len()
+                            .checked_mul(3)
+                            .and_then(|n| n.checked_add(128))
+                            .ok_or_else(budget_error)?;
+                        used = used
+                            .checked_add(metadata_cost)
+                            .filter(|n| *n <= budget.max_bytes)
+                            .ok_or_else(budget_error)?;
+                        if observed_unheaded.contains(&id) {
+                            return Err(invalid("duplicate compact row version"));
+                        }
+                        if !head.deleted && head.begin_seq <= seq {
+                            return Err(invalid("invalid head version for block-indexed row"));
+                        }
+                        let entry = observed
+                            .entry(id)
+                            .or_insert_with(|| (head_bytes.clone(), Vec::new()));
+                        if entry.0 != head_bytes {
+                            return Err(invalid("duplicate compact row version"));
+                        }
+                    }
+                }
+                continue;
+            }
             let head_bytes = bounded(head_key(tenant, table, id))?
                 .ok_or_else(|| invalid("missing compact row head"))?;
             let head: Head = decode(&head_bytes)?;
@@ -1476,12 +2341,13 @@ pub(crate) fn prepare_compact(
     let output = if rows.is_empty() {
         None
     } else {
-        Some(encode_sealed_rows(
+        Some(encode_sealed_rows_with_index(
             view,
             block,
             &cat.schema,
             &mut rows,
             budget.max_bytes,
+            block_indexed.then_some(primary_columns.as_slice()),
         )?)
     };
     Ok(Some(CompactCandidate {
@@ -1491,6 +2357,9 @@ pub(crate) fn prepare_compact(
         schema: cat.schema,
         blocks,
         selected,
+        block_indexed,
+        observed_token,
+        observed_unheaded,
         observed,
         rows,
         output,
@@ -1534,6 +2403,20 @@ pub(crate) fn publish_compact(
                 }
             }
         }
+        if candidate.block_indexed {
+            let current_token =
+                token(tx.column_lock(token_key(candidate.tenant, candidate.table))?)?;
+            if current_token != candidate.observed_token {
+                for &id in &candidate.observed_unheaded {
+                    if tx
+                        .column_get(head_key(candidate.tenant, candidate.table, id))?
+                        .is_some()
+                    {
+                        return Err(invalid("compact row changed"));
+                    }
+                }
+            }
+        }
         if let Some((meta, locations, _)) = &candidate.output {
             catalog::mark_object_block(tx, candidate.tenant, candidate.table, meta.block_id)?;
             for (id, location) in locations {
@@ -1553,7 +2436,9 @@ pub(crate) fn publish_compact(
                 encode(&head)?,
             )?;
         }
-        if let Some((meta, _, _)) = &candidate.output {
+        if !candidate.block_indexed
+            && let Some((meta, _, _)) = &candidate.output
+        {
             for (offset, row) in candidate.rows.iter().enumerate() {
                 let key = head_key(candidate.tenant, candidate.table, row.row_id);
                 let mut head: Head = decode(
@@ -1619,33 +2504,49 @@ pub(crate) fn try_compact_table(
     }
     // Avoid durably reserving identities on every poll when no bounded group fits.
     let mut pages = cat.block_pages();
-    let (mut count, mut rows, mut bytes) = (0usize, 0usize, 0usize);
+    let mut groups: BTreeMap<CompactGroupKey, CompactGroupAcc> = BTreeMap::new();
+    let mut ready = false;
     loop {
         let page = pages.next_page(1)?;
         let Some(meta) = page.into_iter().next() else {
             break;
         };
-        let Some(next_rows) = rows.checked_add(meta.rows as usize) else {
-            break;
+        if meta.schema_version != cat.schema.version {
+            continue;
+        }
+        let Some(mem) = compact_block_memory_estimate(&meta) else {
+            continue;
         };
-        let Some(next_bytes) =
-            bytes.checked_add(usize::try_from(meta.encoded_bytes).unwrap_or(usize::MAX))
+        let entry = groups
+            .entry((meta.block_indexed, meta.primary_columns))
+            .or_default();
+        let Some(next_rows) = entry.rows.checked_add(meta.rows as usize) else {
+            continue;
+        };
+        let Some(next_bytes) = entry
+            .bytes
+            .checked_add(usize::try_from(meta.encoded_bytes).unwrap_or(usize::MAX))
         else {
-            break;
+            continue;
         };
-        if meta.schema_version == cat.schema.version
-            && next_rows <= budget.max_rows
+        let Some(next_mem) = entry.mem.checked_add(mem) else {
+            continue;
+        };
+        if next_rows <= budget.max_rows
             && next_bytes <= budget.max_bytes / 2
+            && next_mem <= budget.max_bytes
         {
-            count += 1;
-            rows = next_rows;
-            bytes = next_bytes;
-            if count >= min_blocks {
+            entry.count += 1;
+            entry.rows = next_rows;
+            entry.bytes = next_bytes;
+            entry.mem = next_mem;
+            if entry.count >= min_blocks {
+                ready = true;
                 break;
             }
         }
     }
-    if count < min_blocks {
+    if !ready {
         return Ok(None);
     }
     let Some(reservation) = db.try_begin_write()? else {
@@ -1671,8 +2572,7 @@ pub(crate) fn try_compact_table(
 
 /// Locate the newest version visible in this snapshot, including tombstones.
 /// Uses the descending-sequence RowPosition index and examines at most one
-/// record. The caller must charge the returned key/value and RocksDB iterator
-/// scratch separately; max_bytes rejects oversized position records.
+/// record, plus block-indexed blocks whose row_id range covers this row.
 pub(crate) fn visible_version(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -1680,27 +2580,25 @@ pub(crate) fn visible_version(
     row_id: u64,
     max_bytes: usize,
 ) -> Result<Option<u64>> {
-    let start = format::row_position_key(tenant, table, row_id, view.read_seq);
-    let prefix = &start[..start.len() - 8];
-    let mut page = view.snapshot().column_page(prefix, &start, 1)?;
-    let Some(item) = page.next() else {
-        return Ok(None);
-    };
-    let (key, value) = item?;
-    if key.len() != start.len()
-        || key
-            .len()
-            .checked_add(value.len())
-            .is_none_or(|n| n > max_bytes)
-    {
-        return Err(invalid("invalid or oversized row position"));
+    let pos = latest_visible_position(view, tenant, table, row_id, max_bytes)?;
+    let block = locate_block_indexed_row(view, tenant, table, row_id, None, max_bytes)?;
+    match (pos, block) {
+        (Some((pos_seq, pos_val)), Some((meta, offset, blk_seq))) => {
+            if pos_seq == blk_seq
+                && pos_val
+                    != (Position::Block {
+                        block: meta.block_id,
+                        offset,
+                    })
+            {
+                return Err(invalid("block row position mismatch"));
+            }
+            Ok(Some(pos_seq.max(blk_seq)))
+        }
+        (Some((pos_seq, _)), None) => Ok(Some(pos_seq)),
+        (None, Some((_, _, blk_seq))) => Ok(Some(blk_seq)),
+        (None, None) => Ok(None),
     }
-    let seq = !u64::from_be_bytes(key[prefix.len()..].try_into().unwrap());
-    if seq == 0 || seq > view.read_seq {
-        return Err(invalid("invalid row position sequence"));
-    }
-    let _: Position = decode(&value)?;
-    Ok(Some(seq))
 }
 
 /// Fetch a specific logical row version through its snapshot-local location.
@@ -1732,88 +2630,104 @@ pub(crate) fn read_version_projected(
     if seq > view.read_seq {
         return Err(invalid("row version not visible to view"));
     }
-    match position(view, tenant, table, row_id, seq)? {
-        Position::Hot { key } => Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
-            .0
-            .row),
-        Position::Block { block, offset } => {
-            let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
-            let mut pages = cat.block_pages();
-            let meta = loop {
-                let p = pages.next_page(1)?;
-                let Some(b) = p.into_iter().next() else {
-                    return Err(invalid("missing block for row position"));
-                };
-                if b.block_id == block {
-                    break b;
-                }
-            };
-            if offset >= meta.rows || meta.schema_version != cat.schema.version {
-                return Err(invalid("invalid row block offset or schema"));
+    let (meta, offset, cat) = if let Some(bytes) = view
+        .snapshot()
+        .column_get(format::row_position_key(tenant, table, row_id, seq))?
+    {
+        match decode::<Position>(&bytes)? {
+            Position::Hot { key } => {
+                return Ok(read_hot_key(view, tenant, table, row_id, seq, key, budget)?
+                    .0
+                    .row);
             }
-            let mut consumed = 0usize;
-            let mut load = |id, kind: &Kind| -> Result<Cell> {
-                let r = meta
-                    .columns
-                    .iter()
-                    .find(|r| r.column_id == id)
-                    .ok_or_else(|| invalid("missing row column"))?;
-                let remaining = budget.checked_sub(consumed).ok_or_else(|| {
-                    io::Error::other(crate::types::GenerationBudgetExceeded(
-                        "row read budget exceeded",
-                    ))
-                })?;
-                if r.bytes > remaining as u64 {
-                    return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
-                        "row read budget exceeded",
-                    )));
-                }
-                let bytes =
-                    catalog::read_column(view.snapshot(), tenant, table, block, r, remaining)?;
-                #[cfg(test)]
-                POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().push(id));
-                consumed = consumed.checked_add(bytes.len()).ok_or_else(|| {
-                    io::Error::other(crate::types::GenerationBudgetExceeded(
-                        "row read budget overflow",
-                    ))
-                })?;
-                let value = format::decode_column_cell_at(
-                    kind,
-                    meta.schema_version,
-                    &bytes,
-                    meta.rows,
-                    offset,
-                    budget.saturating_sub(consumed),
-                )
-                .map_err(|e| {
-                    if e.code == 1037 {
-                        io::Error::other(crate::types::GenerationBudgetExceeded(
-                            "row decode budget exceeded",
-                        ))
-                    } else {
-                        invalid(e.message)
+            Position::Block { block, offset } => {
+                let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+                let mut pages = cat.block_pages();
+                let meta = loop {
+                    let p = pages.next_page(1)?;
+                    let Some(b) = p.into_iter().next() else {
+                        return Err(invalid("missing block for row position"));
+                    };
+                    if b.block_id == block {
+                        break b;
                     }
-                })?;
-                Ok(value)
-            };
-            if load(format::ROW_ID_COLUMN, &Kind::Uint64)? != Cell::UInt(row_id)
-                || load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)? != Cell::UInt(seq)
-            {
-                return Err(invalid("row block identity mismatch"));
+                };
+                (meta, offset, cat)
             }
-            let mut result = Vec::new();
-            for (i, col) in cat.schema.columns.iter().enumerate() {
-                result.push(
-                    if projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)) {
-                        load(col.id, &col.field.kind)?
-                    } else {
-                        Cell::Null
-                    },
-                );
-            }
-            Ok(Some(result))
         }
+    } else {
+        let Some((meta, offset, _)) =
+            locate_block_indexed_row(view, tenant, table, row_id, Some(seq), budget)?
+        else {
+            return Err(invalid("missing row position"));
+        };
+        let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
+        (meta, offset, cat)
+    };
+    let block = meta.block_id;
+    if offset >= meta.rows || meta.schema_version != cat.schema.version {
+        return Err(invalid("invalid row block offset or schema"));
     }
+    let mut consumed = 0usize;
+    let mut load = |id, kind: &Kind| -> Result<Cell> {
+        let r = meta
+            .columns
+            .iter()
+            .find(|r| r.column_id == id)
+            .ok_or_else(|| invalid("missing row column"))?;
+        let remaining = budget.checked_sub(consumed).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "row read budget exceeded",
+            ))
+        })?;
+        if r.bytes > remaining as u64 {
+            return Err(io::Error::other(crate::types::GenerationBudgetExceeded(
+                "row read budget exceeded",
+            )));
+        }
+        let bytes = catalog::read_column(view.snapshot(), tenant, table, block, r, remaining)?;
+        #[cfg(test)]
+        POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().push(id));
+        consumed = consumed.checked_add(bytes.len()).ok_or_else(|| {
+            io::Error::other(crate::types::GenerationBudgetExceeded(
+                "row read budget overflow",
+            ))
+        })?;
+        let value = format::decode_column_cell_at(
+            kind,
+            meta.schema_version,
+            &bytes,
+            meta.rows,
+            offset,
+            budget.saturating_sub(consumed),
+        )
+        .map_err(|e| {
+            if e.code == 1037 {
+                io::Error::other(crate::types::GenerationBudgetExceeded(
+                    "row decode budget exceeded",
+                ))
+            } else {
+                invalid(e.message)
+            }
+        })?;
+        Ok(value)
+    };
+    if load(format::ROW_ID_COLUMN, &Kind::Uint64)? != Cell::UInt(row_id)
+        || load(format::BEGIN_SEQ_COLUMN, &Kind::Uint64)? != Cell::UInt(seq)
+    {
+        return Err(invalid("row block identity mismatch"));
+    }
+    let mut result = Vec::new();
+    for (i, col) in cat.schema.columns.iter().enumerate() {
+        result.push(
+            if projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)) {
+                load(col.id, &col.field.kind)?
+            } else {
+                Cell::Null
+            },
+        );
+    }
+    Ok(Some(result))
 }
 
 #[cfg(test)]

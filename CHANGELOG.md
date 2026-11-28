@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-28 — 紧凑批次按需位图/定宽 DATE·DECIMAL 向量过滤与聚合、纯块级索引冷块（Format 86）与流式 `LOAD DATA` 直写 `MOBJ v2`（第十七轮合流）
+
+- Added/Changed（向量执行与内存列数据面）：行存/列存 `DataBatch` 全部列向量转为按需 `Option<Bitmask>`（维持既有 JSON 与 packed 格式兼容）；`DATE`（`0000-01-01..9999-12-31` 定宽 `i32` 天数，保留非常规旧文本回退）与 1–38 位 `DECIMAL`（`i64`/`i128` 定标系数，宽小数与溢出自动回退）定宽化；`MCOL` 数值/日期/小数直接解码并在 `read.rs::ScanColumn::payload` 补齐 `DateDays`（10B）与旧 `Date`/文本变体的内存预算计费；扩展安全向量列过滤（Int/UInt/Float/Date/Decimal/Text 与 NULL）及全局/双键分组批量聚合（`COUNT`/`SUM`/`AVG`/`MIN`/`MAX` 及线性/乘加 Decimal 聚合，含 60,000 行冷块标量等价验证）。
+- Added/Changed（Format 86 纯块级索引与流式 `LOAD DATA` 直写 `MOBJ v2`）：新增 `storage/column_engine/bulk_load.rs`，对自动提交普通文本 `LOAD DATA [LOCAL] INFILE`（非临时列存表、无外键/依赖表、无二级索引、标量单列/复合主键、非 `IGNORE`/`REPLACE`/`ON DUPLICATE KEY`）流式分块（单块上限 `8192` 行 / `16 MiB`，单次上限 `16,384` 块）直写不可变 `MOBJ v2`，零逐行 RocksDB 键；首次发布 `block_indexed` 冷块时由 `Publisher::publish_bulk_in` 原子升级至 Format 86（兼容 84/85 旧库，旧 reader fail-closed 拒绝 86）；`layout.rs` 支持块级范围/单列 Bloom 裁剪 + 块内有序主键二分点查、首次 `UPDATE`/`DELETE`/改主键保留旧快照 MVCC、同类分组 `compact` 与 GC 物理回收，失败/取消/`1062`/`Rejected` 立即清理未发布孤儿 `.mobj`，`Unknown` 保留对象并停机保护。
+- Validation：合流 `ccc8fd0`（反特判静态门禁与 5 层执行守护）+ `c1cfb81` + `f0bc5b0` + `64f7e1d` + `read.rs` `DateDays` 预算修复与单测后，在本地 `main` 运行完整 `make inventory`（零模块依赖环 + 内核生产代码反特判检查通过）与 `RUST_TEST_THREADS=1 make check`（Python 36 项、格式、严格 Clippy、Rust 全量测试、release 构建、Go `-race`/`vet` 与 `./bin/mors version`），日志见 `round-17b/integration/make-check.log`。
+- Limitations：`bulk_load` 的 256 MiB 元数据上限目前仅覆盖已追踪的暂存元数据，尚未完整覆盖读取旧目录、反序列化和发布峰值副本（后续需在 `rocks/column_space.rs` 补齐按剩余预算借用读取与全阶段预留）；`FLOAT`（32 位）比较与部分表达式仍回退标量路径；显式事务/带二级索引/外键/冲突改写导入回退既有路径；不声明真实断电、满盘或分布式 HA 验证完成。
+
 ### 2026-11-28 — 反特判静态门禁、统一执行观测开关与 5 层通用机制守护套件
 
 - Added：扩展 `scripts/code_inventory.py` 对 `crates/kernel/src/` 非测试生产代码（自动排除 `*_tests.rs`、`tests.rs`、`bin/`、注释及 `#[cfg(test)]` 条目/语句）执行 benchmark 专属表名、列名与查询号特判静态拦截，并在 `scripts/test_code_inventory.py` 补全正反例单测。
@@ -3377,10 +3384,4 @@
 
 - Changed：行存派生批次向量采用按需空值位图，并维持原 JSON 与 packed 编码；有符号整型过滤和 JOIN 直接读取位图。MCOL 固定列直接解码避免构造中间列值。
 - Validation：具体测试及门禁结果见 round-16b `compact-batch-v2/RESULT.md`，尚未通过的项目不视为已验证。
-- Limitations：选择向量、冷块端到端延迟物化、日期定宽及通用向量聚合尚未完成；保留旧有符号列接口，调用该接口时会按需生成布尔切片。不声明新增持久化能力或性能收益。
-
-### 2026-11-28 — 第十七轮向量候选（未验收）
-
-- Added/Changed：批次 DATE 和最高 38 位 DECIMAL 使用可回退的定宽内存表示；MCOL 日期与小数直解，扩展安全的向量过滤及整数、浮点、Decimal 批量聚合，保留旧块编码和标量回退。
-- Validation：日期全范围逐日往返、旧格式及过滤定向测试、分组与全局 Decimal 聚合与标量对照已运行；完整验收、最终版本门禁和完整 60,000 行 Decimal 冷块验收以本轮交付记录为准。
-- Limitations：此为未完成候选；冷块 DATE 投影的预算计费需要 `read.rs` 独占负责人协调，FLOAT（32 位）比较及部分过滤与算术表达式仍回退标量路径，不据此声明兼容性或性能提升。
+- Limitations：后续定宽 DATE/DECIMAL 向量执行与 Format 86 块级批量导入见文首第十七轮合流条目。
