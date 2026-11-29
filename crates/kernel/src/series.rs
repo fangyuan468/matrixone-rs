@@ -280,6 +280,23 @@ pub(crate) enum Plan {
 }
 
 impl Source<'_> {
+    /// Only literal integer ranges can be detached from the statement view.
+    pub(crate) fn independent_integer_arguments(&self) -> bool {
+        fn literal(expr: &Expr) -> bool {
+            match expr {
+                Expr::Value(Value::Number(_, _)) => true,
+                Expr::UnaryOp {
+                    op: UnaryOperator::Plus | UnaryOperator::Minus,
+                    expr,
+                } => {
+                    matches!(expr.as_ref(), Expr::Value(Value::Number(_, _)))
+                }
+                _ => false,
+            }
+        }
+        self.kind == SourceKind::Series && self.args.iter().all(|arg| literal(arg))
+    }
+
     pub(crate) fn preserve_column(&mut self, table: &TableWithJoins) {
         if self.kind != SourceKind::Unnest {
             return;
@@ -689,6 +706,46 @@ impl Source<'_> {
 }
 
 impl Plan {
+    pub(crate) fn integer_fits_i32(&self) -> bool {
+        self.integer_fits(i128::from(i32::MIN), i128::from(i32::MAX))
+    }
+
+    pub(crate) fn integer_fits_float32_exact(&self) -> bool {
+        self.integer_fits(-(1 << 24), 1 << 24)
+    }
+
+    pub(crate) fn integer_fits_decimal(&self, precision: usize, scale: usize) -> bool {
+        if !(1..=65).contains(&precision) || scale > precision {
+            return false;
+        }
+        // The source is already restricted to i32; ten integer digits cover it.
+        let limit = 10_i128.pow((precision - scale).min(10) as u32);
+        self.integer_fits(1 - limit, limit - 1)
+    }
+
+    pub(crate) fn integer_fits_varchar(&self, width: usize) -> bool {
+        let Self::Integer(range) = self else {
+            return false;
+        };
+        if range.len == 0 {
+            return true;
+        }
+        let first = i128::from(range.start);
+        let last = first + i128::from(range.step) * (range.len - 1) as i128;
+        first.to_string().len() <= width && last.to_string().len() <= width
+    }
+
+    fn integer_fits(&self, min: i128, max: i128) -> bool {
+        let Self::Integer(range) = self else {
+            return false;
+        };
+        if range.len == 0 {
+            return true;
+        }
+        let last = i128::from(range.start) + i128::from(range.step) * (range.len - 1) as i128;
+        (min..=max).contains(&i128::from(range.start)) && (min..=max).contains(&last)
+    }
+
     pub(crate) fn for_each(
         &self,
         cancel: &AtomicBool,

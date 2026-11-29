@@ -1075,6 +1075,13 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
     })
     .map_err(|error| Error::new(1105, "HY000", format!("commit rejected: {error}")))?;
     if !has_rows {
+        #[cfg(test)]
+        if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT") {
+            std::fs::write(path, b"ready").map_err(storage)?;
+            loop {
+                std::thread::park();
+            }
+        }
         return tx
             .commit()
             .map_err(|e| storage(format!("commit outcome unknown: {e}")));
@@ -1345,11 +1352,37 @@ impl Session {
         if !prepare
             && self.engine.column_candidate
             && self.transaction.is_some()
-            && matches!(&command, crate::sql::Command::Create(create, ..) if !create.temporary)
+            && let crate::sql::Command::Create(create, options, inferred, wide_start, _) = &command
+            && !create.temporary
         {
-            return Err(Error::unsupported(
-                "column table creation in an explicit transaction is not implemented",
-            ));
+            if create.query.is_some()
+                || create.like.is_some()
+                || create.clone.is_some()
+                || inferred.is_some()
+                || wide_start.is_some()
+                || create.auto_increment_offset.is_some()
+                || create.constraints.iter().any(|constraint| {
+                    matches!(
+                        constraint,
+                        sqlparser::ast::TableConstraint::ForeignKey { .. }
+                    )
+                })
+            {
+                return Err(Error::unsupported(
+                    "column table creation in an explicit transaction is not implemented for this schema",
+                ));
+            }
+            let schema = crate::schema::schema(create, true, options)?;
+            if schema.primary.len() != 1
+                || !schema.fields[schema.primary[0]].kind.is_integer()
+                || !schema.indexes.is_empty()
+                || !schema.foreign_keys.is_empty()
+                || schema.fields.iter().any(|field| field.auto_increment)
+            {
+                return Err(Error::unsupported(
+                    "column table creation in an explicit transaction is not implemented for this schema",
+                ));
+            }
         }
         if !prepare
             && self.engine.column_candidate
@@ -1443,6 +1476,32 @@ impl Session {
                 return Err(Error::unsupported(
                     "only persistent INSERT, UPDATE, DELETE and LOAD are supported while column savepoints are active",
                 ));
+            }
+            if !prepare && !temporary && self.engine.column_candidate && self.transaction.is_some()
+            {
+                let object = match &command {
+                    crate::sql::Command::CreateIndex(object, ..)
+                    | crate::sql::Command::DropIndex(object, ..)
+                    | crate::sql::Command::Alter(object, ..) => Some(object),
+                    _ => None,
+                };
+                if let Some(object) = object {
+                    let name = crate::schema::table_name(object, &self.database)?;
+                    let private_new = self.with_view(|view| {
+                        let _access = view.column_access();
+                        match view.column_table(&name)? {
+                            Some((tenant, schema)) => {
+                                view.private_new_column_table(&name, tenant, &schema)
+                            }
+                            None => Ok(false),
+                        }
+                    })?;
+                    if private_new {
+                        return Err(Error::unsupported(
+                            "column lifecycle DDL requires autocommit",
+                        ));
+                    }
+                }
             }
             if !prepare && !temporary {
                 if self.isolation == TransactionIsolation::ReadCommitted {
@@ -1549,6 +1608,7 @@ impl Session {
             scope_columns: None,
             exists_only: false,
             evaluation_cache: None,
+            validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: Some(&spill_budget),
         };
         let drops_current = !prepare
@@ -1919,7 +1979,11 @@ impl Session {
                             )
                             .map(|(reply, _)| reply);
                         }
-                        let subqueries = subquery::Execution::new(self, &view, context);
+                        let subqueries = if prepare {
+                            subquery::Execution::new(self, &view, context)
+                        } else {
+                            subquery::Execution::for_select(self, &view, context)
+                        };
                         let context = EvalContext {
                             subqueries: Some(&subqueries),
                             ..context
@@ -2347,19 +2411,23 @@ impl Session {
                         Ok(reply)
                     }
                 } else {
-                    let (tx, _permit) = if let Some(logical) = statement_logical {
-                        self.engine.write_wait(
-                            &self.cancel,
-                            self.lock_wait_timeout,
-                            logical,
-                            statement_shared,
-                        )?
-                    } else {
-                        self.engine.write_with_policy(
-                            self.isolation,
-                            &self.cancel,
-                            self.lock_wait_timeout,
-                        )?
+                    // Drop the native transaction before releasing the write permit on error.
+                    let (_permit, tx) = {
+                        let (tx, permit) = if let Some(logical) = statement_logical {
+                            self.engine.write_wait(
+                                &self.cancel,
+                                self.lock_wait_timeout,
+                                logical,
+                                statement_shared,
+                            )?
+                        } else {
+                            self.engine.write_with_policy(
+                                self.isolation,
+                                &self.cancel,
+                                self.lock_wait_timeout,
+                            )?
+                        };
+                        (permit, tx)
                     };
                     self.invalidate_temporary()?;
                     let temporary = self
@@ -2432,16 +2500,61 @@ impl Session {
                     )
                     .then(|| view.column_access())
                     .flatten();
-                    let (command, selected_rows) = insert_select::materialize(
-                        self,
-                        command,
-                        &view,
-                        context,
-                        false,
-                        &load_variables,
-                    )?;
-                    let creator = view_creator(&command, &view, self.principal.as_ref())?;
                     'persistent_write: {
+                        let source = if matches!(command, crate::sql::Command::Insert(..)) {
+                            insert_select::source(&command).and_then(|query| {
+                                derived_query::independent_source(self, query, &view, context)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(source) = source
+                            && let Some(plan) = crate::write::column_bulk_stream_candidate(
+                                &command,
+                                source.width(),
+                                source.integer_plan(),
+                                &tx,
+                                &view,
+                                context,
+                            )?
+                        {
+                            drop(_load_access);
+                            drop(subqueries);
+                            drop(_ddl_access);
+                            drop(_view_access);
+                            let reply = crate::write::execute_column_bulk_stream(
+                                plan,
+                                command,
+                                tx,
+                                generation_context,
+                                &self.cancel,
+                                &self.engine.sequences,
+                                |consume| {
+                                    let mut batch = Vec::new();
+                                    source.execute(generation_context, &self.cancel, &mut |row| {
+                                        batch.push(row);
+                                        if batch.len() == crate::storage::column_layout::bulk_load::BLOCK_MAX_ROWS {
+                                            consume(std::mem::take(&mut batch))?;
+                                        }
+                                        Ok(true)
+                                    })?;
+                                    if !batch.is_empty() {
+                                        consume(batch)?;
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                            break 'persistent_write Ok(reply);
+                        }
+                        let (command, selected_rows) = insert_select::materialize(
+                            self,
+                            command,
+                            &view,
+                            context,
+                            false,
+                            &load_variables,
+                        )?;
+                        let creator = view_creator(&command, &view, self.principal.as_ref())?;
                         let generation_plan = crate::write::generation_load_candidate(
                             &command,
                             &selected_rows,

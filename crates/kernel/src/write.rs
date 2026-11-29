@@ -14,6 +14,11 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CANCEL_AFTER_COLUMN_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn history_drop_error(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::Unsupported {
         Error::unsupported(error.to_string())
@@ -949,6 +954,15 @@ pub(crate) fn column_bulk_load_candidate(
     if !matches!(input, Some(WriteInput::TextLoad(_))) {
         return Ok(None);
     }
+    column_bulk_target(command, tx, view, context)
+}
+
+fn column_bulk_target(
+    command: &Command,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<ColumnBulkLoad>> {
     let Command::Insert(insert, _) = command else {
         return Ok(None);
     };
@@ -1009,6 +1023,69 @@ pub(crate) fn column_bulk_load_candidate(
     }))
 }
 
+/// The detached integer source cannot raise row conversion errors, use a
+/// sequence, or repeat a key. Only an empty target avoids changing first-error
+/// ordering when the block writer checks for duplicate keys early.
+pub(crate) fn column_bulk_stream_candidate(
+    command: &Command,
+    width: usize,
+    source: &crate::series::Plan,
+    tx: &WriteTransaction,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<Option<ColumnBulkLoad>> {
+    let Some(plan) = column_bulk_target(command, tx, view, context)? else {
+        return Ok(None);
+    };
+    let Command::Insert(insert, _) = command else {
+        return Ok(None);
+    };
+    let Ok(indices) = insert_columns(insert, &plan.schema) else {
+        return Ok(None);
+    };
+    if width != plan.schema.fields.len()
+        || indices.len() != width
+        || indices.iter().copied().collect::<HashSet<_>>().len() != width
+        || plan.schema.primary.len() != 1
+        || plan.schema.sequence.is_some()
+        || plan
+            .schema
+            .fields
+            .iter()
+            .any(|field| field.auto_increment || field.sequence_slot.is_some())
+        || !(plan
+            .schema
+            .fields
+            .iter()
+            .all(|field| field.kind == Kind::Int32)
+            || source.integer_fits_float32_exact()
+                && plan
+                    .schema
+                    .fields
+                    .iter()
+                    .all(|field| field.kind == Kind::Float32 && field.float_display.is_none())
+            || plan.schema.fields.iter().all(|field| match field.kind {
+                Kind::Decimal(precision, scale) => source.integer_fits_decimal(precision, scale),
+                _ => false,
+            })
+            || plan.schema.fields.iter().all(|field| match field.kind {
+                Kind::Varchar(width) => source.integer_fits_varchar(width),
+                _ => false,
+            }))
+    {
+        return Ok(None);
+    }
+    if !crate::storage::column_layout::bulk_load::empty_target(
+        tx,
+        plan.tenant,
+        plan.table,
+        plan.primary_index,
+    )? {
+        return Ok(None);
+    }
+    Ok(Some(plan))
+}
+
 pub(crate) fn execute_column_bulk_load(
     plan: ColumnBulkLoad,
     command: Command,
@@ -1018,14 +1095,28 @@ pub(crate) fn execute_column_bulk_load(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
 ) -> Result<Reply> {
+    let WriteInput::TextLoad(input) = input else {
+        return Err(storage("invalid column bulk load input"));
+    };
+    execute_column_bulk_stream(plan, command, tx, context, cancel, sequences, |consume| {
+        crate::load::stream_text(&input, cancel, consume)
+    })
+}
+
+pub(crate) fn execute_column_bulk_stream(
+    plan: ColumnBulkLoad,
+    command: Command,
+    tx: WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
+    source: impl FnOnce(&mut dyn FnMut(Vec<Row>) -> Result<()>) -> Result<()>,
+) -> Result<Reply> {
     use crate::storage::column_layout::bulk_load::{
         BulkLoadLimits, BulkLoader, estimate_row_bytes,
     };
     let Command::Insert(insert, _) = command else {
         return Err(storage("invalid column bulk load command"));
-    };
-    let WriteInput::TextLoad(input) = input else {
-        return Err(storage("invalid column bulk load input"));
     };
     let context = EvalContext {
         scope_columns: Some(&plan.scope),
@@ -1064,7 +1155,7 @@ pub(crate) fn execute_column_bulk_load(
         }
         Ok(())
     };
-    let stream_result = crate::load::stream_text(&input, cancel, |rows| {
+    let stream_result = source(&mut |rows| {
         // Match the existing LOAD path: sequence allocation sees the whole
         // parser batch, independently of the physical object block size.
         let mut prepared = Vec::with_capacity(rows.len());
@@ -2773,8 +2864,24 @@ fn apply_referential_writes(
             .map(|&i| schema.fields[i].kind.clone())
             .collect::<Vec<_>>();
         let snapshot = tx.column_read_snapshot();
-        let read =
-            crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        let private_new = view.private_new_column_table(&root.name, tenant, &schema)?;
+        let read = if private_new {
+            None
+        } else {
+            Some(
+                crate::storage::column_mvcc::ReadView::borrow_snapshot(snapshot)
+                    .map_err(storage)?,
+            )
+        };
+        let lookup = |key: &[u8]| -> Result<Option<(u64, u64)>> {
+            match &read {
+                Some(read) => crate::storage::column_layout::lookup(
+                    read, tenant, table, index, key, 100_000, MAX_SCAN,
+                )
+                .map_err(storage),
+                None => Ok(None),
+            }
+        };
         let index_changes = crate::indexes::prepare_column(
             tx,
             &view.key(&root.name),
@@ -2814,11 +2921,8 @@ fn apply_referential_writes(
                 {
                     (row.row_id, row.expected)
                 } else {
-                    let (row_id, seq) = crate::storage::column_layout::lookup(
-                        &read, tenant, table, index, &sort_key, 100_000, MAX_SCAN,
-                    )
-                    .map_err(storage)?
-                    .ok_or_else(|| storage("column write source missing from index"))?;
+                    let (row_id, seq) = lookup(&sort_key)?
+                        .ok_or_else(|| storage("column write source missing from index"))?;
                     (row_id, Some(seq))
                 };
                 originals.push((key, sort_key, row_id, expected));
@@ -2878,11 +2982,7 @@ fn apply_referential_writes(
                 let exists = if let Some(pending) = pending {
                     pending.row.is_some()
                 } else {
-                    crate::storage::column_layout::lookup(
-                        &read, tenant, table, index, key, 100_000, MAX_SCAN,
-                    )
-                    .map_err(storage)?
-                    .is_some()
+                    lookup(key)?.is_some()
                 };
                 if exists {
                     return Err(duplicate_primary(&schema, row)?);
@@ -2936,11 +3036,7 @@ fn apply_referential_writes(
             if if let Some(pending) = pending {
                 pending.row.is_some()
             } else {
-                crate::storage::column_layout::lookup(
-                    &read, tenant, table, index, &key, 100_000, MAX_SCAN,
-                )
-                .map_err(storage)?
-                .is_some()
+                lookup(&key)?.is_some()
             } {
                 return Err(duplicate_primary(&schema, &row)?);
             }
@@ -3823,6 +3919,17 @@ fn execute_with_columns(
                 crate::ownership::checkpoint("table_comment_catalog_written")?;
             }
             crate::ownership::record(tx, context.tenant, &name, role, initialize_format)?;
+            if tx.column_candidate() && !create.temporary {
+                tx.record_new_column_table(
+                    context.tenant,
+                    schema.id.ok_or_else(|| storage("missing table identity"))?,
+                );
+                #[cfg(test)]
+                if CANCEL_AFTER_COLUMN_CREATE.with(|armed| armed.replace(false)) {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                    check_cancel(cancel)?;
+                }
+            }
             if let Some(input) = clone_input {
                 // Catalog mutation has started. Finish the complete raw copy so a
                 // recoverable cancellation cannot expose a partially cloned table.

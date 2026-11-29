@@ -401,6 +401,217 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(right, Kind::Time(_)) && (text(left) || left.is_number()))
 }
 
+// IN_RANGE uses the original MO literal types for overload selection; the
+// general expression binder deliberately represents those more coarsely.
+fn in_range_kind(expr: &Expr, kind: &Kind) -> Option<Kind> {
+    if null_literal(expr) {
+        return None;
+    }
+    match unparenthesized(expr) {
+        Expr::Value(Value::Boolean(_)) => Some(Kind::Bool),
+        Expr::Value(Value::SingleQuotedString(s) | Value::DoubleQuotedString(s)) => {
+            Some(if s.is_empty() {
+                Kind::Char(0)
+            } else {
+                Kind::Varchar(s.len())
+            })
+        }
+        _ => {
+            if let Some(number) = crate::decimal::literal(expr)
+                && number.contains('.')
+                && !number.contains(['e', 'E'])
+            {
+                let scale = number.split_once('.').map_or(0, |(_, f)| f.len());
+                let digits = number
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>();
+                let small = digits.trim_start_matches('0').len() <= 18 && scale <= 18;
+                // Precision 0 denotes a DECIMAL64 literal (MO gives it width 18);
+                // declared DECIMAL columns retain their actual width.
+                return Some(Kind::Decimal(if small { 0 } else { 38 }, scale));
+            }
+            Some(kind.clone())
+        }
+    }
+}
+
+fn in_range_same_oid(a: &Kind, b: &Kind) -> bool {
+    match (a, b) {
+        (Kind::Decimal(p, _), Kind::Decimal(q, _)) => {
+            (p <= &16) == (q <= &16) && (p <= &38) == (q <= &38)
+        }
+        (Kind::Char(_), Kind::Char(_))
+        | (Kind::Varchar(_), Kind::Varchar(_))
+        | (Kind::Time(_), Kind::Time(_))
+        | (Kind::DateTime(_), Kind::DateTime(_))
+        | (Kind::Timestamp(_), Kind::Timestamp(_)) => true,
+        _ => a == b,
+    }
+}
+
+fn in_range_pair(left: &Kind, right: &Kind) -> Option<Kind> {
+    if in_range_same_oid(left, right) {
+        return Some(left.clone());
+    }
+    if left.is_text() && right.is_text() {
+        return match (left, right) {
+            (Kind::Char(_), Kind::Varchar(_)) | (Kind::Varchar(_), Kind::Char(_)) => {
+                Some(Kind::Varchar(0))
+            }
+            (Kind::Text, Kind::Char(_) | Kind::Varchar(_)) => Some(right.clone()),
+            (Kind::Text, _) | (_, Kind::Text) => Some(left.clone()),
+            _ => None,
+        };
+    }
+    if left.is_text() || right.is_text() {
+        let other = if left.is_text() { right } else { left };
+        return match other {
+            Kind::Decimal(p, _) if *p <= 38 => Some(Kind::Float),
+            Kind::Bool
+            | Kind::Date
+            | Kind::Time(_)
+            | Kind::DateTime(_)
+            | Kind::Timestamp(_)
+            | Kind::Float
+            | Kind::Float32
+            | Kind::Decimal(..) => Some(other.clone()),
+            k if k.is_integer() => Some(k.clone()),
+            _ => None,
+        };
+    }
+    if matches!(left, Kind::Bool) && right.is_integer() {
+        return Some(right.clone());
+    }
+    if matches!(right, Kind::Bool) && left.is_integer() {
+        return Some(left.clone());
+    }
+    if left.is_number() && right.is_number() {
+        if matches!(left, Kind::Float | Kind::Float32)
+            || matches!(right, Kind::Float | Kind::Float32)
+        {
+            return Some(Kind::Float);
+        }
+        if matches!(left, Kind::Decimal(..))
+            || matches!(right, Kind::Decimal(..))
+            || matches!(
+                (left, right),
+                (Kind::Int, Kind::Uint64) | (Kind::Uint64, Kind::Int)
+            )
+        {
+            // MO merges the scales of the two *first-operand* targets.
+            let scale = match left {
+                Kind::Decimal(_, scale) => *scale,
+                _ => 0,
+            };
+            let precision = if matches!(left, Kind::Decimal(p, _) if *p > 38)
+                || matches!(right, Kind::Decimal(p, _) if *p > 38)
+            {
+                65
+            } else {
+                38
+            };
+            return Some(Kind::Decimal(precision, scale));
+        }
+        // The common official case is a narrow integer column and INT64 literals.
+        if *left == Kind::Int || *right == Kind::Int {
+            return Some(Kind::Int);
+        }
+    }
+    None
+}
+
+fn in_range_narrow_literal(expr: &Expr, source: &Kind, target: &Kind) -> bool {
+    if crate::decimal::literal(expr).is_none()
+        && !matches!(
+            unparenthesized(expr),
+            Expr::Value(
+                Value::SingleQuotedString(_) | Value::DoubleQuotedString(_) | Value::Boolean(_)
+            )
+        )
+    {
+        return false;
+    }
+    if in_range_same_oid(source, target)
+        && !matches!(
+            (source, target),
+            (Kind::Decimal(..), Kind::Decimal(..))
+                | (Kind::Char(_), Kind::Char(_))
+                | (Kind::Varchar(_), Kind::Varchar(_))
+        )
+    {
+        return true;
+    }
+    if let Some(number) = crate::decimal::literal(expr) {
+        if source.is_integer() && target.is_integer() {
+            let value = number
+                .parse::<i64>()
+                .map(Cell::Int)
+                .or_else(|_| number.parse::<u64>().map(Cell::UInt));
+            return value.is_ok_and(|v| crate::numeric_cast::cast(v, target).is_ok());
+        }
+        if source.is_integer() && matches!(target, Kind::Float | Kind::Float32) {
+            let limit = if *target == Kind::Float32 {
+                16_777_216_i64
+            } else {
+                i32::MAX as i64
+            };
+            return number
+                .parse::<i64>()
+                .is_ok_and(|v| v >= -limit && v <= limit);
+        }
+        if let (Kind::Decimal(_, s), Kind::Decimal(_, t)) = (source, target) {
+            return s <= t
+                || number
+                    .split_once('.')
+                    .is_some_and(|(_, frac)| frac.chars().skip(*t).all(|c| c == '0'));
+        }
+    }
+    if let Expr::Value(Value::SingleQuotedString(s) | Value::DoubleQuotedString(s)) =
+        unparenthesized(expr)
+    {
+        return match target {
+            Kind::Char(n) | Kind::Varchar(n) => s.len() <= *n,
+            Kind::Text => true,
+            _ => false,
+        };
+    }
+    false
+}
+
+pub(crate) fn in_range_target(values: &[&Expr], kinds: &[Kind]) -> Result<Kind> {
+    let types = (0..3)
+        .map(|i| in_range_kind(values[i], &kinds[i]))
+        .collect::<Vec<_>>();
+    let pair = |index: usize| match (&types[0], &types[index]) {
+        (None, Some(k)) | (Some(k), None) => Some(k.clone()),
+        (None, None) => Some(Kind::Int),
+        (Some(a), Some(b)) => in_range_pair(a, b),
+    };
+    let (Some(low), Some(high)) = (pair(1), pair(2)) else {
+        return Err(Error::unsupported(
+            "IN_RANGE comparison types are not implemented",
+        ));
+    };
+    if !in_range_same_oid(&low, &high) {
+        return Err(Error::new(
+            20203,
+            "HY000",
+            "invalid argument function in_range",
+        ));
+    }
+    if let (Some(first), Some(lo), Some(hi)) = (&types[0], &types[1], &types[2])
+        && in_range_narrow_literal(values[1], lo, first)
+        && in_range_narrow_literal(values[2], hi, first)
+    {
+        return Ok(first.clone());
+    }
+    match (low, high) {
+        (Kind::Decimal(p, s), Kind::Decimal(_, t)) => Ok(Kind::Decimal(p, s.max(t))),
+        (target, _) => Ok(target),
+    }
+}
+
 pub(crate) fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
     if column.is_integer()
         && let Some(value) = crate::string_functions::binary_number(peer)
@@ -1443,6 +1654,43 @@ fn validate_expr_uncached(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "in_range" => {
+                    if values.len() != 4 {
+                        return Err(Error::new(
+                            20203,
+                            "HY000",
+                            format!(
+                                "invalid argument in_range function have invalid input args length, bad value {}",
+                                values.len()
+                            ),
+                        ));
+                    }
+                    let target = in_range_target(&values, &kinds)?;
+                    for (index, ordinal) in [(3, "4th"), (1, "2nd"), (2, "3rd")] {
+                        if !crate::scalar_math::constant(values[index])
+                            || null_literal(values[index])
+                        {
+                            let requirement = if index == 3 {
+                                "unsigned tinyint literal"
+                            } else {
+                                "constant"
+                            };
+                            return Err(Error::new(
+                                20301,
+                                "HY000",
+                                format!(
+                                    "invalid input: {ordinal} argument of in_range must be {requirement}"
+                                ),
+                            ));
+                        }
+                    }
+                    if let Some(context) = validation {
+                        (context.validate_in_range_constants)(
+                            expr, &values, &target, schema, context,
+                        )?;
+                    }
+                    Ok(Kind::Bool)
+                }
                 "cast_range_value_unit" if values.len() == 2 => {
                     if (!kinds[0].is_integer() && !matches!(values[0], Expr::Value(Value::Null)))
                         || (!kinds[1].is_text() && !matches!(values[1], Expr::Value(Value::Null)))

@@ -76,6 +76,7 @@ pub(super) fn candidate(
         scope_columns: None,
         exists_only: false,
         evaluation_cache: None,
+        validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
     };
     let (relation, selection, assignments, insert, write) = match command {

@@ -552,6 +552,34 @@ enum ScanColumn {
     Fixed(crate::batch::CompactFixedColumn),
 }
 
+pub(crate) struct ScanRow<'a> {
+    columns: &'a [Option<ScanColumn>],
+    offset: usize,
+}
+
+type ColdPredicate<'a> = dyn Fn(&ScanRow<'_>) -> Result<bool> + 'a;
+
+impl<'a> ScanRow<'a> {
+    pub(crate) fn value(&self, column: usize) -> Result<crate::batch::BatchValue<'a>> {
+        let column = self
+            .columns
+            .get(column)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| corrupt("missing predicate column"))?;
+        match column {
+            ScanColumn::Fixed(values) => values.value(self.offset),
+            ScanColumn::Cells(values) => values
+                .get(self.offset)
+                .map(crate::batch::BatchValue::from_cell)
+                .ok_or_else(|| corrupt("invalid predicate offset")),
+            ScanColumn::Text(values) => Ok(values.get(self.offset)?.map_or(
+                crate::batch::BatchValue::Null,
+                crate::batch::BatchValue::Text,
+            )),
+        }
+    }
+}
+
 impl ScanColumn {
     fn len(&self) -> usize {
         match self {
@@ -689,7 +717,7 @@ pub(crate) fn scan_rows(
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
     scan_rows_impl(
-        view, tenant, table, request, may_match, predicate, emit, None, None, None,
+        view, tenant, table, request, may_match, predicate, emit, None, None, None, None,
     )
 }
 
@@ -705,6 +733,7 @@ fn scan_rows_impl(
     single_block: Option<&super::column_catalog::BlockMeta>,
     shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
     stop: Option<&AtomicBool>,
+    cold_predicate: Option<&ColdPredicate<'_>>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
@@ -935,12 +964,20 @@ fn scan_rows_impl(
         let mut filtered = Vec::with_capacity(selected.len());
         for offset in selected {
             check()?;
-            for (i, col) in columns.iter().enumerate() {
-                if let Some(col) = col {
-                    row[i] = col.cell(offset as usize)?;
+            let matches = if let Some(filter) = cold_predicate {
+                filter(&ScanRow {
+                    columns: &columns,
+                    offset: offset as usize,
+                })?
+            } else {
+                for (i, col) in columns.iter().enumerate() {
+                    if let Some(col) = col {
+                        row[i] = col.cell(offset as usize)?;
+                    }
                 }
-            }
-            if predicate(&row)? {
+                predicate(&row)?
+            };
+            if matches {
                 filtered.push(offset);
             }
         }
@@ -1343,6 +1380,7 @@ fn parallel_count_cold_attempt(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            None,
                         )
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
@@ -1586,6 +1624,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            None,
                         )
                         .map(|_| state);
                         #[cfg(test)]
@@ -1764,6 +1803,8 @@ fn parallel_aggregate_cold_attempt<
     let cancel_on_worker = PARALLEL_COUNT_CANCEL.with(|slot| slot.get());
     #[cfg(test)]
     let mut max_threads = 0usize;
+    #[cfg(test)]
+    let mut max_productive_threads = 0usize;
     loop {
         check_cancel(cancel)?;
         let mut blocks = Vec::new();
@@ -1857,6 +1898,7 @@ fn parallel_aggregate_cold_attempt<
                         #[cfg(test)]
                         let mut batches = 0usize;
                         let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
+                            let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
                             scan_rows_impl(
                                 view,
                                 tenant,
@@ -1903,6 +1945,7 @@ fn parallel_aggregate_cold_attempt<
                                 Some(block),
                                 Some(catalog),
                                 Some(stop),
+                                predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
                             )
                         };
                         let result = if let Some(predicate) = predicate {
@@ -1927,6 +1970,7 @@ fn parallel_aggregate_cold_attempt<
                             crate::exec_guard::snapshot_stats(),
                             batches,
                             std::thread::current().id(),
+                            result.is_ok(),
                             result.as_ref().err().map_or(0, |error| {
                                 if error.message == "column scan budget exceeded" {
                                     8
@@ -1947,7 +1991,9 @@ fn parallel_aggregate_cold_attempt<
         #[cfg(test)]
         {
             let mut thread_ids = std::collections::HashSet::new();
-            for (stats, batches, id, budget_failure) in worker_stats.into_inner().unwrap() {
+            let mut productive_ids = std::collections::HashSet::new();
+            for (stats, batches, id, success, budget_failure) in worker_stats.into_inner().unwrap()
+            {
                 PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
                 for _ in 0..stats.blocks_total {
                     crate::exec_guard::record_block_seen();
@@ -1964,8 +2010,12 @@ fn parallel_aggregate_cold_attempt<
                 }
                 crate::exec_guard::record_batch_agg_batches(batches);
                 thread_ids.insert(id);
+                if success && batches > 0 {
+                    productive_ids.insert(id);
+                }
             }
             max_threads = max_threads.max(thread_ids.len());
+            max_productive_threads = max_productive_threads.max(productive_ids.len());
             PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
         }
         if stop.load(Ordering::Acquire) {
@@ -1990,6 +2040,8 @@ fn parallel_aggregate_cold_attempt<
     }
     #[cfg(test)]
     PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+    #[cfg(test)]
+    PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.set(max_productive_threads));
     Ok(Some(total))
 }
 
@@ -1997,6 +2049,7 @@ fn parallel_aggregate_cold_attempt<
 thread_local! {
     pub(crate) static PARALLEL_OUTCOME: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_COMPLETED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static PARALLEL_AGGREGATE_PRODUCTIVE_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2876,7 +2929,7 @@ mod authoritative_tests {
         };
         sql(
             &mut session,
-            "CREATE TABLE sample(id INT PRIMARY KEY, a BIGINT, b INT, price DECIMAL(12,2), factor DECIMAL(6,2), day_col DATE, u BIGINT UNSIGNED)",
+            "CREATE TABLE sample(id INT PRIMARY KEY, a BIGINT, b INT, price DECIMAL(12,2), factor DECIMAL(6,2), day_col DATE, u BIGINT UNSIGNED, quantity DECIMAL(15,2))",
         );
         for start in (0..60_000).step_by(250) {
             let values = (start..start + 250)
@@ -2900,7 +2953,26 @@ mod authoritative_tests {
                     } else {
                         "0"
                     };
-                    format!("({i},{a},{},{price},1.50,'2020-01-01',{u})", i % 5)
+                    let quantity = if i % 17 == 0 {
+                        "NULL".to_owned()
+                    } else {
+                        format!("{}.00", i % 30)
+                    };
+                    let day = match i % 7 {
+                        0 => "NULL",
+                        1 => "'1993-12-31'",
+                        2 | 3 => "'1994-01-01'",
+                        4 | 5 => "'1994-12-31'",
+                        _ => "'1995-01-01'",
+                    };
+                    let factor = match i % 11 {
+                        0 => "NULL",
+                        1 => "0.01",
+                        2 => "0.02",
+                        3 => "0.05",
+                        _ => "0.04",
+                    };
+                    format!("({i},{a},{},{price},{factor},{day},{u},{quantity})", i % 5)
                 })
                 .collect::<Vec<_>>()
                 .join(",");
@@ -3261,7 +3333,7 @@ mod authoritative_tests {
         drop(old_snapshot);
         sql(
             &mut session,
-            "INSERT INTO sample VALUES (60000,NULL,3,12.50,2.00,'2020-01-01',NULL)",
+            "INSERT INTO sample VALUES (60000,NULL,3,12.50,0.04,'1994-01-01',NULL,23.00)",
         );
         assert_eq!(
             sql(&mut session, "SELECT a, price FROM sample WHERE id=10").rows,
@@ -3430,8 +3502,8 @@ mod authoritative_tests {
             "SELECT a,b,COUNT(*) FROM sample WHERE id > 0 GROUP BY a,b",
             "SELECT COUNT(*),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample WHERE a >= 2 AND price >= 10.00",
             "SELECT a,b,COUNT(*),SUM(id),AVG(id),MIN(id),MAX(id),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample WHERE a >= 2 AND price >= 10.00 GROUP BY a,b",
-            "SELECT COUNT(*),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price) FROM sample WHERE day_col=DATE '2020-01-01' AND price >= 10.00",
-            "SELECT COUNT(*),SUM(id) FROM sample WHERE day_col=DATE '2020-01-01'",
+            "SELECT COUNT(*),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price) FROM sample WHERE day_col=DATE '1994-01-01' AND price >= 10.00",
+            "SELECT COUNT(*),SUM(id) FROM sample WHERE day_col=DATE '1994-01-01'",
             "SELECT COUNT(*),SUM(id) FROM sample WHERE price >= 10.00",
             "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR b=99",
             "SELECT COUNT(*),SUM(id),SUM(price * factor) FROM sample WHERE a=99 OR id=7",
@@ -3446,12 +3518,8 @@ mod authoritative_tests {
             "SELECT COUNT(*),SUM(id) FROM sample WHERE a + 0 >= 2",
             "SELECT COUNT(*),SUM(id) FROM sample WHERE a = 1 OR b = 2 OR id = 3",
         ] {
-            // Decimal/date and unsupported expressions retain the
-            // ordinary sequential path; integer cases must really complete.
-            let expects_parallel = !statement.contains("price >= 10.00")
-                && !statement.contains("day_col=DATE")
-                && !statement.contains("a + 0")
-                && !statement.contains("a = 1 OR b = 2 OR id = 3");
+            // Arithmetic on a column retains the ordinary path.
+            let expects_parallel = !statement.contains("a + 0");
             PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
@@ -3547,6 +3615,100 @@ mod authoritative_tests {
             eprintln!(
                 "mixed aggregate actual_workers={threads} elapsed={parallel_elapsed:?} workers1={serial_elapsed:?} scalar={scalar_elapsed:?}: {statement}"
             );
+        }
+        // The same SQL is run through the normal entry and the forced original
+        // row path, over sealed blocks plus the update/delete and hot insert above.
+        let q6_shape = "SELECT SUM(price * factor) AS revenue FROM sample WHERE day_col >= DATE '1994-01-01' AND day_col < DATE '1994-01-01' + INTERVAL '1' YEAR AND factor BETWEEN 0.03 - 0.01 AND 0.03 + 0.01 AND quantity < 24";
+        for statement in [
+            q6_shape,
+            "SELECT SUM(price * factor) AS revenue FROM sample WHERE day_col >= DATE '1994-01-02' AND day_col < DATE '1994-01-01' + INTERVAL '1' YEAR AND factor BETWEEN 0.03 - 0.01 AND 0.03 + 0.01 AND quantity < 24",
+            "SELECT SUM(price * factor) AS revenue FROM sample WHERE day_col >= DATE '1993-01-01' AND day_col < DATE '1994-01-01' AND factor BETWEEN 0.03 - 0.01 AND 0.03 + 0.01 AND quantity < 24",
+        ] {
+            PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.set(0));
+            let actual = sql(&mut session, statement);
+            let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let productive = PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.get());
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let expected = sql(&mut session, statement);
+            drop(guard);
+            assert_eq!(
+                serde_json::to_vec(&actual).unwrap(),
+                serde_json::to_vec(&expected).unwrap(),
+                "{statement}"
+            );
+            if statement == q6_shape
+                && requested >= 2
+                && std::thread::available_parallelism().unwrap().get() >= 2
+            {
+                assert_eq!(outcome & 7, 5, "Q6-shaped scan did not complete");
+                assert!(
+                    productive >= 2,
+                    "only {productive} workers produced cold batches"
+                );
+                eprintln!(
+                    "Q6-shaped productive cold workers={productive}, outcome={outcome}, result={:?}",
+                    actual.rows
+                );
+            }
+        }
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(Some(1)));
+        let budget_result = sql(&mut session, q6_shape);
+        let budget_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        PARALLEL_COUNT_BUDGET.with(|slot| slot.set(None));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = sql(&mut session, q6_shape);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&budget_result).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(budget_outcome & 11, 11);
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+            let error = session.execute(q6_shape, &[], false).unwrap_err();
+            PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+            assert_eq!(error.code, 1317);
+            session.cancel.store(false, Ordering::Release);
+        }
+        let error_sql = "SELECT SUM(price * factor) FROM sample WHERE day_col < DATE '1993-01-01' AND factor BETWEEN 1.00 AND (1 / 0)";
+        let actual_error = session.execute(error_sql, &[], false).unwrap_err();
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected_error = session.execute(error_sql, &[], false).unwrap_err();
+        drop(guard);
+        assert_eq!(
+            (actual_error.code, actual_error.state, actual_error.message),
+            (
+                expected_error.code,
+                expected_error.state,
+                expected_error.message
+            )
+        );
+        // Aligning a large value to this scale cannot fit i128; discard the
+        // parallel attempt before retrying the ordinary path.
+        let wide_scale = "SELECT COUNT(*), SUM(price * factor) FROM sample WHERE quantity > 0.0000000000000000000000000000000000001";
+        let actual = sql(&mut session, wide_scale);
+        let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = sql(&mut session, wide_scale);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(outcome & 3, 3, "wide scale did not retry sequentially");
         }
         // OR is not a block-pruning predicate. This isolates late materialization:
         // every block is visited, but payload objects are read only on a hit.
@@ -3760,6 +3922,19 @@ mod authoritative_tests {
         assert_eq!(
             serde_json::to_vec(&private_filtered).unwrap(),
             serde_json::to_vec(&private_filtered_scalar).unwrap()
+        );
+        PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
+        let private_q6 = sql(&mut session, q6_shape);
+        assert_eq!(PARALLEL_COUNT_THREADS.with(|slot| slot.get()), 0);
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let private_q6_scalar = sql(&mut session, q6_shape);
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&private_q6).unwrap(),
+            serde_json::to_vec(&private_q6_scalar).unwrap()
         );
         sql(&mut session, "ROLLBACK");
         let statements = [

@@ -6,7 +6,7 @@ use rocksdb::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -490,6 +490,7 @@ impl Database {
             column_access: AtomicBool::new(false),
             column_pending: RefCell::new(None),
             sql_savepoints: RefCell::new(Vec::new()),
+            new_column_tables: RefCell::new(BTreeSet::new()),
             column_snapshot: ReadTransaction::new(self.0.clone()),
             statement_snapshot: None,
             #[cfg(test)]
@@ -675,6 +676,7 @@ pub(crate) struct WriteTransaction {
     pub(crate) column_access: AtomicBool,
     column_pending: RefCell<Option<SqlColumnPending>>,
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
+    new_column_tables: RefCell<BTreeSet<(u64, u64)>>,
     column_snapshot: ReadTransaction,
 }
 struct SqlColumnPending {
@@ -717,8 +719,16 @@ struct StatementCheckpoint {
     columns: columns::ColumnWrites,
     history: history::Statement,
     column: u64,
+    new_column_tables: BTreeSet<(u64, u64)>,
 }
 impl WriteTransaction {
+    pub(crate) fn record_new_column_table(&self, tenant: u64, table: u64) {
+        self.new_column_tables.borrow_mut().insert((tenant, table));
+    }
+
+    pub(crate) fn is_new_column_table(&self, tenant: u64, table: u64) -> bool {
+        self.new_column_tables.borrow().contains(&(tenant, table))
+    }
     #[cfg(test)]
     pub(crate) fn set_sql_spill_rows_for_test(rows: usize) {
         SQL_COLUMN_SPILL_ROWS.with(|limit| limit.set(rows));
@@ -1237,6 +1247,7 @@ impl WriteTransaction {
             columns: self.columns.clone(),
             history,
             column: self.column_checkpoint(),
+            new_column_tables: self.new_column_tables.borrow().clone(),
         }));
         Ok(())
     }
@@ -1257,6 +1268,7 @@ impl WriteTransaction {
         if rollback {
             self.columns.restore(&checkpoint.columns);
             self.rollback_column(checkpoint.column)?;
+            *self.new_column_tables.borrow_mut() = checkpoint.new_column_tables;
         }
         if let Err(error) = self.history.end_statement(checkpoint.history, rollback) {
             self.poisoned.set(true);

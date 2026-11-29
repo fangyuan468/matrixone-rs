@@ -83,7 +83,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     }
 }
 
-fn comparison_value(
+pub(crate) fn comparison_value(
     expr: &Expr,
     other: &Expr,
     schema: Option<&Schema>,
@@ -91,6 +91,110 @@ fn comparison_value(
     context: EvalContext<'_>,
 ) -> Result<Cell> {
     comparison_value_cached(expr, other, schema, row, context, &mut None)
+}
+
+fn in_range_cast(
+    expr: &Expr,
+    target: &Kind,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    let value = if matches!(target, Kind::Decimal(..)) {
+        if let Some(literal) = crate::decimal::literal(expr).filter(|s| !s.contains(['e', 'E'])) {
+            Cell::Decimal(literal)
+        } else {
+            eval(expr, schema, row, context)?
+        }
+    } else {
+        eval(expr, schema, row, context)?
+    };
+    if value == Cell::Null {
+        return Ok(value);
+    }
+    match target {
+        Kind::Bool => crate::boolean::comparison(value),
+        k if k.is_integer() || matches!(k, Kind::Float | Kind::Float32) => {
+            crate::numeric_cast::cast(value, k)
+        }
+        Kind::Decimal(p, s) => {
+            crate::decimal::cast(value, &Kind::Decimal(if *p == 0 { 18 } else { *p }, *s))
+        }
+        Kind::Date => crate::date::comparison(value),
+        Kind::Time(scale) => crate::time::comparison(value, *scale),
+        Kind::DateTime(scale) => crate::datetime::comparison(value, *scale),
+        Kind::Timestamp(scale) => crate::timestamp::comparison(value, *scale, context.time_zone),
+        Kind::Char(_) | Kind::Varchar(_) | Kind::Text if matches!(value, Cell::Text(_)) => {
+            Ok(value)
+        }
+        _ => Err(Error::unsupported(
+            "IN_RANGE conversion to this type is not implemented",
+        )),
+    }
+}
+
+fn in_range_constants(
+    values: &[&Expr],
+    target: &Kind,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<crate::context::InRangeConstants> {
+    let raw_flag = if let Some(literal) = crate::decimal::literal(values[3])
+        && literal.contains('.')
+        && !literal.contains(['e', 'E'])
+    {
+        Cell::Decimal(literal)
+    } else {
+        eval(values[3], schema, &[], context)?
+    };
+    let flag = crate::numeric_cast::cast(raw_flag, &Kind::Uint8).map_err(|mut error| {
+        if error.code == 1690 {
+            error.state = "HY000";
+        }
+        error
+    })?;
+    let flag = match flag {
+        Cell::UInt(flag) => flag as u8,
+        Cell::Int(flag) => flag as u8,
+        _ => {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: 4th argument of in_range must be unsigned tinyint literal",
+            ));
+        }
+    };
+    let low = in_range_cast(values[1], target, schema, &[], context)?;
+    let high = in_range_cast(values[2], target, schema, &[], context)?;
+    if low == Cell::Null || high == Cell::Null {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            "invalid input: 2nd and 3rd arguments not comparable",
+        ));
+    }
+    let order = compare(&low, &high)?;
+    Ok(crate::context::InRangeConstants {
+        target: target.clone(),
+        low,
+        high,
+        flag,
+        empty: order.is_gt() || (flag != 0 && order.is_eq()),
+    })
+}
+
+pub(crate) fn validate_in_range_constants(
+    expr: &Expr,
+    values: &[&Expr],
+    target: &Kind,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    let constants = in_range_constants(values, target, schema, context)?;
+    if let Some(cache) = context.evaluation_cache {
+        cache.insert_in_range(expr, schema, context, constants);
+    }
+    Ok(())
 }
 
 // BETWEEN compares its input against two bounds. Cache the raw value, while
@@ -1609,7 +1713,38 @@ impl CompiledFilter {
         match &self.kind {
             CompiledFilterKind::And(parts) => {
                 let mut values = vec![Some(true); batch.rows()];
-                for part in parts {
+                for (index, part) in parts.iter().enumerate() {
+                    if batch.rows() != 0
+                        && let CompiledFilterKind::ExistsFilter {
+                            subquery: first,
+                            negated: false,
+                            prepared: first_plan,
+                        } = &part.kind
+                        && let Some(CompiledFilter {
+                            kind:
+                                CompiledFilterKind::ExistsFilter {
+                                    subquery: second,
+                                    negated: true,
+                                    prepared: second_plan,
+                                },
+                            ..
+                        }) = parts.get(index + 1)
+                        && let (Some(executor), Some(schema)) = (context.subqueries, schema)
+                    {
+                        let unprepared =
+                            first_plan.borrow().is_none() && second_plan.borrow().is_none();
+                        if unprepared {
+                            let row = (0..schema.fields.len())
+                                .map(|column| batch.row(0).value(column).map(|v| v.into_cell()))
+                                .collect::<Result<Row>>()?;
+                            if let Some((first, second)) = executor
+                                .prepare_exists_pair(first, second, context, schema, &row)?
+                            {
+                                *first_plan.borrow_mut() = Some(Some(first));
+                                *second_plan.borrow_mut() = Some(Some(second));
+                            }
+                        }
+                    }
                     for (value, next) in values
                         .iter_mut()
                         .zip(part.eval_where_batch(batch, schema, context)?)
@@ -3256,6 +3391,37 @@ fn eval_uncached(
                 );
             }
             match function_name.as_str() {
+                "in_range" if values.len() == 4 => {
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    let constants = if let Some(prepared) = context
+                        .evaluation_cache
+                        .and_then(|cache| cache.in_range(expr, schema, context))
+                    {
+                        prepared
+                    } else {
+                        let kinds = values
+                            .iter()
+                            .map(|value| crate::bind::validate_expr_in(value, schema, context))
+                            .collect::<Result<Vec<_>>>()?;
+                        let target = crate::bind::in_range_target(&values, &kinds)?;
+                        in_range_constants(&values, &target, schema, context)?
+                    };
+                    if constants.empty {
+                        return Ok(Cell::Int(0));
+                    }
+                    let value = in_range_cast(values[0], &constants.target, schema, row, context)?;
+                    if value == Cell::Null {
+                        return Ok(Cell::Null);
+                    }
+                    let lower = compare(&value, &constants.low)?;
+                    let upper = compare(&value, &constants.high)?;
+                    let flag = constants.flag;
+                    Ok(Cell::Int(i64::from(
+                        flag <= 3
+                            && (lower.is_gt() || (flag & 1 == 0 && lower.is_eq()))
+                            && (upper.is_lt() || (flag & 2 == 0 && upper.is_eq())),
+                    )))
+                }
                 "cast_range_value_unit" if values.len() == 2 => {
                     crate::bind::validate_expr_in(expr, schema, context)?;
                     let length = recurse(values[0])?;
@@ -3942,6 +4108,7 @@ mod compact_filter_tests {
             scope_columns: None,
             exists_only: false,
             evaluation_cache: None,
+            validate_in_range_constants,
             spill_budget: None,
         };
         for op in [

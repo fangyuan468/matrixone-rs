@@ -27,6 +27,116 @@ pub(super) fn select_unbounded(
     execute(session, query, view, context, prepare, false, None, 0)
 }
 
+/// A view-independent, directly projected integer source. It is prepared in
+/// the statement view, then consumed without retaining the writer's borrow.
+pub(super) struct IndependentSource {
+    query: Query,
+    source: crate::series::Plan,
+    input: Schema,
+    output: Schema,
+}
+
+impl IndependentSource {
+    pub(super) fn width(&self) -> usize {
+        self.output.fields.len()
+    }
+
+    pub(super) fn integer_plan(&self) -> &crate::series::Plan {
+        &self.source
+    }
+
+    pub(super) fn execute(
+        &self,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+        sink: &mut crate::query::RowSink<'_>,
+    ) -> Result<()> {
+        let scope = crate::relation_bind::scope_columns(&self.query, Some(&self.input))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope),
+            subqueries: None,
+            ..context
+        };
+        let (_, actual) = crate::query::select_rows_with(
+            &self.query,
+            Some(self.input.clone()),
+            context,
+            cancel,
+            false,
+            false,
+            false,
+            Some(sink),
+            |_, materialize, emit, _| {
+                if materialize {
+                    return Err(storage(
+                        "independent INSERT source requested materialization",
+                    ));
+                }
+                self.source.for_each(cancel, emit)
+            },
+        )?;
+        if actual.fields.len() != self.output.fields.len()
+            || actual
+                .fields
+                .iter()
+                .zip(&self.output.fields)
+                .any(|(a, b)| a.kind != b.kind || a.float_display != b.float_display)
+        {
+            return Err(storage(
+                "INSERT SELECT source schema changed during execution",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn independent_source(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Option<IndependentSource> {
+    let SetExpr::Select(select_body) = query.body.as_ref() else {
+        return None;
+    };
+    let mut query_shape = query.clone();
+    *query_shape.body = SetExpr::Select(Box::new(crate::sql::empty_select()));
+    if query_shape != crate::sql::bare_query(SetExpr::Select(Box::new(crate::sql::empty_select())))
+    {
+        return None;
+    }
+    let mut shape = (**select_body).clone();
+    shape.select_token = crate::sql::empty_select().select_token;
+    shape.from.clear();
+    shape.projection.clear();
+    if shape != crate::sql::empty_select()
+        || select_body.from.len() != 1
+        || select_body.projection.is_empty()
+        || !select_body.projection.iter().all(
+            |item| matches!(item, SelectItem::Wildcard(options) if *options == Default::default()),
+        )
+    {
+        return None;
+    }
+    let series = crate::series::source(&select_body.from[0]).ok()??;
+    if !series.independent_integer_arguments() {
+        return None;
+    }
+    let (source, input) = series.plan(context, false).ok()?;
+    let source = source?;
+    if !source.integer_fits_i32() {
+        return None;
+    }
+    let (_, output) = select(session, query, view, context, true).ok()?;
+    let query = crate::relation_bind::query(query, false).ok()?;
+    Some(IndependentSource {
+        query,
+        source,
+        input,
+        output,
+    })
+}
+
 fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {
     let select = match body {
         SetExpr::Select(select) => select,

@@ -17,6 +17,12 @@ const RECORD_MAGIC: [u8; 4] = *b"MJR\x01";
 const RECORD_HEADER: usize = 12;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_CASCADE_PARTITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static FAILED_CASCADE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn temporary(error: impl std::fmt::Display) -> Error {
     Error::new(
         1105,
@@ -212,6 +218,7 @@ pub(super) fn execute(
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
+    inherited_prefilter: Option<&ProbePrefilter<'_>>,
     pair: &JoinPair<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
@@ -219,6 +226,8 @@ pub(super) fn execute(
     EXTERNAL_JOIN_TRACE.with(|count| count.set(count.get() + 1));
     let budget = context.spill_budget.cloned().unwrap_or_default();
     let mut partitions = Partitions::new(budget);
+    let collect = join_diag_enabled();
+    let mut input_rows = [0usize; 2];
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {
         execute_node(
             node,
@@ -236,15 +245,49 @@ pub(super) fn execute(
             sources,
             pairs,
             pair_bytes,
-            None,
+            routed_filter(inherited_prefilter, node),
             &mut |(_, row)| {
+                if collect || cfg!(test) {
+                    input_rows[usize::from(right_side)] += 1;
+                }
                 let key = hash_key(&row, columns)?;
                 partitions.write(right_side, &key, &row)?;
+                #[cfg(test)]
+                if inherited_prefilter.is_some()
+                    && input_rows[usize::from(right_side)] >= 10
+                    && FAIL_CASCADE_PARTITION.with(|fail| fail.replace(false))
+                {
+                    FAILED_CASCADE_BYTES.with(|bytes| bytes.set(partitions.spilled));
+                    return Err(temporary("injected cascade partition failure"));
+                }
                 Ok(true)
             },
         )?;
     }
     partitions.finish_writers()?;
+    if collect || cfg!(test) {
+        let bytes = [
+            partitions.left.iter().map(|p| p.bytes).sum::<usize>(),
+            partitions.right.iter().map(|p| p.bytes).sum::<usize>(),
+        ];
+        #[cfg(test)]
+        EXTERNAL_PARTITION_TRACE.with(|trace| {
+            trace
+                .borrow_mut()
+                .push((input_rows[0], input_rows[1], bytes[0], bytes[1]))
+        });
+        if collect {
+            use std::io::Write;
+            let aliases = |node: &Node| {
+                sources[node.start..node.end]
+                    .iter()
+                    .map(|s| s.alias.as_str())
+                    .collect::<Vec<_>>()
+            };
+            let record = serde_json::json!({"event":"join_external_partition", "left":aliases(left), "right":aliases(right), "left_rows":input_rows[0], "right_rows":input_rows[1], "left_logical_bytes":bytes[0], "right_logical_bytes":bytes[1]});
+            let _ = writeln!(std::io::stderr().lock(), "join_external_partition {record}");
+        }
+    }
     if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
         eprintln!(
             "join_spill_partitions left={} right={}",

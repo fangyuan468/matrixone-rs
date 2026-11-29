@@ -470,7 +470,8 @@ fn early_scan_predicate(
 
 // This postfix program has a fixed maximum size and is shared by reference.
 // Worker evaluation uses only a fixed stack; it never compiles or clones SQL.
-const PARALLEL_PREDICATE_NODES: usize = 8;
+const PARALLEL_PREDICATE_NODES: usize = 32;
+const PARALLEL_PREDICATE_AST_NODES: usize = 128;
 
 #[derive(Clone, Copy)]
 enum IntegerPredicateNode {
@@ -478,6 +479,18 @@ enum IntegerPredicateNode {
     Compare {
         column: usize,
         literal: i64,
+        op: IntegerComparison,
+        reversed: bool,
+    },
+    CompareFixed {
+        column: usize,
+        literal: crate::decimal::FixedDecimal,
+        op: IntegerComparison,
+        reversed: bool,
+    },
+    CompareDate {
+        column: usize,
+        literal: i32,
         op: IntegerComparison,
         reversed: bool,
     },
@@ -499,6 +512,19 @@ enum IntegerComparison {
     Ge,
 }
 
+impl IntegerComparison {
+    fn test(self, order: Ordering) -> bool {
+        match self {
+            Self::Eq => order.is_eq(),
+            Self::Ne => !order.is_eq(),
+            Self::Lt => order.is_lt(),
+            Self::Le => !order.is_gt(),
+            Self::Gt => order.is_gt(),
+            Self::Ge => !order.is_lt(),
+        }
+    }
+}
+
 pub(crate) struct ParallelPredicate {
     nodes: [IntegerPredicateNode; PARALLEL_PREDICATE_NODES],
     len: usize,
@@ -508,14 +534,13 @@ pub(crate) struct ParallelPredicate {
 
 impl ParallelPredicate {
     fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
-        // Bound both compiler recursion and the fixed program before walking the
-        // grammar. This does not widen the existing safe integer admission.
+        // Bound the input walk separately from the generated fixed-size program.
         struct NodeCount(usize);
         impl Visitor for NodeCount {
             type Break = ();
             fn pre_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
                 self.0 += 1;
-                if self.0 > PARALLEL_PREDICATE_NODES {
+                if self.0 > PARALLEL_PREDICATE_AST_NODES {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
@@ -525,11 +550,10 @@ impl ParallelPredicate {
         if expr.visit(&mut NodeCount(0)).is_break() {
             return None;
         }
-        let columns = early_integer_predicate(expr, schema)?;
         let mut result = Self {
             nodes: [IntegerPredicateNode::Empty; PARALLEL_PREDICATE_NODES],
             len: 0,
-            columns,
+            columns: vec![false; schema.fields.len()],
             prune: crate::expr::CompiledFilter::column_prune_expr(expr, schema, context),
         };
         fn column(expr: &Expr, schema: &Schema) -> Option<usize> {
@@ -538,15 +562,90 @@ impl ParallelPredicate {
             };
             crate::schema::field_index(schema, &name.value).ok()
         }
-        fn emit(expr: &Expr, schema: &Schema, result: &mut ParallelPredicate) -> Option<()> {
+        #[allow(clippy::too_many_arguments)]
+        fn comparison(
+            column_expr: &Expr,
+            literal_expr: &Expr,
+            op: IntegerComparison,
+            reversed: bool,
+            schema: &Schema,
+            context: EvalContext<'_>,
+            result: &mut ParallelPredicate,
+        ) -> Option<IntegerPredicateNode> {
+            let column = column(column_expr, schema)?;
+            let kind = &schema.fields.get(column)?.kind;
+            if !crate::scalar_math::constant(literal_expr) {
+                return None;
+            }
+            let literal = crate::expr::comparison_value(
+                literal_expr,
+                column_expr,
+                Some(schema),
+                &[],
+                context,
+            )
+            .ok()?;
+            let node = if kind.is_integer() {
+                // Preserve the existing exact-integer admission and coercions.
+                let Expr::Value(Value::Number(number, _)) =
+                    crate::bind::unparenthesized(literal_expr)
+                else {
+                    return None;
+                };
+                IntegerPredicateNode::Compare {
+                    column,
+                    literal: number.parse().ok()?,
+                    op,
+                    reversed,
+                }
+            } else if matches!(kind, Kind::Decimal(1..=38, _)) {
+                let literal_kind = validate_expr_in(literal_expr, Some(schema), context).ok()?;
+                if !(literal_kind.is_integer()
+                    || matches!(
+                        literal_kind,
+                        Kind::Decimal(..) | Kind::Float | Kind::Float32
+                    ))
+                {
+                    return None;
+                }
+                let literal = crate::decimal::FixedDecimal::from_cell(&literal)?;
+                IntegerPredicateNode::CompareFixed {
+                    column,
+                    literal,
+                    op,
+                    reversed,
+                }
+            } else if matches!(kind, Kind::Date) {
+                let Cell::Date(literal) = literal else {
+                    return None;
+                };
+                let literal = crate::batch::canonical_date_days(&literal)?;
+                IntegerPredicateNode::CompareDate {
+                    column,
+                    literal,
+                    op,
+                    reversed,
+                }
+            } else {
+                return None;
+            };
+            result.columns[column] = true;
+            Some(node)
+        }
+        fn emit(
+            expr: &Expr,
+            schema: &Schema,
+            context: EvalContext<'_>,
+            result: &mut ParallelPredicate,
+        ) -> Option<()> {
             let node = match crate::bind::unparenthesized(expr) {
                 Expr::BinaryOp {
                     left,
                     op: BinaryOperator::And | BinaryOperator::Or,
                     right,
                 } => {
-                    emit(left, schema, result)?;
-                    emit(right, schema, result)?;
+                    emit(left, schema, context, result)?;
+                    emit(right, schema, context, result)?;
                     if matches!(
                         crate::bind::unparenthesized(expr),
                         Expr::BinaryOp {
@@ -574,82 +673,142 @@ impl ParallelPredicate {
                         .or_else(|| {
                             column(right, schema).map(|index| (index, left.as_ref(), true))
                         })?;
-                    let Expr::Value(Value::Number(number, _)) =
-                        crate::bind::unparenthesized(literal)
-                    else {
+                    let column_expr = if reversed { right } else { left };
+                    let _ = column;
+                    comparison(column_expr, literal, op, reversed, schema, context, result)?
+                }
+                Expr::Between {
+                    expr: value,
+                    low,
+                    high,
+                    negated: false,
+                } => {
+                    let lower = comparison(
+                        value,
+                        low,
+                        IntegerComparison::Ge,
+                        false,
+                        schema,
+                        context,
+                        result,
+                    )?;
+                    *result.nodes.get_mut(result.len)? = lower;
+                    result.len += 1;
+                    let upper = comparison(
+                        value,
+                        high,
+                        IntegerComparison::Le,
+                        false,
+                        schema,
+                        context,
+                        result,
+                    )?;
+                    *result.nodes.get_mut(result.len)? = upper;
+                    result.len += 1;
+                    IntegerPredicateNode::And
+                }
+                Expr::IsNull(value) | Expr::IsNotNull(value) => {
+                    let column = column(value, schema)?;
+                    let kind = &schema.fields[column].kind;
+                    if !(kind.is_integer() || matches!(kind, Kind::Date | Kind::Decimal(1..=38, _)))
+                    {
                         return None;
-                    };
-                    IntegerPredicateNode::Compare {
+                    }
+                    result.columns[column] = true;
+                    IntegerPredicateNode::IsNull {
                         column,
-                        literal: number.parse().ok()?,
-                        op,
-                        reversed,
+                        negated: matches!(crate::bind::unparenthesized(expr), Expr::IsNotNull(_)),
                     }
                 }
-                Expr::IsNull(value) => IntegerPredicateNode::IsNull {
-                    column: column(value, schema)?,
-                    negated: false,
-                },
-                Expr::IsNotNull(value) => IntegerPredicateNode::IsNull {
-                    column: column(value, schema)?,
-                    negated: true,
-                },
                 _ => return None,
             };
             *result.nodes.get_mut(result.len)? = node;
             result.len += 1;
             Some(())
         }
-        emit(expr, schema, &mut result)?;
+        emit(expr, schema, context, &mut result)?;
         Some(result)
     }
 
     fn matches(&self, row: &[Cell]) -> Result<bool> {
-        // Mismatch is an internal retry signal; the sequential path supplies any
-        // user-visible error. An empty String keeps even this error path allocation-free.
-        fn invalid_input() -> Error {
-            Error::new(1037, "HY001", String::new())
-        }
         if row.len() != self.columns.len() {
-            return Err(invalid_input());
+            return Err(Self::invalid_input());
         }
+        self.matches_values(|column| {
+            row.get(column)
+                .map(crate::batch::BatchValue::from_cell)
+                .ok_or_else(Self::invalid_input)
+        })
+    }
+
+    fn invalid_input() -> Error {
+        // The sequential path reproduces any user-visible error.
+        Error::new(1037, "HY001", String::new())
+    }
+
+    fn matches_values<'a>(
+        &self,
+        mut value: impl FnMut(usize) -> Result<crate::batch::BatchValue<'a>>,
+    ) -> Result<bool> {
+        use crate::batch::BatchValue;
         let mut stack = [None; PARALLEL_PREDICATE_NODES];
         let mut len = 0;
         for node in &self.nodes[..self.len] {
-            let value = match *node {
+            let result = match *node {
                 IntegerPredicateNode::Compare {
                     column,
                     literal,
                     op,
                     reversed,
                 } => {
-                    let value = match row.get(column) {
-                        Some(Cell::Null) => None,
-                        Some(Cell::Int(value)) => Some(i128::from(*value)),
-                        Some(Cell::UInt(value)) => Some(i128::from(*value)),
-                        _ => return Err(invalid_input()),
+                    let column_value = value(column)?;
+                    let order = match column_value {
+                        BatchValue::Null => None,
+                        BatchValue::Int(v) => Some(i128::from(v).cmp(&i128::from(literal))),
+                        BatchValue::UInt(v) => Some(i128::from(v).cmp(&i128::from(literal))),
+                        _ => return Err(Self::invalid_input()),
                     };
-                    value.map(|value| {
-                        let order = if reversed {
-                            i128::from(literal).cmp(&value)
-                        } else {
-                            value.cmp(&i128::from(literal))
-                        };
-                        match op {
-                            IntegerComparison::Eq => order.is_eq(),
-                            IntegerComparison::Ne => !order.is_eq(),
-                            IntegerComparison::Lt => order.is_lt(),
-                            IntegerComparison::Le => !order.is_gt(),
-                            IntegerComparison::Gt => order.is_gt(),
-                            IntegerComparison::Ge => !order.is_lt(),
-                        }
+                    order.map(|order| op.test(if reversed { order.reverse() } else { order }))
+                }
+                IntegerPredicateNode::CompareFixed {
+                    column,
+                    literal,
+                    op,
+                    reversed,
+                } => {
+                    let column_value = value(column)?;
+                    if column_value.is_null() {
+                        None
+                    } else {
+                        let fixed = column_value.fixed().ok_or_else(Self::invalid_input)?;
+                        let order = crate::decimal::compare_fixed(fixed, literal)
+                            .ok_or_else(Self::invalid_input)?;
+                        Some(op.test(if reversed { order.reverse() } else { order }))
+                    }
+                }
+                IntegerPredicateNode::CompareDate {
+                    column,
+                    literal,
+                    op,
+                    reversed,
+                } => {
+                    let days = match value(column)? {
+                        BatchValue::Null => None,
+                        BatchValue::DateDays(days) => Some(days),
+                        BatchValue::Date(text) => Some(
+                            crate::batch::canonical_date_days(text)
+                                .ok_or_else(Self::invalid_input)?,
+                        ),
+                        _ => return Err(Self::invalid_input()),
+                    };
+                    days.map(|days| {
+                        let order = days.cmp(&literal);
+                        op.test(if reversed { order.reverse() } else { order })
                     })
                 }
-                IntegerPredicateNode::IsNull { column, negated } => match row.get(column) {
-                    Some(Cell::Null) => Some(!negated),
-                    Some(Cell::Int(_) | Cell::UInt(_)) => Some(negated),
-                    _ => return Err(invalid_input()),
-                },
+                IntegerPredicateNode::IsNull { column, negated } => {
+                    Some(value(column)?.is_null() != negated)
+                }
                 IntegerPredicateNode::And | IntegerPredicateNode::Or => {
                     let right = stack[len - 1];
                     let left = stack[len - 2];
@@ -670,7 +829,7 @@ impl ParallelPredicate {
                 }
                 IntegerPredicateNode::Empty => unreachable!(),
             };
-            stack[len] = value;
+            stack[len] = result;
             len += 1;
         }
         Ok(len == 1 && stack[0] == Some(true))
@@ -683,6 +842,9 @@ impl crate::storage::ParallelScanPredicate for ParallelPredicate {
     }
     fn prune(&self) -> &[(usize, crate::storage::column_engine_read::PruneOp)] {
         &self.prune
+    }
+    fn matches_cold(&self, row: &crate::storage::column_engine_read::ScanRow<'_>) -> Result<bool> {
+        self.matches_values(|column| row.value(column))
     }
     fn with_filter<T>(
         &self,

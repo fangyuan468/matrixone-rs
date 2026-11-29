@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) type SpillBudget = Rc<BudgetCell<usize>>;
+pub(crate) type ExistsFilterPair = (Rc<dyn Any>, Rc<dyn Any>);
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct OuterColumn {
@@ -335,6 +336,15 @@ pub(crate) trait Subqueries: RelationStatistics {
         schema: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Option<Rc<dyn Any>>>;
+    /// Speculatively prepare two adjacent WHERE semi/anti filters together.
+    fn prepare_exists_pair(
+        &self,
+        first: &Query,
+        second: &Query,
+        context: EvalContext<'_>,
+        schema: &Schema,
+        row: &[Cell],
+    ) -> Result<Option<ExistsFilterPair>>;
     fn probe_exists_filter(
         &self,
         plan: &dyn Any,
@@ -445,6 +455,16 @@ pub(crate) trait Fulltext {
 pub(crate) struct EvaluationCache {
     kinds: RefCell<HashMap<Expr, Vec<(TypeScope, Kind)>>>,
     constants: RefCell<HashMap<Expr, Cell>>,
+    in_ranges: RefCell<HashMap<Expr, Vec<(TypeScope, InRangeConstants)>>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct InRangeConstants {
+    pub target: Kind,
+    pub low: Cell,
+    pub high: Cell,
+    pub flag: u8,
+    pub empty: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -456,6 +476,46 @@ struct TypeScope {
 }
 
 impl EvaluationCache {
+    fn type_scope(schema: Option<&Schema>, context: EvalContext<'_>) -> TypeScope {
+        TypeScope {
+            database: context.database.as_ptr(),
+            schema: schema.map(std::ptr::from_ref),
+            columns: context.scope_columns.map(|columns| columns.as_ptr()),
+            outer: context
+                .outer
+                .map(|outer| std::ptr::from_ref(outer) as *const u8),
+        }
+    }
+
+    pub(crate) fn in_range(
+        &self,
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+    ) -> Option<InRangeConstants> {
+        let scope = Self::type_scope(schema, context);
+        self.in_ranges
+            .borrow()
+            .get(expr)?
+            .iter()
+            .find(|(candidate, _)| *candidate == scope)
+            .map(|(_, result)| result.clone())
+    }
+
+    pub(crate) fn insert_in_range(
+        &self,
+        expr: &Expr,
+        schema: Option<&Schema>,
+        context: EvalContext<'_>,
+        result: InRangeConstants,
+    ) {
+        let scope = Self::type_scope(schema, context);
+        let mut entries = self.in_ranges.borrow_mut();
+        let entry = entries.entry(expr.clone()).or_default();
+        if !entry.iter().any(|(candidate, _)| *candidate == scope) {
+            entry.push((scope, result));
+        }
+    }
     pub(crate) fn kind(
         &self,
         expr: &Expr,
@@ -515,6 +575,10 @@ pub(crate) struct CandidatePrimaryIn<'a> {
     pub query: &'a Query,
 }
 
+// The statement owner supplies constant evaluation without a binder dependency on the evaluator.
+pub(crate) type ValidateInRangeConstants =
+    fn(&Expr, &[&Expr], &Kind, Option<&Schema>, EvalContext<'_>) -> Result<()>;
+
 #[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
     pub database: &'a str,
@@ -559,6 +623,7 @@ pub(crate) struct EvalContext<'a> {
     // Applies only to the current SELECT, never to its derived/view sources.
     pub exists_only: bool,
     pub evaluation_cache: Option<&'a EvaluationCache>,
+    pub validate_in_range_constants: ValidateInRangeConstants,
     // One statement-wide account shared by aggregate and JOIN temporary files.
     pub spill_budget: Option<&'a SpillBudget>,
 }

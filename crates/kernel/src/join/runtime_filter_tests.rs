@@ -246,6 +246,13 @@ fn derived_group_consumes_join_chain_batches() {
     assert_eq!(actual[0][2], Cell::Int(2));
     let trace = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
     assert!(trace.1 > 0 && trace.2 > 0 && trace.3 > 0, "{trace:?}");
+    let direct = "SELECT q.label,COUNT(*) FROM (SELECT b.label FROM dj_probe p JOIN dj_build b ON p.k=b.k JOIN dj_dim d ON b.f=d.f) q GROUP BY q.label ORDER BY q.label";
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(true));
+    let direct_expected = run(&mut session, direct).rows;
+    BATCH_PROBE_DISABLED.with(|disabled| disabled.set(false));
+    BATCH_DIRECT_MATCH_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, direct).rows, direct_expected);
+    assert!(BATCH_DIRECT_MATCH_TRACE.with(|trace| trace.get()) > 0);
     run(&mut session, "BEGIN");
     run(&mut session, "INSERT INTO dj_build VALUES(4,1,'x')");
     BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
@@ -878,6 +885,136 @@ fn sql_runtime_filter_drop_in_pass_and_outer() {
     assert_eq!(rows, vec![vec![Cell::Int(10001)]]);
     assert_eq!(trace, (0, 0, 1, 20001));
     println!("10001 unique keys: probe rows={}", trace.3);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn direct_boundary_sql_probe() {
+    let path = std::env::temp_dir().join(format!("mors-direct-boundary-{}", std::process::id()));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE db_probe(k INT, d DATE, a DECIMAL(12,2), label TEXT)",
+        "INSERT INTO db_probe VALUES(-7,'1996-02-03',-12.30,'long text payload beyond inline'),(NULL,'1996-02-03',-12.30,'null')",
+        "CREATE TABLE db_build(k INT, f INT)",
+        "INSERT INTO db_build SELECT -7,1 FROM generate_series(1,1100) g",
+        "INSERT INTO db_build VALUES(-7,NULL)",
+        "CREATE TABLE db_dim(f INT, pad TEXT)",
+        "INSERT INTO db_dim VALUES(1,'dim'),(NULL,'null')",
+    ] {
+        run(&mut session, sql);
+    }
+    let cascade_sql = "SELECT q.label,q.d,q.a,COUNT(*) FROM (SELECT p.label,p.d,p.a FROM db_probe p JOIN db_build b ON p.k=b.k JOIN db_dim d ON b.f=d.f) q GROUP BY q.label,q.d,q.a ORDER BY q.label";
+    let sql = "SELECT q.label,q.d,q.a,COUNT(*) FROM (SELECT p.label,p.d,p.a FROM db_probe p JOIN db_build b ON p.k=b.k AND p.k<7 JOIN db_dim d ON b.f=d.f) q GROUP BY q.label,q.d,q.a ORDER BY q.label";
+    BATCH_PROBE_DISABLED.with(|v| v.set(true));
+    let expected = run(&mut session, sql).rows;
+    BATCH_PROBE_DISABLED.with(|v| v.set(false));
+    let configure = |allowance, action| {
+        DIRECT_BOUNDARY.with(|slot| {
+            *slot.borrow_mut() = DirectBoundaryTrace {
+                enabled: true,
+                allowance,
+                action,
+                ..Default::default()
+            };
+        })
+    };
+    configure(None, 0);
+    CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
+    assert_eq!(run(&mut session, cascade_sql).rows, expected);
+    assert!(CASCADE_CREATED_TRACE.with(|trace| trace.get()) > 0);
+    DIRECT_BOUNDARY.with(|slot| {
+        let trace = slot.borrow();
+        assert_eq!(trace.directions, vec![(true, 5, 0)]);
+        assert_eq!(trace.charges.len(), 1100);
+        assert_eq!(trace.null_probe_keys, 0);
+        assert_eq!(trace.delivered, vec![1024, 76]);
+    });
+    configure(None, 0);
+    let result = run(&mut session, sql).rows;
+    assert_eq!(result, expected);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].last(), Some(&Cell::Int(1100)));
+    let charge = DIRECT_BOUNDARY.with(|slot| {
+        let t = slot.borrow();
+        println!(
+            "directions={:?}, charge={:?}, delivered={:?}",
+            t.directions,
+            t.charges.first(),
+            t.delivered
+        );
+        assert_eq!(t.directions, vec![(true, 5, 0)]);
+        assert_eq!(t.charges.len(), 1100);
+        assert_eq!(t.null_probe_keys, 1);
+        assert_eq!(t.charges, t.old_charges);
+        assert_eq!(t.delivered, vec![1024, 76]);
+        t.charges[0]
+    });
+    configure(Some(charge), 0);
+    assert_eq!(run(&mut session, sql).rows, expected);
+    DIRECT_BOUNDARY.with(|slot| {
+        let t = slot.borrow();
+        assert_eq!(t.charges, t.old_charges);
+        assert_eq!(t.charges.len(), 1100);
+        assert_eq!(t.delivered, vec![1; 1100]);
+    });
+    configure(Some(charge - 1), 0);
+    assert_eq!(run(&mut session, sql).rows, expected);
+    DIRECT_BOUNDARY.with(|slot| {
+        let t = slot.borrow();
+        assert_eq!(t.charges.len(), 1);
+        assert!(t.delivered.is_empty());
+    });
+    configure(Some(charge), 1);
+    let stopped = run(&mut session, sql).rows;
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].last(), Some(&Cell::Int(1)));
+    DIRECT_BOUNDARY.with(|slot| {
+        let t = slot.borrow();
+        assert_eq!(t.delivered, vec![1]);
+        assert_eq!(t.charges.len(), 2);
+    });
+    configure(Some(charge), 2);
+    let err = session.execute(sql, &[], false).unwrap_err();
+    assert_eq!(err.code, 1317);
+    DIRECT_BOUNDARY.with(|slot| {
+        let t = slot.borrow();
+        assert_eq!(t.delivered, vec![1]);
+        assert_eq!(t.charges.len(), 2);
+    });
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    let right_subtree_sql = "SELECT q.label,COUNT(*) FROM (SELECT p.label FROM db_dim d JOIN (db_probe p JOIN db_build b ON p.k=b.k) ON d.f=b.f) q GROUP BY q.label";
+    BATCH_PROBE_DISABLED.with(|v| v.set(true));
+    let right_expected = run(&mut session, right_subtree_sql).rows;
+    BATCH_PROBE_DISABLED.with(|v| v.set(false));
+    configure(None, 0);
+    DIRECT_BOUNDARY.with(|slot| slot.borrow_mut().force_right_subtree_probe = true);
+    assert_eq!(run(&mut session, right_subtree_sql).rows, right_expected);
+    DIRECT_BOUNDARY.with(|slot| {
+        let trace = slot.borrow();
+        println!(
+            "forced right subtree probe directions={:?}",
+            trace.directions
+        );
+        assert!(
+            trace
+                .directions
+                .iter()
+                .any(|&(right, probe, build)| !right && probe != build)
+        );
+        assert_eq!(trace.charges.len(), 1100);
+        assert_eq!(trace.charges, trace.old_charges);
+    });
+    DIRECT_BOUNDARY.with(|slot| *slot.borrow_mut() = DirectBoundaryTrace::default());
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

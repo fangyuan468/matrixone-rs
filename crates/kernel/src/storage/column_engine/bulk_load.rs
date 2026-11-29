@@ -21,6 +21,34 @@ pub(crate) const MAX_METADATA_BYTES: usize = 256 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = 64;
 const FIXED_TX_METADATA_BYTES: usize = 512;
 
+/// Conservatively reject any pre-existing index or block, including tombstones.
+pub(crate) fn empty_target(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    primary_index: u64,
+) -> Result<bool> {
+    let snapshot = tx.column_read_snapshot();
+    let catalog = catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+    if !catalog
+        .block_pages()
+        .next_page(1)
+        .map_err(storage)?
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    let mut prefix = format::table_prefix(format::KeyKind::Index, tenant, table);
+    prefix.extend_from_slice(&primary_index.to_be_bytes());
+    Ok(snapshot
+        .column_page(&prefix, &prefix, 1)
+        .map_err(storage)?
+        .next()
+        .transpose()
+        .map_err(storage)?
+        .is_none())
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BulkLoadLimits {
     pub(crate) max_block_rows: usize,

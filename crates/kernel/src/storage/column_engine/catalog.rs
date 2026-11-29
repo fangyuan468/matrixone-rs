@@ -1120,6 +1120,56 @@ pub(crate) fn has_catalog(view: &ReadTransaction, tenant: u64, table: u64) -> Re
     Ok(view.column_get(head_key(tenant, table))?.is_some())
 }
 
+// Only a table explicitly recorded by the SQL writer may use this check.
+// Validate both the absent committed identity and the staged empty directory.
+pub(crate) fn validate_private_new_table(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    sql_schema: &crate::types::Schema,
+) -> Result<()> {
+    let snapshot = tx.column_read_snapshot();
+    for kind in [
+        KeyKind::Table,
+        KeyKind::Block,
+        KeyKind::Column,
+        KeyKind::Row,
+        KeyKind::Index,
+        KeyKind::RowPosition,
+        KeyKind::Overlay,
+    ] {
+        let prefix = table_prefix(kind, tenant, table);
+        if snapshot
+            .column_page(&prefix, &prefix, 1)?
+            .next()
+            .transpose()?
+            .is_some()
+        {
+            return Err(invalid(
+                "private column table identity conflicts with committed catalog",
+            ));
+        }
+    }
+    if tx.column_get(layout_key(tenant, table))?.as_deref() != Some(&[1]) {
+        return Err(invalid(
+            "private column table identity conflicts with committed catalog",
+        ));
+    }
+    let head: Head = load_tx(tx, &head_key(tenant, table))?;
+    let schema: SchemaVersion = load_tx(tx, &schema_key(tenant, table, head.schema_version))?;
+    schema.validate()?;
+    let expected = SchemaVersion::new(1, sql_schema.fields.clone(), sql_schema.indexes.clone())?;
+    if head.schema_version != 1
+        || head.generation != 0
+        || head.block_count != 0
+        || head.block_indexed_count != 0
+        || encode(&schema)? != encode(&expected)?
+    {
+        return Err(invalid("private column table catalog mismatch"));
+    }
+    Ok(())
+}
+
 pub(crate) fn current_generation_in(
     tx: &WriteTransaction,
     tenant: u64,

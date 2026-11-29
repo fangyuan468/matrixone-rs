@@ -3,7 +3,7 @@ use crate::types::{Error, Kind, bad};
 use crate::user_variable::{UserVariable, UserVariables};
 use crate::variables::user_variable;
 use sqlparser::{
-    ast::{BinaryOperator, Expr, ObjectName, OneOrManyWithParens, Statement},
+    ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
     tokenizer::{Location, Token},
 };
 
@@ -46,6 +46,22 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
         let source = match &source.token {
             Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) if literal_only => {
                 value.clone()
+            }
+            Token::Word(word) if word.quote_style.is_none() && word.value.starts_with('@') => {
+                if !literal_only {
+                    return Err(bad(
+                        "PREPARE variable source must be a single user variable",
+                    ));
+                }
+                let name = user_variable(&Ident::new(&word.value))?;
+                match session
+                    .user_variables
+                    .get(&name)
+                    .map(|variable| &variable.value)
+                {
+                    Some(Cell::Text(value)) => value.clone(),
+                    _ => return Err(bad("PREPARE source must be a text user variable")),
+                }
             }
             // MO also supports an unquoted statement after FROM. Slice the
             // original SQL; formatting tokens would change escaped literals.
@@ -258,6 +274,7 @@ pub(super) fn evaluate(
         scope_columns: None,
         exists_only: false,
         evaluation_cache: Some(&evaluation_cache),
+        validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: None,
     };
     let bound = crate::bind::validate_expr_in(expression, None, context)?;

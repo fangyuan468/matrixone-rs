@@ -243,6 +243,7 @@ pub(crate) type RowPredicate<'a> = dyn FnMut(&[Cell]) -> Result<bool> + 'a;
 pub(crate) trait ParallelScanPredicate: Sync {
     fn columns(&self) -> &[bool];
     fn prune(&self) -> &[(usize, column_engine_read::PruneOp)];
+    fn matches_cold(&self, row: &column_engine_read::ScanRow<'_>) -> Result<bool>;
     fn with_filter<T>(
         &self,
         schema: &Schema,
@@ -850,6 +851,42 @@ impl View<'_> {
         }
     }
 
+    pub(crate) fn private_new_column_table(
+        &self,
+        name: &str,
+        tenant: u64,
+        schema: &Schema,
+    ) -> Result<bool> {
+        let Self::Write(tx, _, _) = self else {
+            return Ok(false);
+        };
+        let table = schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        if !tx.is_new_column_table(tenant, table) {
+            return Ok(false);
+        }
+        let (resolved_tenant, key) = self.read_relation(name)?;
+        let (current, current_tenant) = self.schema_metadata(name)?;
+        if resolved_tenant != tenant
+            || current_tenant != Some(tenant)
+            || current.id != Some(table)
+            || tx
+                .column_read_snapshot()
+                .open_table(CATALOG)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+        {
+            return Err(storage(
+                "private SQL table identity conflicts with committed catalog",
+            ));
+        }
+        column_catalog::validate_private_new_table(tx, tenant, table, schema).map_err(storage)?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)] // Carries the existing scan options and visitor across the storage boundary.
     fn column_scan(
         &self,
@@ -892,11 +929,6 @@ impl View<'_> {
         mut early_filter: Option<ScanPrefilter<'_>>,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
-        let snapshot = match self {
-            Self::Read(tx, _, _) => *tx,
-            Self::Write(tx, _, _) => tx.column_read_snapshot(),
-        };
-        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         let table = schema
             .id
             .ok_or_else(|| storage("missing column table identity"))?;
@@ -938,6 +970,63 @@ impl View<'_> {
             }
             emit((key, row))
         };
+        if self.private_new_column_table(name, tenant, schema)? {
+            if let Some(tx) = pending {
+                if let Some(values) = point {
+                    let kinds = schema
+                        .primary
+                        .iter()
+                        .map(|&i| schema.fields[i].kind.clone())
+                        .collect::<Vec<_>>();
+                    let key = column_format::sort_key(&kinds, values)?;
+                    if let Some(row) = tx
+                        .column_row_by_key(tenant, table, index, &key)
+                        .map_err(storage)?
+                    {
+                        if row.expected.is_some() {
+                            return Err(storage("private new table has committed row identity"));
+                        }
+                        if let Some(value) = row.row {
+                            visit(row.row_id, value)?;
+                        }
+                    }
+                } else {
+                    let mut stopped = false;
+                    let mut failure = None;
+                    let result = tx.for_each_column_row(|t, relation, _, row| {
+                        if stopped || t != tenant || relation != table {
+                            return Ok(());
+                        }
+                        if row.expected.is_some() {
+                            failure = Some(storage("private new table has committed row identity"));
+                            return Err(std::io::Error::other("invalid private row"));
+                        }
+                        if let Some(value) = row.row {
+                            match visit(row.row_id, value) {
+                                Ok(keep) => stopped = !keep,
+                                Err(error) => {
+                                    failure = Some(error);
+                                    return Err(std::io::Error::other(
+                                        "column scan visitor failed",
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(())
+                    });
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
+                    result.map_err(storage)?;
+                }
+            }
+            return Ok(());
+        }
+        let snapshot = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => tx.column_read_snapshot(),
+        };
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
         if let Some(values) = point {
             let kinds = schema
                 .primary
@@ -2045,7 +2134,8 @@ impl View<'_> {
     ) -> Result<()> {
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
             if let Self::Write(tx, _, _) = self
-                && tx.has_column_pending()
+                && (tx.has_column_pending()
+                    || self.private_new_column_table(name, tenant, &stored_schema)?)
             {
                 let mut batch = crate::batch::DataBatch::new(schema, projection)?;
                 let mut bytes = 0usize;

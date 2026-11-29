@@ -4,6 +4,103 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn prepare_from_session_text_is_a_snapshot_and_failed_replacements_preserve_it() {
+    let fixture = Fixture::new();
+    let mut a = fixture.session();
+    let mut b = fixture.session();
+    sql(&mut a, "CREATE DATABASE source_db");
+    sql(&mut a, "CREATE DATABASE other_db");
+    sql(&mut a, "USE source_db");
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut a, "INSERT INTO t VALUES(1)");
+    sql(&mut a, "SET @Src='SELECT id FROM t WHERE id=?'");
+    sql(&mut a, "PREPARE s FROM @src;");
+    sql(&mut a, "SET @src='SELECT 999', @id=1");
+    sql(&mut a, "USE other_db");
+    assert_eq!(
+        sql(&mut a, "EXECUTE s USING @id").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert!(b.execute("PREPARE s FROM @src", &[], false).is_err());
+    assert!(b.execute("EXECUTE s USING @id", &[], false).is_err());
+
+    for assignment in [
+        "SET @src=NULL",
+        "SET @src=123",
+        "SET @src=''",
+        "SET @src='SELECT * FROM missing_table'",
+    ] {
+        sql(&mut a, assignment);
+        assert!(
+            a.execute("PREPARE s FROM @src", &[], false).is_err(),
+            "{assignment}"
+        );
+        assert_eq!(
+            sql(&mut a, "EXECUTE s USING @id").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    sql(&mut a, "SET @src='SELECT 2'");
+    for statement in [
+        "PREPARE s FROM @missing",
+        "PREPARE s FROM @@sql_mode",
+        "PREPARE s FROM @src + 1",
+        "PREPARE s FROM @src; SELECT 3",
+    ] {
+        assert!(a.execute(statement, &[], false).is_err(), "{statement}");
+        assert_eq!(
+            sql(&mut a, "EXECUTE s USING @id").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+    }
+    sql(&mut a, "PREPARE s FROM @src");
+    assert_eq!(sql(&mut a, "EXECUTE s").rows, vec![vec![Cell::Int(2)]]);
+}
+
+#[test]
+fn prepare_variable_respects_source_and_variable_limits() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    // Embedded NUL receives the same inner SQL treatment as a literal source.
+    sql(&mut session, "SET @src='SELECT 1\0garbage'");
+    let variable = session.execute("PREPARE v FROM @src", &[], false);
+    let literal = session.execute("PREPARE l FROM 'SELECT 1\0garbage'", &[], false);
+    assert_eq!(variable.is_ok(), literal.is_ok());
+    assert!(variable.is_err());
+    let too_large = format!("SET @src='{}'", "x".repeat(65536));
+    assert!(session.execute(&too_large, &[], false).is_err());
+}
+
+#[test]
+fn prepare_variable_uses_existing_authorization_path() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(id INT PRIMARY KEY)",
+        "INSERT INTO d.t VALUES(1)",
+        "CREATE ROLE reader",
+        "CREATE USER reader_user IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "reader_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    sql(&mut user, "SET @src='SELECT id FROM d.t'");
+    assert!(user.execute("PREPARE s FROM @src", &[], false).is_err());
+    sql(&mut admin, "GRANT SELECT ON TABLE d.t TO reader");
+    sql(&mut user, "PREPARE s FROM @src");
+    assert_eq!(sql(&mut user, "EXECUTE s").rows, vec![vec![Cell::Int(1)]]);
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM reader");
+    assert!(user.execute("EXECUTE s", &[], false).is_err());
+}
+
+#[test]
 fn sql_prepared_statements_bind_parameters_and_prepare_database() {
     let fixture = Fixture::new();
     let mut a = fixture.session();

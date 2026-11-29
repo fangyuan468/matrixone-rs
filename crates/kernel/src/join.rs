@@ -41,6 +41,7 @@ thread_local! {
     static BATCH_JOIN_GROUP_FALLBACK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static BATCH_DERIVED_TRACE: std::cell::RefCell<(usize, usize, usize, usize)> = const { std::cell::RefCell::new((0, 0, 0, 0)) };
     pub(crate) static BATCH_DERIVED_FALLBACK_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BATCH_DIRECT_MATCH_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BATCH_PROBE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static JOIN_ORDER_TRACE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static HASH_BUILD_TRACE: std::cell::RefCell<Vec<(Vec<String>, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -49,7 +50,48 @@ thread_local! {
     static BATCH_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static CASCADE_CREATED_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXTERNAL_PARTITION_TRACE: std::cell::RefCell<Vec<(usize, usize, usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct DirectBoundaryTrace {
+    enabled: bool,
+    allowance: Option<usize>,
+    action: u8,
+    force_right_subtree_probe: bool,
+    charges: Vec<usize>,
+    old_charges: Vec<usize>,
+    null_probe_keys: usize,
+    directions: Vec<(bool, usize, usize)>,
+    delivered: Vec<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static DIRECT_BOUNDARY: std::cell::RefCell<DirectBoundaryTrace> = std::cell::RefCell::new(DirectBoundaryTrace::default());
+}
+
+#[cfg(test)]
+fn direct_boundary_delivered(rows: usize, cancel: &AtomicBool) -> bool {
+    DIRECT_BOUNDARY.with(|slot| {
+        let mut trace = slot.borrow_mut();
+        if !trace.enabled {
+            return true;
+        }
+        trace.delivered.push(rows);
+        if trace.delivered.len() == 1 {
+            if trace.action == 1 {
+                return false;
+            }
+            if trace.action == 2 {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        true
+    })
 }
 
 // Counts rows submitted to the hash lookup, including misses. The stored
@@ -554,6 +596,7 @@ enum Resolution {
 }
 
 struct Node {
+    cascade_allowed: bool,
     start: usize,
     end: usize,
     width: usize,
@@ -756,6 +799,7 @@ fn join_node(
         Some(JoinConstraint::None) | None => (Vec::new(), None),
     };
     let mut node = Node {
+        cascade_allowed: false,
         start,
         end,
         width: left.width + right.width,
@@ -814,6 +858,7 @@ fn source_factor(
     let index = *next;
     *next += 1;
     Ok(Node {
+        cascade_allowed: false,
         start: index,
         end: index + 1,
         width: sources[index].fields.len(),
@@ -1545,22 +1590,23 @@ fn unfold_star(
     }
 }
 
+fn row_cell_payload(cell: &Cell) -> usize {
+    match cell {
+        Cell::Decimal(s)
+        | Cell::Date(s)
+        | Cell::DateTime(s)
+        | Cell::Timestamp(s)
+        | Cell::Json(s)
+        | Cell::Text(s) => s.len(),
+        Cell::Vector(v) => v.len().saturating_mul(4),
+        Cell::Vector64(v) => v.len().saturating_mul(8),
+        Cell::Binary(v) => v.len(),
+        _ => 0,
+    }
+}
+
 pub(crate) fn row_size(row: &Row) -> usize {
-    let payload: usize = row
-        .iter()
-        .map(|cell| match cell {
-            Cell::Decimal(s)
-            | Cell::Date(s)
-            | Cell::DateTime(s)
-            | Cell::Timestamp(s)
-            | Cell::Json(s)
-            | Cell::Text(s) => s.len(),
-            Cell::Vector(v) => v.len().saturating_mul(4),
-            Cell::Vector64(v) => v.len().saturating_mul(8),
-            Cell::Binary(v) => v.len(),
-            _ => 0,
-        })
-        .sum();
+    let payload: usize = row.iter().map(row_cell_payload).sum();
     std::mem::size_of::<Row>()
         .saturating_add(row.len().saturating_mul(std::mem::size_of::<Cell>()))
         .saturating_add(payload)
@@ -2591,6 +2637,59 @@ fn hash_plan(condition: Option<&Expr>, left_width: usize, schema: &Schema) -> Op
     (!plan.left.is_empty()).then_some(plan)
 }
 
+// Only a complete, directly bound equality can replace the full ON evaluator.
+fn batch_direct_integer_keys(
+    condition: Option<&Expr>,
+    left_width: usize,
+    schema: &Schema,
+    plan: &HashPlan,
+    build_right: bool,
+) -> Option<(usize, usize)> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Eq,
+        right,
+    } = crate::bind::unparenthesized(condition?)
+    else {
+        return None;
+    };
+    let (a, b) = (joined_column(left)?, joined_column(right)?);
+    let (&l, &r) = (plan.left.first()?, plan.right.first()?);
+    if plan.left.len() != 1
+        || plan.right.len() != 1
+        || !((a == l && b == left_width + r) || (b == l && a == left_width + r))
+        || schema.fields[l].kind != schema.fields[left_width + r].kind
+        || hash_kind(&schema.fields[l].kind) != Some(HashKind::Signed)
+    {
+        return None;
+    }
+    Some(if build_right { (l, r) } else { (r, l) })
+}
+
+// Match row_size after BatchValue::into_cell, without cloning borrowed text or
+// building an entire probe Row. Fixed decimal/date use the original conversion.
+fn batch_probe_row_charge(row: crate::batch::BatchRow<'_>, width: usize) -> Result<usize> {
+    use crate::batch::BatchValue;
+    let mut size = width.saturating_mul(std::mem::size_of::<Cell>());
+    for column in 0..width {
+        let value = row.value(column)?;
+        let payload = match value {
+            BatchValue::DecimalText(s)
+            | BatchValue::Date(s)
+            | BatchValue::DateTime(s)
+            | BatchValue::Timestamp(s)
+            | BatchValue::Text(s) => s.len(),
+            BatchValue::Decimal(_) | BatchValue::DateDays(_) => {
+                row_cell_payload(&value.into_cell())
+            }
+            BatchValue::Cell(cell) => row_cell_payload(cell),
+            _ => 0,
+        };
+        size = size.saturating_add(payload);
+    }
+    Ok(size)
+}
+
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) enum HashKey {
     Scalar(crate::keys::EqualityKey),
@@ -3209,7 +3308,28 @@ fn primary_join_plan(
     prefix
 }
 
+struct CascadeMetrics {
+    build: String,
+    probe: String,
+    distinct: usize,
+    hits: SharedCell<usize>,
+    rejects: SharedCell<usize>,
+}
+
+impl Drop for CascadeMetrics {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let record = serde_json::json!({
+            "event": "cascade_filter", "build": self.build, "probe": self.probe,
+            "build_distinct": self.distinct, "hits": self.hits.get(), "rejects": self.rejects.get(),
+        });
+        let _ = writeln!(std::io::stderr().lock(), "cascade_filter {record}");
+    }
+}
+
 struct ProbePrefilter<'a> {
+    metrics: Option<CascadeMetrics>,
+    target: usize,
     projection: Vec<bool>,
     columns: Vec<usize>,
     table: &'a HashTable,
@@ -3277,6 +3397,17 @@ fn runtime_column_prune(
 }
 
 impl ProbePrefilter<'_> {
+    fn record_candidate(&self, accepted: bool) {
+        if let Some(metrics) = &self.metrics {
+            let counter = if accepted {
+                &metrics.hits
+            } else {
+                &metrics.rejects
+            };
+            counter.set(counter.get().saturating_add(1));
+        }
+    }
+
     fn date_may_match(&self, zones: &[Option<(String, String)>]) -> bool {
         #[cfg(test)]
         if crate::exec_guard::block_pruning_disabled() {
@@ -3381,6 +3512,8 @@ fn join_probe_prefilter<'a>(
         Some((*column, low, high))
     })();
     Some(ProbePrefilter {
+        metrics: None,
+        target: *index,
         projection,
         columns: storage_columns,
         table,
@@ -3388,6 +3521,134 @@ fn join_probe_prefilter<'a>(
         date_range,
         column_prune: Vec::new(),
     })
+}
+
+// A sibling predicate can be skipped only when every possible DATE/NULL row
+// can evaluate it without side effects or errors. Bindings here are already
+// rebased to the leaf's compact schema by local_predicate.
+fn cascade_safe_date_range(predicate: &Expr, source: &Source) -> bool {
+    let Expr::Between {
+        expr,
+        low,
+        high,
+        negated: false,
+    } = crate::bind::unparenthesized(predicate)
+    else {
+        return false;
+    };
+    let Some(column) = joined_column(crate::bind::unparenthesized(expr)) else {
+        return false;
+    };
+    if !source
+        .fields
+        .get(column)
+        .is_some_and(|field| field.kind == Kind::Date)
+    {
+        return false;
+    }
+    [low, high].into_iter().all(|bound| {
+        matches!(
+            crate::bind::unparenthesized(bound),
+            Expr::TypedString { data_type: DataType::Date, value }
+                if crate::date::parse(value).is_some()
+        )
+    })
+}
+
+// One INNER node, ordinary stored leaves and a single direct equality between
+// identical signed integers. The target stays unfiltered; its sibling may have
+// only a proven total DATE range. Other shapes keep the ordinary path.
+fn cascade_target<'a>(
+    node: &'a Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+    column: usize,
+) -> Option<(&'a Node, usize)> {
+    let NodeKind::Join {
+        left,
+        right,
+        mode: Mode::Inner,
+        condition: Some(condition),
+    } = &node.kind
+    else {
+        return None;
+    };
+    let Expr::BinaryOp {
+        left: l,
+        op: BinaryOperator::Eq,
+        right: r,
+    } = crate::bind::unparenthesized(condition)
+    else {
+        return None;
+    };
+    let (l, r) = (joined_column(l)?, joined_column(r)?);
+    let all = schema(&sources[node.start..node.end]);
+    let child_hash = hash_plan(Some(condition), left.width, &all)?;
+    if let Some(primary) = primary_join_plan(left, right, &child_hash, inputs, sources) {
+        let Input::Stored(name, false) = &inputs[primary.target] else {
+            return None;
+        };
+        // The primary lookup branch is only reachable for row storage. Keep
+        // that path unchanged; column storage always uses the scan/hash path.
+        view.column_table(name).ok()??;
+    }
+    let (lk, rk) = (&all.fields.get(l)?.kind, &all.fields.get(r)?.kind);
+    if lk != rk
+        || !matches!(
+            lk,
+            Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
+        )
+        || !((l < left.width && r >= left.width) || (r < left.width && l >= left.width))
+    {
+        return None;
+    }
+    let (target, target_column, sibling) = if column < left.width {
+        (left.as_ref(), column, right.as_ref())
+    } else if column < node.width {
+        (right.as_ref(), column - left.width, left.as_ref())
+    } else {
+        return None;
+    };
+    for leaf in [target, sibling] {
+        let NodeKind::Leaf {
+            index, predicate, ..
+        } = &leaf.kind
+        else {
+            return None;
+        };
+        if let Some(predicate) = predicate
+            && (std::ptr::eq(leaf, target) || !cascade_safe_date_range(predicate, &sources[*index]))
+        {
+            return None;
+        }
+        let Input::Stored(name, false) = &inputs[*index] else {
+            return None;
+        };
+        if sources[*index].row_key
+            || sources[*index].fulltext_candidates.is_some()
+            || view.temporary(name).ok()?.is_some()
+            || view.virtual_system_table(name).ok()?.is_some()
+        {
+            return None;
+        }
+    }
+    Some((target, target_column))
+}
+
+fn routed_filter<'a>(
+    filter: Option<&'a ProbePrefilter<'a>>,
+    node: &Node,
+) -> Option<&'a ProbePrefilter<'a>> {
+    filter.filter(|f| (node.start..node.end).contains(&f.target))
+}
+
+fn allow_cascade(node: &mut Node) {
+    node.cascade_allowed = true;
+    if let NodeKind::Join { left, right, .. } = &mut node.kind {
+        allow_cascade(left);
+        allow_cascade(right);
+    }
 }
 
 // For a complete, unfiltered integer leaf of at most STATS_SCAN_ROWS (1024)
@@ -3636,8 +3897,10 @@ fn execute_node_impl<const DIAG: bool>(
             && execute_system(name)?.is_none()
         {
             let mut candidate = |row: &[Cell]| {
-                Ok(hash_key(row, &prefilter.columns)?
-                    .is_some_and(|key| prefilter.table.contains_key(&key)))
+                let accepted = hash_key(row, &prefilter.columns)?
+                    .is_some_and(|key| prefilter.table.contains_key(&key));
+                prefilter.record_candidate(accepted);
+                Ok(accepted)
             };
             let mut completed = true;
             let reuse = if cache_candidate_scans && matches!(view, View::Read(..)) {
@@ -3677,10 +3940,13 @@ fn execute_node_impl<const DIAG: bool>(
                                 let row = batch.row(offset);
                                 let value = row.value(*key_column)?;
                                 if value.is_null() {
+                                    prefilter.record_candidate(false);
                                     continue;
                                 }
                                 let key = HashKey::Scalar(join_equality_key(&value.into_cell())?);
-                                if !prefilter.table.contains_key(&key) {
+                                let accepted = prefilter.table.contains_key(&key);
+                                prefilter.record_candidate(accepted);
+                                if !accepted {
                                     continue;
                                 }
                                 let values = (0..stored.fields.len())
@@ -3798,6 +4064,7 @@ fn execute_node_impl<const DIAG: bool>(
             &mut filtered,
         );
     };
+    let inherited_prefilter = probe_prefilter;
     let current_schema = schema(&sources[node.start..node.end]);
     let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
     // MO swaps INNER children when left Outcnt*size_factor is smaller, making
@@ -3870,6 +4137,15 @@ fn execute_node_impl<const DIAG: bool>(
     } else {
         (true, false)
     };
+    #[cfg(test)]
+    if matches!(right.kind, NodeKind::Join { .. })
+        && DIRECT_BOUNDARY.with(|slot| {
+            let trace = slot.borrow();
+            trace.enabled && trace.force_right_subtree_probe
+        })
+    {
+        build_right = false;
+    }
     let (mut build_node, mut probe_node) = if build_right {
         (right, left)
     } else {
@@ -3928,7 +4204,8 @@ fn execute_node_impl<const DIAG: bool>(
         };
     }
     let pair = pair!(false);
-    if matches!(view, View::Read(..))
+    if inherited_prefilter.is_none()
+        && matches!(view, View::Read(..))
         && let Some(primary) = hash
             .as_ref()
             .and_then(|hash| primary_join_plan(left, right, hash, inputs, sources))
@@ -4308,7 +4585,7 @@ fn execute_node_impl<const DIAG: bool>(
         sources,
         pairs,
         pair_bytes,
-        None,
+        routed_filter(inherited_prefilter, build_node),
         &mut |(_, row)| {
             if let Some(plan) = &hash {
                 let columns = if build_right { &plan.right } else { &plan.left };
@@ -4354,7 +4631,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            None,
+            routed_filter(inherited_prefilter, build_node),
             &mut |(_, row)| {
                 let charge = hash
                     .as_ref()
@@ -4402,7 +4679,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            None,
+            inherited_prefilter,
             emit,
         );
     }
@@ -4464,6 +4741,7 @@ fn execute_node_impl<const DIAG: bool>(
                 sources,
                 pairs,
                 pair_bytes,
+                inherited_prefilter,
                 &pair,
                 &mut send,
             )?;
@@ -4494,6 +4772,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
+            inherited_prefilter,
             &pair,
             emit,
         );
@@ -4527,6 +4806,31 @@ fn execute_node_impl<const DIAG: bool>(
             build_limit.saturating_sub(build_workspace),
             cancel,
         )?;
+        if DIAG {
+            use std::io::Write;
+            let bindings = |side: &Node, columns: &[usize]| {
+                columns
+                    .iter()
+                    .map(|&column| {
+                        let mut offset = column;
+                        for source in &sources[side.start..side.end] {
+                            if let Some(field) = source.fields.get(offset) {
+                                return format!("{}.{}", source.alias, field.name);
+                            }
+                            offset -= source.fields.len();
+                        }
+                        format!("<unresolved:{column}>")
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let record = serde_json::json!({
+                "event": "join_hash_binding", "build": bindings(build_node, build_columns),
+                "probe": bindings(probe_node, probe_columns), "build_rows": build_rows.len(),
+                "build_distinct": table.len(), "build_range": [build_node.start, build_node.end],
+                "probe_range": [probe_node.start, probe_node.end],
+            });
+            let _ = writeln!(std::io::stderr().lock(), "join_hash_binding {record}");
+        }
         diag.start(*mode, build_rows.len());
         if matches!(mode, Mode::Inner)
             && table.is_empty()
@@ -4568,6 +4872,57 @@ fn execute_node_impl<const DIAG: bool>(
             && runtime_filter_worthwhile(estimate))
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
+        if probe_prefilter.is_none()
+            && inherited_prefilter.is_none()
+            && node.cascade_allowed
+            && matches!(mode, Mode::Inner)
+            && matches!(view, View::Read(..))
+            && !cache_candidate_scans
+            && context.outer.is_none()
+            && table.len() <= RUNTIME_FILTER_MAX_KEYS
+            && let ([build_col], [probe_col]) = (build_columns.as_slice(), probe_columns.as_slice())
+            && let Some((leaf, leaf_column)) =
+                cascade_target(probe_node, inputs, sources, view, *probe_col)
+            && let NodeKind::Leaf { index, .. } = leaf.kind
+            && let Input::Stored(name, false) = &inputs[index]
+            && view.temporary(name)?.is_none()
+            && view.virtual_system_table(name)?.is_none()
+            && sources[index].fields[leaf_column].kind == build_schema.fields[*build_col].kind
+            && matches!(
+                build_schema.fields[*build_col].kind,
+                Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
+            )
+        {
+            probe_prefilter = join_probe_prefilter(leaf, inputs, sources, &[leaf_column], &table);
+            if let Some(filter) = &mut probe_prefilter {
+                #[cfg(test)]
+                CASCADE_CREATED_TRACE.with(|trace| trace.set(trace.get() + 1));
+                // The cascade is scoped to this completed hash table. Do not
+                // retain the optional scan-cache copy of the key set.
+                filter.cache_key = None;
+                if DIAG {
+                    let mut offset = *build_col;
+                    let mut build = String::new();
+                    for source in &sources[build_node.start..build_node.end] {
+                        if let Some(field) = source.fields.get(offset) {
+                            build = format!("{}.{}", source.alias, field.name);
+                            break;
+                        }
+                        offset -= source.fields.len();
+                    }
+                    filter.metrics = Some(CascadeMetrics {
+                        build,
+                        probe: format!(
+                            "{}.{}",
+                            sources[index].alias, sources[index].fields[leaf_column].name
+                        ),
+                        distinct: table.len(),
+                        hits: SharedCell::new(0),
+                        rejects: SharedCell::new(0),
+                    });
+                }
+            }
+        }
         #[cfg(test)]
         if crate::exec_guard::runtime_filter_disabled() {
             probe_prefilter = None;
@@ -4620,7 +4975,9 @@ fn execute_node_impl<const DIAG: bool>(
         // Keep cached scans and row identities on their existing paths. Hash
         // keys use the same encoding as row probes; a deterministic leaf filter
         // is evaluated on the compact source row before emitting any match.
-        if batch_probe_enabled()
+        let inherited_probe = routed_filter(inherited_prefilter, probe_node);
+        if (inherited_probe.is_none() || matches!(mode, Mode::Inner))
+            && batch_probe_enabled()
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
             && let Some(prefilter) = batch_keys
@@ -4717,6 +5074,9 @@ fn execute_node_impl<const DIAG: bool>(
                 if matches!(mode, Mode::Inner) {
                     column_prune.extend(prefilter.column_prune.iter().cloned());
                 }
+                if let Some(filter) = inherited_probe {
+                    column_prune.extend(filter.column_prune.iter().cloned());
+                }
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -4746,7 +5106,10 @@ fn execute_node_impl<const DIAG: bool>(
                     &stored,
                     cancel,
                     projection,
-                    &|zones, _| !matches!(mode, Mode::Inner) || prefilter.date_may_match(zones),
+                    &|zones, _| {
+                        (!matches!(mode, Mode::Inner) || prefilter.date_may_match(zones))
+                            && inherited_probe.is_none_or(|filter| filter.date_may_match(zones))
+                    },
                     &column_prune,
                     &mut |batch| {
                         check_cancel(cancel)?;
@@ -4789,11 +5152,20 @@ fn execute_node_impl<const DIAG: bool>(
                             }
                         }
                         for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {
+                            let batch_row = batch.row(offset);
+                            if let Some(filter) = inherited_probe {
+                                check_cancel(cancel)?;
+                                let accepted = batch_hash_key(batch_row, &filter.columns)?
+                                    .is_some_and(|key| filter.table.contains_key(&key));
+                                filter.record_candidate(accepted);
+                                if !accepted {
+                                    continue;
+                                }
+                            }
                             if bucket.is_none() && !preserve_probe {
                                 continue;
                             }
                             check_cancel(cancel)?;
-                            let batch_row = batch.row(offset);
                             if let Some((filter, filter_schema)) = &batch_predicate {
                                 typed_filter_rows += 1;
                                 if filter.eval_batch(Some(filter_schema), batch_row, context)?
@@ -4962,9 +5334,9 @@ fn execute_node_impl<const DIAG: bool>(
             }
         }
         // When a consumer accepts batches, preserve the child's actual column
-        // vectors through this hash join. The temporary row is only used for
-        // the complete ON recheck; output is gathered from the probe vectors
-        // and the matched build row, including every duplicate match.
+        // vectors through this hash join. General ON conditions use a
+        // temporary row for rechecking; output is gathered from the probe
+        // vectors and the matched build row, including duplicate matches.
         if batch_emit.is_some()
             && batch_probe_enabled()
             && matches!(mode, Mode::Inner)
@@ -4978,7 +5350,32 @@ fn execute_node_impl<const DIAG: bool>(
             let allowance = MAX_RESULT
                 .saturating_sub(build_bytes)
                 .min(crate::batch::BATCH_BYTES);
+            #[cfg(test)]
+            let allowance = DIRECT_BOUNDARY.with(|slot| {
+                let trace = slot.borrow();
+                if trace.enabled {
+                    trace.allowance.map_or(allowance, |cap| allowance.min(cap))
+                } else {
+                    allowance
+                }
+            });
             if allowance > 0 {
+                let direct_keys = batch_direct_integer_keys(
+                    condition.as_deref(),
+                    left.width,
+                    &current_schema,
+                    &plan,
+                    build_right,
+                );
+                #[cfg(test)]
+                if let Some((probe, build)) = direct_keys {
+                    DIRECT_BOUNDARY.with(|slot| {
+                        let mut trace = slot.borrow_mut();
+                        if trace.enabled {
+                            trace.directions.push((build_right, probe, build));
+                        }
+                    });
+                }
                 return execute_node(
                     probe_node,
                     Some(&mut |batch| {
@@ -4993,30 +5390,100 @@ fn execute_node_impl<const DIAG: bool>(
                             diag.update(|d| d.probe_rows_in += 1);
                             let probe_row = batch.row(offset);
                             let Some(key) = batch_hash_key(probe_row, probe_columns)? else {
+                                #[cfg(test)]
+                                if direct_keys.is_some() {
+                                    DIRECT_BOUNDARY.with(|slot| {
+                                        let mut trace = slot.borrow_mut();
+                                        if trace.enabled {
+                                            trace.null_probe_keys += 1;
+                                        }
+                                    });
+                                }
                                 continue;
                             };
                             let Some(bucket) = table.get(&key) else {
                                 continue;
                             };
-                            let probe = diag.materialize(|| {
-                                (0..probe_node.width)
-                                    .map(|index| probe_row.value(index).map(|v| v.into_cell()))
-                                    .collect::<Result<Row>>()
-                            })?;
+                            let direct_probe = if let Some((column, _)) = direct_keys {
+                                match probe_row.value(column)? {
+                                    crate::batch::BatchValue::Int(value) => Some(value),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                            let mut probe = None;
+                            let probe_charge = if direct_probe.is_some() {
+                                Some(batch_probe_row_charge(probe_row, probe_node.width)?)
+                            } else {
+                                probe = Some(diag.materialize(|| {
+                                    (0..probe_node.width)
+                                        .map(|index| probe_row.value(index).map(|v| v.into_cell()))
+                                        .collect::<Result<Row>>()
+                                })?);
+                                None
+                            };
                             let mut any = false;
                             for &index in bucket {
                                 let build = &build_rows[index];
-                                let (left, right) = if build_right {
-                                    (&probe, build)
+                                let charge = if let (Some(value), Some((_, build_column))) =
+                                    (direct_probe, direct_keys)
+                                    && let Cell::Int(other) = &build[build_column]
+                                {
+                                    check_cancel(cancel)?;
+                                    if value != *other {
+                                        continue;
+                                    }
+                                    #[cfg(test)]
+                                    BATCH_DIRECT_MATCH_TRACE
+                                        .with(|trace| trace.set(trace.get() + 1));
+                                    Some(
+                                        row_size(build)
+                                            .saturating_add(probe_charge.unwrap())
+                                            .saturating_mul(3),
+                                    )
                                 } else {
-                                    (build, &probe)
+                                    if probe.is_none() {
+                                        probe = Some(diag.materialize(|| {
+                                            (0..probe_node.width)
+                                                .map(|index| {
+                                                    probe_row.value(index).map(|v| v.into_cell())
+                                                })
+                                                .collect::<Result<Row>>()
+                                        })?);
+                                    }
+                                    let probe = probe.as_ref().unwrap();
+                                    let (left, right) = if build_right {
+                                        (probe, build)
+                                    } else {
+                                        (build, probe)
+                                    };
+                                    pair(left, right, false)?
+                                        .map(|row| row_size(&row).saturating_mul(3))
                                 };
-                                if let Some(row) = pair(left, right, false)? {
+                                if let Some(charge) = charge {
+                                    #[cfg(test)]
+                                    if direct_keys.is_some() {
+                                        DIRECT_BOUNDARY.with(|slot| {
+                                            let mut trace = slot.borrow_mut();
+                                            if trace.enabled {
+                                                let mut old = (0..probe_node.width)
+                                                    .map(|column| {
+                                                        probe_row.value(column).unwrap().into_cell()
+                                                    })
+                                                    .collect::<Row>();
+                                                old.extend(build.iter().cloned());
+                                                trace
+                                                    .old_charges
+                                                    .push(row_size(&old).saturating_mul(3));
+                                                trace.charges.push(charge);
+                                            }
+                                        });
+                                    }
                                     if !any {
                                         diag.update(|d| d.probe_rows_matched += 1);
                                         any = true;
                                     }
-                                    let charge = row_size(&row).saturating_mul(3);
                                     if charge > allowance {
                                         return Err(Error::resource(
                                             "join batch output exceeds budget",
@@ -5027,6 +5494,12 @@ fn execute_node_impl<const DIAG: bool>(
                                             || charge > allowance.saturating_sub(output_bytes))
                                     {
                                         if !batch_emit.as_deref_mut().unwrap()(&output)? {
+                                            return Ok(false);
+                                        }
+                                        #[cfg(test)]
+                                        if direct_keys.is_some()
+                                            && !direct_boundary_delivered(output.rows(), cancel)
+                                        {
                                             return Ok(false);
                                         }
                                         output =
@@ -5044,7 +5517,21 @@ fn execute_node_impl<const DIAG: bool>(
                             if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                                 eprintln!("batch_join_chain rows={}", output.rows());
                             }
-                            batch_emit.as_deref_mut().unwrap()(&output)
+                            #[cfg(not(test))]
+                            {
+                                batch_emit.as_deref_mut().unwrap()(&output)
+                            }
+                            #[cfg(test)]
+                            {
+                                let completed = batch_emit.as_deref_mut().unwrap()(&output)?;
+                                if completed
+                                    && direct_keys.is_some()
+                                    && !direct_boundary_delivered(output.rows(), cancel)
+                                {
+                                    return Ok(false);
+                                }
+                                Ok(completed)
+                            }
                         } else {
                             Ok(true)
                         }
@@ -5062,7 +5549,7 @@ fn execute_node_impl<const DIAG: bool>(
                     sources,
                     pairs,
                     pair_bytes,
-                    None,
+                    inherited_probe.or(probe_prefilter.as_ref()),
                     &mut |(_, probe)| {
                         check_cancel(cancel)?;
                         diag.update(|d| d.probe_rows_in += 1);
@@ -5134,7 +5621,7 @@ fn execute_node_impl<const DIAG: bool>(
                     sources,
                     pairs,
                     pair_bytes,
-                    None,
+                    inherited_probe.or(probe_prefilter.as_ref()),
                     &mut |(_, probe)| {
                         check_cancel(cancel)?;
                         // Reserve for the original row, key-vector copies and
@@ -5232,7 +5719,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            probe_prefilter.as_ref(),
+            inherited_probe.or(probe_prefilter.as_ref()),
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
                 diag.update(|d| d.probe_rows_in += 1);
@@ -5986,6 +6473,20 @@ fn select_impl(
     if let (Some(tree), Some(selection)) = (tree.as_mut(), &select.selection) {
         push_inner_selection(tree, Some(selection), &sources, &combined, context)?;
     }
+    if !prepare
+        && !update_keys
+        && !apply
+        && matches!(view, View::Read(..))
+        && !cache_candidate_scans
+        && context.outer.is_none()
+        && rewritten.limit.is_none()
+        && rewritten.offset.is_none()
+        && rewritten.fetch.is_none()
+        && rewritten.limit_by.is_empty()
+        && let Some(tree) = tree.as_mut()
+    {
+        allow_cascade(tree);
+    }
     if plan_output.is_some()
         && let Some(tree) = tree.as_ref()
     {
@@ -6477,3 +6978,6 @@ mod runtime_filter_tests;
 
 #[cfg(test)]
 mod round18_tests;
+
+#[cfg(test)]
+mod cascade_tests;

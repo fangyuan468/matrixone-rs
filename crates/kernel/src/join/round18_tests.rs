@@ -2,6 +2,94 @@ use super::*;
 use crate::engine::Engine;
 
 #[test]
+fn batch_direct_integer_admission_and_row_charge() {
+    let mut s = schema(&[]);
+    let mut field = row_key_field();
+    field.kind = Kind::Int32;
+    s.fields = vec![field.clone(), field.clone()];
+    let col = |n| Expr::Identifier(Ident::new(format!("__mors_join_{n}")));
+    let equality = Expr::BinaryOp {
+        left: Box::new(col(0)),
+        op: BinaryOperator::Eq,
+        right: Box::new(col(1)),
+    };
+    let plan = hash_plan(Some(&equality), 1, &s).unwrap();
+    assert_eq!(
+        batch_direct_integer_keys(Some(&equality), 1, &s, &plan, true),
+        Some((0, 0))
+    );
+    assert_eq!(
+        batch_direct_integer_keys(Some(&equality), 1, &s, &plan, false),
+        Some((0, 0))
+    );
+    let residual = Expr::BinaryOp {
+        left: Box::new(equality.clone()),
+        op: BinaryOperator::And,
+        right: Box::new(equality.clone()),
+    };
+    assert!(batch_direct_integer_keys(Some(&residual), 1, &s, &plan, true).is_none());
+    s.fields[1].kind = Kind::Int;
+    assert!(batch_direct_integer_keys(Some(&equality), 1, &s, &plan, true).is_none());
+    s.fields = vec![field.clone(), field.clone(), field.clone()];
+    let shifted = Expr::BinaryOp {
+        left: Box::new(col(2)),
+        op: BinaryOperator::Eq,
+        right: Box::new(col(1)),
+    };
+    let shifted_plan = hash_plan(Some(&shifted), 2, &s).unwrap();
+    assert_eq!(
+        batch_direct_integer_keys(Some(&shifted), 2, &s, &shifted_plan, true),
+        Some((1, 0))
+    );
+    assert_eq!(
+        batch_direct_integer_keys(Some(&shifted), 2, &s, &shifted_plan, false),
+        Some((0, 1))
+    );
+
+    s.fields = vec![field.clone(), field.clone(), field.clone(), field.clone()];
+    s.fields[1].kind = Kind::Varchar(65535);
+    s.fields[2].kind = Kind::Date;
+    s.fields[3].kind = Kind::Decimal(15, 2);
+    for text in ["", "short", "long text payload beyond inline"] {
+        let values = [
+            Cell::Int(-123),
+            Cell::Text(text.into()),
+            Cell::Date("2020-01-02".into()),
+            Cell::Decimal("-12.30".into()),
+        ];
+        let mut batch = crate::batch::DataBatch::new_empty(&s, None).unwrap();
+        for (index, value) in values.iter().enumerate() {
+            batch.push_projected_value(index, value).unwrap();
+        }
+        batch.finish_projected_row();
+        let converted = (0..values.len())
+            .map(|i| batch.row(0).value(i).unwrap().into_cell())
+            .collect::<Row>();
+        for build in [
+            vec![Cell::Int(-123)],
+            vec![Cell::Null, Cell::Text("payload".into())],
+        ] {
+            let mut joined = converted.clone();
+            joined.extend(build.iter().cloned());
+            assert_eq!(
+                row_size(&joined),
+                row_size(&build) + batch_probe_row_charge(batch.row(0), values.len()).unwrap()
+            );
+        }
+    }
+    let nulls = vec![Cell::Null; 4];
+    let mut batch = crate::batch::DataBatch::new_empty(&s, None).unwrap();
+    for (index, value) in nulls.iter().enumerate() {
+        batch.push_projected_value(index, value).unwrap();
+    }
+    batch.finish_projected_row();
+    assert_eq!(
+        batch_probe_row_charge(batch.row(0), 4).unwrap() + row_size(&vec![]),
+        row_size(&nulls)
+    );
+}
+
+#[test]
 fn fixed_decimal_hash_keys_follow_numeric_equality() {
     let key = |value: &str| join_equality_key(&Cell::Decimal(value.into())).unwrap();
     assert!(key("1.00") == key("1.0"));

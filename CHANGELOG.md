@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-29 — 第二十轮单机 SQL 兼容与列批执行
+
+- Added（SQL 兼容）支持同域比较的 `IN_RANGE`、限定整数字面量系列的 INT/FLOAT/DECIMAL/VARCHAR 块写入、会话文本变量 `PREPARE` 和显式事务内受限持久列存建表。
+- Changed（分析执行）为受限 DATE/DECIMAL 谓词启用单表 Morsel 聚合，保留子 Join 列批与整数等值键快捷探测，在列批与行回退路径向受限子树下推运行时过滤，并在同一只读语句复用独立聚合物化或共享相关半连接和反连接的内表扫描。
+- Fixed（写事务）自动提交在原生提交前失败时先释放原生事务，再释放 SQL 写入许可。
+- Validation：独立候选已通过完整门禁。组合验证记录见 Round 20 集成验收。
+- Limitations：组合版性能与 12 域通过数以实测为准。WAL 组提交、通用去关联和多表 Join 全链路列批仍待实现。
+
 ### 2026-11-29 — MCOL LZ4（Format 87）、SQL 延迟物化与 Morsel 多核聚合、Join 诊断、断连写事务修复与高水位维护节奏（第十九轮合流）
 
 - Added/Changed（MCOL LZ4 压缩与 Format 87）：接入纯安全 Rust `lz4_flex 0.14.2`（`safe-encode` + `safe-decode`，零 `unsafe`），在 `format.rs`/`catalog.rs`/`bulk_load.rs`/`layout.rs`/`object.rs`/`engine.rs` 端到端贯通 MCOL 压缩码 `2` 与 Format 87 原子升级及旧/未来 reader fail-closed 拒绝（原始载荷 >= 256 B 且压缩收益 >= 10% 时压缩，50k 行 6 列实测 5.3× 压缩；`object.rs` `persist` 校验头/CRC32/预算与精确解压长度，`read` 校验头/CRC32/预算避免二次解压）；同步修复 `layout.rs::select_compact_group` 在压缩后低估解码内存的问题（优先合并小块并加入压缩块解码内存下界估算）。
