@@ -18,7 +18,8 @@ use std::{marker::PhantomData, ptr};
 use crate::{
     db::{convert_values, DBAccess},
     ffi, AsColumnFamilyRef, DBIteratorWithThreadMode, DBPinnableSlice, DBRawIteratorWithThreadMode,
-    Direction, Error, IteratorMode, ReadOptions, SnapshotWithThreadMode, WriteBatchWithTransaction,
+    Direction, Error, IteratorMode, ReadOptions, SnapshotWithThreadMode, ThreadMode, TransactionDB,
+    WriteBatchWithTransaction,
 };
 use libc::{c_char, c_void, size_t};
 
@@ -34,6 +35,89 @@ pub struct Transaction<'db, DB> {
 }
 
 unsafe impl<DB> Send for Transaction<'_, DB> {}
+
+/// Result of a late WAL-sync switch. A rejected transaction is returned intact.
+pub enum LateCommitError<T> {
+    /// No native commit was called; the original transaction can be handled normally.
+    Rejected {
+        transaction: T,
+        reason: &'static str,
+    },
+    /// Native commit was called and returned an error; its outcome may be uncertain.
+    Native(Error),
+}
+
+impl<T> std::fmt::Debug for LateCommitError<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected { reason, .. } => f.debug_tuple("Rejected").field(reason).finish(),
+            Self::Native(error) => f.debug_tuple("Native").field(error).finish(),
+        }
+    }
+}
+
+impl<T: ThreadMode> Transaction<'_, TransactionDB<T>> {
+    /// Number of currently locked keys, including read-for-update locks.
+    pub fn locked_key_count(&self) -> u64 {
+        unsafe extern "C" {
+            fn mors_rocks_transaction_locked_keys(txn: *mut ffi::rocksdb_transaction_t) -> u64;
+        }
+        // SAFETY: this transaction owns a live TransactionDB wrapper and its
+        // database outlives it; the shim only queries the transaction.
+        unsafe { mors_rocks_transaction_locked_keys(self.inner) }
+    }
+
+    /// Make subsequent native key acquisition fail immediately on contention.
+    pub fn set_no_lock_wait(&self) {
+        unsafe extern "C" {
+            fn mors_rocks_transaction_no_lock_wait(txn: *mut ffi::rocksdb_transaction_t);
+        }
+        // SAFETY: this transaction owns a live TransactionDB wrapper, and
+        // SetLockTimeout changes only this transaction's lock timeout.
+        unsafe { mors_rocks_transaction_no_lock_wait(self.inner) }
+    }
+
+    /// Commit with WAL enabled but without syncing it in this commit.
+    ///
+    /// The caller must arrange a successful WAL durability barrier before
+    /// acknowledging durability or exposing the commit to dependent readers.
+    /// Only the unprepared WRITE_COMMITTED TransactionDB mode is supported.
+    /// Disabled WAL and non-started states are rejected before any change and
+    /// return the original transaction for normal handling. After entering
+    /// native commit, success or error consumes and destroys the transaction;
+    /// an error does not prove that no write became visible or durable.
+    pub fn commit_without_sync(self) -> Result<(), LateCommitError<Self>> {
+        unsafe extern "C" {
+            fn mors_rocks_transaction_commit_without_sync(
+                txn: *mut ffi::rocksdb_transaction_t,
+                err: *mut *mut c_char,
+            ) -> libc::c_int;
+        }
+        let mut err = ptr::null_mut();
+        // SAFETY: self exclusively owns a live wrapper backed by the bundled
+        // RocksDB 11.8.1 c.cc ABI; TransactionDB's Rust options expose only
+        // WRITE_COMMITTED. The DB outlives self. The shim retains/destroys
+        // neither pointer and initializes err using the C API allocation rule.
+        let result = unsafe { mors_rocks_transaction_commit_without_sync(self.inner, &mut err) };
+        match result {
+            1 => Err(LateCommitError::Rejected {
+                transaction: self,
+                reason: "WAL is disabled",
+            }),
+            2 => Err(LateCommitError::Rejected {
+                transaction: self,
+                reason: "transaction is not started",
+            }),
+            0 if !err.is_null() => Err(LateCommitError::Native(unsafe {
+                // SAFETY: native commit returned a RocksDB C API error string;
+                // this conversion frees it with rocksdb_free.
+                crate::ffi_util::convert_rocksdb_error(err)
+            })),
+            0 => Ok(()),
+            _ => unreachable!("invalid late commit shim result"),
+        }
+    }
+}
 
 impl<DB> DBAccess for Transaction<'_, DB> {
     unsafe fn create_snapshot(&self) -> *const ffi::rocksdb_snapshot_t {

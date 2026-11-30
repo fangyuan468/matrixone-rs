@@ -88,6 +88,14 @@ fn internal(message: &str) -> Error {
 fn invalid() -> Error {
     Error::new(1105, "HY000", "invalid or closed native handle")
 }
+fn paired_wal_setting(value: Option<&std::ffi::OsStr>) -> Result<bool> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == "0" => Ok(false),
+        Some(value) if value == "1" => Ok(true),
+        _ => Err(internal("MORS_PAIRED_WAL must be 0 or 1")),
+    }
+}
 fn registry() -> Result<std::sync::MutexGuard<'static, Registry>> {
     REGISTRY
         .lock()
@@ -360,7 +368,10 @@ fn invoke(request: Request) -> Result<Value> {
             if path.is_empty() || path.len() > 4096 {
                 return Err(internal("invalid data directory"));
             }
+            let setting = std::env::var_os("MORS_PAIRED_WAL");
+            let paired_wal = paired_wal_setting(setting.as_deref())?;
             let engine = Engine::open_service(Path::new(&path), transaction_isolation, new)?;
+            engine.set_paired_wal_publication(paired_wal);
             let mut registry = registry()?;
             if registry.engines.len() >= 8 {
                 return Err(internal("too many open engines"));
@@ -630,6 +641,17 @@ pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_wal_setting_is_default_off_and_strict() {
+        use std::ffi::OsStr;
+        assert!(!paired_wal_setting(None).unwrap());
+        assert!(!paired_wal_setting(Some(OsStr::new("0"))).unwrap());
+        assert!(paired_wal_setting(Some(OsStr::new("1"))).unwrap());
+        for invalid in ["", "true", "2", " 1"] {
+            assert!(paired_wal_setting(Some(OsStr::new(invalid))).is_err());
+        }
+    }
 
     #[test]
     fn local_stream_requires_explicit_finish_and_cancellation_unblocks_reader() {

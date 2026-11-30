@@ -643,7 +643,10 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
     }
     if session.transaction.is_some() {
         if session.isolation == TransactionIsolation::ReadCommitted {
-            let logical = session.acquire_logical_lock(super::row_locks::Lock::Exclusive)?;
+            let logical = session.acquire_logical_lock(
+                super::row_locks::Lock::Exclusive,
+                Duration::from_secs(session.lock_wait_timeout),
+            )?;
             session.logical = Some(logical);
             session.refresh_read_committed_snapshot()?;
             if session.permit.as_ref().is_some_and(|permit| permit.shared) {

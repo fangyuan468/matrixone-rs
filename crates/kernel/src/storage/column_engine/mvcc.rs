@@ -8,6 +8,38 @@
 use crate::kv::{Database, ReadTransaction, ReadableDatabase, WriteTransaction};
 use std::io;
 
+/// Publication operations are scoped to either an ordinary writer or a
+/// verified pair member under its owner's closed physical gate.
+pub(super) trait PublicationColumns {
+    fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>>;
+    fn lock(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>>;
+    fn put(&self, key: &[u8], value: &[u8]) -> io::Result<()>;
+}
+
+impl PublicationColumns for WriteTransaction {
+    fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.column_get(key)
+    }
+    fn lock(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.column_lock(key)
+    }
+    fn put(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        self.column_put(key, value)
+    }
+}
+
+impl PublicationColumns for crate::rocks::pair_admission::PairColumns<'_> {
+    fn get(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.get(key)
+    }
+    fn lock(&self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.lock(key)
+    }
+    fn put(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        self.put(key, value)
+    }
+}
+
 /// Conservative active physical snapshot watermark, including unbound SQL snapshots.
 pub(crate) fn safe_reclamation_watermark(db: &Database) -> io::Result<u64> {
     db.column_safe_watermark()
@@ -258,47 +290,7 @@ impl<'a> Publisher<'a> {
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
         match tx.with_commit_lock(|tx| {
-            let prepare = || -> io::Result<(u64, bool)> {
-                let current = read_u64(tx.column_lock(WATERMARK)?)?
-                    .ok_or_else(|| invalid("missing column commit watermark"))?;
-                let result_key = txn_key(id);
-                if let Some(existing) = read_u64(tx.column_get(&result_key)?)? {
-                    if existing == 0 || existing > current {
-                        return Err(invalid("column transaction result exceeds watermark"));
-                    }
-                    if expected_seq.is_some_and(|expected| expected != existing) {
-                        return Err(io::Error::other("column bulk commit sequence conflict"));
-                    }
-                    return Ok((existing, false));
-                }
-                if let Some(ref generation) = generation {
-                    let key = generation_key(generation.scope);
-                    let actual = read_u64(tx.column_get(key)?)?.unwrap_or(0);
-                    if actual != generation.expected || generation.next <= actual {
-                        return Err(io::Error::other("column layout generation conflict"));
-                    }
-                }
-                let seq = current
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("column commit sequence exhausted"))?;
-                if expected_seq.is_some_and(|expected| expected != seq) {
-                    return Err(io::Error::other("column bulk commit sequence conflict"));
-                }
-                apply(&tx, seq)?;
-                if let Some(generation) = generation {
-                    tx.column_put(
-                        generation_key(generation.scope),
-                        generation.next.to_be_bytes(),
-                    )?;
-                }
-                if let Some(root) = root {
-                    tx.column_put(ROOT, root.to_be_bytes())?;
-                }
-                tx.column_put(WATERMARK, seq.to_be_bytes())?;
-                tx.column_put(result_key, seq.to_be_bytes())?;
-                Ok((seq, true))
-            };
-            let seq = match prepare() {
+            let seq = match Self::prepare_in(&tx, id, generation, root, expected_seq, apply) {
                 Ok((seq, false)) => return CommitOutcome::Committed(seq),
                 Ok((seq, true)) => seq,
                 Err(error) => return CommitOutcome::Rejected(error),
@@ -311,6 +303,67 @@ impl<'a> Publisher<'a> {
             Ok(outcome) => outcome,
             Err(error) => CommitOutcome::Rejected(error),
         }
+    }
+
+    /// Prepare the durable writes under the caller's existing commit lock.
+    /// A prior result leaves the supplied transaction unapplied.
+    pub(crate) fn prepare_in(
+        tx: &WriteTransaction,
+        id: u64,
+        generation: Option<Generation>,
+        root: Option<u64>,
+        expected_seq: Option<u64>,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+    ) -> io::Result<(u64, bool)> {
+        Self::prepare_columns(tx, id, generation, root, expected_seq, apply)
+    }
+
+    pub(super) fn prepare_columns<C: PublicationColumns>(
+        tx: &C,
+        id: u64,
+        generation: Option<Generation>,
+        root: Option<u64>,
+        expected_seq: Option<u64>,
+        apply: impl FnOnce(&C, u64) -> io::Result<()>,
+    ) -> io::Result<(u64, bool)> {
+        let current = read_u64(tx.lock(WATERMARK)?)?
+            .ok_or_else(|| invalid("missing column commit watermark"))?;
+        let result_key = txn_key(id);
+        if let Some(existing) = read_u64(tx.get(&result_key)?)? {
+            if existing == 0 || existing > current {
+                return Err(invalid("column transaction result exceeds watermark"));
+            }
+            if expected_seq.is_some_and(|expected| expected != existing) {
+                return Err(io::Error::other("column bulk commit sequence conflict"));
+            }
+            return Ok((existing, false));
+        }
+        if let Some(ref generation) = generation {
+            let key = generation_key(generation.scope);
+            let actual = read_u64(tx.get(&key)?)?.unwrap_or(0);
+            if actual != generation.expected || generation.next <= actual {
+                return Err(io::Error::other("column layout generation conflict"));
+            }
+        }
+        let seq = current
+            .checked_add(1)
+            .ok_or_else(|| invalid("column commit sequence exhausted"))?;
+        if expected_seq.is_some_and(|expected| expected != seq) {
+            return Err(io::Error::other("column bulk commit sequence conflict"));
+        }
+        apply(tx, seq)?;
+        if let Some(generation) = generation {
+            tx.put(
+                &generation_key(generation.scope),
+                &generation.next.to_be_bytes(),
+            )?;
+        }
+        if let Some(root) = root {
+            tx.put(ROOT, &root.to_be_bytes())?;
+        }
+        tx.put(WATERMARK, &seq.to_be_bytes())?;
+        tx.put(&result_key, &seq.to_be_bytes())?;
+        Ok((seq, true))
     }
 }
 

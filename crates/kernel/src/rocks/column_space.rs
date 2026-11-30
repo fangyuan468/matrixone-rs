@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 const PREFIX: &[u8] = b"\x05column/";
 
-fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
     if !matches!(logical, [1, 1..=9, ..]) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -95,6 +95,12 @@ impl WriteTransaction {
             return Err(io::Error::other("private fragment exceeds read budget"));
         }
         let key = physical_key(&reference.key())?;
+        let visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
         let value = self
             .lease
             .0
@@ -102,6 +108,7 @@ impl WriteTransaction {
             .get_pinned(key)
             .map_err(io::Error::other)?
             .ok_or_else(|| crate::column_buffer::invalid("missing private fragment"))?;
+        drop(visible);
         if value.len() > max_bytes {
             return Err(crate::column_buffer::invalid(
                 "private fragment exceeds read budget",
@@ -125,16 +132,86 @@ impl WriteTransaction {
     }
 
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
+        #[cfg(test)]
+        if self.test_closed_access.get() {
+            reject_private(key.as_ref())?;
+            return self
+                .tx
+                .get(physical_key(key.as_ref())?)
+                .map_err(io::Error::other);
+        }
+        // A writer can already own native keys. Waiting for the gate here
+        // can prevent the publisher from acquiring one of those keys.
+        #[cfg(test)]
+        super::TEST_COLUMN_LATEST_ENTERED.with(|slot| {
+            if let Some(sender) = slot.borrow_mut().take() {
+                let _ = sender.try_send(());
+            }
+        });
+        let _visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
         self.tx
             .get(physical_key(key.as_ref())?)
             .map_err(io::Error::other)
     }
 
     pub(crate) fn column_lock(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
-        reject_private(key.as_ref())?;
-        self.tx
-            .get_for_update(physical_key(key.as_ref())?, true)
-            .map_err(io::Error::other)
+        self.column_lock_checked(key.as_ref(), || {})
+    }
+
+    fn column_lock_checked(
+        &self,
+        key: &[u8],
+        after_check: impl FnOnce(),
+    ) -> Result<Option<Vec<u8>>> {
+        reject_private(key)?;
+        #[cfg(test)]
+        if self.test_closed_access.get() {
+            after_check();
+            if let Some(locks) = self.test_column_locks.borrow_mut().as_mut() {
+                locks.push(key.to_vec());
+            }
+            let value = self
+                .tx
+                .get_for_update(physical_key(key)?, true)
+                .map_err(io::Error::other)?;
+            self.test_closed_reads
+                .borrow_mut()
+                .push((key.to_vec(), value.clone()));
+            return Ok(value);
+        }
+        // This transaction may already hold other native key locks. Neither
+        // check may wait for a visibility writer, and RocksDB must not wait
+        // for a key while holding the gate.
+        drop(
+            self.lease
+                .0
+                .visibility
+                .try_read()
+                .inspect_err(|_| self.poisoned.set(true))?,
+        );
+        after_check();
+        #[cfg(test)]
+        if let Some(locks) = self.test_column_locks.borrow_mut().as_mut() {
+            locks.push(key.to_vec());
+        }
+        let value = self
+            .tx
+            .get_for_update(physical_key(key)?, true)
+            .map_err(io::Error::other)?;
+        // A gate can close between the first check and the native read. Never
+        // wait for it with a key lock held; reject and force a rollback.
+        let _visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
+        Ok(value)
     }
 
     pub(crate) fn column_put(&self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> Result<()> {
@@ -152,7 +229,7 @@ impl WriteTransaction {
     }
 }
 
-fn reject_private(key: &[u8]) -> Result<()> {
+pub(super) fn reject_private(key: &[u8]) -> Result<()> {
     if key.starts_with(&[1, 8]) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -187,6 +264,12 @@ fn delete_private<'a>(
     if keys.peek().is_none() {
         return Ok(());
     }
+    #[cfg(test)]
+    super::TEST_PRIVATE_CLEANUP_ENTERED.with(|slot| {
+        if let Some(sender) = slot.borrow_mut().take() {
+            let _ = sender.send(());
+        }
+    });
     let mut uncertain = owner
         .column_aux
         .lock()
@@ -456,6 +539,67 @@ impl crate::column_buffer::PrivateWrites {
             .push(staged.expect("nonempty fragment staged"));
         self.next_piece = next_piece;
         self.pending = false;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    use crate::rocks::Database;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn locking_read_rechecks_without_waiting_and_poisoned_transaction_cannot_commit() -> Result<()>
+    {
+        let path = std::env::temp_dir().join(format!(
+            "mors-lock-visibility-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let db = Database::builder().create(&path)?;
+        let writer = db.begin_shared_write()?;
+        let owner = db.0.clone();
+        let mut options = WriteOptions::default();
+        options.set_sync(false);
+        let native = owner.db.transaction_opt(&options, &Default::default());
+        // Hold this key before the reader attempts get_for_update.
+        native
+            .put(physical_key(&[1, 2, 42])?, b"unsynced")
+            .map_err(io::Error::other)?;
+        let (checked_tx, checked_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let (committed_tx, committed_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let result = writer.column_lock_checked(&[1, 2, 42], || {
+                checked_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            });
+            result_tx.send(result.is_err()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            committed_tx.send(writer.commit().is_err()).unwrap();
+        });
+        checked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let commit = owner.commit.lock().unwrap();
+        let mut closed = owner.visibility.close()?;
+        closed.before_native_commit();
+        resume_tx.send(()).unwrap();
+        assert!(result_rx.recv_timeout(Duration::from_millis(100)).is_err());
+        native.commit().map_err(io::Error::other)?;
+        // The second check returns an error while the gate is still closed.
+        assert!(result_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        owner.db.flush_wal(true).map_err(io::Error::other)?;
+        closed.durable();
+        drop(commit);
+        finish_tx.send(()).unwrap();
+        assert!(committed_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        reader.join().unwrap();
+        drop(owner);
+        drop(db);
+        std::fs::remove_dir_all(path)?;
         Ok(())
     }
 }

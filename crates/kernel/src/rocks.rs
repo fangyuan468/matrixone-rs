@@ -21,7 +21,9 @@ mod column_space;
 pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
+pub(crate) mod pair_admission;
 mod table;
+mod visibility;
 pub(crate) use codec::TableDefinition;
 pub(crate) use table::*;
 pub(crate) type StorageError = io::Error;
@@ -35,6 +37,25 @@ pub(crate) struct ColumnRowMutation {
     pub(crate) row: Option<crate::types::Row>,
 }
 
+#[cfg(test)]
+pub(crate) type TestSqlRow = (u64, u64, u64, u64, Option<u64>, bool, Vec<u8>);
+#[cfg(test)]
+type TestClosedRead = (Vec<u8>, Option<Vec<u8>>);
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestSqlStaging {
+    pub(crate) shared: bool,
+    pub(crate) column_seq: u64,
+    pub(crate) statement_seq: u64,
+    pub(crate) native_batch_len: usize,
+    pub(crate) native_lock_reads: Vec<Vec<u8>>,
+    pub(crate) has_fragments: bool,
+    pub(crate) history_empty: bool,
+    pub(crate) history_registered: bool,
+    pub(crate) rows: Vec<TestSqlRow>,
+}
+
 struct Inner {
     db: TransactionDB,
     persistent: bool,
@@ -42,6 +63,7 @@ struct Inner {
     writing: Mutex<WriterState>,
     ready: Condvar,
     commit: Mutex<()>,
+    visibility: visibility::Visibility,
     foreground_reads: AtomicUsize,
     foreground_writes: AtomicUsize,
     last_foreground_write: AtomicU64,
@@ -64,9 +86,188 @@ struct ColumnProtection {
 struct WriterState {
     exclusive: bool,
     shared: usize,
+    pair_sealed: bool,
+    #[cfg(test)]
+    test_draining: bool,
 }
 
 pub(crate) struct Database(Arc<Inner>);
+
+// This capability exists only while the same owner's commit lock and physical
+// gate are held. It cannot be constructed or retained by an ordinary writer.
+#[cfg(test)]
+pub(crate) struct TestClosedGroup<'a> {
+    owner: &'a Arc<Inner>,
+    _commit: &'a std::sync::MutexGuard<'a, ()>,
+    closed: Option<visibility::Closed<'a>>,
+    _lease: WriterLease,
+}
+
+#[cfg(test)]
+impl Database {
+    // Test-only proof of the lease boundary. This is not a production queue:
+    // members are supplied explicitly and a timeout aborts the whole attempt.
+    pub(crate) fn test_drained_group<T>(
+        &self,
+        first: WriteTransaction,
+        second: WriteTransaction,
+        draining: std::sync::mpsc::SyncSender<()>,
+        f: impl FnOnce(&mut TestClosedGroup<'_>, WriteTransaction, WriteTransaction) -> Result<T>,
+    ) -> Result<T> {
+        if !Arc::ptr_eq(&self.0, &first.lease.0)
+            || !Arc::ptr_eq(&self.0, &second.lease.0)
+            || !first.lease.1
+            || !second.lease.1
+            || !first.test_group
+            || !second.test_group
+        {
+            return Err(io::Error::other("invalid test drain members"));
+        }
+        let mut state = self
+            .0
+            .writing
+            .lock()
+            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+        if state.test_draining || state.pair_sealed || state.exclusive || state.shared < 2 {
+            return Err(io::Error::other("test drain admission unavailable"));
+        }
+        state.test_draining = true;
+        let guard = TestDrainGuard(self.0.clone());
+        if draining.try_send(()).is_err() {
+            drop(state);
+            return Err(io::Error::other("test drain observer disconnected"));
+        }
+        let (state, _) = self
+            .0
+            .ready
+            .wait_timeout_while(state, std::time::Duration::from_secs(15), |state| {
+                state.exclusive || state.shared != 2
+            })
+            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+        let drained = !state.exclusive && state.shared == 2;
+        drop(state);
+        if !drained {
+            return Err(io::Error::other("test drain timed out"));
+        }
+        let result = self.test_closed_group(|group| f(group, first, second));
+        drop(guard);
+        result
+    }
+
+    pub(crate) fn test_closed_group<T>(
+        &self,
+        f: impl FnOnce(&mut TestClosedGroup<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let owner = &self.0;
+        let commit = owner
+            .commit
+            .lock()
+            .map_err(|_| io::Error::other("commit gate poisoned"))?;
+        let closed = owner.visibility.close()?;
+        {
+            let mut writers = owner
+                .writing
+                .lock()
+                .map_err(|_| io::Error::other("writer gate poisoned"))?;
+            if writers.pair_sealed || writers.exclusive || writers.shared < 2 {
+                return Err(io::Error::other("test group requires two shared writers"));
+            }
+            writers.shared += 1;
+        }
+        let mut group = TestClosedGroup {
+            owner,
+            _commit: &commit,
+            closed: Some(closed),
+            _lease: WriterLease(owner.clone(), true, false, true, None),
+        };
+        f(&mut group)
+    }
+}
+
+#[cfg(test)]
+struct TestDrainGuard(Arc<Inner>);
+
+#[cfg(test)]
+impl Drop for TestDrainGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .writing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.test_draining = false;
+        self.0.ready.notify_all();
+    }
+}
+
+#[cfg(test)]
+impl TestClosedGroup<'_> {
+    fn check(&self, tx: &WriteTransaction) -> Result<()> {
+        if !Arc::ptr_eq(self.owner, &tx.lease.0) || !tx.lease.1 || !tx.test_group {
+            return Err(io::Error::other(
+                "test group transaction owner or mode mismatch",
+            ));
+        }
+        let pending = tx.column_pending.borrow();
+        if tx.private_generation.is_some()
+            || pending.as_ref().is_some_and(|p| {
+                !p.writes.fragments.is_empty() || !p.writes.retired_fragments.is_empty()
+            })
+            || !tx.test_history_empty()
+        {
+            return Err(io::Error::other(
+                "test group excludes private fragments and history",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_tx<T>(
+        &self,
+        tx: &WriteTransaction,
+        f: impl FnOnce(&WriteTransaction) -> Result<T>,
+    ) -> Result<T> {
+        self.check(tx)?;
+        if self.closed.is_none() || tx.test_closed_access.replace(true) {
+            return Err(io::Error::other(
+                "test group capability unavailable or reentered",
+            ));
+        }
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _reset = Reset(&tx.test_closed_access);
+        f(tx)
+    }
+
+    pub(crate) fn commit(&mut self, tx: WriteTransaction) -> Result<()> {
+        self.check(&tx)?;
+        if tx.poisoned.get() || tx.test_closed_access.get() || !tx.test_history_empty() {
+            return Err(io::Error::other("test group transaction not eligible"));
+        }
+        tx.finish_history()?;
+        self.closed
+            .as_mut()
+            .ok_or_else(|| io::Error::other("test group gate open"))?
+            .before_native_commit();
+        tx.tx.commit().map_err(io::Error::other)
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        if self.closed.is_none() {
+            return Err(io::Error::other("test group gate open"));
+        }
+        self.owner.db.flush_wal(true).map_err(io::Error::other)?;
+        self.closed
+            .take()
+            .ok_or_else(|| io::Error::other("test group gate open"))?
+            .durable();
+        Ok(())
+    }
+}
 pub(crate) struct Builder {
     cache: usize,
 }
@@ -203,6 +404,7 @@ impl Builder {
             writing: Mutex::new(WriterState::default()),
             ready: Condvar::new(),
             commit: Mutex::new(()),
+            visibility: visibility::Visibility::default(),
             foreground_reads: AtomicUsize::new(0),
             foreground_writes: AtomicUsize::new(0),
             last_foreground_write: AtomicU64::new(0),
@@ -270,6 +472,9 @@ fn service_creation_checkpoint(stage: &str) -> Result<()> {
 }
 
 impl Database {
+    pub(crate) fn is_persistent(&self) -> bool {
+        self.0.persistent
+    }
     // The maintenance worker is dedicated to this role for its entire lifetime.
     pub(crate) fn mark_maintenance_thread() {
         MAINTENANCE_THREAD.with(|value| value.set(true));
@@ -289,6 +494,7 @@ impl Database {
         self.0.column_candidate.store(true, Ordering::Release);
     }
     pub(crate) fn column_safe_watermark(&self) -> Result<u64> {
+        let _visible = self.0.visibility.read()?;
         let protection = self
             .0
             .column_protection
@@ -394,7 +600,7 @@ impl Inner {
     }
 }
 
-impl Database {
+impl ReadTransaction {
     // A shared writer cannot bootstrap these counters. Existing column tables
     // created through SQL have already reserved an ID under exclusive admission.
     pub(crate) fn column_ids_initialized(&self) -> Result<bool> {
@@ -404,13 +610,15 @@ impl Database {
             b"\x01format\0column_last_transaction_id",
             b"\x01format\0column_last_generation_id",
         ] {
-            if self.0.db.get(key).map_err(io::Error::other)?.is_none() {
+            if self.snapshot.get(key).map_err(io::Error::other)?.is_none() {
                 return Ok(false);
             }
         }
         Ok(true)
     }
+}
 
+impl Database {
     pub(crate) fn begin_write(&self) -> Result<WriteTransaction> {
         self.begin_write_mode(false)
     }
@@ -423,12 +631,16 @@ impl Database {
                 return Err(io::Error::other("writer gate poisoned"));
             }
         };
-        if guard.exclusive || guard.shared != 0 {
+        #[cfg(test)]
+        if guard.test_draining {
+            return Ok(None);
+        }
+        if guard.pair_sealed || guard.exclusive || guard.shared != 0 {
             return Ok(None);
         }
         guard.exclusive = true;
         drop(guard);
-        Ok(Some(self.write_with_lease(false)))
+        self.write_with_lease(false).map(Some)
     }
 
     // The caller must hold logical locks that exclude every conflicting row,
@@ -446,7 +658,20 @@ impl Database {
                     .writing
                     .lock()
                     .map_err(|_| io::Error::other("writer gate poisoned"))?,
-                |state| state.exclusive || (!shared && state.shared != 0),
+                |state| {
+                    #[cfg(test)]
+                    {
+                        TEST_WRITER_ADMISSION_ENTERED.with(|slot| {
+                            if let Some(sender) = slot.borrow_mut().take() {
+                                let _ = sender.try_send(state.test_draining);
+                            }
+                        });
+                        if state.test_draining {
+                            return true;
+                        }
+                    }
+                    state.pair_sealed || state.exclusive || (!shared && state.shared != 0)
+                },
             )
             .map_err(|_| io::Error::other("writer gate poisoned"))?;
         if shared {
@@ -455,22 +680,54 @@ impl Database {
             guard.exclusive = true;
         }
         drop(guard);
-        Ok(self.write_with_lease(shared))
+        self.write_with_lease(shared)
     }
 
-    fn write_with_lease(&self, shared: bool) -> WriteTransaction {
+    fn write_with_lease(&self, shared: bool) -> Result<WriteTransaction> {
         let foreground = !MAINTENANCE_THREAD.with(Cell::get);
         if foreground {
             self.0.foreground_writes.fetch_add(1, Ordering::Relaxed);
             self.0.record_foreground_write();
         }
-        let lease = WriterLease(self.0.clone(), shared, foreground);
+        let lease = WriterLease(self.0.clone(), shared, foreground, true, None);
+        self.write_from_lease(lease, false)
+    }
+
+    fn write_from_lease(&self, lease: WriterLease, pair: bool) -> Result<WriteTransaction> {
+        #[cfg(test)]
+        let shared = lease.1;
+        // Fail the visibility check before creating the native transaction.
+        let column_snapshot = ReadTransaction::new(self.0.clone())?;
+        #[cfg(test)]
+        let test_barrier = TEST_COMMIT_BARRIER.with(|slot| slot.borrow_mut().take());
+        #[cfg(test)]
+        let test_group = TEST_GROUP_TX.with(Cell::get);
+        #[cfg(test)]
+        if pair && (test_group || test_barrier.is_some()) {
+            return Err(io::Error::other("pair member requires synchronous options"));
+        }
+        #[cfg(not(test))]
+        let _ = pair;
+        #[cfg(test)]
+        if test_group && (!shared || test_barrier.is_some()) {
+            return Err(io::Error::other("test group requires a shared writer"));
+        }
         let mut options = WriteOptions::default();
         options.set_sync(true);
-        let tx = self
-            .0
-            .db
-            .transaction_opt(&options, &TransactionOptions::default());
+        #[cfg(test)]
+        if test_barrier.is_some() || test_group {
+            options.set_sync(false);
+            options.disable_wal(false);
+        }
+        #[cfg(test)]
+        let mut transaction_options = TransactionOptions::default();
+        #[cfg(not(test))]
+        let transaction_options = TransactionOptions::default();
+        #[cfg(test)]
+        if test_group {
+            transaction_options.set_lock_timeout(0);
+        }
+        let tx = self.0.db.transaction_opt(&options, &transaction_options);
         // SAFETY: the Arc in lease owns the stable DB allocation. tx is private
         // and dropped before lease, including on abort and error.
         let tx =
@@ -491,15 +748,32 @@ impl Database {
             column_pending: RefCell::new(None),
             sql_savepoints: RefCell::new(Vec::new()),
             new_column_tables: RefCell::new(BTreeSet::new()),
-            column_snapshot: ReadTransaction::new(self.0.clone()),
+            column_snapshot,
             statement_snapshot: None,
             #[cfg(test)]
             history_test_clock: None,
             #[cfg(test)]
             column_fail_sync: Cell::new(0),
+            #[cfg(test)]
+            test_barrier: RefCell::new(test_barrier),
+            #[cfg(test)]
+            test_column_locks: TEST_RECORD_COLUMN_LOCKS
+                .with(|armed| RefCell::new(armed.get().then(Vec::new))),
+            #[cfg(test)]
+            test_group,
+            #[cfg(test)]
+            test_closed_access: Cell::new(false),
+            #[cfg(test)]
+            test_closed_reads: RefCell::new(Vec::new()),
         };
-        write.refresh_statement_snapshot();
-        write
+        #[cfg(test)]
+        if pair && pair_admission::FAIL_CONSTRUCTION.with(|flag| flag.replace(false)) {
+            return Err(io::Error::other(
+                "injected pair native construction failure",
+            ));
+        }
+        write.refresh_statement_snapshot()?;
+        Ok(write)
     }
 }
 pub(crate) trait ReadableDatabase {
@@ -507,7 +781,7 @@ pub(crate) trait ReadableDatabase {
 }
 impl ReadableDatabase for Database {
     fn begin_read(&self) -> Result<ReadTransaction> {
-        let mut snapshot = ReadTransaction::new(self.0.clone());
+        let mut snapshot = ReadTransaction::new(self.0.clone())?;
         if !MAINTENANCE_THREAD.with(Cell::get) {
             self.0.foreground_reads.fetch_add(1, Ordering::Relaxed);
             snapshot.foreground = true;
@@ -517,6 +791,26 @@ impl ReadableDatabase for Database {
 }
 thread_local! {
     static MAINTENANCE_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+// A single test-owned SQL transaction can pause after its native commit. This
+// is deliberately unavailable in production and is not a group scheduler.
+#[cfg(test)]
+pub(crate) struct TestCommitBarrier {
+    pub(crate) entered: std::sync::mpsc::Sender<()>,
+    pub(crate) resume: std::sync::mpsc::Receiver<()>,
+    pub(crate) fail: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_COLUMN_LATEST_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<()>>> = const { RefCell::new(None) };
+    pub(crate) static TEST_WRITER_ADMISSION_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<bool>>> = const { RefCell::new(None) };
+    pub(crate) static TEST_COMMIT_BARRIER: RefCell<Option<TestCommitBarrier>> = const { RefCell::new(None) };
+    pub(crate) static TEST_SNAPSHOT_ENTERED: RefCell<Option<std::sync::mpsc::Sender<()>>> = const { RefCell::new(None) };
+    pub(crate) static TEST_RECORD_COLUMN_LOCKS: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static TEST_GROUP_TX: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static TEST_PRIVATE_CLEANUP_ENTERED: RefCell<Option<std::sync::mpsc::Sender<()>>> = const { RefCell::new(None) };
 }
 impl Inner {
     fn activity_millis(&self) -> u64 {
@@ -531,11 +825,22 @@ impl Inner {
             .fetch_max(self.activity_millis(), Ordering::Relaxed);
     }
 }
-struct WriterLease(Arc<Inner>, bool, bool);
+// The fourth field records whether this lease owns an admission count. Pair
+// members borrow the counts retained by the final field's sealed pair.
+struct WriterLease(
+    Arc<Inner>,
+    bool,
+    bool,
+    bool,
+    Option<(Arc<pair_admission::PairCore>, usize)>,
+);
 impl Drop for WriterLease {
     fn drop(&mut self) {
+        let _pair = &self.4;
         let mut state = self.0.writing.lock().unwrap_or_else(|err| err.into_inner());
-        if self.1 {
+        if !self.3 {
+            // The sealed pair retains both counts until every member is gone.
+        } else if self.1 {
             state.shared -= 1;
         } else {
             state.exclusive = false;
@@ -623,7 +928,26 @@ impl ReadTransaction {
         drop(self);
         Ok(())
     }
-    fn new(owner: Arc<Inner>) -> Self {
+    fn new(owner: Arc<Inner>) -> Result<Self> {
+        Self::new_impl(owner, false)
+    }
+
+    fn try_new(owner: Arc<Inner>) -> Result<Self> {
+        Self::new_impl(owner, true)
+    }
+
+    fn new_impl(owner: Arc<Inner>, nonblocking: bool) -> Result<Self> {
+        #[cfg(test)]
+        TEST_SNAPSHOT_ENTERED.with(|slot| {
+            if let Some(entered) = slot.borrow_mut().take() {
+                let _ = entered.send(());
+            }
+        });
+        let _visible = if nonblocking {
+            owner.visibility.try_read()?
+        } else {
+            owner.visibility.read()?
+        };
         let mut protection = owner
             .column_protection
             .lock()
@@ -639,6 +963,7 @@ impl ReadTransaction {
             .unwrap_or(0);
         *protection.snapshots.entry(watermark).or_default() += 1;
         drop(protection);
+        drop(_visible);
         // SAFETY: the private snapshot is dropped before _owner and the Arc
         // allocation does not move when the transaction moves between sessions.
         let snapshot = unsafe {
@@ -647,18 +972,19 @@ impl ReadTransaction {
                 SnapshotWithThreadMode<'static, TransactionDB>,
             >(snapshot)
         };
-        Self {
+        Ok(Self {
             snapshot,
             _owner: owner,
             column_access: AtomicBool::new(false),
             column_watermark: watermark,
             foreground: false,
-        }
+        })
     }
 }
 pub(crate) struct WriteTransaction {
+    // Rust drops fields in declaration order. Native keys must be released
+    // before private cleanup, and the lease must cover all such cleanup.
     tx: NativeTx,
-    lease: WriterLease,
     columns: columns::ColumnWrites,
     private_generation: Option<generation::Reference>,
     generation_bytes: usize,
@@ -671,6 +997,16 @@ pub(crate) struct WriteTransaction {
     history_test_clock: Option<u64>,
     #[cfg(test)]
     column_fail_sync: Cell<u8>,
+    #[cfg(test)]
+    test_barrier: RefCell<Option<TestCommitBarrier>>,
+    #[cfg(test)]
+    test_column_locks: RefCell<Option<Vec<Vec<u8>>>>,
+    #[cfg(test)]
+    test_group: bool,
+    #[cfg(test)]
+    test_closed_access: Cell<bool>,
+    #[cfg(test)]
+    test_closed_reads: RefCell<Vec<TestClosedRead>>,
     history_drop_savepoints: std::cell::Cell<usize>,
     poisoned: std::cell::Cell<bool>,
     pub(crate) column_access: AtomicBool,
@@ -678,6 +1014,7 @@ pub(crate) struct WriteTransaction {
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
     new_column_tables: RefCell<BTreeSet<(u64, u64)>>,
     column_snapshot: ReadTransaction,
+    lease: WriterLease,
 }
 struct SqlColumnPending {
     writes: crate::column_buffer::PrivateWrites,
@@ -722,6 +1059,65 @@ struct StatementCheckpoint {
     new_column_tables: BTreeSet<(u64, u64)>,
 }
 impl WriteTransaction {
+    #[cfg(test)]
+    pub(crate) fn test_sql_staging(&self) -> Result<TestSqlStaging> {
+        let mut rows = Vec::new();
+        self.for_each_column_row(|tenant, table, index, row| {
+            if row.row.is_some() || row.expected.is_some() {
+                rows.push((
+                    tenant,
+                    table,
+                    index,
+                    row.row_id,
+                    row.expected,
+                    row.row.is_some(),
+                    row.sort_key,
+                ));
+            }
+            Ok(())
+        })?;
+        let pending = self.column_pending.borrow();
+        let has_fragments = pending.as_ref().is_some_and(|p| {
+            !p.writes.fragments.is_empty() || !p.writes.retired_fragments.is_empty()
+        });
+        let statement = self
+            .statement_snapshot
+            .as_ref()
+            .ok_or_else(|| io::Error::other("test requires a shared statement snapshot"))?;
+        let snapshot_seq = |snapshot: &ReadTransaction| -> Result<u64> {
+            let bytes = snapshot
+                .snapshot
+                .get(b"\x05column/\x01\x09\x01")
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing snapshot watermark"))?;
+            let bytes: [u8; 8] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| io::Error::other("invalid snapshot watermark"))?;
+            Ok(u64::from_be_bytes(bytes))
+        };
+        Ok(TestSqlStaging {
+            shared: self.lease.1,
+            column_seq: snapshot_seq(&self.column_snapshot)?,
+            statement_seq: snapshot_seq(statement)?,
+            native_batch_len: self.tx.get_writebatch().len(),
+            native_lock_reads: self
+                .test_column_locks
+                .borrow()
+                .clone()
+                .ok_or_else(|| io::Error::other("test native lock recording was not armed"))?,
+            has_fragments: has_fragments || self.private_generation.is_some(),
+            history_empty: self.test_history_empty(),
+            history_registered: self.history_registered("default.t")?,
+            rows,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_closed_reads(&self) -> Vec<TestClosedRead> {
+        self.test_closed_reads.borrow().clone()
+    }
+
     pub(crate) fn record_new_column_table(&self, tenant: u64, table: u64) {
         self.new_column_tables.borrow_mut().insert((tenant, table));
     }
@@ -757,6 +1153,20 @@ impl WriteTransaction {
 
     pub(crate) fn column_read_snapshot(&self) -> &ReadTransaction {
         &self.column_snapshot
+    }
+
+    /// A paired hot update admits one actual staged mutation, not the merged
+    /// result of multiple writes to the same row.
+    pub(crate) fn has_single_unspilled_column_mutation(&self) -> bool {
+        self.column_pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|pending| {
+                !pending.writes.pending
+                    && pending.writes.fragments.is_empty()
+                    && pending.writes.retired_fragments.is_empty()
+                    && pending.writes.buffer.rows.len() == 1
+            })
     }
 
     pub(crate) fn stage_column_row(
@@ -1292,7 +1702,13 @@ impl WriteTransaction {
         Ok(())
     }
 
-    pub(crate) fn refresh_statement_snapshot(&mut self) {
+    // In-flight writers may hold native keys. They cannot wait on a closed
+    // physical gate while creating a history, statement or savepoint view.
+    fn try_owned_snapshot(&self) -> Result<ReadTransaction> {
+        ReadTransaction::try_new(self.lease.0.clone()).inspect_err(|_| self.poisoned.set(true))
+    }
+
+    pub(crate) fn refresh_statement_snapshot(&mut self) -> Result<()> {
         // Index reads and column reads use separate RocksDB snapshots. Prevent
         // a commit between them so they describe the same committed state.
         let owner = self.lease.0.clone();
@@ -1302,10 +1718,12 @@ impl WriteTransaction {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
         });
-        self.column_snapshot = ReadTransaction::new(owner.clone());
+        let column = self.try_owned_snapshot()?;
         if self.lease.1 {
-            self.statement_snapshot = Some(ReadTransaction::new(owner.clone()));
+            self.statement_snapshot = Some(self.try_owned_snapshot()?);
         }
+        self.column_snapshot = column;
+        Ok(())
     }
 
     pub(crate) fn try_exclusive(&mut self) -> Result<bool> {
@@ -1318,7 +1736,11 @@ impl WriteTransaction {
             .writing
             .lock()
             .map_err(|_| io::Error::other("writer gate poisoned"))?;
-        if state.exclusive || state.shared != 1 {
+        #[cfg(test)]
+        if state.test_draining {
+            return Ok(false);
+        }
+        if state.pair_sealed || state.exclusive || state.shared != 1 {
             return Ok(false);
         }
         state.shared = 0;
@@ -1335,17 +1757,43 @@ impl WriteTransaction {
             .commit
             .lock()
             .map_err(|_| io::Error::other("commit gate poisoned"))?;
+        drop(owner.visibility.read()?);
         Ok(f(self))
     }
 
     pub(crate) fn commit_locked(self) -> Result<()> {
         if self.poisoned.get() {
             return Err(io::Error::other(
-                "transaction cannot commit after failed statement rollback",
+                "transaction cannot commit after a failed statement rollback or visibility check",
             ));
         }
         self.finish_history()?;
-        self.tx.commit().map_err(io::Error::other)
+        #[cfg(test)]
+        let barrier = self.test_barrier.borrow_mut().take();
+        #[cfg(test)]
+        if let Some(barrier) = barrier {
+            let owner = self.lease.0.clone();
+            let mut closed = owner.visibility.close()?;
+            closed.before_native_commit();
+            self.tx.commit().map_err(io::Error::other)?;
+            barrier.entered.send(()).map_err(io::Error::other)?;
+            barrier
+                .resume
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .map_err(io::Error::other)?;
+            if barrier.fail {
+                return Err(io::Error::other("simulated WAL barrier failure"));
+            }
+            owner.db.flush_wal(true).map_err(io::Error::other)?;
+            closed.durable();
+            return Ok(());
+        }
+        self.tx.commit().map_err(io::Error::other)?;
+        #[cfg(not(test))]
+        if crate::batch::telemetry_enabled() {
+            eprintln!("paired_wal ordinary_sync_commit=1");
+        }
+        Ok(())
     }
 
     pub(crate) fn commit(self) -> Result<()> {
@@ -1407,7 +1855,7 @@ impl WriteTransaction {
     // Temporary tables alone restore across multiple statement commits. The
     // session creates the savepoint before writing and owns this memory DB.
     pub(crate) fn ephemeral_savepoint(&self) -> Result<Savepoint> {
-        Ok(Savepoint(ReadTransaction::new(self.lease.0.clone())))
+        Ok(Savepoint(self.try_owned_snapshot()?))
     }
     pub(crate) fn restore_savepoint(&mut self, point: &Savepoint) -> Result<()> {
         if !Arc::ptr_eq(&self.lease.0, &point.0._owner) {

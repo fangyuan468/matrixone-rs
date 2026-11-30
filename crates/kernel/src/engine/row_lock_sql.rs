@@ -10,6 +10,74 @@ pub(super) struct Candidate {
     pub(super) lock: row_locks::Lock,
     pub(super) shared_write: bool,
     pub(super) index_locks: Vec<row_locks::Lock>,
+    pub(super) ready_column: bool,
+    pub(super) identity: Option<(u64, u64, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReadyUpdate {
+    pub(super) key: Vec<u8>,
+    pub(super) identity: (u64, u64, String),
+}
+
+// Exact equality is required: the ordinary lock classifier also accepts AND
+// ranges, while the DML point lookup only recognizes its own primary_key form.
+pub(super) fn ready_update(
+    session: &Session,
+    command: &crate::sql::Command,
+) -> Result<Option<ReadyUpdate>> {
+    let crate::sql::Command::Update(statement, None, order, _) = command else {
+        return Ok(None);
+    };
+    let Statement::Update {
+        selection: Some(selection),
+        assignments,
+        ..
+    } = statement.as_ref()
+    else {
+        return Ok(None);
+    };
+    if !order.is_empty()
+        || assignments.is_empty()
+        || assignments
+            .iter()
+            .any(|assignment| !ready_expression(&assignment.value))
+        || !matches!(
+            crate::bind::unparenthesized(selection),
+            Expr::BinaryOp {
+                op: BinaryOperator::Eq,
+                ..
+            }
+        )
+    {
+        return Ok(None);
+    }
+    let Some(candidate) = candidate(session, command)? else {
+        return Ok(None);
+    };
+    match candidate.lock {
+        row_locks::Lock::Row(key) if candidate.shared_write && candidate.ready_column => {
+            Ok(candidate
+                .identity
+                .map(|identity| ReadyUpdate { key, identity }))
+        }
+        _ => Ok(None),
+    }
+}
+
+// A ready writer must not evaluate a subquery, session state, volatile
+// function or another expression with effects before joining its peer.
+fn ready_expression(expr: &Expr) -> bool {
+    match crate::bind::unparenthesized(expr) {
+        Expr::Identifier(name) => name.quote_style.is_some() || !name.value.starts_with('@'),
+        Expr::Value(Value::Number(..) | Value::Null | Value::SingleQuotedString(_)) => true,
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+            right,
+        } => ready_expression(left) && ready_expression(right),
+        _ => false,
+    }
 }
 
 pub(super) fn candidate(
@@ -169,11 +237,12 @@ pub(super) fn candidate(
         }
         // Schema binding and unique-key estimation must see column rows.
         let _access = view.column_access();
-        let column = match view.column_table(&name) {
-            Ok(value) => value.is_some(),
+        let column_metadata = match view.column_table(&name) {
+            Ok(value) => value,
             Err(error) if error.code == 1146 => return Ok(None),
             Err(error) => return Err(error),
         };
+        let column = column_metadata.is_some();
         // A concurrent DDL may create or replace the table. If the current
         // snapshot cannot bind it, serialize and let the normal writer bind.
         let Ok(schema) = view.schema(&name) else {
@@ -286,7 +355,7 @@ pub(super) fn candidate(
                         crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
                     )
             })
-            && (!column || self_.engine.db.column_ids_initialized().map_err(storage)?)
+            && (!column || view.column_ids_initialized()?)
             && (column || !view.table_has_column_blocks(&name)?)
             // Zero may request an auto-generated key depending on SQL mode.
             && !(insert.is_some() && schema.fields[primary].auto_increment && start == 0);
@@ -297,6 +366,9 @@ pub(super) fn candidate(
             lock,
             shared_write,
             index_locks,
+            ready_column: column && schema.indexes.is_empty(),
+            identity: column_metadata
+                .and_then(|(tenant, schema)| schema.id.map(|id| (tenant, id, name))),
         }))
     })
 }

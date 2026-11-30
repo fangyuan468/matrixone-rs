@@ -503,6 +503,21 @@ impl ReadTransaction {
 }
 
 impl WriteTransaction {
+    #[allow(dead_code)] // The production pair publisher is not connected yet.
+    pub(super) fn pending_history_empty(&self) -> bool {
+        self.history.registrations.borrow().is_empty()
+            && self.history.policies.borrow().is_empty()
+            && self.history.rows.borrow().is_empty()
+            && self.history.dropped.borrow().is_empty()
+            && self.history.catalog.borrow().is_empty()
+            && self.history.catalog_baselines.borrow().is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_history_empty(&self) -> bool {
+        self.pending_history_empty()
+    }
+
     pub(crate) fn history_reject_replaced_target(
         &self,
         table: &str,
@@ -510,7 +525,7 @@ impl WriteTransaction {
         at: u64,
     ) -> Result<()> {
         let prefix = [LIFECYCLE, table.as_bytes(), b"\0"].concat();
-        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let snapshot = self.try_owned_snapshot()?;
         let point = HistoryTime {
             physical: at,
             logical: 0,
@@ -588,7 +603,7 @@ impl WriteTransaction {
             logical: 0,
         };
         let prefix = [LIFECYCLE, table.as_bytes(), b"\0"].concat();
-        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let snapshot = self.try_owned_snapshot()?;
         let mut selected = None;
         let mut lifecycle_bytes = 0usize;
         for entry in snapshot
@@ -1043,6 +1058,12 @@ impl WriteTransaction {
             .map_err(io::Error::other)
     }
     pub(crate) fn history_policy_exists(&self, policy: &str) -> Result<bool> {
+        let _visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
         self.tx
             .get(key(POLICY, policy.as_bytes()))
             .map(|v| v.is_some())
@@ -1050,6 +1071,12 @@ impl WriteTransaction {
     }
 
     pub(crate) fn history_registered(&self, table: &str) -> Result<bool> {
+        let _visible = self
+            .lease
+            .0
+            .visibility
+            .try_read()
+            .inspect_err(|_| self.poisoned.set(true))?;
         self.tx
             .get(key(RULE, table.as_bytes()))
             .map(|rule| rule.is_some())
@@ -1541,7 +1568,7 @@ impl WriteTransaction {
             current.insert(name.into_bytes(), bytes.to_vec());
         }
         let prefix = [CATALOG_VERSION, name_prefix.as_bytes()].concat();
-        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let snapshot = self.try_owned_snapshot()?;
         let mut first_after: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
         for entry in snapshot
             .snapshot
@@ -1652,7 +1679,7 @@ impl WriteTransaction {
         {
             return Err(io::Error::other("history time outside available baseline"));
         }
-        let snapshot = ReadTransaction::new(self.lease.0.clone());
+        let snapshot = self.try_owned_snapshot()?;
         let mut keys = BTreeSet::new();
         let row_prefix = format!("{table}/");
         let physical_prefix = [ROW_PREFIX, row_prefix.as_bytes()].concat();

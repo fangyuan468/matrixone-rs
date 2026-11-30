@@ -807,6 +807,14 @@ impl<T: ReadableTable<&'static str, &'static [u8]>> PrimaryPrefixReader<T> {
 }
 
 impl View<'_> {
+    pub(crate) fn column_ids_initialized(&self) -> Result<bool> {
+        let snapshot = match self {
+            Self::Read(tx, _, _) => *tx,
+            Self::Write(tx, _, _) => tx.column_read_snapshot(),
+        };
+        snapshot.column_ids_initialized().map_err(storage)
+    }
+
     pub(crate) fn column_access(&self) -> Option<ColumnAccess<'_>> {
         let flag = match self {
             Self::Read(tx, _, _) if tx.column_candidate() => &tx.column_access,

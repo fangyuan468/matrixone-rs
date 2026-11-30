@@ -26,6 +26,10 @@ mod bootstrap;
 mod cancellation_tests;
 #[cfg(test)]
 mod column_concurrency_tests;
+#[cfg(test)]
+thread_local! {
+    static TEST_LAST_WRITE_SHARED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
 mod column_maintenance;
 #[cfg(test)]
 mod column_txn_tests;
@@ -42,6 +46,7 @@ pub(crate) mod protected_databases;
 pub(crate) mod publication;
 mod publication_sql;
 mod query_result;
+mod ready_ingress;
 mod relation_catalog;
 mod role_rules;
 mod role_sql;
@@ -132,8 +137,9 @@ pub struct Engine {
     column_candidate: bool,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
-    write_gate: Mutex<usize>,
+    write_gate: Mutex<WriteGate>,
     logical_locks: Arc<row_locks::Owner>,
+    ready_ingress: Arc<ready_ingress::Ingress>,
     write_available: Condvar,
     // Advances before a potentially publishing write permit is released.
     // Snapshot upgrades use it to conservatively detect intervening writes.
@@ -151,6 +157,12 @@ impl Drop for Engine {
     fn drop(&mut self) {
         drop(self.column_maintenance.take());
     }
+}
+
+#[derive(Default)]
+struct WriteGate {
+    shared: usize,
+    paired: bool,
 }
 
 struct Permit {
@@ -178,11 +190,14 @@ impl Drop for Permit {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let shared = self.shared;
         if shared {
-            *gate -= 1;
+            gate.shared -= 1;
+            if gate.shared == 0 {
+                gate.paired = false;
+            }
         } else {
             self.engine.writing.store(false, Ordering::Release);
         }
-        if *gate == 0 && !self.engine.writing.load(Ordering::Acquire) {
+        if gate.shared == 0 && !self.engine.writing.load(Ordering::Acquire) {
             let _ = self
                 .engine
                 .cache_epoch
@@ -241,8 +256,13 @@ pub struct Session {
 }
 
 impl Engine {
+    /// Opt in to experimental paired WAL publication for eligible autocommit updates.
+    pub fn set_paired_wal_publication(&self, enabled: bool) {
+        self.ready_ingress.opt_in.store(enabled, Ordering::Release);
+    }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.ready_ingress.wake();
     }
     pub fn open(path: &Path) -> Result<Arc<Self>> {
         Self::open_with_isolation(path, TransactionIsolation::Snapshot)
@@ -418,8 +438,9 @@ impl Engine {
             default_isolation,
             column_candidate,
             writing: AtomicBool::new(false),
-            write_gate: Mutex::new(0),
+            write_gate: Mutex::default(),
             logical_locks: Arc::default(),
+            ready_ingress: Arc::default(),
             write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
             cache_epoch: AtomicU64::new(0),
@@ -599,7 +620,7 @@ impl Engine {
         };
         match isolation {
             TransactionIsolation::ReadCommitted => {
-                self.write_wait(cancel, timeout_seconds, logical, false)
+                self.write_wait(cancel, Duration::from_secs(timeout_seconds), logical, false)
             }
             TransactionIsolation::Snapshot => self.write_nowait(logical),
         }
@@ -613,7 +634,7 @@ impl Engine {
             .write_gate
             .lock()
             .map_err(|_| storage("write gate lock poisoned"))?;
-        if *gate != 0 {
+        if gate.shared != 0 {
             return Err(Error::new(
                 1205,
                 "HY000",
@@ -639,12 +660,11 @@ impl Engine {
     fn write_wait(
         self: &Arc<Self>,
         cancel: &AtomicBool,
-        timeout_seconds: u64,
+        timeout: Duration,
         logical: Arc<row_locks::Transaction>,
         shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
         let started = Instant::now();
-        let timeout = Duration::from_secs(timeout_seconds);
         let mut gate = self
             .write_gate
             .lock()
@@ -654,10 +674,11 @@ impl Engine {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(storage("engine stopped; reopen after storage failure"));
             }
-            if !self.writing.load(Ordering::Acquire) && (shared || *gate == 0) {
-                let first = *gate == 0;
+            if !self.writing.load(Ordering::Acquire) && !gate.paired && (shared || gate.shared == 0)
+            {
+                let first = gate.shared == 0;
                 if shared {
-                    *gate += 1;
+                    gate.shared += 1;
                 } else {
                     self.writing.store(true, Ordering::Release);
                 }
@@ -711,6 +732,8 @@ impl Engine {
         } else {
             self.write_transaction()?
         };
+        #[cfg(test)]
+        TEST_LAST_WRITE_SHARED.with(|value| value.set(Some(shared)));
         Ok((tx, permit))
     }
 }
@@ -1065,9 +1088,63 @@ fn execute_persistent_write(
 thread_local! {
     static FAIL_COLUMN_SQL_BEFORE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_COLUMN_SQL_AFTER_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_SQL_STAGING: std::cell::RefCell<Option<TestSqlStagingHook>> = const { std::cell::RefCell::new(None) };
+    static TEST_SQL_GROUP: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<TestSqlGroupItem>>> = const { std::cell::RefCell::new(None) };
+    static TEST_SQL_BEFORE_WRITE: std::cell::RefCell<Option<TestSqlBeforeWrite>> = const { std::cell::RefCell::new(None) };
 }
 
-fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
+#[cfg(test)]
+struct TestSqlBeforeWrite {
+    ready: std::sync::mpsc::SyncSender<bool>,
+    resume: std::sync::mpsc::Receiver<()>,
+    latest: std::sync::mpsc::SyncSender<()>,
+}
+
+#[cfg(test)]
+struct TestSqlStagingHook {
+    ready: std::sync::mpsc::Sender<(u64, crate::rocks::TestSqlStaging)>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+struct TestSqlGroupItem {
+    tx: WriteTransaction,
+    id: u64,
+    staged: crate::rocks::TestSqlStaging,
+    reply: std::sync::mpsc::SyncSender<crate::storage::column_mvcc::CommitOutcome>,
+}
+
+fn apply_sql_column_rows(tx: &WriteTransaction, seq: u64) -> std::io::Result<()> {
+    tx.for_each_column_row(|tenant, table, index, row| {
+        if row.expected.is_none() && row.row.is_none() {
+            return Ok(());
+        }
+        crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)
+    })?;
+    #[cfg(test)]
+    if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
+        return Err(std::io::Error::other(
+            "injected column SQL publication failure",
+        ));
+    }
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH") {
+        std::fs::write(path, b"ready")?;
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
+fn commit_sql_write(
+    tx: WriteTransaction,
+    mut pair: Option<(
+        &ready_ingress::Ticket,
+        &Engine,
+        Arc<Mutex<crate::rocks::pair_admission::SealedPair>>,
+    )>,
+) -> Result<()> {
     let mut has_rows = false;
     tx.for_each_column_row(|_, _, _, row| {
         has_rows |= row.expected.is_some() || row.row.is_some();
@@ -1075,6 +1152,9 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
     })
     .map_err(|error| Error::new(1105, "HY000", format!("commit rejected: {error}")))?;
     if !has_rows {
+        if let Some((ticket, _, _)) = pair {
+            ticket.decline_pair();
+        }
         #[cfg(test)]
         if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_EMPTY_BEFORE_COMMIT") {
             std::fs::write(path, b"ready").map_err(storage)?;
@@ -1086,35 +1166,73 @@ fn commit_sql_write(tx: WriteTransaction) -> Result<()> {
             .commit()
             .map_err(|e| storage(format!("commit outcome unknown: {e}")));
     }
+    // A lone slot remains reversible before rendezvous. Private fragments or
+    // multiple staged rows are ordinary writes, not storage corruption.
+    if pair.is_some() && !tx.has_single_unspilled_column_mutation() {
+        if let Some((ticket, _, _)) = &pair {
+            ticket.decline_pair();
+        }
+        pair = None;
+    }
     let id = *crate::object_ids::reserve_column_ids_in(
         &tx,
         crate::object_ids::ColumnIdKind::Transaction,
         1,
     )?
     .start();
-    let outcome =
-        crate::storage::column_mvcc::Publisher::publish_in(tx, id, None, None, |tx, seq| {
-            tx.for_each_column_row(|tenant, table, index, row| {
-                if row.expected.is_none() && row.row.is_none() {
-                    return Ok(());
-                }
-                crate::storage::column_layout::commit_row(tx, tenant, table, Some(index), seq, row)
-            })?;
-            #[cfg(test)]
-            if FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.replace(false)) {
-                return Err(std::io::Error::other(
-                    "injected column SQL publication failure",
-                ));
-            }
-            #[cfg(test)]
-            if let Some(path) = std::env::var_os("MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH") {
-                std::fs::write(path, b"ready")?;
-                loop {
-                    std::thread::park();
-                }
-            }
-            Ok(())
-        });
+    #[cfg(test)]
+    TEST_SQL_STAGING.with(|slot| -> Result<()> {
+        if let Some(hook) = slot.borrow_mut().take() {
+            let staged = tx.test_sql_staging().map_err(storage)?;
+            hook.ready.send((id, staged)).map_err(storage)?;
+            hook.resume
+                .recv_timeout(Duration::from_secs(15))
+                .map_err(storage)?;
+        }
+        Ok(())
+    })?;
+    let (tx, id) = if let Some((ticket, engine, seal)) = pair {
+        match ticket.publish(engine, tx, id, seal)? {
+            Some(pair) => pair,
+            None => return Ok(()),
+        }
+    } else {
+        (tx, id)
+    };
+    #[cfg(test)]
+    let outcome = if let Some(sender) = TEST_SQL_GROUP.with(|slot| slot.borrow_mut().take()) {
+        let staged = tx.test_sql_staging().map_err(storage)?;
+        let (reply, receive) = std::sync::mpsc::sync_channel(1);
+        sender
+            .send(TestSqlGroupItem {
+                tx,
+                id,
+                staged,
+                reply,
+            })
+            .map_err(storage)?;
+        receive
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|error| {
+                crate::storage::column_mvcc::CommitOutcome::Unknown(std::io::Error::other(error))
+            })
+    } else {
+        crate::storage::column_mvcc::Publisher::publish_in(
+            tx,
+            id,
+            None,
+            None,
+            apply_sql_column_rows,
+        )
+    };
+    #[cfg(not(test))]
+    let outcome = crate::storage::column_mvcc::Publisher::publish_in(
+        tx,
+        id,
+        None,
+        None,
+        apply_sql_column_rows,
+    );
     #[cfg(test)]
     let outcome = if FAIL_COLUMN_SQL_AFTER_COMMIT.with(|armed| armed.replace(false)) {
         match outcome {
@@ -1347,6 +1465,9 @@ impl Session {
             }
             self.temporary = Some(temporary);
         }
+        // This guard covers the entire normal SQL execution, including commit.
+        let mut ready_ticket = None;
+        let mut paired_write = None;
         let mut statement_logical = None;
         let mut statement_shared = false;
         if !prepare
@@ -1505,12 +1626,38 @@ impl Session {
             }
             if !prepare && !temporary {
                 if self.isolation == TransactionIsolation::ReadCommitted {
-                    let (logical, shared) = self.acquire_sql_lock(&command, true)?;
-                    statement_shared = shared;
-                    if self.transaction.is_some() {
-                        self.logical = Some(logical);
+                    if self.engine.ready_ingress.enabled()
+                        && self.engine.db.is_persistent()
+                        && self.autocommit
+                        && self.transaction.is_none()
+                        && let Some(ready) = row_lock_sql::ready_update(self, &command)?
+                    {
+                        if crate::batch::telemetry_enabled() {
+                            eprintln!("paired_wal ready_candidate=1");
+                        }
+                        ready_ticket = self.engine.ready_ingress.enter(
+                            ready.key,
+                            Some(ready.identity),
+                            sql.len(),
+                            self.cancel.clone(),
+                            &self.engine.stopped,
+                            Duration::from_secs(self.lock_wait_timeout),
+                        )?;
+                    }
+                    if let Some(ticket) = &ready_ticket {
+                        paired_write = self.ready_pair_write(&command, ticket)?;
+                    }
+                    if paired_write.is_some() {
+                        statement_shared = true;
                     } else {
-                        statement_logical = Some(logical);
+                        let (logical, shared) =
+                            self.acquire_sql_lock(&command, true, ready_ticket.as_ref())?;
+                        statement_shared = shared;
+                        if self.transaction.is_some() {
+                            self.logical = Some(logical);
+                        } else {
+                            statement_logical = Some(logical);
+                        }
                     }
                 }
                 self.ensure_write_transaction(statement_shared)?;
@@ -1534,7 +1681,7 @@ impl Session {
         }
         let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
             self.ensure_transaction_writable().and_then(|()| {
-                let (logical, _) = self.acquire_sql_lock(&command, false)?;
+                let (logical, _) = self.acquire_sql_lock(&command, false, None)?;
                 self.logical = Some(logical);
                 Ok(())
             })
@@ -2412,22 +2559,35 @@ impl Session {
                     }
                 } else {
                     // Drop the native transaction before releasing the write permit on error.
-                    let (_permit, tx) = {
-                        let (tx, permit) = if let Some(logical) = statement_logical {
-                            self.engine.write_wait(
+                    let is_pair_member = paired_write.is_some();
+                    let (_permit, tx, pair_seal) = {
+                        let (tx, permit, seal) = if let Some(writer) = paired_write {
+                            #[cfg(test)]
+                            ready_ingress::test_pause(ready_ingress::TestPoint::AfterClaim)?;
+                            if self.engine.stopped.load(Ordering::Acquire) {
+                                return Err(storage(
+                                    "engine stopped; reopen after storage failure",
+                                ));
+                            }
+                            check_cancel(&self.cancel)?;
+                            writer.open(&self.engine.db)?
+                        } else if let Some(logical) = statement_logical {
+                            let (tx, permit) = self.engine.write_wait(
                                 &self.cancel,
-                                self.lock_wait_timeout,
+                                self.statement_write_timeout(ready_ticket.as_ref()),
                                 logical,
                                 statement_shared,
-                            )?
+                            )?;
+                            (tx, permit, None)
                         } else {
-                            self.engine.write_with_policy(
+                            let (tx, permit) = self.engine.write_with_policy(
                                 self.isolation,
                                 &self.cancel,
                                 self.lock_wait_timeout,
-                            )?
+                            )?;
+                            (tx, permit, None)
                         };
-                        (permit, tx)
+                        (permit, tx, seal)
                     };
                     self.invalidate_temporary()?;
                     let temporary = self
@@ -2642,6 +2802,18 @@ impl Session {
                         )
                         .then(|| view.column_access())
                         .flatten();
+                        #[cfg(test)]
+                        TEST_SQL_BEFORE_WRITE.with(|slot| -> Result<()> {
+                            if let Some(hook) = slot.borrow_mut().take() {
+                                hook.ready.send(_permit.shared).map_err(storage)?;
+                                hook.resume
+                                    .recv_timeout(Duration::from_secs(15))
+                                    .map_err(storage)?;
+                                crate::rocks::TEST_COLUMN_LATEST_ENTERED
+                                    .with(|slot| *slot.borrow_mut() = Some(hook.latest));
+                            }
+                            Ok(())
+                        })?;
                         let (reply, dropped) = execute_persistent_write(
                             (command, selected_rows),
                             (&tx, &view),
@@ -2688,7 +2860,22 @@ impl Session {
                         .transpose()?;
                         drop(_ddl_access);
                         drop(_view_access);
-                        commit_sql_write(tx)?;
+                        commit_sql_write(
+                            tx,
+                            pair_seal.map(|seal| {
+                                (
+                                    ready_ticket.as_ref().expect("paired ticket"),
+                                    self.engine.as_ref(),
+                                    seal,
+                                )
+                            }),
+                        )?;
+                        if is_pair_member {
+                            ready_ticket
+                                .as_mut()
+                                .expect("paired write has a readiness ticket")
+                                .mark_pair_member_committed();
+                        }
                         if let Some(versions) = &mut versions {
                             if let Some(name) = &dropped_database {
                                 temporary::record_drop(versions, self.tenant, name)?;
@@ -2891,7 +3078,7 @@ impl Session {
         if self.isolation == TransactionIsolation::ReadCommitted
             && let Some(Transaction::Write(tx)) = &mut self.transaction
         {
-            tx.refresh_statement_snapshot();
+            tx.refresh_statement_snapshot().map_err(storage)?;
             return Ok(());
         }
         if self.isolation != TransactionIsolation::ReadCommitted
@@ -2933,13 +3120,50 @@ impl Session {
         }
     }
 
+    fn ready_pair_write(
+        &self,
+        command: &crate::sql::Command,
+        ticket: &ready_ingress::Ticket,
+    ) -> Result<Option<ready_ingress::PairedWrite>> {
+        #[cfg(test)]
+        ready_ingress::test_pause(ready_ingress::TestPoint::BeforeClaim)?;
+        check_cancel(&self.cancel)?;
+        if row_lock_sql::ready_update(self, command)?
+            .is_none_or(|ready| ready.key != ticket.key || Some(ready.identity) != ticket.identity)
+        {
+            ticket.decline_pair();
+            return Ok(None);
+        }
+        let Some(writer) = ticket.take_pair(&self.engine)? else {
+            return Ok(None);
+        };
+        // The permit owns the logical row lock now. Its binding must still
+        // describe that row before this Session creates a native transaction.
+        if row_lock_sql::ready_update(self, command)?
+            .is_none_or(|ready| ready.key != ticket.key || Some(ready.identity) != ticket.identity)
+        {
+            ticket.decline_pair();
+            return Ok(None);
+        }
+        Ok(Some(writer))
+    }
+
+    fn statement_write_timeout(&self, ticket: Option<&ready_ingress::Ticket>) -> Duration {
+        ticket.map_or_else(
+            || Duration::from_secs(self.lock_wait_timeout),
+            ready_ingress::Ticket::remaining,
+        )
+    }
+
     fn acquire_sql_lock(
         &mut self,
         command: &crate::sql::Command,
         for_write: bool,
+        ticket: Option<&ready_ingress::Ticket>,
     ) -> Result<(Arc<row_locks::Transaction>, bool)> {
         self.ensure_transaction_writable()?;
         let candidate = row_lock_sql::candidate(self, command)?;
+        let timeout = self.statement_write_timeout(ticket);
         let shared = candidate.as_ref().is_some_and(|value| value.shared_write);
         let upgrade =
             for_write && !shared && self.permit.as_ref().is_some_and(|permit| permit.shared);
@@ -2950,7 +3174,7 @@ impl Session {
                 .as_ref()
                 .map_or(row_locks::Lock::Exclusive, |value| value.lock.clone())
         };
-        let logical = self.acquire_logical_lock(lock)?;
+        let logical = self.acquire_logical_lock(lock, timeout)?;
         // MO advances RC snapshots after lock handoff. Rebind on the latest
         // view: a concurrent DDL may have changed the identity before acquire.
         self.refresh_read_committed_snapshot()?;
@@ -2992,7 +3216,11 @@ impl Session {
         Ok((logical, shared))
     }
 
-    fn acquire_logical_lock(&self, lock: row_locks::Lock) -> Result<Arc<row_locks::Transaction>> {
+    fn acquire_logical_lock(
+        &self,
+        lock: row_locks::Lock,
+        timeout: Duration,
+    ) -> Result<Arc<row_locks::Transaction>> {
         self.ensure_transaction_writable()?;
         let logical = match &self.logical {
             Some(logical) => Arc::clone(logical),
@@ -3002,7 +3230,7 @@ impl Session {
             lock,
             &self.cancel,
             Some(&self.engine.stopped),
-            Duration::from_secs(self.lock_wait_timeout),
+            timeout,
             self.permit.is_some(),
         )?;
         Ok(logical)
@@ -3024,10 +3252,10 @@ impl Session {
             .write_gate
             .lock()
             .map_err(|_| storage("write gate lock poisoned"))?;
-        if *gate != 1 || self.engine.writing.load(Ordering::Acquire) {
+        if gate.shared != 1 || gate.paired || self.engine.writing.load(Ordering::Acquire) {
             return Err(storage("inconsistent shared write admission"));
         }
-        *gate = 0;
+        gate.shared = 0;
         self.engine.writing.store(true, Ordering::Release);
         self.permit.as_mut().expect("shared write permit").shared = false;
         Ok(())
@@ -3088,7 +3316,7 @@ impl Session {
             let (tx, permit) = if let Some(logical) = &self.logical {
                 self.engine.write_wait(
                     &self.cancel,
-                    self.lock_wait_timeout,
+                    Duration::from_secs(self.lock_wait_timeout),
                     Arc::clone(logical),
                     shared,
                 )?
@@ -3168,7 +3396,7 @@ impl Session {
                                     |_| storage("temporary database versions lock poisoned"),
                                 )?)
                             };
-                        commit_sql_write(*tx)?;
+                        commit_sql_write(*tx, None)?;
                         if let Some(versions) = &mut versions {
                             for (tenant, name) in &self.dropped_databases {
                                 temporary::record_drop(versions, *tenant, name)?;

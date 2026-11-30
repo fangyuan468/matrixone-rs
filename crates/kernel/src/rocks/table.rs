@@ -23,6 +23,17 @@ impl<'a> Source<'a> {
         match self {
             Self::Read(tx) => tx.snapshot.get(key),
             Self::Write(tx) => {
+                let _visible = if tx.statement_snapshot.is_none() {
+                    Some(
+                        tx.lease
+                            .0
+                            .visibility
+                            .try_read()
+                            .inspect_err(|_| tx.poisoned.set(true))?,
+                    )
+                } else {
+                    None
+                };
                 let mut options = ReadOptions::default();
                 if let Some(snapshot) = &tx.statement_snapshot {
                     options.set_snapshot(&snapshot.snapshot);
@@ -81,6 +92,18 @@ impl<'a> Source<'a> {
         let mut done = false;
         Box::new(std::iter::from_fn(move || {
             if buffered.is_empty() && !done {
+                let _visible = if tx.statement_snapshot.is_none() {
+                    match tx.lease.0.visibility.try_read() {
+                        Ok(visible) => Some(visible),
+                        Err(error) => {
+                            tx.poisoned.set(true);
+                            done = true;
+                            return Some(Err(error));
+                        }
+                    }
+                } else {
+                    None
+                };
                 let direction = if reverse {
                     IteratorMode::End
                 } else {
@@ -521,6 +544,160 @@ mod tests {
     use super::*;
 
     #[test]
+    fn latest_page_recreation_rejects_without_waiting_for_visibility_barrier() -> Result<()> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-page-visibility-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let db = Database::builder().create(&path)?;
+        db.0.db
+            .put(b"audit/a", b"old-a")
+            .map_err(io::Error::other)?;
+        db.0.db
+            .put(b"audit/b", b"old-b")
+            .map_err(io::Error::other)?;
+        let writer = db.begin_write()?;
+        // Reproduce the lock-order concern: the writer owns a native key
+        // before it tries to recreate the next latest-read page.
+        writer
+            .tx
+            .put(b"held/native-key", b"private")
+            .map_err(io::Error::other)?;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (continue_tx, continue_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut page = Source::Write(&writer).raw_iter_page(
+                b"audit/".to_vec(),
+                b"audit0".to_vec(),
+                IteratorMode::Start,
+                1,
+            );
+            let first = page.next().unwrap().unwrap();
+            ready_tx.send(first.1.to_vec()).unwrap();
+            continue_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let direct = writer.column_get([1, 2, 42]).unwrap_err();
+            let raw = Source::Write(&writer).raw_get(b"audit/b").unwrap_err();
+            let second = page.next().unwrap().unwrap_err();
+            drop(page);
+            result_tx.send([direct, raw, second]).unwrap();
+            writer.commit().is_err()
+        });
+        assert_eq!(
+            ready_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            b"old-a"
+        );
+        let owner = db.0.clone();
+        let _commit = owner.commit.lock().unwrap();
+        let mut closed = owner.visibility.close()?;
+        closed.before_native_commit();
+        let mut options = WriteOptions::default();
+        options.set_sync(false);
+        let tx =
+            db.0.db
+                .transaction_opt(&options, &TransactionOptions::default());
+        tx.put(b"audit/b", b"new-b").map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+        continue_tx.send(()).unwrap();
+        let errors = result_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        for error in errors {
+            assert!(error.to_string().contains("visibility gate unavailable"));
+        }
+        db.0.db.flush_wal(true).map_err(io::Error::other)?;
+        closed.durable();
+        drop(_commit);
+        assert!(reader.join().unwrap());
+        let fresh = db.begin_write()?;
+        assert_eq!(
+            Source::Write(&fresh).raw_get(b"audit/b")?.as_deref(),
+            Some(b"new-b".as_slice())
+        );
+        fresh.abort()?;
+        drop(owner);
+        drop(db);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    // Models the physical gap introduced by a prospective sync=false commit.
+    // This deliberately bypasses SQL admission; production writes remain sync=true.
+    #[test]
+    fn unsynced_native_commit_is_visible_to_latest_reads_and_recreated_pages() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "mors-unsynced-read-audit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = Database::builder().create(&path)?;
+        let column_key = [1, 2, 42];
+        let physical_column_key = [b"\x05column/".as_slice(), &column_key].concat();
+        db.0.db
+            .put(b"audit/a", b"old-a")
+            .map_err(io::Error::other)?;
+        db.0.db
+            .put(b"audit/b", b"old-b")
+            .map_err(io::Error::other)?;
+        db.0.db
+            .put(&physical_column_key, b"old-column")
+            .map_err(io::Error::other)?;
+        db.0.db.flush_wal(true).map_err(io::Error::other)?;
+
+        let old = db.begin_read()?;
+        let writer = db.begin_write()?;
+        assert!(writer.statement_snapshot.is_none());
+        let mut pages = Source::Write(&writer).raw_iter_page(
+            b"audit/".to_vec(),
+            b"audit0".to_vec(),
+            IteratorMode::Start,
+            1,
+        );
+        assert_eq!(&*pages.next().transpose()?.unwrap().1, b"old-a");
+
+        let mut options = WriteOptions::default();
+        options.set_sync(false);
+        let native =
+            db.0.db
+                .transaction_opt(&options, &TransactionOptions::default());
+        native.put(b"audit/b", b"new-b").map_err(io::Error::other)?;
+        native
+            .put(&physical_column_key, b"new-column")
+            .map_err(io::Error::other)?;
+        native.commit().map_err(io::Error::other)?;
+        // Deterministic pause: no WAL barrier has run since native commit.
+        assert_eq!(&*pages.next().transpose()?.unwrap().1, b"new-b");
+        assert_eq!(
+            writer.column_get(column_key)?.as_deref(),
+            Some(b"new-column".as_slice())
+        );
+        assert_eq!(
+            writer.column_lock(column_key)?.as_deref(),
+            Some(b"new-column".as_slice())
+        );
+        assert_eq!(
+            old.column_get(column_key)?.as_deref(),
+            Some(b"old-column".as_slice())
+        );
+        assert_eq!(
+            db.begin_read()?.column_get(column_key)?.as_deref(),
+            Some(b"new-column".as_slice())
+        );
+        db.0.db.flush_wal(true).map_err(io::Error::other)?;
+        drop(pages);
+        writer.abort()?;
+        drop(old);
+        drop(db);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn shared_writers_keep_statement_snapshot_and_own_overlay() -> Result<()> {
         const T: TableDefinition<&str, &[u8]> = TableDefinition::new("shared_writer_test");
         let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
@@ -539,7 +716,7 @@ mod tests {
         assert_eq!(first.open_table(T)?.get("a")?.unwrap().value(), b"a1");
         second.commit()?;
         assert_eq!(first.open_table(T)?.get("b")?.unwrap().value(), b"b0");
-        first.refresh_statement_snapshot();
+        first.refresh_statement_snapshot()?;
         assert_eq!(first.open_table(T)?.get("a")?.unwrap().value(), b"a1");
         assert_eq!(first.open_table(T)?.get("b")?.unwrap().value(), b"b1");
         first.abort()?;

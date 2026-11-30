@@ -20,5 +20,5 @@ mod transaction_db;
 
 pub use optimistic_transaction_db::OptimisticTransactionDB;
 pub use options::{OptimisticTransactionOptions, TransactionDBOptions, TransactionOptions};
-pub use transaction::Transaction;
+pub use transaction::{LateCommitError, Transaction};
 pub use transaction_db::TransactionDB;
