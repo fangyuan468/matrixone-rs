@@ -51,6 +51,7 @@ thread_local! {
     static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static CASCADE_CREATED_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CASCADE_FILTER_WIDTH_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_PARTITION_TRACE: std::cell::RefCell<Vec<(usize, usize, usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -3397,6 +3398,12 @@ fn runtime_column_prune(
 }
 
 impl ProbePrefilter<'_> {
+    fn accepts(&self, key: Option<HashKey>) -> bool {
+        let accepted = key.is_some_and(|key| self.table.contains_key(&key));
+        self.record_candidate(accepted);
+        accepted
+    }
+
     fn record_candidate(&self, accepted: bool) {
         if let Some(metrics) = &self.metrics {
             let counter = if accepted {
@@ -3428,13 +3435,12 @@ impl ProbePrefilter<'_> {
     }
 }
 
-fn join_probe_prefilter<'a>(
+fn leaf_key_mapping(
     node: &Node,
     inputs: &[Input<'_>],
     sources: &[Source],
     probe_columns: &[usize],
-    table: &'a HashTable,
-) -> Option<ProbePrefilter<'a>> {
+) -> Option<(usize, Vec<bool>, Vec<usize>)> {
     let NodeKind::Leaf {
         index,
         columns,
@@ -3462,13 +3468,25 @@ fn join_probe_prefilter<'a>(
         projection[column] = true;
         storage_columns.push(column);
     }
+    Some((*index, projection, storage_columns))
+}
+
+fn join_probe_prefilter<'a>(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    probe_columns: &[usize],
+    table: &'a HashTable,
+) -> Option<ProbePrefilter<'a>> {
+    let (index, projection, storage_columns) =
+        leaf_key_mapping(node, inputs, sources, probe_columns)?;
     // sources contains the compacted schema; storage_columns addresses persisted rows.
     let nullable = probe_columns
         .iter()
-        .any(|&column| sources[*index].fields[column].nullable);
+        .any(|&column| sources[index].fields[column].nullable);
     let kinds = probe_columns
         .iter()
-        .map(|&column| sources[*index].fields[column].kind.clone())
+        .map(|&column| sources[index].fields[column].kind.clone())
         .collect::<Vec<_>>();
     let cache_key = (table.len() <= RUNTIME_FILTER_MAX_KEYS
         && !nullable
@@ -3513,7 +3531,7 @@ fn join_probe_prefilter<'a>(
     })();
     Some(ProbePrefilter {
         metrics: None,
-        target: *index,
+        target: index,
         projection,
         columns: storage_columns,
         table,
@@ -3555,16 +3573,14 @@ fn cascade_safe_date_range(predicate: &Expr, source: &Source) -> bool {
     })
 }
 
-// One INNER node, ordinary stored leaves and a single direct equality between
-// identical signed integers. The target stays unfiltered; its sibling may have
-// only a proven total DATE range. Other shapes keep the ordinary path.
-fn cascade_target<'a>(
+// A filter may cross a stored INNER join with a total, direct equality. This
+// check also excludes a primary lookup path that would bypass the leaf scan.
+fn cascade_children<'a>(
     node: &'a Node,
     inputs: &[Input<'_>],
     sources: &[Source],
     view: &View<'_>,
-    column: usize,
-) -> Option<(&'a Node, usize)> {
+) -> Option<(&'a Node, &'a Node)> {
     let NodeKind::Join {
         left,
         right,
@@ -3603,44 +3619,86 @@ fn cascade_target<'a>(
     {
         return None;
     }
+    Some((left, right))
+}
+
+fn cascade_leaf(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+    allow_date_range: bool,
+) -> Option<()> {
+    let NodeKind::Leaf {
+        index, predicate, ..
+    } = &node.kind
+    else {
+        return None;
+    };
+    if let Some(predicate) = predicate
+        && (!allow_date_range || !cascade_safe_date_range(predicate, &sources[*index]))
+    {
+        return None;
+    }
+    let Input::Stored(name, false) = &inputs[*index] else {
+        return None;
+    };
+    if sources[*index].row_key
+        || sources[*index].fulltext_candidates.is_some()
+        || view.temporary(name).ok()?.is_some()
+        || view.virtual_system_table(name).ok()?.is_some()
+    {
+        return None;
+    }
+    Some(())
+}
+
+fn cascade_sibling(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+) -> Option<()> {
+    if matches!(node.kind, NodeKind::Leaf { .. }) {
+        return cascade_leaf(node, inputs, sources, view, true);
+    }
+    let (left, right) = cascade_children(node, inputs, sources, view)?;
+    cascade_sibling(left, inputs, sources, view)?;
+    cascade_sibling(right, inputs, sources, view)
+}
+
+fn cascade_target<'a>(
+    node: &'a Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+    column: usize,
+) -> Option<(&'a Node, usize)> {
+    if matches!(node.kind, NodeKind::Leaf { .. }) {
+        cascade_leaf(node, inputs, sources, view, false)?;
+        return (column < node.width).then_some((node, column));
+    }
+    let (left, right) = cascade_children(node, inputs, sources, view)?;
     let (target, target_column, sibling) = if column < left.width {
-        (left.as_ref(), column, right.as_ref())
+        (left, column, right)
     } else if column < node.width {
-        (right.as_ref(), column - left.width, left.as_ref())
+        (right, column - left.width, left)
     } else {
         return None;
     };
-    for leaf in [target, sibling] {
-        let NodeKind::Leaf {
-            index, predicate, ..
-        } = &leaf.kind
-        else {
-            return None;
-        };
-        if let Some(predicate) = predicate
-            && (std::ptr::eq(leaf, target) || !cascade_safe_date_range(predicate, &sources[*index]))
-        {
-            return None;
-        }
-        let Input::Stored(name, false) = &inputs[*index] else {
-            return None;
-        };
-        if sources[*index].row_key
-            || sources[*index].fulltext_candidates.is_some()
-            || view.temporary(name).ok()?.is_some()
-            || view.virtual_system_table(name).ok()?.is_some()
-        {
-            return None;
-        }
-    }
-    Some((target, target_column))
+    cascade_sibling(sibling, inputs, sources, view)?;
+    cascade_target(target, inputs, sources, view, target_column)
 }
 
-fn routed_filter<'a>(
-    filter: Option<&'a ProbePrefilter<'a>>,
+fn routed_filters<'a>(
+    filters: &[&'a ProbePrefilter<'a>],
     node: &Node,
-) -> Option<&'a ProbePrefilter<'a>> {
-    filter.filter(|f| (node.start..node.end).contains(&f.target))
+) -> Vec<&'a ProbePrefilter<'a>> {
+    filters
+        .iter()
+        .copied()
+        .filter(|filter| (node.start..node.end).contains(&filter.target))
+        .collect()
 }
 
 fn allow_cascade(node: &mut Node) {
@@ -3732,6 +3790,7 @@ fn complete_probe_ndv(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
+    allow_column_spill: bool,
     node: &Node,
     batch_emit: Option<&mut BatchVisitor<'_>>,
     view: &View<'_>,
@@ -3747,11 +3806,12 @@ fn execute_node(
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
-    probe_prefilter: Option<&ProbePrefilter<'_>>,
+    probe_filters: &[&ProbePrefilter<'_>],
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     if join_diag_enabled() {
         execute_node_impl::<true>(
+            allow_column_spill,
             node,
             batch_emit,
             view,
@@ -3767,11 +3827,12 @@ fn execute_node(
             sources,
             pairs,
             pair_bytes,
-            probe_prefilter,
+            probe_filters,
             emit,
         )
     } else {
         execute_node_impl::<false>(
+            allow_column_spill,
             node,
             batch_emit,
             view,
@@ -3787,7 +3848,7 @@ fn execute_node(
             sources,
             pairs,
             pair_bytes,
-            probe_prefilter,
+            probe_filters,
             emit,
         )
     }
@@ -3795,6 +3856,7 @@ fn execute_node(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_node_impl<const DIAG: bool>(
+    allow_column_spill: bool,
     node: &Node,
     mut batch_emit: Option<&mut BatchVisitor<'_>>,
     view: &View<'_>,
@@ -3810,7 +3872,7 @@ fn execute_node_impl<const DIAG: bool>(
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
-    probe_prefilter: Option<&ProbePrefilter<'_>>,
+    probe_filters: &[&ProbePrefilter<'_>],
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     // Each node owns temporary schemas. Their stack addresses can be reused by
@@ -3892,19 +3954,48 @@ fn execute_node_impl<const DIAG: bool>(
             )?;
             return Ok(completed);
         }
-        if let Some(prefilter) = probe_prefilter
+        if let Some(first) = probe_filters.first()
             && let Input::Stored(name, false) = &inputs[*index]
             && execute_system(name)?.is_none()
         {
+            debug_assert!(probe_filters.iter().all(|filter| filter.target == *index));
+            #[cfg(test)]
+            CASCADE_FILTER_WIDTH_TRACE
+                .with(|width| width.set(width.get().max(probe_filters.len())));
+            let projection = if probe_filters.len() == 1 {
+                std::borrow::Cow::Borrowed(first.projection.as_slice())
+            } else {
+                let mut projection = first.projection.clone();
+                for filter in &probe_filters[1..] {
+                    for (selected, required) in projection.iter_mut().zip(&filter.projection) {
+                        *selected |= required;
+                    }
+                }
+                std::borrow::Cow::Owned(projection)
+            };
+            let mut joint_prune = Vec::new();
+            let column_prune = if probe_filters.len() == 1 {
+                first.column_prune.as_slice()
+            } else {
+                for filter in probe_filters {
+                    joint_prune.extend_from_slice(&filter.column_prune);
+                }
+                &joint_prune
+            };
             let mut candidate = |row: &[Cell]| {
-                let accepted = hash_key(row, &prefilter.columns)?
-                    .is_some_and(|key| prefilter.table.contains_key(&key));
-                prefilter.record_candidate(accepted);
-                Ok(accepted)
+                for filter in probe_filters {
+                    if !filter.accepts(hash_key(row, &filter.columns)?) {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             };
             let mut completed = true;
-            let reuse = if cache_candidate_scans && matches!(view, View::Read(..)) {
-                prefilter.cache_key.as_ref().and_then(|key| {
+            let reuse = if cache_candidate_scans
+                && matches!(view, View::Read(..))
+                && probe_filters.len() == 1
+            {
+                first.cache_key.as_ref().and_then(|key| {
                     context
                         .subqueries
                         .map(|subqueries| crate::storage::ScanReuse {
@@ -3925,29 +4016,27 @@ fn execute_node_impl<const DIAG: bool>(
                 let stored = view.schema(name)?;
                 let projection = storage_projection.as_deref();
                 if crate::batch::DataBatch::supports(&stored, projection)
-                    && let [key_column] = prefilter.columns.as_slice()
+                    && probe_filters.iter().all(|filter| filter.columns.len() == 1)
                 {
                     view.for_each_batch(
                         name,
                         &stored,
                         cancel,
                         projection,
-                        &|zones, _| prefilter.date_may_match(zones),
-                        &prefilter.column_prune,
+                        &|zones, _| {
+                            probe_filters
+                                .iter()
+                                .all(|filter| filter.date_may_match(zones))
+                        },
+                        column_prune,
                         &mut |batch| {
-                            for offset in 0..batch.rows() {
+                            'probe: for offset in 0..batch.rows() {
                                 check_cancel(cancel)?;
                                 let row = batch.row(offset);
-                                let value = row.value(*key_column)?;
-                                if value.is_null() {
-                                    prefilter.record_candidate(false);
-                                    continue;
-                                }
-                                let key = HashKey::Scalar(join_equality_key(&value.into_cell())?);
-                                let accepted = prefilter.table.contains_key(&key);
-                                prefilter.record_candidate(accepted);
-                                if !accepted {
-                                    continue;
+                                for filter in probe_filters {
+                                    if !filter.accepts(batch_hash_key(row, &filter.columns)?) {
+                                        continue 'probe;
+                                    }
                                 }
                                 let values = (0..stored.fields.len())
                                     .map(|index| {
@@ -3971,11 +4060,11 @@ fn execute_node_impl<const DIAG: bool>(
                 crate::storage::RowScan {
                     projection: storage_projection.as_deref(),
                     reuse,
-                    column_prune: &prefilter.column_prune,
+                    column_prune,
                     ..Default::default()
                 },
                 Some(crate::storage::ScanPrefilter {
-                    projection: &prefilter.projection,
+                    projection: &projection,
                     filter: &mut candidate,
                 }),
                 &mut |item| {
@@ -4064,7 +4153,7 @@ fn execute_node_impl<const DIAG: bool>(
             &mut filtered,
         );
     };
-    let inherited_prefilter = probe_prefilter;
+    let inherited_filters = probe_filters;
     let current_schema = schema(&sources[node.start..node.end]);
     let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
     // MO swaps INNER children when left Outcnt*size_factor is smaller, making
@@ -4204,7 +4293,7 @@ fn execute_node_impl<const DIAG: bool>(
         };
     }
     let pair = pair!(false);
-    if inherited_prefilter.is_none()
+    if inherited_filters.is_empty()
         && matches!(view, View::Read(..))
         && let Some(primary) = hash
             .as_ref()
@@ -4261,6 +4350,7 @@ fn execute_node_impl<const DIAG: bool>(
         {
             let reader = view.primary_prefix_reader(target_name)?;
             return execute_node(
+                false,
                 probe_node,
                 Some(&mut |batch| {
                     let mut output = crate::batch::DataBatch::new_gather(&current_schema)?;
@@ -4377,7 +4467,7 @@ fn execute_node_impl<const DIAG: bool>(
                 sources,
                 pairs,
                 pair_bytes,
-                None,
+                &[],
                 &mut |_| Err(Error::resource("join batch input requires row fallback")),
             );
         }
@@ -4392,6 +4482,7 @@ fn execute_node_impl<const DIAG: bool>(
         let mut lookup_probes = 0usize;
         let mut reader = None;
         return execute_node(
+            false,
             probe_node,
             None,
             view,
@@ -4407,7 +4498,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            None,
+            &[],
             &mut |(_, probe)| {
                 let null_probe = |probe: Row| {
                     if primary.target_right {
@@ -4570,6 +4661,7 @@ fn execute_node_impl<const DIAG: bool>(
     let mut build_overflow = false;
     let mut build_workspace = 0usize;
     execute_node(
+        false,
         build_node,
         None,
         view,
@@ -4585,7 +4677,7 @@ fn execute_node_impl<const DIAG: bool>(
         sources,
         pairs,
         pair_bytes,
-        routed_filter(inherited_prefilter, build_node),
+        &routed_filters(inherited_filters, build_node),
         &mut |(_, row)| {
             if let Some(plan) = &hash {
                 let columns = if build_right { &plan.right } else { &plan.left };
@@ -4616,6 +4708,7 @@ fn execute_node_impl<const DIAG: bool>(
         probe_node = right;
         build_overflow = false;
         execute_node(
+            false,
             build_node,
             None,
             view,
@@ -4631,7 +4724,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            routed_filter(inherited_prefilter, build_node),
+            &routed_filters(inherited_filters, build_node),
             &mut |(_, row)| {
                 let charge = hash
                     .as_ref()
@@ -4664,6 +4757,7 @@ fn execute_node_impl<const DIAG: bool>(
     {
         build_rows.clear();
         return execute_node(
+            false,
             node,
             None,
             view,
@@ -4679,12 +4773,56 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            inherited_prefilter,
+            inherited_filters,
             emit,
         );
     }
     if build_overflow {
         drop(build_rows);
+        // This first column-spill slice is restricted to a single direct
+        // integer equality over two unfiltered stored leaves. Admission is
+        // decided before writing any temporary files.
+        if allow_column_spill
+            && matches!(mode, Mode::Inner)
+            && batch_emit.is_some()
+            && batch_probe_enabled()
+            && matches!(view, View::Read(..))
+            && context.outer.is_none()
+            && !cache_candidate_scans
+            && inherited_filters.is_empty()
+            && node.start == 0
+            && node.end == sources.len()
+            && let Some(plan) = hash.as_ref()
+            && batch_direct_integer_keys(
+                condition.as_deref(),
+                left.width,
+                &current_schema,
+                plan,
+                true,
+            )
+            .is_some()
+        {
+            let result = external::execute_columns(
+                left,
+                right,
+                plan,
+                view,
+                context,
+                cancel,
+                inputs,
+                sources,
+                &pair,
+                &mut |batch| batch_emit.as_deref_mut().unwrap()(batch),
+            );
+            match result {
+                Ok(Some(completed)) => return Ok(completed),
+                Ok(None) => {}
+                Err(mut error) => {
+                    error.no_batch_retry = true;
+                    return Err(error);
+                }
+            }
+        }
         // External partitioning remains the existing row owner. When the
         // enclosing INNER chain can consume batches, gather its output in a
         // separately capped buffer; an oversized row requests the ordinary
@@ -4741,7 +4879,7 @@ fn execute_node_impl<const DIAG: bool>(
                 sources,
                 pairs,
                 pair_bytes,
-                inherited_prefilter,
+                inherited_filters,
                 &pair,
                 &mut send,
             )?;
@@ -4772,7 +4910,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            inherited_prefilter,
+            inherited_filters,
             &pair,
             emit,
         );
@@ -4873,9 +5011,9 @@ fn execute_node_impl<const DIAG: bool>(
         .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
         .flatten();
         if probe_prefilter.is_none()
-            && inherited_prefilter.is_none()
             && node.cascade_allowed
             && matches!(mode, Mode::Inner)
+            && matches!(probe_node.kind, NodeKind::Join { .. })
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
             && context.outer.is_none()
@@ -4970,17 +5108,51 @@ fn execute_node_impl<const DIAG: bool>(
             && table.len() <= RUNTIME_FILTER_MAX_KEYS)
             .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
             .flatten();
-        let batch_keys = probe_prefilter.as_ref().or(outer_batch_keys.as_ref());
+        // PASS does not publish a filter. Admit a separate mapping only for a
+        // predicate-free integer leaf feeding an existing batch consumer, so
+        // evaluating a leaf predicate cannot move behind the hash probe.
+        let probe_schema = schema(&sources[probe_node.start..probe_node.end]);
+        let pass_batch_keys = (matches!(mode, Mode::Inner)
+            && batch_emit.is_some()
+            && probe_prefilter.is_none()
+            && matches!(
+                &probe_node.kind,
+                NodeKind::Leaf {
+                    predicate: None,
+                    ..
+                }
+            )
+            && build_columns
+                .iter()
+                .zip(probe_columns)
+                .all(|(&build, &probe)| {
+                    build_schema.fields[build].kind == probe_schema.fields[probe].kind
+                        && matches!(
+                            build_schema.fields[build].kind,
+                            Kind::Int | Kind::Int32 | Kind::Int24 | Kind::Int8 | Kind::Int16
+                        )
+                }))
+        .then(|| leaf_key_mapping(probe_node, inputs, sources, probe_columns))
+        .flatten();
+        let batch_keys = probe_prefilter
+            .as_ref()
+            .or(outer_batch_keys.as_ref())
+            .map(|filter| filter.columns.as_slice())
+            .or_else(|| {
+                pass_batch_keys
+                    .as_ref()
+                    .map(|(_, _, columns)| columns.as_slice())
+            });
         // Batch lookup returns build buckets before materializing probe rows.
         // Keep cached scans and row identities on their existing paths. Hash
         // keys use the same encoding as row probes; a deterministic leaf filter
         // is evaluated on the compact source row before emitting any match.
-        let inherited_probe = routed_filter(inherited_prefilter, probe_node);
-        if (inherited_probe.is_none() || matches!(mode, Mode::Inner))
+        let mut probe_filters = routed_filters(inherited_filters, probe_node);
+        if (probe_filters.is_empty() || matches!(mode, Mode::Inner))
             && batch_probe_enabled()
             && matches!(view, View::Read(..))
             && !cache_candidate_scans
-            && let Some(prefilter) = batch_keys
+            && let Some(batch_keys) = batch_keys
             && let NodeKind::Leaf {
                 index,
                 predicate,
@@ -5071,12 +5243,22 @@ fn execute_node_impl<const DIAG: bool>(
                     .map_or_else(Vec::new, |(filter, schema)| {
                         filter.column_prune(schema, context)
                     });
-                if matches!(mode, Mode::Inner) {
-                    column_prune.extend(prefilter.column_prune.iter().cloned());
-                }
-                if let Some(filter) = inherited_probe {
+                if matches!(mode, Mode::Inner)
+                    && let Some(filter) = &probe_prefilter
+                {
                     column_prune.extend(filter.column_prune.iter().cloned());
                 }
+                for filter in &probe_filters {
+                    column_prune.extend(filter.column_prune.iter().cloned());
+                }
+                #[cfg(test)]
+                CASCADE_FILTER_WIDTH_TRACE.with(|width| {
+                    width.set(
+                        width
+                            .get()
+                            .max(probe_filters.len() + usize::from(probe_prefilter.is_some())),
+                    );
+                });
                 let mut completed = true;
                 let preserve_probe = if build_right {
                     matches!(mode, Mode::Left | Mode::Full)
@@ -5107,8 +5289,12 @@ fn execute_node_impl<const DIAG: bool>(
                     cancel,
                     projection,
                     &|zones, _| {
-                        (!matches!(mode, Mode::Inner) || prefilter.date_may_match(zones))
-                            && inherited_probe.is_none_or(|filter| filter.date_may_match(zones))
+                        probe_prefilter
+                            .as_ref()
+                            .is_none_or(|filter| filter.date_may_match(zones))
+                            && probe_filters
+                                .iter()
+                                .all(|filter| filter.date_may_match(zones))
                     },
                     &column_prune,
                     &mut |batch| {
@@ -5126,7 +5312,7 @@ fn execute_node_impl<const DIAG: bool>(
                             d.probe_batches += 1;
                             d.used_batch_probe = true;
                         });
-                        if let [column] = prefilter.columns.as_slice()
+                        if let [column] = batch_keys
                             && let Some((values, valid)) = batch.signed_column_bits(*column)
                         {
                             for (offset, &value) in values.iter().enumerate() {
@@ -5144,22 +5330,19 @@ fn execute_node_impl<const DIAG: bool>(
                             {
                                 check_cancel(cancel)?;
                                 diag.update(|d| d.probe_rows_in += 1);
-                                if let Some(key) =
-                                    batch_hash_key(batch.row(offset), &prefilter.columns)?
-                                {
+                                if let Some(key) = batch_hash_key(batch.row(offset), batch_keys)? {
                                     *selection = table.get(&key).map(Vec::as_slice);
                                 }
                             }
                         }
-                        for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {
+                        'probe: for (offset, bucket) in
+                            selections[..batch.rows()].iter().enumerate()
+                        {
                             let batch_row = batch.row(offset);
-                            if let Some(filter) = inherited_probe {
+                            for filter in &probe_filters {
                                 check_cancel(cancel)?;
-                                let accepted = batch_hash_key(batch_row, &filter.columns)?
-                                    .is_some_and(|key| filter.table.contains_key(&key));
-                                filter.record_candidate(accepted);
-                                if !accepted {
-                                    continue;
+                                if !filter.accepts(batch_hash_key(batch_row, &filter.columns)?) {
+                                    continue 'probe;
                                 }
                             }
                             if bucket.is_none() && !preserve_probe {
@@ -5333,6 +5516,7 @@ fn execute_node_impl<const DIAG: bool>(
                 return Ok(true);
             }
         }
+        probe_filters.extend(probe_prefilter.as_ref());
         // When a consumer accepts batches, preserve the child's actual column
         // vectors through this hash join. General ON conditions use a
         // temporary row for rechecking; output is gathered from the probe
@@ -5377,6 +5561,7 @@ fn execute_node_impl<const DIAG: bool>(
                     });
                 }
                 return execute_node(
+                    false,
                     probe_node,
                     Some(&mut |batch| {
                         diag.update(|d| {
@@ -5549,7 +5734,7 @@ fn execute_node_impl<const DIAG: bool>(
                     sources,
                     pairs,
                     pair_bytes,
-                    inherited_probe.or(probe_prefilter.as_ref()),
+                    &probe_filters,
                     &mut |(_, probe)| {
                         check_cancel(cancel)?;
                         diag.update(|d| d.probe_rows_in += 1);
@@ -5606,6 +5791,7 @@ fn execute_node_impl<const DIAG: bool>(
                 let mut pending_bytes = 0usize;
                 let mut stopped = false;
                 let completed = execute_node(
+                    false,
                     probe_node,
                     None,
                     view,
@@ -5621,7 +5807,7 @@ fn execute_node_impl<const DIAG: bool>(
                     sources,
                     pairs,
                     pair_bytes,
-                    inherited_probe.or(probe_prefilter.as_ref()),
+                    &probe_filters,
                     &mut |(_, probe)| {
                         check_cancel(cancel)?;
                         // Reserve for the original row, key-vector copies and
@@ -5704,6 +5890,7 @@ fn execute_node_impl<const DIAG: bool>(
             }
         }
         if !execute_node(
+            false,
             probe_node,
             None,
             view,
@@ -5719,7 +5906,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            inherited_probe.or(probe_prefilter.as_ref()),
+            &probe_filters,
             &mut |(_, probe)| {
                 check_cancel(cancel)?;
                 diag.update(|d| d.probe_rows_in += 1);
@@ -5775,6 +5962,7 @@ fn execute_node_impl<const DIAG: bool>(
         }
     } else if matches!(mode, Mode::Right) {
         if !execute_node(
+            false,
             probe_node,
             None,
             view,
@@ -5790,7 +5978,7 @@ fn execute_node_impl<const DIAG: bool>(
             sources,
             pairs,
             pair_bytes,
-            None,
+            &[],
             &mut |(_, probe)| {
                 let mut any = false;
                 for l in &build_rows {
@@ -5812,6 +6000,7 @@ fn execute_node_impl<const DIAG: bool>(
             return Ok(false);
         }
     } else if !execute_node(
+        false,
         probe_node,
         None,
         view,
@@ -5827,7 +6016,7 @@ fn execute_node_impl<const DIAG: bool>(
         sources,
         pairs,
         pair_bytes,
-        None,
+        &[],
         &mut |(_, probe)| {
             let mut any = false;
             for (i, r) in build_rows.iter().enumerate() {
@@ -6671,6 +6860,7 @@ fn select_impl(
         let pair_bytes = SharedCell::new(0usize);
         let use_scan_cache = cache_candidate_scans && batch_emit.is_none();
         execute_node(
+            !cache_candidate_scans,
             tree.as_ref().unwrap(),
             batch_emit,
             view,
@@ -6686,7 +6876,7 @@ fn select_impl(
             &sources,
             &pairs,
             &pair_bytes,
-            None,
+            &[],
             emit,
         )
         .map(|_| ())
@@ -6903,7 +7093,10 @@ fn select_impl(
                                 }
                                 return Ok(());
                             }
-                            Err(error) if row_fallback.get() || error.code == 1037 => {
+                            Err(error)
+                                if !error.no_batch_retry
+                                    && (row_fallback.get() || error.code == 1037) =>
+                            {
                                 #[cfg(test)]
                                 {
                                     BATCH_JOIN_GROUP_FALLBACK_TRACE

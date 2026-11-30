@@ -89,14 +89,14 @@
 | [crates/kernel/src/fulltext/postings.rs](../crates/kernel/src/fulltext/postings.rs) | 657 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 839 |
 | [crates/kernel/src/ivfflat.rs](../crates/kernel/src/ivfflat.rs) | 1978 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 6983 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 7176 |
 | [crates/kernel/src/join/cascade_tests.rs](../crates/kernel/src/join/cascade_tests.rs) | 289 |
 | [crates/kernel/src/join/codec.rs](../crates/kernel/src/join/codec.rs) | 214 |
-| [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 613 |
+| [crates/kernel/src/join/external.rs](../crates/kernel/src/join/external.rs) | 1177 |
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 271 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 252 |
 | [crates/kernel/src/join/round18_tests.rs](../crates/kernel/src/join/round18_tests.rs) | 341 |
-| [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 1021 |
+| [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 1263 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 750 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 50 |
 | [crates/kernel/src/labels.rs](../crates/kernel/src/labels.rs) | 517 |
@@ -151,7 +151,7 @@
 | [crates/kernel/src/time.rs](../crates/kernel/src/time.rs) | 178 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 110 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 79 |
-| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 489 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 492 |
 | [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 207 |
 | [crates/kernel/src/unnest.rs](../crates/kernel/src/unnest.rs) | 264 |
 | [crates/kernel/src/user_variable.rs](../crates/kernel/src/user_variable.rs) | 63 |
@@ -584,6 +584,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 16 |
 
-合计 577 个代码文件，265962 行。
+合计 577 个代码文件，266964 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

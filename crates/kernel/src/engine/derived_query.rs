@@ -730,7 +730,7 @@ fn execute_uncached(
                                     }
                                     return Ok(());
                                 }
-                                Err(error) if error.code == 1037 => {
+                                Err(error) if error.code == 1037 && !error.no_batch_retry => {
                                     #[cfg(test)]
                                     crate::join::BATCH_DERIVED_FALLBACK_TRACE
                                         .with(|trace| trace.set(trace.get() + 1));

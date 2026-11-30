@@ -18,6 +18,8 @@ pub struct Error {
     pub message: String,
     #[serde(skip)]
     pub(crate) fatal: bool,
+    #[serde(skip)]
+    pub(crate) no_batch_retry: bool,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) type RowSink<'a> = dyn FnMut(Row) -> Result<bool> + 'a;
@@ -29,6 +31,7 @@ impl Error {
             state,
             message: message.into(),
             fatal: false,
+            no_batch_retry: false,
         }
     }
     pub fn unsupported(message: impl Into<String>) -> Self {

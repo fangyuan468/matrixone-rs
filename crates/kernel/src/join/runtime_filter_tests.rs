@@ -2,6 +2,91 @@ use super::*;
 use crate::engine::Engine;
 
 #[test]
+fn external_column_frames_reach_sql_group_and_match_row_spill() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    let path = std::env::temp_dir().join(format!(
+        "mors-column-spill-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE cs_left(k INT)",
+        "CREATE TABLE cs_right(k INT)",
+        "INSERT INTO cs_left SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO cs_right SELECT result FROM generate_series(1,100) g",
+        "INSERT INTO cs_left VALUES(1),(NULL)",
+        "INSERT INTO cs_right VALUES(1),(NULL)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+    let sql =
+        "SELECT l.k,COUNT(*) FROM cs_left l JOIN cs_right r ON l.k=r.k GROUP BY l.k ORDER BY l.k";
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(sql, &[], false).unwrap()
+    };
+    external::COLUMN_TRACE.with(|trace| trace.set((0, 0, 0)));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    let actual = session.execute(sql, &[], false).unwrap();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(actual.rows, expected.rows);
+    assert_eq!(
+        serde_json::to_value(&actual.columns).unwrap(),
+        serde_json::to_value(&expected.columns).unwrap()
+    );
+    let (written, read, emitted) = external::COLUMN_TRACE.with(|trace| trace.get());
+    let (physical, logical, start, peak, end) = external::COLUMN_BYTES.with(|trace| trace.get());
+    assert!(
+        written > 0 && read > 0 && emitted > 0,
+        "{written}/{read}/{emitted}"
+    );
+    println!(
+        "column spill frames_written={written} frames_read={read} output_batches={emitted} physical_bytes={physical} logical_row_bytes={logical} spill_start={start} spill_peak={peak} spill_end={end}"
+    );
+    assert!(physical > 0 && logical > 0 && peak >= start + physical);
+    assert_eq!(start, end);
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
+    let files = || {
+        let prefix = format!("mors-join-{}-", std::process::id());
+        let mut files = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().starts_with(&prefix))
+            .collect::<Vec<_>>();
+        files.sort();
+        files
+    };
+    let before = files();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    external::FAIL_COLUMN_AFTER_WRITE.with(|fail| fail.set(true));
+    let error = session.execute(sql, &[], false).unwrap_err();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(error.code, 1037);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get()), 0);
+    assert_eq!(files(), before);
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(1));
+    external::COLUMN_TRACE.with(|trace| trace.set((0, 0, 0)));
+    let residual = session.execute("SELECT l.k,COUNT(*) FROM cs_left l JOIN cs_right r ON l.k=r.k AND l.k>0 GROUP BY l.k ORDER BY l.k", &[], false).unwrap();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(residual.rows, expected.rows);
+    assert_eq!(external::COLUMN_TRACE.with(|trace| trace.get()), (0, 0, 0));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn bounded_statistics_choose_runtime_filter_or_pass() {
     let path = std::env::temp_dir().join(format!(
         "mors-rf-cost-{}-{}",
@@ -295,6 +380,163 @@ fn derived_group_consumes_join_chain_batches() {
     session
         .cancel
         .store(false, std::sync::atomic::Ordering::Release);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn join_group_pass_reaches_two_parent_batch_probes() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-chain-pass-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    for sql in [
+        "CREATE TABLE cp_fact(k INT, j INT, v INT)",
+        "INSERT INTO cp_fact SELECT result,result,result FROM generate_series(1,2000) g",
+        "INSERT INTO cp_fact VALUES (1,1,1),(NULL,1,1),(1,NULL,1),(1,9,1),(1,1,9)",
+        "CREATE TABLE cp_a(k INT, j INT)",
+        "INSERT INTO cp_a VALUES (1,1),(1,1),(2,2),(NULL,1)",
+        "CREATE TABLE cp_b(k INT)",
+        "INSERT INTO cp_b VALUES (1),(1),(2),(NULL)",
+        "CREATE TABLE cp_c(k INT)",
+        "INSERT INTO cp_c VALUES (1),(1),(2),(NULL)",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT f.k,COUNT(*),SUM(f.v) FROM cp_fact f JOIN cp_a a ON f.k=a.k AND f.j=a.j AND f.v>=a.k JOIN cp_b b ON f.k=b.k JOIN cp_c c ON f.k=c.k GROUP BY f.k ORDER BY f.k";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        run(&mut session, sql)
+    };
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    BATCH_DERIVED_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.set(0));
+    DIRECT_BOUNDARY.with(|trace| {
+        *trace.borrow_mut() = DirectBoundaryTrace {
+            enabled: true,
+            ..Default::default()
+        };
+    });
+    let actual = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        run(&mut session, sql)
+    };
+    assert_eq!(actual.rows, expected.rows);
+    assert_eq!(
+        serde_json::to_value(&actual.columns).unwrap(),
+        serde_json::to_value(&expected.columns).unwrap()
+    );
+    let leaf = BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    let chain = BATCH_DERIVED_TRACE.with(|trace| *trace.borrow());
+    let group = BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get());
+    let fallback = BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|trace| trace.get());
+    let directions = DIRECT_BOUNDARY.with(|trace| trace.borrow().directions.clone());
+    println!(
+        "PASS chain leaf={leaf:?} parents={chain:?} group={group} fallback={fallback} directions={directions:?}"
+    );
+    assert!(leaf.0 > 0 && chain.1 >= 2 && group > 0 && directions.len() >= 2 && fallback == 0);
+    DIRECT_BOUNDARY.with(|trace| *trace.borrow_mut() = DirectBoundaryTrace::default());
+    let selective = "SELECT f.k,COUNT(*),SUM(f.v) FROM cp_fact f JOIN cp_a a ON f.k=a.k JOIN cp_b b ON f.j=b.k JOIN cp_c c ON f.v=c.k GROUP BY f.k ORDER BY f.k";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        run(&mut session, selective)
+    };
+    CASCADE_CREATED_TRACE.with(|trace| trace.set(0));
+    CASCADE_FILTER_WIDTH_TRACE.with(|trace| trace.set(0));
+    let actual = run(&mut session, selective);
+    assert_eq!(actual.rows, expected.rows);
+    let created = CASCADE_CREATED_TRACE.with(|trace| trace.get());
+    let width = CASCADE_FILTER_WIDTH_TRACE.with(|trace| trace.get());
+    assert!(
+        created >= 2 && width >= 2,
+        "created={created}, width={width}"
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn join_group_pass_uses_integer_leaf_batches_without_runtime_filter() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-join-pass-batch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run = |session: &mut crate::engine::Session, sql: &str| {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+    };
+    for sql in [
+        "CREATE TABLE pb_probe(unused INT, k INT, j BIGINT, v INT)",
+        "INSERT INTO pb_probe SELECT 0,result,result,result FROM generate_series(1,2000) g",
+        "INSERT INTO pb_probe VALUES(0,NULL,1,1),(0,1,NULL,1),(0,1,1,99)",
+        "CREATE TABLE pb_build(k INT, j BIGINT, label TEXT)",
+        "INSERT INTO pb_build VALUES(1,1,'a'),(1,1,'a'),(2,2,'b'),(NULL,1,'n')",
+    ] {
+        run(&mut session, sql);
+    }
+    let sql = "SELECT b.label,COUNT(*),SUM(p.v),ANY_VALUE(p.v) FROM pb_probe p JOIN pb_build b ON p.k=b.k AND p.j=b.j AND p.v>=b.k GROUP BY b.label ORDER BY b.label";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        run(&mut session, sql)
+    };
+    BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
+    BATCH_JOIN_GROUP_TRACE.with(|trace| trace.set(0));
+    RUNTIME_FILTER_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0, 0));
+    let actual = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        run(&mut session, sql)
+    };
+    assert_eq!(actual.rows, expected.rows);
+    assert_eq!(
+        serde_json::to_value(&actual.columns).unwrap(),
+        serde_json::to_value(&expected.columns).unwrap()
+    );
+    assert!(RUNTIME_FILTER_TRACE.with(|trace| trace.borrow().2) > 0);
+    assert!(BATCH_PROBE_TRACE.with(|trace| trace.borrow().0) > 0);
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|trace| trace.get()) > 0);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
