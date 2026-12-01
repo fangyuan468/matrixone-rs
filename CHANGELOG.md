@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-02 — P1.5-2A JOIN 父级 RF 方向提示、日期重扫准入与通用安全一次换侧
+
+- Changed：允许顺序安全的只读 INNER 聚合消费端采用父级 RF 方向提示与同快照冷目录/投影宽度首试方向；重扫准入支持有效 `DATE BETWEEN` 与常量 `DATE ± INTERVAL`；安全普通叶构建超预算后允许对安全对侧叶或未执行安全 INNER 子树尝试一次，二次超限时接续 `BuildSpill`（列帧分区资格优先判定，避免先写行分区再重扫两叶）。
+- Fixed：恢复原有冷目录选侧优先级；将外层聚合与分页顺序约束传至单表派生、多表派生、嵌套入口及 `UNION ALL` 集合分支，保守保护逐步溢出与分页语义。
+- Validation：三轮独立只读复审代码全部通过；rebase 至 `033841d` 后 JOIN 库测试、聚合库测试、`joins` 集成测试、格式、严格 Clippy 与代码盘点通过，覆盖 `CROSS JOIN one_row` 逐步溢出、无日期批聚合、`UNION ALL ... LIMIT 2`、列帧前置准入、旧冷目录与日期二次溢写回归。
+- Limitations：紧凑 Build、定点 `SUM` 逐组绝对值证明重跑与聚合后排序 Top-N 留作后续独立提交；正式性能与全套外部分区次数尚未验收。
+
 ### 2026-12-02 — P3A 多来源相关标量聚合去关联（ADR 0179）
 
 - Added：新增 ADR 0179、绑定后关联元数据提取（`BoundCorrelation`）、精确数值比较键（`ComparisonKey`，覆盖超 `i128` 宽 DECIMAL 与混合有符号/无符号整数）以及有界构建预留与分区公共边界（`join::budget::Reservation`、`Partitions`）。

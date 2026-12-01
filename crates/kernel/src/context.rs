@@ -634,4 +634,6 @@ pub(crate) struct EvalContext<'a> {
     pub validate_in_range_constants: ValidateInRangeConstants,
     // One statement-wide account shared by aggregate and JOIN temporary files.
     pub spill_budget: Option<&'a SpillBudget>,
+    // An enclosing consumer requires the legacy JOIN input order.
+    pub join_reorder_forbidden: bool,
 }

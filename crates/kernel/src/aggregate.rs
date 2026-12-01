@@ -1452,6 +1452,52 @@ fn eval_input(
 }
 
 impl Plan {
+    // The accumulator uses checked arithmetic. Signed and decimal sums can
+    // overflow at an intermediate step depending on row order, even if their
+    // mathematical final sum fits. Floating sums are order-sensitive too.
+    pub(crate) fn join_direction_reorderable(&self) -> bool {
+        fn stable_input(expr: &Expr) -> bool {
+            match expr {
+                Expr::Identifier(_) | Expr::Value(_) => true,
+                Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => stable_input(inner),
+                _ => false,
+            }
+        }
+        self.groups.iter().all(stable_input)
+            && self.aggregates.iter().all(|aggregate| {
+                aggregate.argument.as_ref().is_none_or(stable_input)
+                    && match aggregate.operation {
+                        Operation::Count => true,
+                        Operation::Min | Operation::Max => matches!(
+                            aggregate.argument_kind,
+                            Some(
+                                Kind::Int
+                                    | Kind::Int8
+                                    | Kind::Int16
+                                    | Kind::Int24
+                                    | Kind::Int32
+                                    | Kind::Uint8
+                                    | Kind::Uint16
+                                    | Kind::Uint24
+                                    | Kind::Uint32
+                                    | Kind::Uint64
+                                    | Kind::Date
+                            )
+                        ),
+                        Operation::Sum => matches!(
+                            aggregate.argument_kind,
+                            Some(
+                                Kind::Uint8
+                                    | Kind::Uint16
+                                    | Kind::Uint24
+                                    | Kind::Uint32
+                                    | Kind::Uint64
+                            )
+                        ),
+                        Operation::Avg | Operation::Concat | Operation::Any => false,
+                    }
+            })
+    }
     fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
         // Charge tree nodes and cell/set headers conservatively, plus text payloads.
         charge(

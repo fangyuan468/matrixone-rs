@@ -146,6 +146,7 @@ pub(super) fn candidate(
         evaluation_cache: None,
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: Some(&spill_budget),
+        join_reorder_forbidden: false,
     };
     let (relation, selection, assignments, insert, write) = match command {
         crate::sql::Command::Select(query, _) => {

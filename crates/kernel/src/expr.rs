@@ -4110,6 +4110,7 @@ mod compact_filter_tests {
             evaluation_cache: None,
             validate_in_range_constants,
             spill_budget: None,
+            join_reorder_forbidden: false,
         };
         for op in [
             BinaryOperator::Eq,

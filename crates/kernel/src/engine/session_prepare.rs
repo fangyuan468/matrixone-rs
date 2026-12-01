@@ -276,6 +276,7 @@ pub(super) fn evaluate(
         evaluation_cache: Some(&evaluation_cache),
         validate_in_range_constants: crate::expr::validate_in_range_constants,
         spill_budget: None,
+        join_reorder_forbidden: false,
     };
     let bound = crate::bind::validate_expr_in(expression, None, context)?;
     let kind = if crate::conditional::boolean_expr(expression) {

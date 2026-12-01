@@ -1771,6 +1771,7 @@ impl Session {
             evaluation_cache: None,
             validate_in_range_constants: crate::expr::validate_in_range_constants,
             spill_budget: Some(&spill_budget),
+            join_reorder_forbidden: false,
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
@@ -2200,6 +2201,12 @@ impl Session {
                                         exists_only: false,
                                         outer: None,
                                         scope_columns: None,
+                                        join_reorder_forbidden: context.join_reorder_forbidden
+                                            || crate::aggregate::needed(&query)
+                                            || query.limit.is_some()
+                                            || query.offset.is_some()
+                                            || query.fetch.is_some()
+                                            || !query.limit_by.is_empty(),
                                         ..context
                                     },
                                     prepare,

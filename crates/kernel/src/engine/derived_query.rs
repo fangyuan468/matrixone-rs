@@ -363,11 +363,12 @@ pub(super) fn execute(
     depth: usize,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
-    let memo = if !prepare && depth >= 1 && context.outer.is_none() {
-        context.subqueries
-    } else {
-        None
-    };
+    let memo =
+        if !prepare && depth >= 1 && context.outer.is_none() && !context.join_reorder_forbidden {
+            context.subqueries
+        } else {
+            None
+        };
     let Some(subqueries) = memo else {
         return execute_uncached(
             session,
@@ -509,6 +510,11 @@ fn execute_uncached(
         // the enclosing EXISTS only tests whether the final rows are empty.
         let branch_context = EvalContext {
             exists_only: false,
+            join_reorder_forbidden: context.join_reorder_forbidden
+                || query.limit.is_some()
+                || query.offset.is_some()
+                || query.fetch.is_some()
+                || !query.limit_by.is_empty(),
             ..context
         };
         let (left, mut schema) = execute(
@@ -649,6 +655,15 @@ fn execute_uncached(
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
                 crate::aggregate::plan(&bound, Some(&schema), context, &[])?;
+            let context = EvalContext {
+                join_reorder_forbidden: context.join_reorder_forbidden
+                    || !plan.join_direction_reorderable()
+                    || bound.limit.is_some()
+                    || bound.offset.is_some()
+                    || bound.fetch.is_some()
+                    || !bound.limit_by.is_empty(),
+                ..context
+            };
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };
@@ -777,6 +792,14 @@ fn execute_uncached(
                 ),
             );
         }
+        let context = EvalContext {
+            join_reorder_forbidden: context.join_reorder_forbidden
+                || bound.limit.is_some()
+                || bound.offset.is_some()
+                || bound.fetch.is_some()
+                || !bound.limit_by.is_empty(),
+            ..context
+        };
         return crate::query::json_result_metadata(
             query,
             Some(&schema),
@@ -980,6 +1003,12 @@ fn execute_uncached(
                         exists_only: false,
                         outer: None,
                         scope_columns: None,
+                        join_reorder_forbidden: context.join_reorder_forbidden
+                            || crate::aggregate::needed(query)
+                            || query.limit.is_some()
+                            || query.offset.is_some()
+                            || query.fetch.is_some()
+                            || !query.limit_by.is_empty(),
                         ..context
                     },
                     prepare,

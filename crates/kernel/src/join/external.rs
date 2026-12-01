@@ -26,6 +26,7 @@ thread_local! {
     pub(super) static FAIL_CASCADE_PARTITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static FAILED_CASCADE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static COLUMN_TRACE: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    pub(super) static BUILD_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FAIL_COLUMN_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static COLUMN_BYTES: std::cell::Cell<(usize, usize, usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0, 0, 0)) };
 }
@@ -61,6 +62,8 @@ pub(super) struct BuildSpill {
 
 impl BuildSpill {
     pub(super) fn new(context: EvalContext<'_>, right: bool) -> Self {
+        #[cfg(test)]
+        BUILD_SPILL_TRACE.with(|trace| trace.set(trace.get() + 1));
         Self {
             partitions: Partitions::new(context.spill_budget.cloned().unwrap_or_default()),
             right,
@@ -475,6 +478,21 @@ fn column_leaf<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn supports_columns(
+    left: &Node,
+    right: &Node,
+    hash: &HashPlan,
+    view: &View<'_>,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+) -> Result<bool> {
+    Ok(
+        column_leaf(left, &hash.left, view, inputs, sources)?.is_some()
+            && column_leaf(right, &hash.right, view, inputs, sources)?.is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_columns(
     left: &Node,
     right: &Node,
@@ -764,6 +782,8 @@ pub(super) fn execute(
             0,
         ),
     };
+    #[cfg(test)]
+    EXTERNAL_COMPLETED_SIDE_TRACE.with(|trace| trace.borrow_mut().push(completed_side));
     let collect = join_diag_enabled();
     let mut input_rows = [0usize; 2];
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {

@@ -54,7 +54,9 @@ thread_local! {
     static CASCADE_CREATED_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CASCADE_FILTER_WIDTH_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXTERNAL_COMPLETED_SIDE_TRACE: std::cell::RefCell<Vec<Option<bool>>> = const { std::cell::RefCell::new(Vec::new()) };
     static BUILD_ATTEMPT_TRACE: std::cell::RefCell<Vec<(usize, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NODE_EXECUTION_TRACE: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
     static EXTERNAL_PARTITION_TRACE: std::cell::RefCell<Vec<(usize, usize, usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -605,6 +607,7 @@ enum Resolution {
 
 struct Node {
     cascade_allowed: bool,
+    routed_direction_allowed: bool,
     start: usize,
     end: usize,
     width: usize,
@@ -808,6 +811,7 @@ fn join_node(
     };
     let mut node = Node {
         cascade_allowed: false,
+        routed_direction_allowed: false,
         start,
         end,
         width: left.width + right.width,
@@ -867,6 +871,7 @@ fn source_factor(
     *next += 1;
     Ok(Node {
         cascade_allowed: false,
+        routed_direction_allowed: false,
         start: index,
         end: index + 1,
         width: sources[index].fields.len(),
@@ -2839,6 +2844,93 @@ fn simple_replay_predicate(expr: &Expr, typed_literals: bool) -> bool {
     expr.visit(&mut Simple(typed_literals)).is_continue()
 }
 
+// Admit only already-bound DATE ranges and constant calendar arithmetic that
+// the ordinary evaluator can evaluate successfully. Never evaluate arbitrary
+// functions or a row-dependent interval while deciding whether to replay.
+fn replay_predicate(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> bool {
+    fn date_constant(expr: &Expr, context: EvalContext<'_>) -> bool {
+        let expr = crate::bind::unparenthesized(expr);
+        match expr {
+            Expr::TypedString {
+                data_type: DataType::Date,
+                value,
+            } => crate::date::parse(value).is_some(),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Plus | BinaryOperator::Minus,
+                right,
+            } => {
+                let Expr::TypedString {
+                    data_type: DataType::Date,
+                    value,
+                } = crate::bind::unparenthesized(left)
+                else {
+                    return false;
+                };
+                let Expr::Interval(interval) = crate::bind::unparenthesized(right) else {
+                    return false;
+                };
+                let amount = crate::bind::unparenthesized(&interval.value);
+                let literal = matches!(amount, Expr::Value(_))
+                    || matches!(amount, Expr::UnaryOp { op: UnaryOperator::Plus | UnaryOperator::Minus, expr } if matches!(crate::bind::unparenthesized(expr), Expr::Value(_)));
+                literal
+                    && crate::date::parse(value).is_some()
+                    && matches!(crate::expr::eval(expr, None, &[], EvalContext { evaluation_cache: None, ..context }), Ok(Cell::Date(value)) if crate::date::parse(&value).is_some())
+            }
+            _ => false,
+        }
+    }
+    struct Normalize<'a, 'c> {
+        schema: &'a Schema,
+        context: EvalContext<'c>,
+    }
+    impl VisitorMut for Normalize<'_, '_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            if let Expr::Between {
+                expr: value,
+                low,
+                high,
+                ..
+            } = expr
+            {
+                let safe_column = joined_column(crate::bind::unparenthesized(value))
+                    .and_then(|column| self.schema.fields.get(column))
+                    .is_some_and(|field| field.kind == Kind::Date);
+                if !safe_column
+                    || !date_constant(low, self.context)
+                    || !date_constant(high, self.context)
+                {
+                    return ControlFlow::Break(());
+                }
+                *expr = Expr::Value(Value::Boolean(true));
+            } else if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: BinaryOperator::Plus | BinaryOperator::Minus,
+                    ..
+                }
+            ) {
+                if !date_constant(expr, self.context) {
+                    return ControlFlow::Break(());
+                }
+                *expr = Expr::Value(Value::Boolean(true));
+            } else if let Expr::TypedString {
+                data_type: DataType::Date,
+                value,
+            } = expr
+                && crate::date::parse(value).is_none()
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut expr = expr.clone();
+    VisitMut::visit(&mut expr, &mut Normalize { schema, context }).is_continue()
+        && simple_replay_predicate(&expr, true)
+}
+
 // Leaf predicates address compacted join columns, whereas a storage batch
 // keeps original column positions. Rebind only those positions and reuse the
 // existing typed filter; unsupported expressions retain the row evaluator.
@@ -2901,16 +2993,34 @@ fn batchable_subtree(node: &Node, inputs: &[Input<'_>]) -> bool {
     }
 }
 
-fn replayable_subtree(node: &Node, inputs: &[Input<'_>], view: &View<'_>) -> Result<bool> {
-    fn safe(node: &Node, inputs: &[Input<'_>]) -> bool {
+fn replayable_subtree(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    extended: bool,
+) -> Result<bool> {
+    fn safe(
+        node: &Node,
+        inputs: &[Input<'_>],
+        sources: &[Source],
+        context: EvalContext<'_>,
+        extended: bool,
+    ) -> bool {
+        let predicate_safe = |p: &Expr| {
+            if extended {
+                replay_predicate(p, &schema(&sources[node.start..node.end]), context)
+            } else {
+                simple_replay_predicate(p, true)
+            }
+        };
         match &node.kind {
             NodeKind::Leaf {
                 index, predicate, ..
             } => {
                 matches!(inputs[*index], Input::Stored(_, false))
-                    && predicate
-                        .as_deref()
-                        .is_none_or(|p| simple_replay_predicate(p, true))
+                    && predicate.as_deref().is_none_or(predicate_safe)
             }
             NodeKind::Join {
                 left,
@@ -2918,16 +3028,14 @@ fn replayable_subtree(node: &Node, inputs: &[Input<'_>], view: &View<'_>) -> Res
                 mode: Mode::Inner,
                 condition,
             } => {
-                condition
-                    .as_deref()
-                    .is_none_or(|p| simple_replay_predicate(p, true))
-                    && safe(left, inputs)
-                    && safe(right, inputs)
+                condition.as_deref().is_none_or(predicate_safe)
+                    && safe(left, inputs, sources, context, extended)
+                    && safe(right, inputs, sources, context, extended)
             }
             _ => false,
         }
     }
-    if !safe(node, inputs) {
+    if !safe(node, inputs, sources, context, extended) {
         return Ok(false);
     }
     for input in &inputs[node.start..node.end] {
@@ -3906,11 +4014,12 @@ fn routed_filters<'a>(
         .collect()
 }
 
-fn allow_cascade(node: &mut Node) {
+fn allow_cascade(node: &mut Node, routed_direction_allowed: bool) {
     node.cascade_allowed = true;
+    node.routed_direction_allowed = routed_direction_allowed;
     if let NodeKind::Join { left, right, .. } = &mut node.kind {
-        allow_cascade(left);
-        allow_cascade(right);
+        allow_cascade(left, routed_direction_allowed);
+        allow_cascade(right, routed_direction_allowed);
     }
 }
 
@@ -4015,6 +4124,10 @@ fn execute_node(
     probe_filters: &[&ProbePrefilter<'_>],
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
+    #[cfg(test)]
+    if matches!(node.kind, NodeKind::Join { .. }) {
+        NODE_EXECUTION_TRACE.with(|trace| trace.borrow_mut().push((node.start, node.end)));
+    }
     if join_diag_enabled() {
         execute_node_impl::<true>(
             allow_column_spill,
@@ -4383,12 +4496,19 @@ fn execute_node_impl<const DIAG: bool>(
     let inherited_filters = probe_filters;
     let current_schema = schema(&sources[node.start..node.end]);
     let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
+    let safe_condition = |p: &Expr| {
+        if node.routed_direction_allowed {
+            replay_predicate(p, &current_schema, context)
+        } else {
+            simple_replay_predicate(p, true)
+        }
+    };
     // MO swaps INNER children when left Outcnt*size_factor is smaller, making
     // the original left side the build input. The same View supplies complete
     // leaf statistics for that bounded decision. LEFT may build its preserved
     // side only with match tracking below. Other modes and non-leaf inputs
     // retain their direction.
-    let (mut build_right, retry_left) = if matches!(mode, Mode::Right) {
+    let (mut build_right, mut retry_left) = if matches!(mode, Mode::Right) {
         (false, false)
     } else if matches!(mode, Mode::Inner | Mode::Left) && hash.is_some() {
         let side_stats =
@@ -4448,17 +4568,81 @@ fn execute_node_impl<const DIAG: bool>(
     } else {
         (true, false)
     };
+    // A routed parent filter has already passed cascade admission and will be
+    // applied to the indicated leaf. A truncated statistics prefix says
+    // nothing about the number of rows surviving that filter.
+    let routed_side =
+        if node.routed_direction_allowed && matches!(mode, Mode::Inner) && hash.is_some() {
+            match (stored_leaf(left, inputs), stored_leaf(right, inputs)) {
+                (Some(li), Some(ri)) => {
+                    let l = inherited_filters.iter().any(|f| f.target == li);
+                    let r = inherited_filters.iter().any(|f| f.target == ri);
+                    if l != r {
+                        // Selective leaf pairs can skip the initial statistics
+                        // pass. Obtain bounded statistics in the same view before
+                        // treating either missing observation as truncated.
+                        let stats = |index: usize| -> Result<ScanStats> {
+                            if let Some(stats) = scan_stats[index] {
+                                return Ok(stats);
+                            }
+                            let Input::Stored(name, false) = &inputs[index] else {
+                                unreachable!("stored leaf must be a read-only table")
+                            };
+                            view.scan_stats(name, cancel, STATS_SCAN_ROWS)
+                        };
+                        let (ls, rs) = (stats(li)?, stats(ri)?);
+                        match (ls.complete, rs.complete) {
+                            (true, true) => {
+                                let weighted =
+                                    |s: ScanStats| s.rows as f64 * (s.bytes as f64).powf(0.1);
+                                Some(weighted(ls) >= weighted(rs))
+                            }
+                            (true, false) => Some(false),
+                            (false, true) => Some(true),
+                            (false, false) => Some(r),
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
     let replayable = matches!(mode, Mode::Inner)
+        && hash.is_some()
+        && matches!(view, View::Read(..))
+        && context.outer.is_none()
+        && condition.as_deref().is_none_or(safe_condition)
+        && replayable_subtree(
+            left,
+            inputs,
+            sources,
+            view,
+            context,
+            node.routed_direction_allowed,
+        )?
+        && replayable_subtree(
+            right,
+            inputs,
+            sources,
+            view,
+            context,
+            node.routed_direction_allowed,
+        )?;
+    let mut cold_hint = None;
+    // Preserve the original cold-directory decision independently of the
+    // additional direction admission and its broader predicate support.
+    if matches!(mode, Mode::Inner)
         && hash.is_some()
         && matches!(view, View::Read(..))
         && context.outer.is_none()
         && condition
             .as_deref()
             .is_none_or(|p| simple_replay_predicate(p, true))
-        && replayable_subtree(left, inputs, view)?
-        && replayable_subtree(right, inputs, view)?;
-    let mut cold_hint = None;
-    if replayable
+        && replayable_subtree(left, inputs, sources, view, context, false)?
+        && replayable_subtree(right, inputs, sources, view, context, false)?
         && !retry_left
         && filtered_stored_leaf(left, inputs).is_some()
         && filtered_stored_leaf(left, inputs) == filtered_stored_leaf(right, inputs)
@@ -4474,6 +4658,50 @@ fn execute_node_impl<const DIAG: bool>(
     {
         cold_hint = Some((l, r));
         build_right = r < l;
+    }
+    if let Some(side) = routed_side {
+        build_right = side;
+        // The legacy retry always targets left and only applies to a first
+        // right build; it must never retry the same side after this hint.
+        retry_left &= side;
+    }
+    if replayable
+        && node.routed_direction_allowed
+        && routed_side.is_none()
+        && let (Some(li), Some(ri)) = (stored_leaf(left, inputs), stored_leaf(right, inputs))
+        && let (Input::Stored(ln, false), Input::Stored(rn, false)) = (&inputs[li], &inputs[ri])
+    {
+        let ls = match scan_stats[li] {
+            Some(s) => s,
+            None => view.scan_stats(ln, cancel, STATS_SCAN_ROWS)?,
+        };
+        let rs = match scan_stats[ri] {
+            Some(s) => s,
+            None => view.scan_stats(rn, cancel, STATS_SCAN_ROWS)?,
+        };
+        if ls.complete || rs.complete {
+            build_right = match (ls.complete, rs.complete) {
+                (true, true) => {
+                    let weighted = |s: ScanStats| s.rows as f64 * (s.bytes as f64).powf(0.1);
+                    weighted(ls) >= weighted(rs)
+                }
+                (true, false) => false,
+                (false, true) => true,
+                (false, false) => unreachable!(),
+            };
+            retry_left &= build_right;
+        } else if let (Some(l), Some(r)) = (
+            view.join_cold_rows_hint(ln, cancel)?,
+            view.join_cold_rows_hint(rn, cancel)?,
+        ) {
+            cold_hint = Some((l, r));
+            build_right = if l == r {
+                right.width < left.width
+            } else {
+                r < l
+            };
+            retry_left &= build_right;
+        }
     }
     let mut subtree_estimate = None;
     if replayable
@@ -5023,7 +5251,6 @@ fn execute_node_impl<const DIAG: bool>(
     // filtered-primary paths. The additional symmetric retry is read-only and
     // must not run again when the primary fallback re-enters this node.
     let retry_unexecuted_subtree = build_overflow
-        && build_right
         && matches!(mode, Mode::Inner)
         && hash.is_some()
         && matches!(view, View::Read(..))
@@ -5031,34 +5258,80 @@ fn execute_node_impl<const DIAG: bool>(
         && !retry_filtered_primary
         && matches!(build_node.kind, NodeKind::Leaf { .. })
         && matches!(probe_node.kind, NodeKind::Join { .. })
-        && condition
-            .as_deref()
-            .is_none_or(|p| simple_replay_predicate(p, true))
-        && replayable_subtree(build_node, inputs, view)?
-        && ((replayable
-            && (cache_candidate_scans || context.candidate_primary_in.is_some())
-            && independent_subqueries
-            && stored_leaf(build_node, inputs)
-                .and_then(|index| scan_stats[index])
-                .is_some_and(|stats| !stats.complete))
-            || independent_in_build_subtree(probe_node, inputs, sources, view, context)?);
+        && condition.as_deref().is_none_or(safe_condition)
+        && replayable_subtree(
+            build_node,
+            inputs,
+            sources,
+            view,
+            context,
+            node.routed_direction_allowed,
+        )?
+        && ((replayable && node.routed_direction_allowed)
+            || (build_right
+                && replayable
+                && (cache_candidate_scans || context.candidate_primary_in.is_some())
+                && independent_subqueries
+                && stored_leaf(build_node, inputs)
+                    .and_then(|index| scan_stats[index])
+                    .is_some_and(|stats| !stats.complete))
+            || (build_right
+                && independent_in_build_subtree(probe_node, inputs, sources, view, context)?));
+    let column_spill = if build_overflow
+        && build_spill.is_none()
+        && allow_column_spill
+        && matches!(mode, Mode::Inner)
+        && batch_emit.is_some()
+        && batch_probe_enabled()
+        && matches!(view, View::Read(..))
+        && context.outer.is_none()
+        && !cache_candidate_scans
+        && inherited_filters.is_empty()
+        && node.start == 0
+        && node.end == sources.len()
+        && let Some(plan) = hash.as_ref()
+        && batch_direct_integer_keys(
+            condition.as_deref(),
+            left.width,
+            &current_schema,
+            plan,
+            true,
+        )
+        .is_some()
+    {
+        external::supports_columns(left, right, plan, view, inputs, sources)?
+    } else {
+        false
+    };
     let retried = retry_unexecuted_subtree
         || (build_overflow
             && matches!(build_node.kind, NodeKind::Leaf { .. })
             && matches!(probe_node.kind, NodeKind::Leaf { .. })
             && context.outer.is_none()
-            && condition
-                .as_deref()
-                .is_none_or(|p| simple_replay_predicate(p, true))
-            && replayable_subtree(build_node, inputs, view)?
-            && replayable_subtree(probe_node, inputs, view)?
+            && condition.as_deref().is_none_or(safe_condition)
+            && replayable_subtree(
+                build_node,
+                inputs,
+                sources,
+                view,
+                context,
+                node.routed_direction_allowed,
+            )?
+            && replayable_subtree(
+                probe_node,
+                inputs,
+                sources,
+                view,
+                context,
+                node.routed_direction_allowed,
+            )?
             && (retry_left || (replayable && !retry_filtered_primary)));
     if retried {
         // clear() retains the potentially large first-side allocation.
         build_rows = Vec::new();
         build_bytes = 0;
         build_workspace = 0;
-        build_right = if retry_left || retry_unexecuted_subtree {
+        build_right = if retry_left && !retry_unexecuted_subtree {
             false
         } else {
             !build_right
@@ -5078,6 +5351,16 @@ fn execute_node_impl<const DIAG: bool>(
                 serde_json::json!({"event":"join_build_attempt", "node":[node.start,node.end], "attempt":2, "side":if build_right {"right"} else {"left"}, "carrier":"rows", "budget":build_limit, "legacy":retry_left, "unexecuted_subtree":retry_unexecuted_subtree})
             );
         }
+        let filtered_primary_fallback = if let Some(primary) = hash
+            .as_ref()
+            .and_then(|plan| primary_join_plan(left, right, plan, inputs, sources))
+            .filter(|primary| primary.target_filtered)
+            && let Input::Stored(name, false) = &inputs[primary.target]
+        {
+            view.column_table(name)?.is_none()
+        } else {
+            false
+        };
         execute_node(
             false,
             build_node,
@@ -5115,7 +5398,14 @@ fn execute_node_impl<const DIAG: bool>(
                 );
                 if charge > build_limit.saturating_sub(build_workspace) {
                     build_overflow = true;
-                    if retry_unexecuted_subtree {
+                    if !column_spill
+                        && (retry_unexecuted_subtree
+                            || (node.routed_direction_allowed
+                                && replayable
+                                && !retry_filtered_primary
+                                && !filtered_primary_fallback
+                                && hash.is_some()))
+                    {
                         let plan = hash.as_ref().expect("subtree spill requires hash keys");
                         let columns = if build_right { &plan.right } else { &plan.left };
                         let mut spill = external::BuildSpill::new(context, build_right);
@@ -5180,25 +5470,9 @@ fn execute_node_impl<const DIAG: bool>(
         // This first column-spill slice is restricted to a single direct
         // integer equality over two unfiltered stored leaves. Admission is
         // decided before writing any temporary files.
-        if allow_column_spill
-            && matches!(mode, Mode::Inner)
-            && batch_emit.is_some()
-            && batch_probe_enabled()
-            && matches!(view, View::Read(..))
-            && context.outer.is_none()
-            && !cache_candidate_scans
-            && inherited_filters.is_empty()
-            && node.start == 0
-            && node.end == sources.len()
+        if build_spill.is_none()
+            && column_spill
             && let Some(plan) = hash.as_ref()
-            && batch_direct_integer_keys(
-                condition.as_deref(),
-                left.width,
-                &current_schema,
-                plan,
-                true,
-            )
-            .is_some()
         {
             let result = external::execute_columns(
                 left,
@@ -7083,7 +7357,24 @@ fn select_impl(
         && rewritten.limit_by.is_empty()
         && let Some(tree) = tree.as_mut()
     {
-        allow_cascade(tree);
+        let reorderable = !context.join_reorder_forbidden
+            && if crate::aggregate::needed(&rewritten) {
+                let labels = sources
+                    .iter()
+                    .flat_map(|source| {
+                        source
+                            .fields
+                            .iter()
+                            .take(source.visible_fields())
+                            .map(|field| format!("{}.{}", source.alias, field.name))
+                    })
+                    .collect::<Vec<_>>();
+                crate::aggregate::plan(&rewritten, Some(&combined), context, &labels)
+                    .is_ok_and(|(_, _, plan)| plan.join_direction_reorderable())
+            } else {
+                true
+            };
+        allow_cascade(tree, reorderable);
     }
     if plan_output.is_some()
         && let Some(tree) = tree.as_ref()
