@@ -153,6 +153,7 @@ fn parallel_workers(minimum: usize) -> Option<usize> {
 thread_local! {
     pub(crate) static ROW_DECODE_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COLUMN_BATCH_TRACE: std::cell::RefCell<Option<column_engine_read::ReadTrace>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static COLUMN_OUTPUT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn decode_row(
@@ -918,6 +919,7 @@ impl View<'_> {
             &[],
             None,
             None,
+            true,
             emit,
         )
     }
@@ -935,6 +937,7 @@ impl View<'_> {
         column_prune: &[(usize, column_engine_read::PruneOp)],
         prefix: Option<&[u8]>,
         mut early_filter: Option<ScanPrefilter<'_>>,
+        output_key: bool,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
         let table = schema
@@ -945,7 +948,11 @@ impl View<'_> {
             Self::Write(tx, _, _) if tx.has_column_pending() => Some(*tx),
             _ => None,
         };
-        let table_key = self.read_key(name)?;
+        let table_key = if output_key {
+            Some(self.read_key(name)?)
+        } else {
+            None
+        };
         let mut scan_projection = (0..schema.fields.len())
             .map(|i| {
                 projection.is_none_or(|p| p.get(i).copied().unwrap_or(true))
@@ -954,15 +961,21 @@ impl View<'_> {
                         .is_some_and(|p| p.projection.get(i).copied().unwrap_or(true))
             })
             .collect::<Vec<_>>();
-        for &primary in &schema.primary {
-            scan_projection[primary] = true;
+        if output_key {
+            for &primary in &schema.primary {
+                scan_projection[primary] = true;
+            }
         }
         let mut visit = |id: u64, mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
-            let key = if schema.primary.is_empty() {
-                row_key(&table_key, id as i64)
-            } else {
-                primary_row_key(&table_key, schema, &row)?
+            #[cfg(test)]
+            if output_key {
+                COLUMN_OUTPUT_KEY_TRACE.with(|count| count.set(count.get() + 1));
+            }
+            let key = match &table_key {
+                None => String::new(),
+                Some(table_key) if schema.primary.is_empty() => row_key(table_key, id as i64),
+                Some(table_key) => primary_row_key(table_key, schema, &row)?,
             };
             if let Some(filter) = prefilter.as_mut()
                 && !(filter.filter)(&row)?
@@ -2199,6 +2212,7 @@ impl View<'_> {
                     column_prune,
                     None,
                     None,
+                    true,
                     &mut |(_, row)| {
                         bytes =
                             bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
@@ -2502,6 +2516,7 @@ impl View<'_> {
                 options.column_prune,
                 None,
                 None,
+                true,
                 emit,
             );
         }
@@ -2681,6 +2696,41 @@ impl View<'_> {
         }
     }
 
+    /// Visit row values without constructing an output identity for a read-only
+    /// column scan. Other sources retain their existing scan semantics.
+    pub(crate) fn scan_rows_values(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        options: RowScan<'_>,
+        prefilter: Option<ScanPrefilter<'_>>,
+        emit: &mut dyn FnMut(Row) -> Result<bool>,
+    ) -> Result<()> {
+        if matches!(self, Self::Read(..))
+            && self.temporary(name)?.is_none()
+            && let Some((tenant, schema)) = self.column_table(name)?
+        {
+            return self.column_scan_pruned(
+                name,
+                tenant,
+                &schema,
+                cancel,
+                options
+                    .point
+                    .map(|v| vec![column_point_value(&schema, v)])
+                    .as_deref(),
+                options.projection,
+                prefilter,
+                options.column_prune,
+                None,
+                None,
+                false,
+                &mut |(_, row)| emit(row),
+            );
+        }
+        self.scan_rows(name, cancel, options, prefilter, &mut |(_, row)| emit(row))
+    }
+
     /// The caller must prove the early predicate is deterministic and cannot
     /// raise an error for any stored row. Residual filtering remains upstream.
     pub(crate) fn scan_rows_early(
@@ -2708,10 +2758,85 @@ impl View<'_> {
                 options.column_prune,
                 None,
                 Some(early_filter),
+                true,
                 emit,
             );
         }
         self.scan_rows(name, cancel, options, None, emit)
+    }
+
+    /// Visit values matching a primary prefix without constructing output keys.
+    pub(crate) fn for_each_primary_prefix_values(
+        &self,
+        name: &str,
+        schema: &Schema,
+        values: &[Cell],
+        cancel: &AtomicBool,
+        projection: Option<&[bool]>,
+        emit: &mut dyn FnMut(Row) -> Result<bool>,
+    ) -> Result<()> {
+        if matches!(self, Self::Read(..))
+            && let Some((tenant, stored)) = self.column_table(name)?
+        {
+            if values.is_empty() || values.len() > stored.primary.len() {
+                return Err(bad("invalid primary key prefix"));
+            }
+            if values.len() == stored.primary.len() {
+                return self.column_scan_pruned(
+                    name,
+                    tenant,
+                    &stored,
+                    cancel,
+                    Some(values),
+                    projection,
+                    None,
+                    &[],
+                    None,
+                    None,
+                    false,
+                    &mut |(_, row)| emit(row),
+                );
+            }
+            let indices = &stored.primary[..values.len()];
+            let kinds = indices
+                .iter()
+                .map(|&i| stored.fields[i].kind.clone())
+                .collect::<Vec<_>>();
+            let prefix = column_format::sort_key(&kinds, values)?;
+            let mut predicate_columns = vec![false; stored.fields.len()];
+            for &i in indices {
+                predicate_columns[i] = true;
+            }
+            let matches = |row: &[Cell]| -> Result<bool> {
+                let values = indices.iter().map(|&i| row[i].clone()).collect::<Vec<_>>();
+                Ok(column_format::sort_key(&kinds, &values)? == prefix)
+            };
+            let mut early = |row: &[Cell]| matches(row);
+            let mut residual = |row: &[Cell]| matches(row);
+            return self.column_scan_pruned(
+                name,
+                tenant,
+                &stored,
+                cancel,
+                None,
+                projection,
+                Some(ScanPrefilter {
+                    projection: &predicate_columns,
+                    filter: &mut residual,
+                }),
+                &[],
+                Some(&prefix),
+                Some(ScanPrefilter {
+                    projection: &predicate_columns,
+                    filter: &mut early,
+                }),
+                false,
+                &mut |(_, row)| emit(row),
+            );
+        }
+        self.for_each_primary_prefix(name, schema, values, cancel, projection, &mut |(_, row)| {
+            emit(row)
+        })
     }
 
     /// Visit rows whose persisted primary key starts with `values`.
@@ -2748,6 +2873,7 @@ impl View<'_> {
                     &[],
                     Some(&prefix),
                     None,
+                    true,
                     &mut |(key, mut row)| {
                         let fields = schema
                             .primary

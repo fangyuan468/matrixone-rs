@@ -962,7 +962,9 @@ fn scan_rows_impl(
         }
         let mut row = vec![Cell::Null; schema.fields.len()];
         let mut filtered = Vec::with_capacity(selected.len());
-        for offset in selected {
+        // Preserve positions in the visible selection so filtering cannot merge
+        // rows that belonged to different batches before early projection.
+        for (ordinal, &offset) in selected.iter().enumerate() {
             check()?;
             let matches = if let Some(filter) = cold_predicate {
                 filter(&ScanRow {
@@ -978,7 +980,7 @@ fn scan_rows_impl(
                 predicate(&row)?
             };
             if matches {
-                filtered.push(offset);
+                filtered.push(ordinal as u32);
             }
         }
         for (i, required) in projection.iter().enumerate() {
@@ -989,8 +991,20 @@ fn scan_rows_impl(
         let mut batch = DataBatch::new_empty(schema, Some(projection))?;
         let mut identities = Vec::new();
         let mut batch_used = 0;
-        for offset in filtered {
+        let mut window = 0;
+        for ordinal in filtered {
             check()?;
+            let next_window = ordinal as usize / BATCH_ROWS;
+            if next_window != window && batch.rows() != 0 {
+                if !emit(batch, &identities)? {
+                    return Ok(trace);
+                }
+                identities.clear();
+                batch_used = 0;
+                batch = DataBatch::new_empty(schema, Some(projection))?;
+            }
+            window = next_window;
+            let offset = selected[ordinal as usize];
             charge_batch_sizes(
                 &mut batch_used,
                 budget.saturating_sub(used),
@@ -2900,6 +2914,482 @@ mod rocks_scan_tests {
 #[cfg(test)]
 mod authoritative_tests {
     #[test]
+    fn prefix_late_projection_preserves_visible_batch_boundary() {
+        use crate::engine::Engine;
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::{View, column_catalog, column_mvcc};
+        use crate::types::Cell;
+        use std::sync::atomic::AtomicBool;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-prefix-boundary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        session
+            .execute(
+                "CREATE TABLE sample(a INT, b INT, payload TEXT, PRIMARY KEY(a,b))",
+                &[],
+                false,
+            )
+            .unwrap();
+        for start in (0..1023).step_by(128) {
+            let values = (start..(start + 128).min(1023))
+                .map(|i| format!("(1,{i},'x')"))
+                .collect::<Vec<_>>()
+                .join(",");
+            session
+                .execute(&format!("INSERT INTO sample VALUES {values}"), &[], false)
+                .unwrap();
+        }
+        let wide = "x".repeat(2 * 1024 * 1024);
+        for i in 1023..1025 {
+            session
+                .execute(
+                    &format!("INSERT INTO sample VALUES (2,{i},'{wide}')"),
+                    &[],
+                    false,
+                )
+                .unwrap();
+        }
+        drop(session);
+        let db = engine.test_db();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.sample").unwrap();
+        drop(access);
+        drop(snapshot);
+        assert!(matches!(
+            try_auto_seal_table(
+                db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                1025,
+                16 * 1024 * 1024,
+                SealBudget {
+                    max_rows: 1025,
+                    max_bytes: 16 * 1024 * 1024,
+                    max_blocks: 1
+                }
+            )
+            .unwrap(),
+            Some(column_mvcc::CommitOutcome::Committed(_))
+        ));
+        let snapshot = db.begin_read().unwrap();
+        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+        let blocks = catalog.block_pages().next_page(2).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].rows, 1025);
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let cancel = AtomicBool::new(false);
+        let projection = [false, false, true];
+        let mut keyed = Vec::new();
+        view.for_each_primary_prefix(
+            "default.sample",
+            &schema,
+            &[Cell::Int(2)],
+            &cancel,
+            Some(&projection),
+            &mut |(_, row)| {
+                keyed.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        let mut values = Vec::new();
+        view.for_each_primary_prefix_values(
+            "default.sample",
+            &schema,
+            &[Cell::Int(2)],
+            &cancel,
+            Some(&projection),
+            &mut |row| {
+                values.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(values, keyed);
+        assert_eq!(values.len(), 2);
+        assert!(values.iter().all(|row| row[2] == Cell::Text(wide.clone())));
+        drop(access);
+        drop(snapshot);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn readonly_values_and_prefix_match_keyed_scan_without_output_keys() {
+        use crate::engine::Engine;
+        use crate::kv::{Database, ReadableDatabase};
+        use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+        use crate::storage::{
+            COLUMN_BATCH_TRACE, COLUMN_OUTPUT_KEY_TRACE, DATABASE_FILE, RowScan, View,
+            column_catalog, column_mvcc,
+        };
+        use crate::types::Cell;
+        use std::sync::atomic::AtomicBool;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-values-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        session
+            .execute(
+                "CREATE TABLE sample(a INT, b INT, payload VARCHAR(100), PRIMARY KEY(a,b))",
+                &[],
+                false,
+            )
+            .unwrap();
+        session
+            .execute(
+                "CREATE TABLE no_pk(a INT, b INT, payload VARCHAR(100))",
+                &[],
+                false,
+            )
+            .unwrap();
+        let values = (0..256)
+            .map(|i| format!("({},{i},'payload-{i}')", if i < 128 { 1 } else { 3 }))
+            .collect::<Vec<_>>()
+            .join(",");
+        session
+            .execute(&format!("INSERT INTO sample VALUES {values}"), &[], false)
+            .unwrap();
+        session
+            .execute(&format!("INSERT INTO no_pk VALUES {values}"), &[], false)
+            .unwrap();
+        drop(session);
+        drop(engine);
+        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
+        db.enable_column_candidate();
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let schema = view.schema("default.sample").unwrap();
+        let no_pk_schema = view.schema("default.no_pk").unwrap();
+        drop(access);
+        drop(snapshot);
+        assert!(matches!(
+            try_auto_seal_table(
+                &db,
+                0,
+                schema.id.unwrap(),
+                &schema.primary,
+                256,
+                1,
+                SealBudget {
+                    max_rows: 256,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 8
+                }
+            )
+            .unwrap(),
+            Some(column_mvcc::CommitOutcome::Committed(_))
+        ));
+        assert!(matches!(
+            try_auto_seal_table(
+                &db,
+                0,
+                no_pk_schema.id.unwrap(),
+                &no_pk_schema.primary,
+                256,
+                1,
+                SealBudget {
+                    max_rows: 256,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 8
+                }
+            )
+            .unwrap(),
+            Some(column_mvcc::CommitOutcome::Committed(_))
+        ));
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        let cancel = AtomicBool::new(false);
+        let projection = [false, false, true];
+        let mut no_pk_baseline = Vec::new();
+        view.scan_rows(
+            "default.no_pk",
+            &cancel,
+            RowScan {
+                projection: Some(&projection),
+                ..Default::default()
+            },
+            None,
+            &mut |(_, row)| {
+                no_pk_baseline.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+        let mut no_pk_values = Vec::new();
+        view.scan_rows_values(
+            "default.no_pk",
+            &cancel,
+            RowScan {
+                projection: Some(&projection),
+                ..Default::default()
+            },
+            None,
+            &mut |row| {
+                no_pk_values.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(no_pk_values, no_pk_baseline);
+        assert_eq!(no_pk_values.len(), 256);
+        assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+        let mut baseline = Vec::new();
+        view.scan_rows(
+            "default.sample",
+            &cancel,
+            RowScan {
+                projection: Some(&projection),
+                ..Default::default()
+            },
+            None,
+            &mut |(_, row)| {
+                baseline.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(baseline.len(), 256);
+        COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+        let mut actual = Vec::new();
+        view.scan_rows_values(
+            "default.sample",
+            &cancel,
+            RowScan {
+                projection: Some(&projection),
+                ..Default::default()
+            },
+            None,
+            &mut |row| {
+                actual.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(actual, baseline);
+        assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+        for key in [1, 2, 3] {
+            let mut keyed = Vec::new();
+            view.for_each_primary_prefix(
+                "default.sample",
+                &schema,
+                &[Cell::Int(key)],
+                &cancel,
+                Some(&projection),
+                &mut |(_, row)| {
+                    keyed.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+            let mut values = Vec::new();
+            view.for_each_primary_prefix_values(
+                "default.sample",
+                &schema,
+                &[Cell::Int(key)],
+                &cancel,
+                Some(&projection),
+                &mut |row| {
+                    values.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(values, keyed);
+            assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+            if key == 2 {
+                let catalog =
+                    column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+                let payload_id = catalog.schema.columns[2].id;
+                COLUMN_BATCH_TRACE.with(|trace| {
+                    let trace = trace.borrow();
+                    let trace = trace.as_ref().unwrap();
+                    assert!(!trace.blocks.is_empty());
+                    assert!(trace.columns.iter().all(|(_, id)| *id != payload_id));
+                });
+            }
+        }
+        let mut point = Vec::new();
+        view.for_each_primary_prefix_values(
+            "default.sample",
+            &schema,
+            &[Cell::Int(1), Cell::Int(5)],
+            &cancel,
+            Some(&projection),
+            &mut |row| {
+                point.push(row);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            point,
+            vec![vec![Cell::Null, Cell::Null, Cell::Text("payload-5".into())]]
+        );
+        drop(_access);
+        drop(snapshot);
+        drop(db);
+
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let old = engine.test_db().begin_read().unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "UPDATE sample SET a=2, payload='updated' WHERE a=1 AND b=5",
+            "DELETE FROM sample WHERE a=1 AND b=6",
+            "INSERT INTO sample VALUES (2,1000,'inserted')",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let new = engine.test_db().begin_read().unwrap();
+        for (snapshot, expected) in [(&old, 0), (&new, 2)] {
+            let view = View::Read(snapshot, 0, None);
+            let _access = view.column_access();
+            let mut keyed = Vec::new();
+            view.for_each_primary_prefix(
+                "default.sample",
+                &schema,
+                &[Cell::Int(2)],
+                &cancel,
+                Some(&projection),
+                &mut |(_, row)| {
+                    keyed.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+            let mut values = Vec::new();
+            view.for_each_primary_prefix_values(
+                "default.sample",
+                &schema,
+                &[Cell::Int(2)],
+                &cancel,
+                Some(&projection),
+                &mut |row| {
+                    values.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(values, keyed);
+            assert_eq!(values.len(), expected);
+            assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+        }
+        drop(new);
+        drop(old);
+        session.execute("BEGIN", &[], false).unwrap();
+        session
+            .execute("INSERT INTO sample VALUES (2,1001,'private')", &[], false)
+            .unwrap();
+        session.execute("SAVEPOINT s", &[], false).unwrap();
+        session
+            .execute(
+                "UPDATE sample SET payload='private-update' WHERE a=1 AND b=7",
+                &[],
+                false,
+            )
+            .unwrap();
+        session
+            .execute("DELETE FROM sample WHERE a=1 AND b=8", &[], false)
+            .unwrap();
+        let check_write = |session: &crate::engine::Session| {
+            let view = session.test_write_view().unwrap();
+            let _access = view.column_access();
+            let mut keyed = Vec::new();
+            view.scan_rows(
+                "default.sample",
+                &cancel,
+                RowScan::default(),
+                None,
+                &mut |(_, row)| {
+                    keyed.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            let mut values = Vec::new();
+            view.scan_rows_values(
+                "default.sample",
+                &cancel,
+                RowScan::default(),
+                None,
+                &mut |row| {
+                    values.push(row);
+                    Ok(true)
+                },
+            )
+            .unwrap();
+            assert_eq!(values, keyed);
+            values
+        };
+        let rows = check_write(&session);
+        assert!(rows.contains(&vec![
+            Cell::Int(1),
+            Cell::Int(7),
+            Cell::Text("private-update".into())
+        ]));
+        assert!(!rows.contains(&vec![
+            Cell::Int(1),
+            Cell::Int(8),
+            Cell::Text("payload-8".into())
+        ]));
+        assert!(rows.contains(&vec![
+            Cell::Int(2),
+            Cell::Int(1001),
+            Cell::Text("private".into())
+        ]));
+        session
+            .execute("ROLLBACK TO SAVEPOINT s", &[], false)
+            .unwrap();
+        let rows = check_write(&session);
+        assert!(rows.contains(&vec![
+            Cell::Int(1),
+            Cell::Int(7),
+            Cell::Text("payload-7".into())
+        ]));
+        assert!(rows.contains(&vec![
+            Cell::Int(1),
+            Cell::Int(8),
+            Cell::Text("payload-8".into())
+        ]));
+        assert!(rows.contains(&vec![
+            Cell::Int(2),
+            Cell::Int(1001),
+            Cell::Text("private".into())
+        ]));
+        session.execute("ROLLBACK", &[], false).unwrap();
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn retry_only_proven_budget_failures() {
         use super::*;
         let budget = || crate::types::Error::resource("column scan budget exceeded");
@@ -4162,8 +4652,8 @@ mod authoritative_tests {
     fn sql_aggregate_pushes_safe_filter_into_cold_scan() {
         use crate::engine::Engine;
         use crate::exec_guard::{ExecutionKnobs, reset_stats, snapshot_stats, with_knobs};
+        use crate::storage::View;
         use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
-        use crate::storage::{DATABASE_FILE, View};
 
         let path = std::env::temp_dir().join(format!(
             "mors-sql-late-{}-{}",
@@ -4174,6 +4664,7 @@ mod authoritative_tests {
                 .as_nanos()
         ));
         let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         let sql = |session: &mut crate::engine::Session, statement: &str| {
             session
@@ -4207,9 +4698,7 @@ mod authoritative_tests {
             );
         }
         drop(session);
-        drop(engine);
-        let db = Database::builder().open(path.join(DATABASE_FILE)).unwrap();
-        db.enable_column_candidate();
+        let db = engine.test_db();
         let snapshot = db.begin_read().unwrap();
         let schemas = {
             let view = View::Read(&snapshot, 0, None);
@@ -4221,7 +4710,7 @@ mod authoritative_tests {
             let mut blocks = 0;
             loop {
                 match try_auto_seal_table(
-                    &db,
+                    db,
                     0,
                     schema.id.unwrap(),
                     &schema.primary,
@@ -4246,8 +4735,6 @@ mod authoritative_tests {
             }
             assert!(blocks >= 4);
         }
-        drop(db);
-        let engine = Engine::open_column_candidate(&path).unwrap();
         let mut session = engine.session();
         for wanted in [9999, 7] {
             let statement = format!(

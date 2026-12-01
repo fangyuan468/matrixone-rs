@@ -1708,6 +1708,22 @@ fn scan_with(
                 return Ok(true);
             }
             let mut completed = true;
+            if !include_key && matches!(view, View::Read(..)) {
+                view.scan_rows_values(
+                    name,
+                    cancel,
+                    crate::storage::RowScan {
+                        projection,
+                        ..Default::default()
+                    },
+                    None,
+                    &mut |row| {
+                        completed = emit((String::new(), row))?;
+                        Ok(completed)
+                    },
+                )?;
+                return Ok(completed);
+            }
             view.for_each_row(name, cancel, None, None, projection, &mut |(
                 key,
                 mut row,
@@ -1749,6 +1765,24 @@ fn scan_with(
         }
         Input::Generated(_) => unreachable!(),
         Input::Applied(_) => Err(bad("correlated source requires its left row")),
+    }
+}
+
+fn scan_join_leaf(
+    view: &View<'_>,
+    name: &str,
+    cancel: &AtomicBool,
+    options: crate::storage::RowScan<'_>,
+    prefilter: Option<crate::storage::ScanPrefilter<'_>>,
+    values_only: bool,
+    emit: &mut RowVisitor<'_>,
+) -> Result<()> {
+    if values_only && matches!(view, View::Read(..)) {
+        view.scan_rows_values(name, cancel, options, prefilter, &mut |row| {
+            emit((String::new(), row))
+        })
+    } else {
+        view.scan_rows(name, cancel, options, prefilter, emit)
     }
 }
 
@@ -4111,6 +4145,20 @@ fn execute_node_impl<const DIAG: bool>(
                 crate::expr::primary_key_prefix(predicate.as_deref(), &source_schema, context)
         {
             let mut completed = true;
+            if matches!(view, View::Read(..)) && !sources[*index].row_key {
+                view.for_each_primary_prefix_values(
+                    name,
+                    &source_schema,
+                    &values,
+                    cancel,
+                    storage_projection.as_deref(),
+                    &mut |row| {
+                        completed = filtered((String::new(), row))?;
+                        Ok(completed)
+                    },
+                )?;
+                return Ok(completed);
+            }
             view.for_each_primary_prefix(
                 name,
                 &source_schema,
@@ -4228,7 +4276,8 @@ fn execute_node_impl<const DIAG: bool>(
                     return Ok(completed);
                 }
             }
-            view.scan_rows(
+            scan_join_leaf(
+                view,
                 name,
                 cancel,
                 crate::storage::RowScan {
@@ -4241,6 +4290,7 @@ fn execute_node_impl<const DIAG: bool>(
                     projection: &projection,
                     filter: &mut candidate,
                 }),
+                !sources[*index].row_key,
                 &mut |item| {
                     if filtered(item)? {
                         Ok(true)
@@ -4294,7 +4344,8 @@ fn execute_node_impl<const DIAG: bool>(
                     )
                 };
                 let mut completed = true;
-                view.scan_rows(
+                scan_join_leaf(
+                    view,
                     name,
                     cancel,
                     crate::storage::RowScan {
@@ -4305,6 +4356,7 @@ fn execute_node_impl<const DIAG: bool>(
                         projection: &projection,
                         filter: &mut candidate,
                     }),
+                    !sources[*index].row_key,
                     &mut |item| {
                         if filtered(item)? {
                             Ok(true)

@@ -462,7 +462,9 @@ impl Engine {
     }
     #[cfg(test)]
     pub(crate) fn stop_column_maintenance_for_test(&self) {
-        self.column_maintenance.as_ref().unwrap().stop_for_test();
+        if let Some(maintenance) = &self.column_maintenance {
+            maintenance.stop_for_test();
+        }
     }
     fn new_session(self: &Arc<Self>, tenant: u64) -> Session {
         Session {
@@ -1264,6 +1266,14 @@ fn commit_sql_write(
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(crate) fn test_write_view(&self) -> Option<View<'_>> {
+        match self.transaction.as_ref()? {
+            Transaction::Write(tx) => Some(View::Write(tx, self.tenant, None)),
+            Transaction::Snapshot { .. } => None,
+        }
+    }
+
     /// Inspect and validate a LOCAL statement before requesting client data.
     pub fn local_infile(&mut self, sql: &str) -> Result<Option<String>> {
         if !crate::load::has_statement_prefix(sql) {
