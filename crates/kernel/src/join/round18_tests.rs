@@ -192,6 +192,8 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
             .as_nanos()
     ));
     let engine = Engine::open_column_candidate(&path).unwrap();
+    // This fixture publishes its own cold blocks and depends on their layout.
+    engine.stop_column_maintenance_for_test();
     let mut session = engine.session();
     let run = |session: &mut crate::engine::Session, sql: &str| {
         session
@@ -236,7 +238,9 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
                     break;
                 }
                 None => std::thread::sleep(std::time::Duration::from_millis(10)),
-                Some(_) => panic!("unexpected seal outcome"),
+                Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                    panic!("unexpected seal outcome: {error}")
+                }
             }
         }
         assert!(sealed);
@@ -335,6 +339,94 @@ fn cold_multikey_runtime_filter_matches_disabled_scan() {
     assert_eq!(actual, baseline);
     assert!(enabled.rf_in_ops > 0, "{enabled:?}");
     println!("column RF: 10001 build keys, matching rows=10001");
+    let probe_schema = {
+        let snapshot = db.begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let _access = view.column_access();
+        view.schema("default.r18_many_probe").unwrap()
+    };
+    for _ in 0..8 {
+        let mut sealed = false;
+        for _ in 0..100 {
+            match column_layout::try_auto_seal_table(
+                db,
+                0,
+                probe_schema.id.unwrap(),
+                &probe_schema.primary,
+                1,
+                65536,
+                column_layout::SealBudget {
+                    max_rows: 1000,
+                    max_bytes: 1024 * 1024,
+                    max_blocks: 32,
+                },
+            )
+            .unwrap()
+            {
+                Some(CommitOutcome::Committed(_)) => {
+                    sealed = true;
+                    break;
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Some(CommitOutcome::Rejected(error) | CommitOutcome::Unknown(error)) => {
+                    panic!("unexpected seal outcome: {error}")
+                }
+            }
+        }
+        assert!(sealed);
+    }
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let _access = view.column_access();
+    let cancel = AtomicBool::new(false);
+    reset_stats();
+    let physical = view
+        .join_cold_rows_hint("default.r18_cold", &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(physical > 0 && physical <= 3000);
+    let other = view
+        .join_cold_rows_hint("default.r18_many_probe", &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(physical < other, "{physical} >= {other}");
+    assert_eq!(snapshot_stats().columns_read, 0);
+    BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
+    assert_eq!(
+        run(
+            &mut session,
+            "SELECT COUNT(*) FROM r18_cold p JOIN r18_many_probe q ON p.k=q.k"
+        )
+        .rows,
+        vec![vec![Cell::Int(3000)]]
+    );
+    assert_eq!(
+        BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone()),
+        [(0, 2, false)]
+    );
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert!(
+        view.join_cold_rows_hint("default.r18_cold", &cancel)
+            .is_err()
+    );
+    cancel.store(false, std::sync::atomic::Ordering::Release);
+    run(&mut session, "UPDATE r18_cold SET k=9001 WHERE id=1");
+    run(&mut session, "DELETE FROM r18_cold WHERE id=2");
+    run(
+        &mut session,
+        "INSERT INTO r18_cold VALUES(3001,9001,'key','hot','2030-01-01',1)",
+    );
+    assert_eq!(
+        view.join_cold_rows_hint("default.r18_cold", &cancel)
+            .unwrap(),
+        Some(physical)
+    );
+    assert_eq!(
+        run(&mut session, "SELECT COUNT(*) FROM r18_cold WHERE k=9001").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    drop(_access);
+    drop(snapshot);
     drop(session);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();

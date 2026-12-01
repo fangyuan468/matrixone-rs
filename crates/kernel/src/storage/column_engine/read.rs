@@ -1749,10 +1749,9 @@ fn parallel_aggregate_cold_attempt<
     predicate: Option<&P>,
     retry: &mut bool,
 ) -> Result<Option<R::State>> {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
+    #[cfg(test)]
+    use std::sync::{Mutex, atomic::AtomicUsize};
+    use std::sync::{atomic::Ordering, mpsc};
     let catalog = match super::column_catalog::catalog_snapshot(view.snapshot(), tenant, table) {
         Ok(catalog) => catalog,
         Err(_) => {
@@ -1805,248 +1804,276 @@ fn parallel_aggregate_cold_attempt<
     let mut max_threads = 0usize;
     #[cfg(test)]
     let mut max_productive_threads = 0usize;
-    loop {
-        check_cancel(cancel)?;
-        let mut blocks = Vec::new();
-        let mut metadata_bytes = 0usize;
-        for _ in 0..workers {
-            let page = match pages.next_page(1) {
-                Ok(page) => page,
-                Err(error) => {
-                    #[cfg(test)]
-                    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
-                        eprintln!("aggregate catalog page error: {error:?}");
-                    }
-                    #[cfg(not(test))]
-                    let _ = error;
-                    return Ok(None);
-                }
-            };
-            let Some(block) = page.into_iter().next() else {
-                break;
-            };
-            let size = match super::column_catalog::encoded_block_bytes(&block) {
-                Ok(size) => size,
-                Err(error) => {
-                    #[cfg(test)]
-                    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
-                        eprintln!("aggregate metadata size error: {error:?}");
-                    }
-                    #[cfg(not(test))]
-                    let _ = error;
-                    return Ok(None);
-                }
-            };
-            metadata_bytes = metadata_bytes.saturating_add(size.saturating_mul(4));
+    // A wave has at most one block per worker.  Workers live only for this
+    // attempt; dropping the senders on any return wakes them before scope joins.
+    let stop = AtomicBool::new(false);
+    #[cfg(test)]
+    let worker_stats = Mutex::new(Vec::new());
+    #[cfg(test)]
+    let spawned = AtomicUsize::new(0);
+    #[cfg(test)]
+    let exited = AtomicUsize::new(0);
+    #[cfg(test)]
+    let processed = (0..workers)
+        .map(|_| AtomicUsize::new(0))
+        .collect::<Vec<_>>();
+    let outcome = std::thread::scope(|scope| {
+        let mut jobs = Vec::with_capacity(workers);
+        let mut replies = Vec::with_capacity(workers);
+        for _worker in 0..workers {
+            let (tx, rx) = mpsc::sync_channel(0);
+            jobs.push(tx);
+            let (result_tx, result_rx) = mpsc::channel();
+            replies.push(result_rx);
+            let (stop, projection, predicate_columns, catalog, prune) =
+                (&stop, &projection, &predicate_columns, &catalog, &prune);
             #[cfg(test)]
-            if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
-                eprintln!(
-                    "aggregate metadata workers={workers} block={} rows={} encoded={} metadata_size={size} accumulated={metadata_bytes} limit={}",
-                    block.block_id,
-                    block.rows,
-                    block.encoded_bytes,
-                    crate::types::MAX_SCAN / 8
-                );
-            }
-            if metadata_bytes > crate::types::MAX_SCAN / 8 {
-                *retry = true;
-                return Ok(None);
-            }
-            blocks.push(block);
-        }
-        if blocks.is_empty() {
-            break;
-        }
-        let next = AtomicUsize::new(0);
-        let stop = AtomicBool::new(false);
-        let results = Mutex::new(
-            std::iter::repeat_with(|| None)
-                .take(blocks.len())
-                .collect::<Vec<_>>(),
-        );
-        #[cfg(test)]
-        let worker_stats = Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..workers.min(blocks.len()) {
-                let (blocks, next, stop, results, projection, predicate_columns, catalog, prune) = (
-                    &blocks,
-                    &next,
-                    &stop,
-                    &results,
-                    &projection,
-                    &predicate_columns,
-                    &catalog,
-                    &prune,
-                );
-                #[cfg(test)]
-                let worker_stats = &worker_stats;
-                scope.spawn(move || {
-                    loop {
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(block) = blocks.get(index) else {
-                            break;
-                        };
-                        if stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let mut state = reducer.new_state(group_budget);
-                        #[cfg(test)]
-                        crate::exec_guard::reset_stats();
-                        #[cfg(test)]
-                        let mut batches = 0usize;
-                        let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
-                            let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
-                            scan_rows_impl(
-                                view,
-                                tenant,
-                                table,
-                                ScanRowsRequest {
-                                    scan: ScanRequest {
-                                        schema,
-                                        projection,
-                                        predicate_columns,
-                                        inputs,
-                                        budget: worker_budget,
-                                        cancel,
-                                    },
-                                    private: &[],
-                                    target: None,
-                                },
-                                |block| {
-                                    Ok(prune
-                                        .iter()
-                                        .all(|p| p.may_match_block(block, &catalog.schema)))
-                                },
-                                |row| match filter.as_mut() {
-                                    Some(filter) => filter(row),
-                                    None => Ok(true),
-                                },
-                                |batch, _| {
-                                    #[cfg(test)]
-                                    {
-                                        batches += 1;
-                                    }
-                                    #[cfg(test)]
-                                    if cancel_on_worker {
-                                        cancel.store(true, Ordering::Release);
-                                    }
-                                    for index in 0..batch.rows() {
-                                        scan_checkpoint(cancel, Some(stop))?;
-                                        reducer.add_row(
-                                            &mut state,
-                                            crate::batch::RowRef::Batch(batch.row(index)),
-                                        )?;
-                                    }
-                                    Ok(true)
-                                },
-                                Some(block),
-                                Some(catalog),
-                                Some(stop),
-                                predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
-                            )
-                        };
-                        let result = if let Some(predicate) = predicate {
-                            predicate.with_filter(schema, cancel, |filter| scan(Some(filter)))
-                        } else {
-                            scan(None)
-                        }
-                        .and_then(|_| {
-                            reducer
-                                .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))?;
-                            Ok(state)
-                        });
-                        #[cfg(test)]
-                        if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
-                            eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
-                        }
-                        if result.is_err() {
-                            stop.store(true, Ordering::Release);
-                        }
-                        #[cfg(test)]
-                        worker_stats.lock().unwrap().push((
-                            crate::exec_guard::snapshot_stats(),
-                            batches,
-                            std::thread::current().id(),
-                            result.is_ok(),
-                            result.as_ref().err().map_or(0, |error| {
-                                if error.message == "column scan budget exceeded" {
-                                    8
-                                } else if error.message == "parallel aggregate budget exceeded"
-                                    || error.message == "parallel group budget exceeded"
-                                {
-                                    16
-                                } else {
-                                    0
-                                }
-                            }),
-                        ));
-                        results.lock().unwrap()[index] = Some(result);
+            let (worker_stats, exited, processed) = (&worker_stats, &exited, &processed);
+            #[cfg(test)]
+            spawned.fetch_add(1, Ordering::Relaxed);
+            scope.spawn(move || {
+                while let Ok((_index, block)) = rx.recv() {
+                    if stop.load(Ordering::Acquire) {
+                        if result_tx.send(None).is_err() { break; }
+                        continue;
                     }
-                });
-            }
-        });
-        #[cfg(test)]
-        {
-            let mut thread_ids = std::collections::HashSet::new();
-            let mut productive_ids = std::collections::HashSet::new();
-            for (stats, batches, id, success, budget_failure) in worker_stats.into_inner().unwrap()
-            {
-                PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
-                for _ in 0..stats.blocks_total {
-                    crate::exec_guard::record_block_seen();
-                }
-                for _ in 0..stats.blocks_pruned {
-                    crate::exec_guard::record_block_pruned();
-                }
-                for i in 0..stats.columns_read {
-                    crate::exec_guard::record_column_read(if i == 0 {
-                        stats.column_bytes_read
+                    #[cfg(test)]
+                    processed[_worker].fetch_add(1, Ordering::Relaxed);
+                    let mut state = reducer.new_state(group_budget);
+                    #[cfg(test)]
+                    crate::exec_guard::reset_stats();
+                    #[cfg(test)]
+                    let mut batches = 0usize;
+                    let mut scan = |mut filter: Option<&mut super::RowPredicate<'_>>| {
+                        let cold_filter = |row: &ScanRow<'_>| predicate.unwrap().matches_cold(row);
+                        scan_rows_impl(
+                            view,
+                            tenant,
+                            table,
+                            ScanRowsRequest {
+                                scan: ScanRequest {
+                                    schema,
+                                    projection,
+                                    predicate_columns,
+                                    inputs,
+                                    budget: worker_budget,
+                                    cancel,
+                                },
+                                private: &[],
+                                target: None,
+                            },
+                            |block| {
+                                Ok(prune
+                                    .iter()
+                                    .all(|p| p.may_match_block(block, &catalog.schema)))
+                            },
+                            |row| match filter.as_mut() {
+                                Some(filter) => filter(row),
+                                None => Ok(true),
+                            },
+                            |batch, _| {
+                                #[cfg(test)]
+                                {
+                                    batches += 1;
+                                }
+                                #[cfg(test)]
+                                if cancel_on_worker {
+                                    cancel.store(true, Ordering::Release);
+                                }
+                                for index in 0..batch.rows() {
+                                    scan_checkpoint(cancel, Some(stop))?;
+                                    reducer.add_row(
+                                        &mut state,
+                                        crate::batch::RowRef::Batch(batch.row(index)),
+                                    )?;
+                                }
+                                Ok(true)
+                            },
+                            Some(&block),
+                            Some(catalog),
+                            Some(stop),
+                            predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
+                        )
+                    };
+                    let result = if let Some(predicate) = predicate {
+                        predicate.with_filter(schema, cancel, |filter| scan(Some(filter)))
                     } else {
-                        0
+                        scan(None)
+                    }
+                    .and_then(|_| {
+                        reducer
+                            .validate(&state, &mut || scan_checkpoint(cancel, Some(stop)))?;
+                        Ok(state)
                     });
+                    #[cfg(test)]
+                    if let Err(error) = &result && std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                        eprintln!("aggregate diagnostic workers={workers} scan_budget={worker_budget} group_budget={group_budget} block={} rows={} encoded_bytes={} index={_index} error={error:?}", block.block_id, block.rows, block.encoded_bytes);
+                    }
+                    if result.is_err() {
+                        stop.store(true, Ordering::Release);
+                    }
+                    #[cfg(test)]
+                    worker_stats.lock().unwrap().push((
+                        crate::exec_guard::snapshot_stats(),
+                        batches,
+                        std::thread::current().id(),
+                        result.is_ok(),
+                        result.as_ref().err().map_or(0, |error| {
+                            if error.message == "column scan budget exceeded" {
+                                8
+                            } else if error.message == "parallel aggregate budget exceeded"
+                                || error.message == "parallel group budget exceeded"
+                            {
+                                16
+                            } else {
+                                0
+                            }
+                        }),
+                    ));
+                    drop(block);
+                    if result_tx.send(Some(result)).is_err() { break; }
                 }
-                crate::exec_guard::record_batch_agg_batches(batches);
-                thread_ids.insert(id);
-                if success && batches > 0 {
-                    productive_ids.insert(id);
-                }
-            }
-            max_threads = max_threads.max(thread_ids.len());
-            max_productive_threads = max_productive_threads.max(productive_ids.len());
-            PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
+                #[cfg(test)]
+                exited.fetch_add(1, Ordering::Relaxed);
+            });
         }
-        if stop.load(Ordering::Acquire) {
+        loop {
             check_cancel(cancel)?;
-            *retry = retryable_parallel_errors(&results.lock().unwrap());
-            return Ok(None);
-        }
-        for result in results.into_inner().unwrap() {
-            let Some(Ok(state)) = result else {
-                return Ok(None);
-            };
-            if let Err(error) = reducer.merge(&mut total, state) {
+            let mut blocks = Vec::new();
+            let mut metadata_bytes = 0usize;
+            for _ in 0..workers {
+                let page = match pages.next_page(1) {
+                    Ok(page) => page,
+                    Err(error) => {
+                        #[cfg(test)]
+                        if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                            eprintln!("aggregate catalog page error: {error:?}");
+                        }
+                        #[cfg(not(test))]
+                        let _ = error;
+                        return Ok(None);
+                    }
+                };
+                let Some(block) = page.into_iter().next() else {
+                    break;
+                };
+                let size = match super::column_catalog::encoded_block_bytes(&block) {
+                    Ok(size) => size,
+                    Err(error) => {
+                        #[cfg(test)]
+                        if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                            eprintln!("aggregate metadata size error: {error:?}");
+                        }
+                        #[cfg(not(test))]
+                        let _ = error;
+                        return Ok(None);
+                    }
+                };
+                metadata_bytes = metadata_bytes.saturating_add(size.saturating_mul(4));
                 #[cfg(test)]
                 if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
-                    eprintln!("aggregate merge error: {error:?}");
+                    eprintln!(
+                        "aggregate metadata workers={workers} block={} rows={} encoded={} metadata_size={size} accumulated={metadata_bytes} limit={}",
+                        block.block_id,
+                        block.rows,
+                        block.encoded_bytes,
+                        crate::types::MAX_SCAN / 8
+                    );
                 }
-                #[cfg(not(test))]
-                let _ = error;
+                if metadata_bytes > crate::types::MAX_SCAN / 8 {
+                    *retry = true;
+                    return Ok(None);
+                }
+                blocks.push(block);
+            }
+            if blocks.is_empty() {
+                break;
+            }
+            let count = blocks.len();
+            for (index, block) in blocks.into_iter().enumerate() {
+                jobs[index]
+                    .send((index, block))
+                    .expect("aggregate worker exited");
+            }
+            let results = replies
+                .iter()
+                .take(count)
+                .map(|reply| reply.recv().expect("aggregate worker exited"))
+                .collect::<Vec<_>>();
+            #[cfg(test)]
+            {
+                let mut thread_ids = std::collections::HashSet::new();
+                let mut productive_ids = std::collections::HashSet::new();
+                for (stats, batches, id, success, budget_failure) in
+                    std::mem::take(&mut *worker_stats.lock().unwrap())
+                {
+                    PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | budget_failure));
+                    for _ in 0..stats.blocks_total {
+                        crate::exec_guard::record_block_seen();
+                    }
+                    for _ in 0..stats.blocks_pruned {
+                        crate::exec_guard::record_block_pruned();
+                    }
+                    for i in 0..stats.columns_read {
+                        crate::exec_guard::record_column_read(if i == 0 {
+                            stats.column_bytes_read
+                        } else {
+                            0
+                        });
+                    }
+                    crate::exec_guard::record_batch_agg_batches(batches);
+                    thread_ids.insert(id);
+                    if success && batches > 0 {
+                        productive_ids.insert(id);
+                    }
+                }
+                max_threads = max_threads.max(thread_ids.len());
+                max_productive_threads = max_productive_threads.max(productive_ids.len());
+                PARALLEL_COUNT_THREADS.with(|slot| slot.set(slot.get().max(max_threads)));
+            }
+            if stop.load(Ordering::Acquire) {
+                check_cancel(cancel)?;
+                *retry = retryable_parallel_errors(&results);
                 return Ok(None);
             }
+            for result in results {
+                let Some(Ok(state)) = result else {
+                    return Ok(None);
+                };
+                if let Err(error) = reducer.merge(&mut total, state) {
+                    #[cfg(test)]
+                    if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                        eprintln!("aggregate merge error: {error:?}");
+                    }
+                    #[cfg(not(test))]
+                    let _ = error;
+                    return Ok(None);
+                }
+            }
         }
-    }
+        #[cfg(test)]
+        PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
+        #[cfg(test)]
+        PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.set(max_productive_threads));
+        Ok(Some(total))
+    });
     #[cfg(test)]
-    PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(max_threads));
-    #[cfg(test)]
-    PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.set(max_productive_threads));
-    Ok(Some(total))
+    PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| {
+        slot.borrow_mut().push((
+            spawned.load(Ordering::Relaxed),
+            exited.load(Ordering::Relaxed),
+            processed
+                .iter()
+                .map(|n| n.load(Ordering::Relaxed))
+                .collect(),
+        ))
+    });
+    outcome
 }
 
 #[cfg(test)]
 thread_local! {
+    static PARALLEL_AGGREGATE_ATTEMPTS: std::cell::RefCell<Vec<(usize, usize, Vec<usize>)>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static PARALLEL_OUTCOME: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_COMPLETED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_AGGREGATE_PRODUCTIVE_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2920,6 +2947,8 @@ mod authoritative_tests {
                 .as_nanos()
         ));
         let engine = Engine::open_column_candidate(&path).unwrap();
+        // This fixture sizes the cold blocks explicitly after loading the rows.
+        engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         let sql = |session: &mut crate::engine::Session, statement: &str| {
             PARALLEL_OUTCOME.with(|slot| slot.set(0));
@@ -3038,11 +3067,13 @@ mod authoritative_tests {
         let cold_blocks = catalog.block_count;
         let mut pages = catalog.block_pages();
         let mut large_blocks = 0usize;
+        let mut cold_rows = 0usize;
         loop {
             let page = pages.next_page(1).unwrap();
             let Some(block) = page.into_iter().next() else {
                 break;
             };
+            cold_rows += block.rows as usize;
             if block.rows == 4096 {
                 large_blocks += 1;
                 eprintln!(
@@ -3064,6 +3095,60 @@ mod authoritative_tests {
         )
         .unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
+        // Exercise a partial final wave and verify the actual lifetime of this
+        // attempt's workers, independently of scheduler stack samples.
+        let worker_count = (2..=16)
+            .find(|n| !(cold_blocks as usize).is_multiple_of(*n))
+            .unwrap();
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
+        let state = parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &inputs,
+            &cancel,
+            worker_count,
+            &[],
+            &super::rocks_scan_tests::TestReducer,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(state.0, cold_rows);
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| {
+            let attempts = slot.borrow();
+            assert_eq!(attempts.len(), 1);
+            let (spawned, exited, blocks) = &attempts[0];
+            assert_eq!((*spawned, *exited), (worker_count, worker_count));
+            assert_eq!(blocks.iter().sum::<usize>(), cold_blocks as usize);
+            assert!(blocks.iter().any(|count| *count > 1));
+            assert_ne!(blocks.iter().min(), blocks.iter().max());
+            eprintln!("cold worker lifecycle: spawned={spawned} exited={exited} blocks={blocks:?}");
+        });
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
+        let cancelled = parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
+            &read,
+            0,
+            schema.id.unwrap(),
+            &schema,
+            &inputs,
+            &cancel,
+            2,
+            &[],
+            &super::rocks_scan_tests::TestReducer,
+            None,
+        )
+        .unwrap_err();
+        PARALLEL_COUNT_CANCEL.with(|slot| slot.set(false));
+        assert_eq!(cancelled.code, 1317);
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| {
+            let attempts = slot.borrow();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+        });
+        cancel.store(false, Ordering::Release);
         PARALLEL_COUNT_CANCEL.with(|slot| slot.set(true));
         let cancelled = parallel_count_cold(
             &read,
@@ -3099,6 +3184,29 @@ mod authoritative_tests {
                 begin_seq: 1,
             }],
         );
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
+        assert!(
+            parallel_aggregate_cold::<crate::query::ParallelPredicate, _>(
+                &read,
+                0,
+                schema.id.unwrap(),
+                &schema,
+                &damaged,
+                &cancel,
+                2,
+                &[],
+                &super::rocks_scan_tests::TestReducer,
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
+        PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| {
+            let attempts = slot.borrow();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!((attempts[0].0, attempts[0].1), (2, 2));
+        });
+        assert!(!cancel.load(Ordering::Acquire));
         // The later block fails first while the first worker is in the scan.
         // The serial scan must still expose the earlier block's different error.
         PARALLEL_COUNT_HOLD_FIRST.with(|slot| slot.set(true));
@@ -3524,9 +3632,24 @@ mod authoritative_tests {
             PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
             reset_stats();
+            PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
             let started = std::time::Instant::now();
             let parallel = sql(&mut session, statement);
             let parallel_elapsed = started.elapsed();
+            if statement.starts_with("SELECT a,b,COUNT(*),SUM(id)")
+                && requested >= 2
+                && std::thread::available_parallelism().unwrap().get() >= 2
+            {
+                PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| {
+                    let attempts = slot.borrow();
+                    assert!(!attempts.is_empty());
+                    for (spawned, exited, _) in attempts.iter() {
+                        assert!(*spawned <= requested);
+                        assert_eq!(spawned, exited);
+                    }
+                    assert!(attempts.last().unwrap().2.iter().any(|count| *count > 1));
+                });
+            }
             let threads = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
             let parallel_stats = snapshot_stats();
             let parallel_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
@@ -5023,12 +5146,46 @@ mod join_diag_tests {
         };
         let (reference, off) = run(false, false);
         assert!(off.is_empty());
-        let (row_results, row) = run(true, false);
-        let (batch_results, batch) = run(true, true);
+        let (row_results, row_events) = run(true, false);
+        let (batch_results, batch_events) = run(true, true);
         assert_eq!(reference, row_results);
         assert_eq!(reference, batch_results);
+        let probes = |events: &[serde_json::Value]| {
+            let admissions: Vec<_> = events
+                .iter()
+                .filter(|d| d["event"] == "join_side_admission")
+                .collect();
+            let attempts: Vec<_> = events
+                .iter()
+                .filter(|d| d["event"] == "join_build_attempt")
+                .collect();
+            let probes: Vec<_> = events.iter().filter(|d| d.get("mode").is_some()).collect();
+            assert_eq!(
+                (admissions.len(), attempts.len(), probes.len()),
+                (5, 5, 5),
+                "{events:?}"
+            );
+            for (index, group) in events.chunks(3).enumerate() {
+                assert_eq!(group.len(), 3, "{events:?}");
+                let side = ["right", "right", "left", "right", "right"][index];
+                assert_eq!(group[0]["event"], "join_side_admission");
+                assert_eq!(group[0]["node"], serde_json::json!([0, 2]));
+                assert_eq!(group[0]["initial_side"], side);
+                assert_eq!(group[1]["event"], "join_build_attempt");
+                assert_eq!(group[1]["node"], group[0]["node"]);
+                assert_eq!(group[1]["attempt"], 1);
+                assert_eq!(group[1]["side"], side);
+                assert_eq!(group[1]["carrier"], "rows");
+                assert_eq!(
+                    group[2]["mode"],
+                    ["inner", "left", "right", "full", "left"][index]
+                );
+            }
+            probes.into_iter().cloned().collect::<Vec<_>>()
+        };
+        let row = probes(&row_events);
+        let batch = probes(&batch_events);
         for diagnostics in [&row, &batch] {
-            assert_eq!(diagnostics.len(), 5, "{diagnostics:?}");
             for (index, diag) in diagnostics[..4].iter().enumerate() {
                 assert_eq!(diag.as_object().unwrap().len(), 10);
                 assert_eq!(diag["mode"], ["inner", "left", "right", "full"][index]);

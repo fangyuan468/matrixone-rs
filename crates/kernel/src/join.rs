@@ -53,6 +53,7 @@ thread_local! {
     static CASCADE_CREATED_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CASCADE_FILTER_WIDTH_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUILD_ATTEMPT_TRACE: std::cell::RefCell<Vec<(usize, usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
     static EXTERNAL_PARTITION_TRACE: std::cell::RefCell<Vec<(usize, usize, usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -509,10 +510,7 @@ fn outer_columns(sources: &[Source]) -> Vec<OuterColumn> {
 // rescanning the base tables twice. Only the statement's own predicate
 // expressions are collected — subquery-owned scopes resolve where they
 // belong — and correlated subqueries keep their per-row evaluation.
-fn prime_predicates(query: &Query, joined: &Schema, context: EvalContext<'_>) -> Result<()> {
-    let Some(executor) = context.subqueries else {
-        return Ok(());
-    };
+fn prime_predicates(query: &Query, joined: &Schema, context: EvalContext<'_>) -> Result<bool> {
     enum SubqueryUse {
         Rows(Query),
         Exists(Query),
@@ -555,21 +553,29 @@ fn prime_predicates(query: &Query, joined: &Schema, context: EvalContext<'_>) ->
         uses: Vec::new(),
     };
     let _ = query.visit(&mut collect);
+    let Some(executor) = context.subqueries else {
+        return Ok(collect.uses.is_empty());
+    };
+    let mut independent = true;
     for entry in collect.uses {
         match entry {
             SubqueryUse::Rows(inner) => {
-                if !executor.is_correlated(&inner, context, Some(joined))? {
+                if executor.is_correlated(&inner, context, Some(joined))? {
+                    independent = false;
+                } else {
                     executor.rows(&inner, context, Some(joined), &[])?;
                 }
             }
             SubqueryUse::Exists(inner) => {
-                if !executor.is_correlated(&inner, context, Some(joined))? {
+                if executor.is_correlated(&inner, context, Some(joined))? {
+                    independent = false;
+                } else {
                     executor.exists(&inner, context, Some(joined), &[])?;
                 }
             }
         }
     }
-    Ok(())
+    Ok(independent)
 }
 #[derive(Clone, Copy)]
 enum Mode {
@@ -2763,7 +2769,11 @@ pub(crate) fn batch_hash_key(
 
 // Batch execution may not reorder volatile or correlated predicates.
 fn simple_batch_predicate(expr: &Expr) -> bool {
-    struct Simple;
+    simple_replay_predicate(expr, false)
+}
+
+fn simple_replay_predicate(expr: &Expr, typed_literals: bool) -> bool {
+    struct Simple(bool);
     impl Visitor for Simple {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
@@ -2774,6 +2784,7 @@ fn simple_batch_predicate(expr: &Expr) -> bool {
                 | Expr::Like { .. }
                 | Expr::IsNull(_)
                 | Expr::IsNotNull(_) => ControlFlow::Continue(()),
+                Expr::TypedString { .. } if self.0 => ControlFlow::Continue(()),
                 Expr::BinaryOp {
                     op:
                         BinaryOperator::And
@@ -2790,7 +2801,7 @@ fn simple_batch_predicate(expr: &Expr) -> bool {
             }
         }
     }
-    expr.visit(&mut Simple).is_continue()
+    expr.visit(&mut Simple(typed_literals)).is_continue()
 }
 
 // Leaf predicates address compacted join columns, whereas a storage batch
@@ -2852,6 +2863,165 @@ fn batchable_subtree(node: &Node, inputs: &[Input<'_>]) -> bool {
                 && batchable_subtree(right, inputs)
         }
         _ => false,
+    }
+}
+
+fn replayable_subtree(node: &Node, inputs: &[Input<'_>], view: &View<'_>) -> Result<bool> {
+    fn safe(node: &Node, inputs: &[Input<'_>]) -> bool {
+        match &node.kind {
+            NodeKind::Leaf {
+                index, predicate, ..
+            } => {
+                matches!(inputs[*index], Input::Stored(_, false))
+                    && predicate
+                        .as_deref()
+                        .is_none_or(|p| simple_replay_predicate(p, true))
+            }
+            NodeKind::Join {
+                left,
+                right,
+                mode: Mode::Inner,
+                condition,
+            } => {
+                condition
+                    .as_deref()
+                    .is_none_or(|p| simple_replay_predicate(p, true))
+                    && safe(left, inputs)
+                    && safe(right, inputs)
+            }
+            _ => false,
+        }
+    }
+    if !safe(node, inputs) {
+        return Ok(false);
+    }
+    for input in &inputs[node.start..node.end] {
+        let Input::Stored(name, false) = input else {
+            return Ok(false);
+        };
+        if view.temporary(name)?.is_some() || view.virtual_system_table(name)?.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// This subtree is executed once, not replayed. Limit the additional fallback
+// to stored INNER trees with a pushed, independent grouped positive IN/HAVING
+// predicate and otherwise simple predicates. The subquery owner checks correlation.
+fn independent_in_build_subtree(
+    node: &Node,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<bool> {
+    fn inspect(
+        node: &Node,
+        inputs: &[Input<'_>],
+        sources: &[Source],
+        view: &View<'_>,
+        context: EvalContext<'_>,
+    ) -> Result<Option<bool>> {
+        match &node.kind {
+            NodeKind::Leaf {
+                index, predicate, ..
+            } => {
+                let Input::Stored(name, false) = &inputs[*index] else {
+                    return Ok(None);
+                };
+                if view.temporary(name)?.is_some() || view.virtual_system_table(name)?.is_some() {
+                    return Ok(None);
+                }
+                let mut found = false;
+                let mut parts = Vec::new();
+                if let Some(predicate) = predicate.as_deref() {
+                    conjuncts(predicate, &mut parts);
+                }
+                for part in parts {
+                    if simple_replay_predicate(part, true) {
+                        continue;
+                    }
+                    let Expr::InSubquery {
+                        subquery,
+                        negated: false,
+                        ..
+                    } = part
+                    else {
+                        return Ok(None);
+                    };
+                    let SetExpr::Select(select) = subquery.body.as_ref() else {
+                        return Ok(None);
+                    };
+                    if select.having.is_none()
+                        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty())
+                        || crate::expr::CompiledFilter::independent_in_prefilter(
+                            part,
+                            &schema(&sources[*index..*index + 1]),
+                            context,
+                            None,
+                        )
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
+                    found = true;
+                }
+                Ok(Some(found))
+            }
+            NodeKind::Join {
+                left,
+                right,
+                mode: Mode::Inner,
+                condition,
+            } => {
+                if !condition
+                    .as_deref()
+                    .is_none_or(|p| simple_replay_predicate(p, true))
+                {
+                    return Ok(None);
+                }
+                let left = inspect(left, inputs, sources, view, context)?;
+                let right = inspect(right, inputs, sources, view, context)?;
+                Ok(left.zip(right).map(|(left, right)| left || right))
+            }
+            _ => Ok(None),
+        }
+    }
+    Ok(inspect(node, inputs, sources, view, context)? == Some(true))
+}
+
+// This is a direction heuristic, not a bound: many-to-many joins can produce
+// more than either input, and a cold directory may omit hot rows or contain
+// obsolete versions. Never use it to admit memory or as exact ScanStats.
+fn join_side_rows_estimate(
+    node: &Node,
+    inputs: &[Input<'_>],
+    stats: &[Option<ScanStats>],
+    view: &View<'_>,
+    cancel: &AtomicBool,
+) -> Result<Option<u64>> {
+    match &node.kind {
+        NodeKind::Leaf { index, .. } => {
+            if let Some(stats) = stats[*index].filter(|s| s.complete) {
+                return Ok(Some(stats.rows));
+            }
+            let Input::Stored(name, false) = &inputs[*index] else {
+                return Ok(None);
+            };
+            view.join_cold_rows_hint(name, cancel)
+        }
+        NodeKind::Join {
+            left,
+            right,
+            mode: Mode::Inner,
+            ..
+        } => {
+            let l = join_side_rows_estimate(left, inputs, stats, view, cancel)?;
+            let r = join_side_rows_estimate(right, inputs, stats, view, cancel)?;
+            Ok(l.zip(r).map(|(l, r)| l.max(r)))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -3798,6 +3968,7 @@ fn execute_node(
     cancel: &AtomicBool,
     depth: usize,
     cache_candidate_scans: bool,
+    independent_subqueries: bool,
     retry_filtered_primary: bool,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
@@ -3819,6 +3990,7 @@ fn execute_node(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             retry_filtered_primary,
             execute_derived,
             execute_system,
@@ -3840,6 +4012,7 @@ fn execute_node(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             retry_filtered_primary,
             execute_derived,
             execute_system,
@@ -3864,6 +4037,7 @@ fn execute_node_impl<const DIAG: bool>(
     cancel: &AtomicBool,
     depth: usize,
     cache_candidate_scans: bool,
+    independent_subqueries: bool,
     retry_filtered_primary: bool,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
@@ -4179,21 +4353,16 @@ fn execute_node_impl<const DIAG: bool>(
                     _ => (true, false),
                 }
             }
-            (Some(left), Some(right)) if left.complete => {
+            (Some(left), Some(right)) if left.complete && right.complete => {
                 let weighted =
                     |stats: ScanStats| stats.rows as f64 * (stats.bytes as f64).powf(0.1);
                 (weighted(left) >= weighted(right), false)
             }
-            (None, Some(right_stats))
-                if !right_stats.complete
-                    && matches!(mode, Mode::Inner)
-                    && (cache_candidate_scans || context.candidate_primary_in.is_some()) =>
-            {
-                // A filtered join subtree may fit even when its next stored
-                // input does not. Try the original build first, then the
-                // subtree under the same cap before resorting to spill.
-                (true, true)
-            }
+            // A truncated scan is only an observation, not the size of that
+            // input. Prefer one bounded attempt on the completely measured
+            // leaf without comparing it with the other leaf's lower bound.
+            (Some(left), Some(right)) if left.complete && !right.complete => (false, false),
+            (Some(left), Some(right)) if !left.complete && right.complete => (true, false),
             (None, Some(right_stats))
                 if right_stats.complete
                     && !build_within_budget(right, inputs, scan_stats, sources) =>
@@ -4226,6 +4395,57 @@ fn execute_node_impl<const DIAG: bool>(
     } else {
         (true, false)
     };
+    let replayable = matches!(mode, Mode::Inner)
+        && hash.is_some()
+        && matches!(view, View::Read(..))
+        && context.outer.is_none()
+        && condition
+            .as_deref()
+            .is_none_or(|p| simple_replay_predicate(p, true))
+        && replayable_subtree(left, inputs, view)?
+        && replayable_subtree(right, inputs, view)?;
+    let mut cold_hint = None;
+    if replayable
+        && !retry_left
+        && filtered_stored_leaf(left, inputs).is_some()
+        && filtered_stored_leaf(left, inputs) == filtered_stored_leaf(right, inputs)
+        && let (Some(li), Some(ri)) = (stored_leaf(left, inputs), stored_leaf(right, inputs))
+        && !(scan_stats[li].is_some_and(|s| s.complete)
+            && scan_stats[ri].is_some_and(|s| s.complete))
+        && let (Input::Stored(ln, false), Input::Stored(rn, false)) = (&inputs[li], &inputs[ri])
+        && let (Some(l), Some(r)) = (
+            view.join_cold_rows_hint(ln, cancel)?,
+            view.join_cold_rows_hint(rn, cancel)?,
+        )
+        && l != r
+    {
+        cold_hint = Some((l, r));
+        build_right = r < l;
+    }
+    let mut subtree_estimate = None;
+    if replayable
+        && (matches!(left.kind, NodeKind::Join { .. })
+            || matches!(right.kind, NodeKind::Join { .. }))
+        && let (Some(l), Some(r)) = (
+            join_side_rows_estimate(left, inputs, scan_stats, view, cancel)?,
+            join_side_rows_estimate(right, inputs, scan_stats, view, cancel)?,
+        )
+        && l != r
+    {
+        subtree_estimate = Some((l, r));
+        build_right = r < l;
+    }
+    if replayable && subtree_estimate.is_none() {
+        if matches!(right.kind, NodeKind::Join { .. })
+            && build_within_budget(left, inputs, scan_stats, sources)
+        {
+            build_right = false;
+        } else if matches!(left.kind, NodeKind::Join { .. })
+            && build_within_budget(right, inputs, scan_stats, sources)
+        {
+            build_right = true;
+        }
+    }
     #[cfg(test)]
     if matches!(right.kind, NodeKind::Join { .. })
         && DIRECT_BOUNDARY.with(|slot| {
@@ -4234,6 +4454,23 @@ fn execute_node_impl<const DIAG: bool>(
         })
     {
         build_right = false;
+    }
+    if DIAG {
+        let leaf_stats = |child: &Node| {
+            stored_leaf(child, inputs)
+                .and_then(|i| scan_stats[i])
+                .map(|s| serde_json::json!({"rows":s.rows,"bytes":s.bytes,"complete":s.complete}))
+        };
+        let aliases = |child: &Node| {
+            sources[child.start..child.end]
+                .iter()
+                .map(|s| s.alias.as_str())
+                .collect::<Vec<_>>()
+        };
+        eprintln!(
+            "{}",
+            serde_json::json!({"event":"join_side_admission", "node":[node.start,node.end], "left":aliases(left), "right":aliases(right), "left_stats":leaf_stats(left), "right_stats":leaf_stats(right), "cold_physical_rows_hint":cold_hint, "subtree_rows_estimate":subtree_estimate, "initial_side":if build_right {"right"} else {"left"}, "replayable":replayable, "legacy_retry_left":retry_left, "primary_fallback":retry_filtered_primary})
+        );
     }
     let (mut build_node, mut probe_node) = if build_right {
         (right, left)
@@ -4459,6 +4696,7 @@ fn execute_node_impl<const DIAG: bool>(
                 cancel,
                 depth,
                 cache_candidate_scans,
+                independent_subqueries,
                 false,
                 execute_derived,
                 execute_system,
@@ -4490,6 +4728,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,
@@ -4660,6 +4899,15 @@ fn execute_node_impl<const DIAG: bool>(
     let build_limit = join_build_limit()?;
     let mut build_overflow = false;
     let mut build_workspace = 0usize;
+    let mut build_spill: Option<external::BuildSpill> = None;
+    #[cfg(test)]
+    BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().push((node.start, node.end, build_right)));
+    if DIAG {
+        eprintln!(
+            "{}",
+            serde_json::json!({"event":"join_build_attempt", "node":[node.start,node.end], "attempt":1, "side":if build_right {"right"} else {"left"}, "carrier":"rows", "budget":build_limit, "primary_fallback":retry_filtered_primary})
+        );
+    }
     execute_node(
         false,
         build_node,
@@ -4669,6 +4917,7 @@ fn execute_node_impl<const DIAG: bool>(
         cancel,
         depth,
         cache_candidate_scans,
+        independent_subqueries,
         false,
         execute_derived,
         execute_system,
@@ -4681,9 +4930,23 @@ fn execute_node_impl<const DIAG: bool>(
         &mut |(_, row)| {
             if let Some(plan) = &hash {
                 let columns = if build_right { &plan.right } else { &plan.left };
+                if let Some(spill) = &mut build_spill {
+                    spill.write(&row, columns, cancel)?;
+                    return Ok(true);
+                }
                 let charge = hash_row_charge(&row, columns);
                 if charge > build_limit.saturating_sub(build_workspace) {
                     build_overflow = true;
+                    if matches!(build_node.kind, NodeKind::Join { .. }) {
+                        let mut spill = external::BuildSpill::new(context, build_right);
+                        for buffered in build_rows.drain(..) {
+                            spill.write(&buffered, columns, cancel)?;
+                        }
+                        build_rows = Vec::new();
+                        spill.write(&row, columns, cancel)?;
+                        build_spill = Some(spill);
+                        return Ok(true);
+                    }
                     return Ok(false);
                 }
                 build_workspace += charge;
@@ -4699,14 +4962,65 @@ fn execute_node_impl<const DIAG: bool>(
             Ok(true)
         },
     )?;
-    if build_overflow && retry_left {
-        build_rows.clear();
+    // Preserve the pre-existing fixed-left retry, including its write-view and
+    // filtered-primary paths. The additional symmetric retry is read-only and
+    // must not run again when the primary fallback re-enters this node.
+    let retry_unexecuted_subtree = build_overflow
+        && build_right
+        && matches!(mode, Mode::Inner)
+        && hash.is_some()
+        && matches!(view, View::Read(..))
+        && context.outer.is_none()
+        && !retry_filtered_primary
+        && matches!(build_node.kind, NodeKind::Leaf { .. })
+        && matches!(probe_node.kind, NodeKind::Join { .. })
+        && condition
+            .as_deref()
+            .is_none_or(|p| simple_replay_predicate(p, true))
+        && replayable_subtree(build_node, inputs, view)?
+        && ((replayable
+            && (cache_candidate_scans || context.candidate_primary_in.is_some())
+            && independent_subqueries
+            && stored_leaf(build_node, inputs)
+                .and_then(|index| scan_stats[index])
+                .is_some_and(|stats| !stats.complete))
+            || independent_in_build_subtree(probe_node, inputs, sources, view, context)?);
+    let retried = retry_unexecuted_subtree
+        || (build_overflow
+            && matches!(build_node.kind, NodeKind::Leaf { .. })
+            && matches!(probe_node.kind, NodeKind::Leaf { .. })
+            && context.outer.is_none()
+            && condition
+                .as_deref()
+                .is_none_or(|p| simple_replay_predicate(p, true))
+            && replayable_subtree(build_node, inputs, view)?
+            && replayable_subtree(probe_node, inputs, view)?
+            && (retry_left || (replayable && !retry_filtered_primary)));
+    if retried {
+        // clear() retains the potentially large first-side allocation.
+        build_rows = Vec::new();
         build_bytes = 0;
         build_workspace = 0;
-        build_right = false;
-        build_node = left;
-        probe_node = right;
+        build_right = if retry_left || retry_unexecuted_subtree {
+            false
+        } else {
+            !build_right
+        };
+        (build_node, probe_node) = if build_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
         build_overflow = false;
+        #[cfg(test)]
+        BUILD_ATTEMPT_TRACE
+            .with(|trace| trace.borrow_mut().push((node.start, node.end, build_right)));
+        if DIAG {
+            eprintln!(
+                "{}",
+                serde_json::json!({"event":"join_build_attempt", "node":[node.start,node.end], "attempt":2, "side":if build_right {"right"} else {"left"}, "carrier":"rows", "budget":build_limit, "legacy":retry_left, "unexecuted_subtree":retry_unexecuted_subtree})
+            );
+        }
         execute_node(
             false,
             build_node,
@@ -4716,6 +5030,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,
@@ -4726,11 +5041,35 @@ fn execute_node_impl<const DIAG: bool>(
             pair_bytes,
             &routed_filters(inherited_filters, build_node),
             &mut |(_, row)| {
-                let charge = hash
-                    .as_ref()
-                    .map_or_else(|| row_size(&row), |plan| hash_row_charge(&row, &plan.left));
+                if let Some(spill) = &mut build_spill {
+                    let plan = hash.as_ref().expect("subtree spill requires hash keys");
+                    spill.write(
+                        &row,
+                        if build_right { &plan.right } else { &plan.left },
+                        cancel,
+                    )?;
+                    return Ok(true);
+                }
+                let charge = hash.as_ref().map_or_else(
+                    || row_size(&row),
+                    |plan| {
+                        hash_row_charge(&row, if build_right { &plan.right } else { &plan.left })
+                    },
+                );
                 if charge > build_limit.saturating_sub(build_workspace) {
                     build_overflow = true;
+                    if retry_unexecuted_subtree {
+                        let plan = hash.as_ref().expect("subtree spill requires hash keys");
+                        let columns = if build_right { &plan.right } else { &plan.left };
+                        let mut spill = external::BuildSpill::new(context, build_right);
+                        for buffered in build_rows.drain(..) {
+                            spill.write(&buffered, columns, cancel)?;
+                        }
+                        build_rows = Vec::new();
+                        spill.write(&row, columns, cancel)?;
+                        build_spill = Some(spill);
+                        return Ok(true);
+                    }
                     return Ok(false);
                 }
                 build_workspace += charge;
@@ -4747,6 +5086,7 @@ fn execute_node_impl<const DIAG: bool>(
     // A large filtered primary target spills both complete projections. Retry
     // this node once with streaming primary lookups before using external JOIN.
     if build_overflow
+        && build_spill.is_none()
         && !retry_filtered_primary
         && let Some(primary) = hash
             .as_ref()
@@ -4765,6 +5105,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             true,
             execute_derived,
             execute_system,
@@ -4872,6 +5213,7 @@ fn execute_node_impl<const DIAG: bool>(
                 cancel,
                 depth,
                 cache_candidate_scans,
+                independent_subqueries,
                 execute_derived,
                 execute_system,
                 inputs,
@@ -4880,6 +5222,7 @@ fn execute_node_impl<const DIAG: bool>(
                 pairs,
                 pair_bytes,
                 inherited_filters,
+                build_spill,
                 &pair,
                 &mut send,
             )?;
@@ -4903,6 +5246,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             execute_derived,
             execute_system,
             inputs,
@@ -4911,6 +5255,7 @@ fn execute_node_impl<const DIAG: bool>(
             pairs,
             pair_bytes,
             inherited_filters,
+            build_spill,
             &pair,
             emit,
         );
@@ -5726,6 +6071,7 @@ fn execute_node_impl<const DIAG: bool>(
                     cancel,
                     depth,
                     cache_candidate_scans,
+                    independent_subqueries,
                     false,
                     execute_derived,
                     execute_system,
@@ -5799,6 +6145,7 @@ fn execute_node_impl<const DIAG: bool>(
                     cancel,
                     depth,
                     cache_candidate_scans,
+                    independent_subqueries,
                     false,
                     execute_derived,
                     execute_system,
@@ -5898,6 +6245,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,
@@ -5970,6 +6318,7 @@ fn execute_node_impl<const DIAG: bool>(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,
@@ -6008,6 +6357,7 @@ fn execute_node_impl<const DIAG: bool>(
         cancel,
         depth,
         cache_candidate_scans,
+        independent_subqueries,
         false,
         execute_derived,
         execute_system,
@@ -6432,10 +6782,12 @@ fn select_impl(
         scope_columns: Some(&scope_columns),
         ..context
     };
-    if !prepare {
+    let independent_subqueries = if !prepare {
         let joined = schema(&sources);
-        prime_predicates(query, &joined, context)?;
-    }
+        prime_predicates(query, &joined, context)?
+    } else {
+        false
+    };
     let mut rewritten = query.clone();
     let SetExpr::Select(original) = query.body.as_ref() else {
         unreachable!()
@@ -6868,6 +7220,7 @@ fn select_impl(
             cancel,
             depth,
             use_scan_cache,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,

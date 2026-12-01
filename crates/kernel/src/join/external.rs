@@ -52,6 +52,37 @@ struct Partitions {
     spilled: usize,
 }
 
+// A build subtree that overflows continues directly into the ordinary spill
+// owner, so an incomplete subtree is never restarted for partitioning.
+pub(super) struct BuildSpill {
+    partitions: Partitions,
+    right: bool,
+    rows: usize,
+}
+
+impl BuildSpill {
+    pub(super) fn new(context: EvalContext<'_>, right: bool) -> Self {
+        Self {
+            partitions: Partitions::new(context.spill_budget.cloned().unwrap_or_default()),
+            right,
+            rows: 0,
+        }
+    }
+
+    pub(super) fn write(
+        &mut self,
+        row: &Row,
+        columns: &[usize],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
+        self.partitions
+            .write(self.right, &hash_key(row, columns)?, row)?;
+        self.rows += 1;
+        Ok(())
+    }
+}
+
 impl Drop for Partitions {
     fn drop(&mut self) {
         for partition in self.left.iter_mut().chain(&mut self.right) {
@@ -658,6 +689,7 @@ pub(super) fn execute(
     cancel: &AtomicBool,
     depth: usize,
     cache_candidate_scans: bool,
+    independent_subqueries: bool,
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
     inputs: &[Input<'_>],
@@ -666,16 +698,27 @@ pub(super) fn execute(
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
     inherited_filters: &[&ProbePrefilter<'_>],
+    build_spill: Option<BuildSpill>,
     pair: &JoinPair<'_>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     #[cfg(test)]
     EXTERNAL_JOIN_TRACE.with(|count| count.set(count.get() + 1));
-    let budget = context.spill_budget.cloned().unwrap_or_default();
-    let mut partitions = Partitions::new(budget);
+    let (mut partitions, completed_side, completed_rows) = match build_spill {
+        Some(spill) => (spill.partitions, Some(spill.right), spill.rows),
+        None => (
+            Partitions::new(context.spill_budget.cloned().unwrap_or_default()),
+            None,
+            0,
+        ),
+    };
     let collect = join_diag_enabled();
     let mut input_rows = [0usize; 2];
     for (right_side, node, columns) in [(false, left, &hash.left), (true, right, &hash.right)] {
+        if completed_side == Some(right_side) {
+            input_rows[usize::from(right_side)] = completed_rows;
+            continue;
+        }
         execute_node(
             false,
             node,
@@ -685,6 +728,7 @@ pub(super) fn execute(
             cancel,
             depth,
             cache_candidate_scans,
+            independent_subqueries,
             false,
             execute_derived,
             execute_system,
@@ -974,6 +1018,36 @@ mod tests {
             .chain(&partitions.right)
             .map(|partition| partition.path.clone())
             .collect()
+    }
+
+    #[test]
+    fn build_spill_cancel_during_drain_removes_files_and_restores_budget() {
+        let cancel = AtomicBool::new(false);
+        let budget = SpillBudget::default();
+        budget.set(19);
+        let mut spill = BuildSpill {
+            partitions: Partitions::new(budget.clone()),
+            right: false,
+            rows: 0,
+        };
+        let paths = paths(&spill.partitions);
+        let rows = vec![vec![Cell::Int(1)]; 3];
+        let result: Result<()> = (|| {
+            for (index, row) in rows.iter().enumerate() {
+                if index == 1 {
+                    assert!(budget.get() > 19);
+                    assert!(paths.iter().any(|path| path.exists()));
+                    cancel.store(true, AtomicOrdering::Release);
+                }
+                spill.write(row, &[0], &cancel)?;
+            }
+            Ok(())
+        })();
+        assert_eq!(result.unwrap_err().code, 1317);
+        assert_eq!(spill.rows, 1);
+        drop(spill);
+        assert!(paths.iter().all(|path| !path.exists()));
+        assert_eq!(budget.get(), 19);
     }
 
     #[test]

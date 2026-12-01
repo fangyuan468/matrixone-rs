@@ -1615,6 +1615,46 @@ impl View<'_> {
         }
     }
 
+    // Physical cold rows are only a join-side hint: overlays, deletes, old
+    // versions and hot rows prevent treating this as a logical row count.
+    pub(crate) fn join_cold_rows_hint(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<u64>> {
+        let Self::Read(snapshot, _, _) = self else {
+            return Ok(None);
+        };
+        check_cancel(cancel)?;
+        let Some((tenant, schema)) = self.column_table(name)? else {
+            return Ok(None);
+        };
+        let table = schema
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+        // Keep metadata work bounded; an incomplete directory is not a count.
+        const MAX_HINT_BLOCKS: u64 = 4096;
+        if catalog.block_count == 0 || catalog.block_count > MAX_HINT_BLOCKS {
+            return Ok(None);
+        }
+        let mut pages = catalog.block_pages();
+        let mut rows = 0u64;
+        let mut blocks = 0u64;
+        loop {
+            check_cancel(cancel)?;
+            let page = pages.next_page(64).map_err(storage)?;
+            if page.is_empty() {
+                break;
+            }
+            for block in page {
+                blocks = blocks.saturating_add(1);
+                rows = rows.saturating_add(u64::from(block.rows));
+            }
+        }
+        Ok((blocks == catalog.block_count).then_some(rows))
+    }
+
     pub(crate) fn for_each_row_by_key(
         &self,
         name: &str,
