@@ -1374,6 +1374,362 @@ fn grouped_correlated_subqueries_preserve_empty_and_null_semantics() {
 }
 
 #[test]
+fn correlated_scalar_aggregates_cover_mixed_keys_and_empty_groups() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE scalar_outer(id INT,k BIGINT,k2 DECIMAL(10,2))",
+        "INSERT INTO scalar_outer VALUES(1,1,10),(2,2,20),(3,3,30),(4,NULL,40),(5,1,10)",
+        "CREATE TABLE scalar_inner(k INT,k2 INT,v INT)",
+        "INSERT INTO scalar_inner VALUES(1,10,10),(1,10,20),(2,20,NULL),(NULL,40,7)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let rows = sql(
+        &mut session,
+        "SELECT o.id,\
+         (SELECT MIN(v) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2),\
+         (SELECT MAX(v) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2),\
+         (SELECT AVG(v) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2),\
+         (SELECT SUM(v) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2),\
+         (SELECT COUNT(*) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2),\
+         (SELECT COUNT(v) FROM scalar_inner i WHERE i.k=o.k AND i.k2=o.k2) \
+         FROM scalar_outer o ORDER BY o.id",
+    )
+    .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(10),
+                Cell::Int(20),
+                Cell::Float(15.0),
+                Cell::Int(30),
+                Cell::Int(2),
+                Cell::Int(2)
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Int(1),
+                Cell::Int(0)
+            ],
+            vec![
+                Cell::Int(3),
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Int(0),
+                Cell::Int(0)
+            ],
+            vec![
+                Cell::Int(4),
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Int(0),
+                Cell::Int(0)
+            ],
+            vec![
+                Cell::Int(5),
+                Cell::Int(10),
+                Cell::Int(20),
+                Cell::Float(15.0),
+                Cell::Int(30),
+                Cell::Int(2),
+                Cell::Int(2)
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.id FROM scalar_outer o WHERE 20 > 0.2 * \
+             (SELECT AVG(i.v) FROM scalar_inner i WHERE i.k=o.k) ORDER BY o.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(5)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.id FROM scalar_outer o WHERE o.k IN \
+             (SELECT i.k FROM scalar_inner i WHERE i.k=o.k AND i.v > \
+             (SELECT 0.5*SUM(j.v) FROM scalar_inner j WHERE j.k=i.k)) ORDER BY o.id",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(5)]]
+    );
+    sql(&mut session, "DELETE FROM scalar_inner");
+    assert_eq!(
+        sql(&mut session, "SELECT (SELECT COUNT(*) FROM scalar_inner i WHERE i.k=o.k), (SELECT COUNT(v) FROM scalar_inner i WHERE i.k=o.k), (SELECT SUM(v) FROM scalar_inner i WHERE i.k=o.k) FROM scalar_outer o WHERE o.id=1").rows,
+        vec![vec![Cell::Int(0), Cell::Int(0), Cell::Null]]
+    );
+}
+
+#[test]
+#[ignore = "P3A: correlated references in grouped HAVING are not yet supported"]
+fn correlated_scalar_aggregate_in_grouped_having() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE having_outer(k BIGINT)",
+        "INSERT INTO having_outer VALUES(1),(1),(2)",
+        "CREATE TABLE having_inner(k INT,v INT)",
+        "INSERT INTO having_inner VALUES(1,10),(1,20),(2,NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT o.k,COUNT(*) FROM having_outer o GROUP BY o.k \
+             HAVING o.k < (SELECT MAX(i.v) FROM having_inner i WHERE i.k=o.k) ORDER BY o.k",
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn correlated_multi_source_aggregate_rechecks_each_source_permission() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE aggregate_outer(k INT)",
+        "CREATE TABLE aggregate_left(k INT,v INT)",
+        "CREATE TABLE aggregate_right(k INT)",
+        "INSERT INTO aggregate_outer VALUES(1),(2)",
+        "INSERT INTO aggregate_left VALUES(1,10),(2,20)",
+        "INSERT INTO aggregate_right VALUES(1),(2)",
+        "CREATE ROLE aggregate_reader",
+        "CREATE USER aggregate_user IDENTIFIED BY 'synthetic' DEFAULT ROLE aggregate_reader",
+        "GRANT SELECT ON TABLE aggregate_outer TO aggregate_reader",
+        "GRANT SELECT ON TABLE aggregate_left TO aggregate_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "aggregate_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let query = "SELECT o.k,(SELECT MIN(a.v) FROM aggregate_left a JOIN aggregate_right b ON a.k=b.k WHERE a.k=o.k) FROM aggregate_outer o ORDER BY o.k";
+    assert!(user.execute(query, &[], false).is_err());
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE aggregate_right TO aggregate_reader",
+    );
+    assert_eq!(
+        sql(&mut user, query).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE aggregate_left FROM aggregate_reader",
+    );
+    assert!(user.execute(query, &[], false).is_err());
+}
+
+#[test]
+fn correlated_min_over_four_inner_sources_preserves_outer_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE scalar_items(id INT,k INT)",
+        "INSERT INTO scalar_items SELECT result,1 FROM generate_series(1,200,1) g",
+        "CREATE TABLE scalar_offers(k INT,vendor_id INT,price INT)",
+        "INSERT INTO scalar_offers VALUES(1,1,20),(1,2,10),(1,3,5)",
+        "CREATE TABLE scalar_vendors(id INT,country_id INT)",
+        "INSERT INTO scalar_vendors VALUES(1,1),(2,1),(3,2)",
+        "CREATE TABLE scalar_countries(id INT,area_id INT)",
+        "INSERT INTO scalar_countries VALUES(1,1),(2,2)",
+        "CREATE TABLE scalar_areas(id INT,enabled INT)",
+        "INSERT INTO scalar_areas VALUES(1,1),(2,0)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for limit in [10, 200] {
+        for from in [
+            "scalar_offers f JOIN scalar_vendors v ON f.vendor_id=v.id JOIN scalar_countries c ON v.country_id=c.id JOIN scalar_areas a ON c.area_id=a.id",
+            "scalar_offers f,scalar_vendors v,scalar_countries c,scalar_areas a",
+        ] {
+            let query = format!(
+                "SELECT i.id,(SELECT MIN(f.price) FROM {from} \
+                 WHERE f.vendor_id=v.id AND v.country_id=c.id AND c.area_id=a.id \
+                 AND a.enabled=1 AND f.k=i.k) FROM scalar_items i \
+                 WHERE i.id<={limit} ORDER BY i.id"
+            );
+            let expected = (1..=limit)
+                .map(|id| vec![Cell::Int(id), Cell::Int(10)])
+                .collect::<Vec<_>>();
+            assert_eq!(sql(&mut session, &query).rows, expected);
+        }
+    }
+}
+
+#[test]
+fn multi_grouped_join_on_cannot_see_later_comma_alias() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE scope_outer(k INT)",
+        "INSERT INTO scope_outer VALUES(1)",
+        "CREATE TABLE scope_a(k INT,v INT)",
+        "INSERT INTO scope_a VALUES(1,7),(2,3)",
+        "CREATE TABLE scope_b(k INT)",
+        "INSERT INTO scope_b VALUES(1)",
+        "CREATE TABLE scope_c(k INT)",
+        "INSERT INTO scope_c VALUES(1),(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let prefix = "FROM scope_outer o JOIN scope_outer p ON o.k=p.k";
+    let inner = "FROM scope_a a JOIN scope_b b ON a.k=p.k, scope_c p WHERE a.k=o.k AND a.k=p.k";
+    let actual = sql(
+        &mut session,
+        &format!("SELECT (SELECT MIN(a.v) {inner}) {prefix}"),
+    )
+    .rows;
+    let fallback = sql(
+        &mut session,
+        &format!("SELECT (SELECT MIN(a.v+0) {inner}) {prefix}"),
+    )
+    .rows;
+    assert_eq!(actual, fallback);
+    assert_eq!(actual, vec![vec![Cell::Int(7)]]);
+}
+
+#[test]
+fn multi_grouped_unvisited_numeric_errors_and_sum_order() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE numeric_outer(k INT)",
+        "INSERT INTO numeric_outer VALUES(1)",
+        "CREATE TABLE numeric_a(k INT,j INT,d DECIMAL(38,0),u BIGINT UNSIGNED,v BIGINT)",
+        "INSERT INTO numeric_a VALUES(1,1,10,2,10),(2,2,99999999999999999999999999999999999999,18446744073709551615,9223372036854775807),(2,2,1,1,1),(2,2,0,1,-1)",
+        "CREATE TABLE numeric_b(j INT)",
+        "INSERT INTO numeric_b VALUES(1),(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let from = "FROM numeric_a a JOIN numeric_b b ON a.j=b.j WHERE a.k=o.k";
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT (SELECT SUM(a.d) {from}) FROM numeric_outer o")
+        )
+        .rows,
+        vec![vec![Cell::Decimal("10".into())]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT (SELECT MAX(a.u)*MAX(a.u) {from}) FROM numeric_outer o")
+        )
+        .rows,
+        vec![vec![Cell::UInt(4)]]
+    );
+    sql(&mut session, "DELETE FROM numeric_outer");
+    sql(&mut session, "INSERT INTO numeric_outer VALUES(2)");
+    let error = session
+        .execute(
+            &format!("SELECT (SELECT SUM(a.v) {from}) FROM numeric_outer o"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1264);
+}
+
+#[test]
+fn multi_grouped_cross_product_falls_back_before_join_limit() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE cross_outer(k INT)",
+        "INSERT INTO cross_outer VALUES(1)",
+        "CREATE TABLE cross_a(k INT)",
+        "INSERT INTO cross_a SELECT result FROM generate_series(1,1001,1) g",
+        "CREATE TABLE cross_b(v INT)",
+        "INSERT INTO cross_b SELECT result FROM generate_series(1,1001,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(sql(&mut session, "SELECT (SELECT COUNT(*) FROM cross_a a CROSS JOIN cross_b b WHERE a.k=o.k) FROM cross_outer o").rows, vec![vec![Cell::Int(1001)]]);
+}
+
+#[test]
+fn multi_grouped_connected_join_candidate_limit_falls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE limit_outer(k INT)",
+        "INSERT INTO limit_outer VALUES(1)",
+        "CREATE TABLE limit_a(k INT)",
+        "INSERT INTO limit_a VALUES(1)",
+        "INSERT INTO limit_a SELECT 2 FROM generate_series(1,1001,1) g",
+        "CREATE TABLE limit_b(k BIGINT UNSIGNED)",
+        "INSERT INTO limit_b VALUES(1)",
+        "INSERT INTO limit_b SELECT 2 FROM generate_series(1,1001,1) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT (SELECT COUNT(*) FROM limit_a a JOIN limit_b b ON a.k=b.k WHERE a.k=o.k) FROM limit_outer o").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn multi_grouped_comparison_keys_match_row_path_for_wide_and_mixed_numbers() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE key_decimal(k DECIMAL(65,0),v INT,j INT)",
+        "INSERT INTO key_decimal VALUES(9999999999999999999999999999999999999999,9,1),(1,7,1)",
+        "CREATE TABLE key_outer(d DECIMAL(65,0),u BIGINT UNSIGNED)",
+        "INSERT INTO key_outer VALUES(9999999999999999999999999999999999999999,1),(1,1),(2,2),(3,18446744073709551615),(4,9223372036854775807)",
+        "CREATE TABLE key_gate(j INT)",
+        "INSERT INTO key_gate VALUES(1)",
+        "CREATE TABLE key_signed(k BIGINT,v INT,j INT)",
+        "INSERT INTO key_signed VALUES(-1,3,1),(1,8,1),(9223372036854775807,10,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for (table, key) in [
+        ("key_decimal", "d"),
+        ("key_decimal", "u"),
+        ("key_signed", "u"),
+    ] {
+        let from = format!("FROM {table} a JOIN key_gate b ON a.j=b.j WHERE a.k=o.{key}");
+        let actual = sql(
+            &mut session,
+            &format!("SELECT (SELECT MIN(a.v) {from}) FROM key_outer o ORDER BY o.d"),
+        )
+        .rows;
+        let fallback = sql(
+            &mut session,
+            &format!("SELECT (SELECT MIN(a.v+0) {from}) FROM key_outer o ORDER BY o.d"),
+        )
+        .rows;
+        assert_eq!(actual, fallback, "{table}");
+    }
+}
+
+#[test]
 fn grouped_correlated_candidate_reuse_preserves_join_semantics() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

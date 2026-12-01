@@ -20,6 +20,10 @@ pub struct Error {
     pub(crate) fatal: bool,
     #[serde(skip)]
     pub(crate) no_batch_retry: bool,
+    #[serde(skip)]
+    pub(crate) join_candidate_limit: bool,
+    #[serde(skip)]
+    pub(crate) aggregate_spill_limit: bool,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub(crate) type RowSink<'a> = dyn FnMut(Row) -> Result<bool> + 'a;
@@ -32,6 +36,8 @@ impl Error {
             message: message.into(),
             fatal: false,
             no_batch_retry: false,
+            join_candidate_limit: false,
+            aggregate_spill_limit: false,
         }
     }
     pub fn unsupported(message: impl Into<String>) -> Self {
@@ -39,6 +45,12 @@ impl Error {
     }
     pub(crate) fn resource(message: &str) -> Self {
         Self::new(1037, "HY001", message)
+    }
+    pub(crate) fn join_candidate_limit(message: &str) -> Self {
+        Self {
+            join_candidate_limit: true,
+            ..Self::resource(message)
+        }
     }
 }
 #[derive(Debug)]

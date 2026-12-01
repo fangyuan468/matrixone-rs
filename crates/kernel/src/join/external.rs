@@ -45,11 +45,10 @@ struct Partition {
     created: bool,
 }
 
-struct Partitions {
+pub(crate) struct Partitions {
     left: Vec<Partition>,
     right: Vec<Partition>,
-    budget: SpillBudget,
-    spilled: usize,
+    reservation: super::budget::Reservation,
 }
 
 // A build subtree that overflows continues directly into the ordinary spill
@@ -95,20 +94,17 @@ impl Drop for Partitions {
                 let _ = std::fs::remove_file(&partition.path);
             }
         }
-        self.budget
-            .set(self.budget.get().saturating_sub(self.spilled));
     }
 }
 
 impl Partitions {
-    fn new(budget: SpillBudget) -> Self {
+    pub(crate) fn new(budget: SpillBudget) -> Self {
         let id = TEMP_SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed);
         let prefix = std::env::temp_dir().join(format!("mors-join-{}-{id}", std::process::id()));
         let mut result = Self {
             left: Vec::with_capacity(PARTITIONS),
             right: Vec::with_capacity(PARTITIONS),
-            budget,
-            spilled: 0,
+            reservation: super::budget::Reservation::new(budget, MAX_SPILL_BYTES),
         };
         for right in [false, true] {
             for index in 0..PARTITIONS {
@@ -154,19 +150,21 @@ impl Partitions {
         magic: [u8; 4],
         encoded: &[u8],
     ) -> Result<()> {
+        self.write_record_bounded(right, index, magic, encoded)
+            .map_err(PartitionWriteError::into_error)
+    }
+
+    fn write_record_bounded(
+        &mut self,
+        right: bool,
+        index: usize,
+        magic: [u8; 4],
+        encoded: &[u8],
+    ) -> std::result::Result<(), PartitionWriteError> {
         let charge = encoded.len().saturating_add(RECORD_HEADER);
-        let Some(next_budget) = self.budget.get().checked_add(charge) else {
-            return Err(Error::resource(
-                "external join exceeds 512 MiB spill budget",
-            ));
-        };
-        if next_budget > MAX_SPILL_BYTES {
-            return Err(Error::resource(
-                "external join exceeds 512 MiB spill budget",
-            ));
-        }
-        self.spilled += charge;
-        self.budget.set(next_budget);
+        self.reservation
+            .reserve(charge)
+            .map_err(|_| PartitionWriteError::Exhausted)?;
         let partition = &mut self.side_mut(right)[index];
         if !partition.created {
             let mut options = OpenOptions::new();
@@ -176,24 +174,27 @@ impl Partitions {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let file = options.open(&partition.path).map_err(temporary)?;
+            let file = options
+                .open(&partition.path)
+                .map_err(temporary)
+                .map_err(PartitionWriteError::Failure)?;
             partition.created = true;
             partition.writer = Some(BufWriter::new(file));
         }
         partition.bytes = partition.bytes.saturating_add(charge);
-        let writer = partition
-            .writer
-            .as_mut()
-            .expect("external join writer closed");
+        let writer = partition.writer.as_mut().ok_or_else(|| {
+            PartitionWriteError::Failure(temporary("external join writer closed"))
+        })?;
         writer
             .write_all(&magic)
             .and_then(|_| writer.write_all(&(encoded.len() as u32).to_be_bytes()))
             .and_then(|_| writer.write_all(&crc32fast::hash(encoded).to_be_bytes()))
             .and_then(|_| writer.write_all(encoded))
             .map_err(temporary)
+            .map_err(PartitionWriteError::Failure)
     }
 
-    fn finish_writers(&mut self) -> Result<()> {
+    pub(crate) fn finish_writers(&mut self) -> Result<()> {
         for right in [false, true] {
             for partition in self.side_mut(right) {
                 if let Some(mut writer) = partition.writer.take() {
@@ -202,6 +203,57 @@ impl Partitions {
             }
         }
         Ok(())
+    }
+
+    /// Both sides must use the same key representation and hash domain.
+    #[allow(dead_code)] // Shared by the forthcoming correlated lookup plans.
+    pub(crate) fn write_key<K: Hash + ?Sized>(
+        &mut self,
+        right: bool,
+        key: Option<&K>,
+        row: &Row,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(), PartitionWriteError> {
+        check_cancel(cancel).map_err(PartitionWriteError::Failure)?;
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let index = hasher.finish() as usize % PARTITIONS;
+        let encoded = codec::encode(row).map_err(PartitionWriteError::Failure)?;
+        self.write_record_bounded(right, index, RECORD_MAGIC, &encoded)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn read_partition(
+        &self,
+        right: bool,
+        index: usize,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut(Row) -> Result<bool>,
+    ) -> Result<bool> {
+        let partition = self
+            .side(right)
+            .get(index)
+            .ok_or_else(|| bad("invalid join partition"))?;
+        read(partition, cancel, emit)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn count(&self) -> usize {
+        PARTITIONS
+    }
+}
+
+pub(crate) enum PartitionWriteError {
+    Exhausted,
+    Failure(Error),
+}
+
+impl PartitionWriteError {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Exhausted => Error::resource("external join exceeds 512 MiB spill budget"),
+            Self::Failure(error) => error,
+        }
     }
 }
 
@@ -613,7 +665,7 @@ pub(super) fn execute_columns(
         let (w, r, o) = trace.get();
         trace.set((w + frame_count, r + read_count, o + output_count));
     });
-    let physical_bytes = partitions.spilled;
+    let physical_bytes = partitions.reservation.bytes();
     drop(partitions);
     #[cfg(test)]
     COLUMN_BYTES.with(|trace| {
@@ -749,7 +801,7 @@ pub(super) fn execute(
                     && input_rows[usize::from(right_side)] >= 10
                     && FAIL_CASCADE_PARTITION.with(|fail| fail.replace(false))
                 {
-                    FAILED_CASCADE_BYTES.with(|bytes| bytes.set(partitions.spilled));
+                    FAILED_CASCADE_BYTES.with(|bytes| bytes.set(partitions.reservation.bytes()));
                     return Err(temporary("injected cascade partition failure"));
                 }
                 Ok(true)
@@ -894,6 +946,55 @@ pub(super) fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_partition_interface_distinguishes_budget_and_cancel() {
+        let budget = SpillBudget::default();
+        let cancel = AtomicBool::new(false);
+        let key = vec![Key::Int(7)];
+        let row = vec![Cell::Int(7)];
+        {
+            let mut partitions = Partitions::new(budget.clone());
+            assert!(
+                partitions
+                    .write_key(false, Some(&key), &row, &cancel)
+                    .is_ok()
+            );
+            partitions.finish_writers().unwrap();
+            let mut seen = Vec::new();
+            for index in 0..partitions.count() {
+                partitions
+                    .read_partition(false, index, &cancel, &mut |row| {
+                        seen.push(row);
+                        Ok(true)
+                    })
+                    .unwrap();
+            }
+            assert_eq!(seen, vec![row.clone()]);
+            cancel.store(true, AtomicOrdering::Release);
+            assert!(
+                matches!(partitions.write_key(true, Some(&key), &row, &cancel), Err(PartitionWriteError::Failure(error)) if error.code == 1317)
+            );
+            assert_eq!(
+                partitions
+                    .read_partition(false, 0, &cancel, &mut |_| Ok(true))
+                    .unwrap_err()
+                    .code,
+                1317
+            );
+        }
+        assert_eq!(budget.get(), 0);
+        budget.set(MAX_SPILL_BYTES);
+        cancel.store(false, AtomicOrdering::Release);
+        {
+            let mut partitions = Partitions::new(budget.clone());
+            assert!(matches!(
+                partitions.write_key(false, Some(&key), &row, &cancel),
+                Err(PartitionWriteError::Exhausted)
+            ));
+        }
+        assert_eq!(budget.get(), MAX_SPILL_BYTES);
+    }
 
     #[test]
     fn column_frame_roundtrip_corruption_io_cancel_and_budget() {
@@ -1182,7 +1283,7 @@ mod tests {
             )
             .unwrap();
         assert!(partitions.left.iter().any(|partition| partition.created));
-        let other_charges = MAX_SPILL_BYTES - partitions.spilled;
+        let other_charges = MAX_SPILL_BYTES - partitions.reservation.bytes();
         budget.set(MAX_SPILL_BYTES);
         let paths = paths(&partitions);
         assert_eq!(

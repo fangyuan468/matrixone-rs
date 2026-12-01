@@ -68,6 +68,22 @@ fn parse(value: &str) -> Result<Option<BigDecimal>> {
     Ok(BigDecimal::from_str(value).ok())
 }
 
+// Uses exactly the same parser and limits as mixed DECIMAL comparison.
+pub(crate) fn comparison_key(value: &Cell) -> Result<String> {
+    let number = match value {
+        Cell::Int(value) => BigDecimal::from(*value),
+        Cell::UInt(value) => BigDecimal::from(*value),
+        Cell::Decimal(value) => parse(value)?.ok_or_else(|| bad("invalid DECIMAL value"))?,
+        _ => {
+            return Err(Error::unsupported(
+                "mixed DECIMAL comparison is not implemented",
+            ));
+        }
+    };
+    let (coefficient, scale) = number.normalized().as_bigint_and_exponent();
+    Ok(format!("{coefficient}e{scale}"))
+}
+
 pub(crate) fn unix_time_parts(value: &str) -> Result<Option<(i64, u32)>> {
     let Some(number) = parse(value)? else {
         return Ok(None);

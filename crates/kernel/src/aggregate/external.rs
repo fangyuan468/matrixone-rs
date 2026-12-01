@@ -14,6 +14,10 @@ pub(crate) type Reduce<'a> = dyn Fn(Record, Record) -> Result<Record> + 'a;
 const MAX_RUNS: usize = 64;
 const REDUCE_RUNS: usize = 24;
 const MAX_SPILL_BYTES: usize = 256 * 1024 * 1024;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SPILL_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn temporary(error: impl std::fmt::Display) -> Error {
@@ -333,10 +337,14 @@ impl ExternalSort {
         let charge = encoded.len().saturating_add(8);
         self.spilled = self.spilled.saturating_add(charge);
         self.budget.set(self.budget.get().saturating_add(charge));
-        if self.budget.get() > MAX_SPILL_BYTES {
-            return Err(Error::resource(
-                "external aggregate exceeds 256 MiB spill budget",
-            ));
+        let limit = MAX_SPILL_BYTES;
+        #[cfg(test)]
+        let limit = limit.min(TEST_SPILL_LIMIT.with(std::cell::Cell::get));
+        if self.budget.get() > limit {
+            return Err(Error {
+                aggregate_spill_limit: true,
+                ..Error::resource("external aggregate exceeds 256 MiB spill budget")
+            });
         }
         self.runs.0.last_mut().unwrap().bytes =
             self.runs.0.last().unwrap().bytes.saturating_add(charge);
@@ -732,7 +740,9 @@ mod tests {
         let prefix = sort.prefix.clone();
         sort.push(record(0), &cancel).unwrap();
         sort.budget.set(MAX_SPILL_BYTES);
-        assert_eq!(sort.flush(&cancel).unwrap_err().code, 1037);
+        let error = sort.flush(&cancel).unwrap_err();
+        assert_eq!(error.code, 1037);
+        assert!(error.aggregate_spill_limit);
         drop(sort);
         assert_removed(&prefix, 1);
     }

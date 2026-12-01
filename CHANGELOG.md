@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-02 — P3A 多来源相关标量聚合去关联（ADR 0179）
+
+- Added：新增 ADR 0179、绑定后关联元数据提取（`BoundCorrelation`）、精确数值比较键（`ComparisonKey`，覆盖超 `i128` 宽 DECIMAL 与混合有符号/无符号整数）以及有界构建预留与分区公共边界（`join::budget::Reservation`、`Partitions`）。
+- Changed：扩展 `build_grouped` 支持多普通表等值连通 INNER/逗号/CROSS JOIN 的无算术包装 `MIN`/`MAX`/`COUNT` 共享分组构建；JOIN ON 严格按本节点左右子树检查闭合性；固定类型列键分组 + `ComparisonKey` 缓存探测（规范键重复时整体回退）；JOIN 专用候选限额、候选聚合 spill 限额与可延迟数值错误在发布前回退并先检查取消，取消 `1317`/权限/存储错误继续透传。
+- Validation：三轮独立只读复审 `Approve`；四表 `MIN` 外层 10/200 行均恒定构建 1 次；新增 JOIN ON 作用域、未访问组溢出、`SUM` 累加顺序、笛卡尔积、JOIN/spill 候选限额与宽 DECIMAL 混合键回归，rebase 至 `17962eb` 后子查询/比较键/外部分区/`predicate_subqueries` 窄测、格式与目录盘点通过。
+- Limitations：分组 HAVING 相关列仍返回 1235；多表 `SUM`/`AVG` 与算术包装回退原路径；正式性能计时未运行，不声明耗时收益。
+
 ### 2026-12-02 — 只读列扫描免输出主键与前缀延迟投影（P0' 切片 A）
 
 - Changed：只读列扫描新增无键入口（`scan_rows_values` / `for_each_primary_prefix_values`），省略只读消费者丢弃的主键字符串编码，部分主键前缀先在可见行上复核再按需读取投影列；JOIN 部分只读叶接入该入口。

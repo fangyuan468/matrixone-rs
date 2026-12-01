@@ -64,6 +64,14 @@ pub(crate) struct ResolvedOuter<'a> {
 }
 
 impl<'a> ResolvedOuter<'a> {
+    pub(crate) fn is_in_scope(&self, scope: &OuterScope<'_>) -> bool {
+        std::ptr::eq(self.scope, scope)
+    }
+
+    pub(crate) fn index(&self) -> usize {
+        self.column.index
+    }
+
     fn field(&self) -> Result<&crate::types::Field> {
         let field = self
             .scope

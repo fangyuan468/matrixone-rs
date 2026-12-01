@@ -15,8 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod budget;
 mod codec;
-mod external;
+pub(crate) mod external;
 mod fulltext;
 mod planner;
 
@@ -4542,7 +4543,9 @@ fn execute_node_impl<const DIAG: bool>(
                 if candidate {
                     pairs.set(pairs.get().saturating_add(1));
                     if pairs.get() > MAX_PAIRS {
-                        return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+                        return Err(Error::join_candidate_limit(
+                            "join exceeds 1000000 candidate pairs",
+                        ));
                     }
                     pair_bytes.set(
                         pair_bytes
@@ -4551,7 +4554,9 @@ fn execute_node_impl<const DIAG: bool>(
                             .saturating_add(row_size(r)),
                     );
                     if pair_bytes.get() > MAX_PAIR_BYTES {
-                        return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+                        return Err(Error::join_candidate_limit(
+                            "join candidate processing exceeds 128 MiB",
+                        ));
                     }
                 }
                 let row = if $timed {
@@ -7229,13 +7234,17 @@ fn select_impl(
                     check_cancel(cancel)?;
                     pairs = pairs.saturating_add(1);
                     if pairs > MAX_PAIRS {
-                        return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+                        return Err(Error::join_candidate_limit(
+                            "join exceeds 1000000 candidate pairs",
+                        ));
                     }
                     pair_bytes = pair_bytes
                         .saturating_add(row_size(&left))
                         .saturating_add(row_size(&right));
                     if pair_bytes > MAX_PAIR_BYTES {
-                        return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+                        return Err(Error::join_candidate_limit(
+                            "join candidate processing exceeds 128 MiB",
+                        ));
                     }
                     let mut row = left.clone();
                     row.extend(right);
