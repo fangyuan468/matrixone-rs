@@ -1641,7 +1641,9 @@ impl Engine {
         let table_view_alias = object == OwnershipObject::Table
             && scope != "*"
             && !scope.ends_with(".*")
-            && view.schema(scope).is_ok_and(|schema| schema.view);
+            && view
+                .constraint_schema(scope)
+                .is_ok_and(|schema| schema.view);
         if let Some((identity, secondary, actor_cancel)) = actor {
             if !grant || identity.tenant != tenant || object == OwnershipObject::Account {
                 return Err(denied());
@@ -1758,7 +1760,7 @@ impl Engine {
                     Err(error) => return Err(error),
                 }
                 if table != "*" {
-                    match view.schema(scope) {
+                    match view.constraint_schema(scope) {
                         Ok(schema) if object == OwnershipObject::View && !schema.view => {
                             return Err(denied());
                         }
@@ -1899,7 +1901,7 @@ impl Engine {
                 Err(error) => return Err(error),
             }
             if table != "*" {
-                match view.schema(scope) {
+                match view.constraint_schema(scope) {
                     Ok(schema) if view_object && !schema.view => return Err(denied()),
                     Ok(schema) => is_view = schema.view,
                     Err(error) if error.code == 1146 => return Err(denied()),

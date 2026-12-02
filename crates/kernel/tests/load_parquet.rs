@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::Cell;
+use mors_kernel::engine::{Cell, Engine, TransactionIsolation};
 use parquet::{
     basic::{DecimalType, LogicalType, Repetition, TimeType, TimeUnit, Type as PhysicalType},
     data_type::{BoolType, ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type},
@@ -193,6 +193,153 @@ fn file_load(path: &std::path::Path, table: &str) -> String {
         "LOAD DATA INFILE {{'format'='parquet','filepath'='{}'}} INTO TABLE {table} PARALLEL 'TRUE'",
         path.display()
     )
+}
+
+#[test]
+fn service_column_parquet_load_and_rollback() {
+    let fixture = Fixture::new();
+    let db = fixture.path.join("column-load");
+    let file = fixture.path.join("stage103.parquet");
+    std::fs::write(&file, simple_parquet(&[1, 2, 3])).unwrap();
+    {
+        let engine = Engine::open_service(&db, TransactionIsolation::Snapshot, true).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE DATABASE s99_parquet");
+        sql(&mut session, "USE s99_parquet");
+        sql(&mut session, "CREATE TABLE loaded(id BIGINT PRIMARY KEY)");
+        assert_eq!(sql(&mut session, &file_load(&file, "loaded")).affected, 3);
+        assert_eq!(
+            sql(&mut session, "SELECT id FROM loaded ORDER BY id").rows,
+            vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT count(*), sum(id) FROM loaded").rows,
+            vec![vec![Cell::Int(3), Cell::Int(6)]]
+        );
+        assert!(
+            session
+                .execute(&file_load(&file, "loaded"), &[], false)
+                .is_err()
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE unique_loaded(id BIGINT PRIMARY KEY, v INT DEFAULT 1, UNIQUE KEY uniq(v))",
+        );
+        assert!(
+            session
+                .execute(&file_load(&file, "unique_loaded (id)"), &[], false)
+                .is_err()
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM unique_loaded").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+        let overflow = fixture.path.join("overflow.parquet");
+        std::fs::write(&overflow, simple_parquet(&[i64::MAX])).unwrap();
+        sql(
+            &mut session,
+            "CREATE TABLE narrow_loaded(id INT PRIMARY KEY)",
+        );
+        assert!(
+            session
+                .execute(&file_load(&overflow, "narrow_loaded"), &[], false)
+                .is_err()
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM narrow_loaded").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+        sql(
+            &mut session,
+            "CREATE TABLE rolled_back(id BIGINT PRIMARY KEY)",
+        );
+        sql(&mut session, "BEGIN");
+        sql(&mut session, &file_load(&file, "rolled_back"));
+        sql(&mut session, "ROLLBACK");
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM rolled_back").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+    }
+    let engine = Engine::open_service(&db, TransactionIsolation::Snapshot, false).unwrap();
+    let mut session = engine.session();
+    sql(&mut session, "USE s99_parquet");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM loaded ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT count(*) FROM rolled_back").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn service_column_parquet_crash_recovery() {
+    const CHILD_PATH: &str = "MORS_PARQUET_CRASH_TEST_PATH";
+    if let Some(path) = std::env::var_os(CHILD_PATH) {
+        let path = std::path::PathBuf::from(path);
+        let engine =
+            Engine::open_service(&path.join("db"), TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "BEGIN");
+        sql(
+            &mut session,
+            &file_load(&path.join("input.parquet"), "loaded"),
+        );
+        if std::env::var_os("MORS_PARQUET_CRASH_COMMIT").is_some() {
+            sql(&mut session, "COMMIT");
+        }
+        std::fs::write(path.join("ready"), b"ready").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    for committed in [false, true] {
+        let fixture = Fixture::new();
+        let path = fixture.path.join("crash");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("input.parquet"), simple_parquet(&[1, 2, 3])).unwrap();
+        {
+            let engine =
+                Engine::open_service(&path.join("db"), TransactionIsolation::Snapshot, true)
+                    .unwrap();
+            sql(
+                &mut engine.session(),
+                "CREATE TABLE loaded(id BIGINT PRIMARY KEY)",
+            );
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg("service_column_parquet_crash_recovery")
+            .env(CHILD_PATH, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if committed {
+            command.env("MORS_PARQUET_CRASH_COMMIT", "1");
+        }
+        let mut child = command.spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !path.join("ready").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before checkpoint"
+            );
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("child did not reach checkpoint");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let engine =
+            Engine::open_service(&path.join("db"), TransactionIsolation::Snapshot, false).unwrap();
+        let rows = sql(&mut engine.session(), "SELECT count(*) FROM loaded").rows;
+        assert_eq!(rows, vec![vec![Cell::Int(if committed { 3 } else { 0 })]]);
+    }
 }
 
 fn s3_load(endpoint: &str, table: &str) -> String {
