@@ -1,6 +1,573 @@
 use super::*;
 use crate::engine::Engine;
 
+fn text_probe_fixture() -> (std::sync::Arc<Engine>, std::path::PathBuf) {
+    use crate::kv::ReadableDatabase;
+    use crate::storage::column_layout::{SealBudget, try_auto_seal_table};
+    use crate::storage::{View, column_catalog, column_mvcc};
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-text-probe-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE text_probe(id INT PRIMARY KEY, k INT, payload TEXT)",
+        "INSERT INTO text_probe SELECT result,result%200,'cold payload text' FROM generate_series(0,11999,1) g",
+        "UPDATE text_probe SET payload=repeat('e',5000) WHERE id=0",
+        "UPDATE text_probe SET payload=repeat('w',4096) WHERE id=1",
+        "CREATE TABLE text_small(k INT, flag INT)",
+        "INSERT INTO text_small VALUES(1,1),(1,2),(1,200000),(2,1),(NULL,1)",
+        "CREATE TABLE text_pass(k INT)",
+        "INSERT INTO text_pass SELECT result FROM generate_series(0,10000,1) g",
+    ] {
+        session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    drop(session);
+    let db = engine.test_db();
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let access = view.column_access();
+    let schema = view.schema("default.text_probe").unwrap();
+    drop(access);
+    drop(snapshot);
+    loop {
+        match try_auto_seal_table(
+            db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            1024,
+            1024 * 1024,
+            SealBudget {
+                max_rows: 1024,
+                max_bytes: 1024 * 1024,
+                max_blocks: 1024,
+            },
+        )
+        .unwrap()
+        {
+            Some(column_mvcc::CommitOutcome::Committed(_)) => {}
+            None => break,
+            Some(
+                column_mvcc::CommitOutcome::Rejected(error)
+                | column_mvcc::CommitOutcome::Unknown(error),
+            ) => panic!("seal failed: {error}"),
+        }
+    }
+    let snapshot = db.begin_read().unwrap();
+    let catalog = column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+    let mut pages = catalog.block_pages();
+    let mut cold_rows = 0;
+    loop {
+        let page = pages.next_page(16).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        cold_rows += page.iter().map(|b| b.rows as usize).sum::<usize>();
+    }
+    assert!(cold_rows > 8192, "cold rows={cold_rows}");
+    drop(catalog);
+    drop(snapshot);
+    (engine, path)
+}
+
+#[test]
+fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    let (engine, path) = text_probe_fixture();
+    let mut session = engine.session();
+    session
+        .execute(
+            "INSERT INTO text_probe VALUES(12000,NULL,'hot null'),(12001,1,'hot duplicate')",
+            &[],
+            false,
+        )
+        .unwrap();
+    for (label, sql, no_rf) in [
+        (
+            "IN",
+            "SELECT p.id,p.payload,b.flag FROM text_probe p JOIN text_small b ON p.k=b.k AND p.id>b.flag",
+            false,
+        ),
+        (
+            "PASS",
+            "SELECT p.id,p.payload FROM text_probe p JOIN text_pass b ON p.k=b.k",
+            false,
+        ),
+        (
+            "no RF",
+            "SELECT p.id,p.payload,b.flag FROM text_probe p JOIN text_small b ON p.k=b.k AND p.id>b.flag",
+            true,
+        ),
+        (
+            "outer",
+            "SELECT p.id,p.payload,b.flag FROM text_probe p LEFT JOIN text_small b ON p.k=b.k AND p.id>b.flag",
+            false,
+        ),
+        (
+            "full outer",
+            "SELECT p.id,p.payload,b.flag FROM text_probe p FULL JOIN text_small b ON p.k=b.k AND p.id>b.flag",
+            false,
+        ),
+    ] {
+        let expected = {
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_batch_probe: true,
+                disable_runtime_filter: no_rf,
+                ..Default::default()
+            });
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{label} baseline: {e:?}"))
+                .rows
+        };
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: no_rf,
+            ..Default::default()
+        });
+        TEST_FORCE_RF_PASS.with(|v| v.set(label == "PASS"));
+        BATCH_PROBE_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0));
+        RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+        let actual = session
+            .execute(sql, &[], false)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"))
+            .rows;
+        TEST_FORCE_RF_PASS.with(|v| v.set(false));
+        let trace = BATCH_PROBE_TRACE.with(|t| *t.borrow());
+        let rf = RUNTIME_FILTER_TRACE.with(|t| *t.borrow());
+        println!("{label}: probe_batches={} rf={rf:?}", trace.0);
+        assert_eq!(actual, expected, "{label}");
+        assert!(trace.0 > 0, "{label}: {trace:?}");
+        if label == "full outer" {
+            assert!(
+                actual
+                    .iter()
+                    .any(|row| row[0] == Cell::Null && row[2] == Cell::Int(200000))
+            );
+        }
+        if label == "IN" {
+            assert!(rf.1 > 0, "{rf:?}");
+        }
+        if label == "PASS" || no_rf {
+            assert!(rf.2 > 0, "{rf:?}");
+        }
+    }
+    // Filter both leaves so the ordinary bounded planner builds the small
+    // side; the first probe row has a nonmatching key and an invalid LIKE
+    // workload. Its predicate error must precede hash rejection.
+    let error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.payload LIKE p.payload AND b.flag>0";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        session.execute(error_sql, &[], false).unwrap_err()
+    };
+    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+    let actual = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        session.execute(error_sql, &[], false).unwrap_err()
+    };
+    assert_eq!(
+        (actual.code, &actual.message),
+        (expected.code, &expected.message)
+    );
+    assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+    TEST_FORCE_RF_PASS.with(|v| v.set(true));
+    let pass = session.execute(error_sql, &[], false).unwrap_err();
+    TEST_FORCE_RF_PASS.with(|v| v.set(false));
+    assert_eq!(
+        (pass.code, &pass.message),
+        (expected.code, &expected.message)
+    );
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(error_sql, &[], false).unwrap().rows
+    };
+    for limit in [usize::MAX, 1024] {
+        TEST_COLUMN_PROBE_BYTES.with(|v| v.set(limit));
+        RUNTIME_FILTER_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0, 0));
+        let actual = session.execute(error_sql, &[], false).unwrap().rows;
+        assert_eq!(actual, expected);
+        assert!(RUNTIME_FILTER_TRACE.with(|t| t.borrow().1) > 0);
+    }
+    // Primary-key prefix lookup must keep row-path lookup and first-error
+    // ordering even when RF IN is enabled.
+    let pk_error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.id=0 AND p.payload LIKE p.payload AND b.flag>0";
+    let pk_expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(pk_error_sql, &[], false).unwrap_err()
+    };
+    for limit in [usize::MAX, 1024] {
+        TEST_COLUMN_PROBE_BYTES.with(|v| v.set(limit));
+        TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+        let actual = session.execute(pk_error_sql, &[], false).unwrap_err();
+        assert_eq!(
+            (actual.code, &actual.message),
+            (pk_expected.code, &pk_expected.message)
+        );
+        assert_eq!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()), 0);
+    }
+    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn authoritative_text_probe_wide_row_is_ordered_and_not_replayed() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    let (engine, path) = text_probe_fixture();
+    let mut session = engine.session();
+    session
+        .execute(
+            "INSERT INTO text_probe VALUES(12000,1,repeat('w',4096))",
+            &[],
+            false,
+        )
+        .unwrap();
+    let sql = "SELECT p.id,p.payload,b.flag FROM text_probe p JOIN text_small b ON p.k=b.k AND p.id>b.flag";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(sql, &[], false).unwrap().rows
+    };
+    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(1024));
+    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
+    BATCH_PROBE_TRACE.with(|t| *t.borrow_mut() = (0, 0, 0));
+    let actual = session.execute(sql, &[], false).unwrap().rows;
+    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
+    assert_eq!(actual, expected);
+    assert!(BATCH_PROBE_TRACE.with(|t| t.borrow().0) > 0);
+    assert_eq!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()), 3);
+    let grouped = "SELECT p.k,COUNT(p.payload) FROM text_probe p JOIN text_small b ON p.k=b.k GROUP BY p.k ORDER BY p.k";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(grouped, &[], false).unwrap().rows
+    };
+    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(1024));
+    BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|v| v.set(0));
+    BATCH_JOIN_GROUP_TRACE.with(|v| v.set(0));
+    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
+    assert_eq!(session.execute(grouped, &[], false).unwrap().rows, expected);
+    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
+    assert!(BATCH_JOIN_GROUP_TRACE.with(|v| v.get()) > 0);
+    assert_eq!(BATCH_JOIN_GROUP_FALLBACK_TRACE.with(|v| v.get()), 0);
+    let derived = "SELECT q.k,COUNT(q.payload) FROM (SELECT p.k,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k) q GROUP BY q.k ORDER BY q.k";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(derived, &[], false).unwrap().rows
+    };
+    BATCH_DERIVED_FALLBACK_TRACE.with(|v| v.set(0));
+    BATCH_DERIVED_TRACE.with(|v| *v.borrow_mut() = (0, 0, 0, 0));
+    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
+    assert_eq!(session.execute(derived, &[], false).unwrap().rows, expected);
+    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
+    assert!(BATCH_DERIVED_TRACE.with(|v| v.borrow().3) > 0);
+    assert_eq!(BATCH_DERIVED_FALLBACK_TRACE.with(|v| v.get()), 0);
+    TEST_COLUMN_PROBE_BYTES.with(|v| v.set(usize::MAX));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn authoritative_text_probe_cancel_after_batch_returns_1317() {
+    let (engine, path) = text_probe_fixture();
+    let mut session = engine.session();
+    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(1));
+    let err = session
+        .execute(
+            "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(usize::MAX));
+    assert_eq!(err.code, 1317);
+    assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn authoritative_single_hot_batch_cancel_and_limit() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-hot-cancel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE hot_probe(k INT)",
+        "INSERT INTO hot_probe SELECT result FROM generate_series(1,100,1) g",
+        "CREATE TABLE hot_build(k INT)",
+        "INSERT INTO hot_build VALUES(1)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(1));
+    let sql = "SELECT p.k FROM hot_probe p JOIN hot_build b ON p.k=b.k";
+    let err = session.execute(sql, &[], false).unwrap_err();
+    assert_eq!(err.code, 1317);
+    assert_eq!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()), 1);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    let rows = session
+        .execute(&format!("{sql} LIMIT 1"), &[], false)
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![Cell::Int(1)]]);
+    TEST_COLUMN_PROBE_CANCEL_AFTER.with(|v| v.set(usize::MAX));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn authoritative_hot_limit_precedes_later_read_failure() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    use crate::storage::TEST_HOT_FAIL_AFTER;
+    let path = std::env::temp_dir().join(format!(
+        "mors-hot-limit-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE hot_tail(k INT)",
+        "INSERT INTO hot_tail SELECT result FROM generate_series(1,1100,1) g",
+        "CREATE TABLE hot_dimension(k INT)",
+        "INSERT INTO hot_dimension VALUES(1)",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+    let base = "SELECT p.k FROM hot_tail p FULL JOIN hot_dimension b ON p.k=b.k";
+    for fail_after in [3, 1024] {
+        TEST_HOT_FAIL_AFTER.with(|v| v.set(fail_after));
+        let expected = {
+            let _guard = with_knobs(ExecutionKnobs {
+                disable_batch_probe: true,
+                ..Default::default()
+            });
+            session
+                .execute(&format!("{base} LIMIT 1"), &[], false)
+                .unwrap()
+                .rows
+        };
+        TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+        assert_eq!(
+            session
+                .execute(&format!("{base} LIMIT 1"), &[], false)
+                .unwrap()
+                .rows,
+            expected
+        );
+        assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+    }
+    let error = session.execute(base, &[], false).unwrap_err();
+    assert!(error.no_batch_retry);
+    TEST_HOT_FAIL_AFTER.with(|v| v.set(usize::MAX));
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn authoritative_wide_pair_respects_join_workspace() {
+    use crate::exec_guard::{ExecutionKnobs, with_knobs};
+    let (engine, path) = text_probe_fixture();
+    let mut session = engine.session();
+    // 1.1 MiB exceeds the production 1 MiB batch threshold so it is delivered
+    // via Wide(row); under a 3 MiB total budget its live probe+pair copy
+    // (~2.2 MiB) fits once the already-flushed batch buffer is not double-counted.
+    let fit_len = 1126 * 1024;
+    session
+        .execute(
+            "INSERT INTO text_probe VALUES(12000,1,?)",
+            &[Cell::Text("y".repeat(fit_len))],
+            false,
+        )
+        .unwrap();
+    let fit_sql = "SELECT p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.id>=12000 AND b.flag>0 LIMIT 1";
+    let fit_expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(fit_sql, &[], false).unwrap().rows
+    };
+    assert_eq!(fit_expected.len(), 1);
+    assert!(matches!(&fit_expected[0][0], Cell::Text(value) if value.len() == fit_len));
+    TEST_COLUMN_PROBE_WIDE.with(|v| v.set(0));
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    let fit_actual = session.execute(fit_sql, &[], false).unwrap().rows;
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(fit_actual, fit_expected);
+    assert!(TEST_COLUMN_PROBE_WIDE.with(|v| v.get()) > 0);
+
+    session
+        .execute("DELETE FROM text_probe WHERE id=12000", &[], false)
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO text_probe VALUES(12000,1,?)",
+            &[Cell::Text("x".repeat(3 * 1024 * 1024))],
+            false,
+        )
+        .unwrap();
+    let sql = "SELECT p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.id>=12000 AND b.flag>0 LIMIT 1";
+    let expected = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            ..Default::default()
+        });
+        session.execute(sql, &[], false).unwrap().rows
+    };
+    assert_eq!(expected.len(), 1);
+    assert!(matches!(&expected[0][0], Cell::Text(value) if value.len() == 3 * 1024 * 1024));
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    let err = session.execute(sql, &[], false).unwrap_err();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(err.code, 1037);
+    assert!(err.message.contains("join probe workspace exceeds budget"));
+    assert!(err.no_batch_retry);
+
+    // Unmatched wide probe row in FULL OUTER JOIN must also respect the
+    // probe workspace limit before NULL-padding.
+    session
+        .execute("DELETE FROM text_probe WHERE id=12000", &[], false)
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO text_probe VALUES(12000,0,?)",
+            &[Cell::Text("z".repeat(3 * 1024 * 1024))],
+            false,
+        )
+        .unwrap();
+    let full_sql = "SELECT LENGTH(p.payload) FROM text_probe p FULL JOIN text_small b ON p.k=b.k";
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    let full_err = session.execute(full_sql, &[], false).unwrap_err();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(full_err.code, 1037);
+    assert!(
+        full_err
+            .message
+            .contains("join probe workspace exceeds budget")
+    );
+    assert!(full_err.no_batch_retry);
+
+    // Wide TEXT join key on unmatched FULL JOIN must check temp key payload
+    // before cloning into HashKey.
+    session
+        .execute(
+            "CREATE TABLE text_key_p(id INT PRIMARY KEY, k TEXT)",
+            &[],
+            false,
+        )
+        .unwrap();
+    session
+        .execute(
+            "CREATE TABLE text_key_b(id INT PRIMARY KEY, k TEXT)",
+            &[],
+            false,
+        )
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO text_key_p VALUES(1,?)",
+            &[Cell::Text("k".repeat(1792 * 1024))],
+            false,
+        )
+        .unwrap();
+    session
+        .execute("INSERT INTO text_key_b VALUES(1,'short')", &[], false)
+        .unwrap();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(3 * 1024 * 1024));
+    let key_err = session
+        .execute(
+            "SELECT LENGTH(p.k) FROM text_key_p p FULL JOIN text_key_b b ON p.k=b.k LIMIT 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(key_err.code, 1037);
+    assert!(key_err.no_batch_retry);
+
+    // Ordinary narrow batch probe row hitting a wide build row (2.25 MiB)
+    // must check pair workspace before copying the wide build payload.
+    session
+        .execute(
+            "CREATE TABLE wide_build_b(id INT PRIMARY KEY, k INT, payload TEXT)",
+            &[],
+            false,
+        )
+        .unwrap();
+    session
+        .execute(
+            "INSERT INTO wide_build_b VALUES(1,0,?)",
+            &[Cell::Text("w".repeat(2304 * 1024))],
+            false,
+        )
+        .unwrap();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(4480 * 1024));
+    let batch_pair_err = session
+        .execute(
+            "SELECT LENGTH(p.payload), LENGTH(b.payload) FROM text_probe p FULL JOIN wide_build_b b ON p.k=b.k LIMIT 1",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    TEST_JOIN_BUILD_LIMIT.with(|limit| limit.set(usize::MAX));
+    assert_eq!(batch_pair_err.code, 1037);
+    assert!(batch_pair_err.no_batch_retry);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn external_column_frames_reach_sql_group_and_match_row_spill() {
     use crate::exec_guard::{ExecutionKnobs, with_knobs};

@@ -211,6 +211,28 @@ pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Res
 pub(crate) use crate::types::{RowSink, RowVisitor};
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 
+// SELECT and aggregate consumers use row values only. Preserve the keyed scan
+// for write views, whose callers may depend on the existing identity contract.
+fn scan_select_rows(
+    view: &View<'_>,
+    name: &str,
+    cancel: &AtomicBool,
+    options: crate::storage::RowScan<'_>,
+    prefilter: Option<crate::storage::ScanPrefilter<'_>>,
+    emit: &mut RowVisitor<'_>,
+) -> Result<()> {
+    if matches!(view, View::Read(..))
+        && view.temporary(name)?.is_none()
+        && view.column_table(name)?.is_some()
+    {
+        view.scan_rows_values(name, cancel, options, prefilter, &mut |row| {
+            emit((String::new(), row))
+        })
+    } else {
+        view.scan_rows(name, cancel, options, prefilter, emit)
+    }
+}
+
 pub(crate) fn select<F>(
     query: &Query,
     view: &View<'_>,
@@ -1145,7 +1167,8 @@ where
                                 )
                             });
                         let mut rows = Vec::new();
-                        view.scan_rows(
+                        scan_select_rows(
+                            view,
                             name,
                             cancel,
                             crate::storage::RowScan {
@@ -1256,7 +1279,8 @@ where
                             } else {
                                 None
                             };
-                            view.scan_rows(
+                            scan_select_rows(
+                                view,
                                 name,
                                 cancel,
                                 crate::storage::RowScan {
@@ -1311,7 +1335,8 @@ where
                                 emit,
                             )
                         } else {
-                            view.scan_rows(
+                            scan_select_rows(
+                                view,
                                 name,
                                 cancel,
                                 crate::storage::RowScan {

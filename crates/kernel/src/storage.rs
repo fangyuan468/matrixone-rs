@@ -67,6 +67,16 @@ fn check_column_hot_row(row: &[Cell], projection: &[bool]) -> Result<usize> {
     Ok(cost)
 }
 
+pub(crate) enum ColumnProbeDelivery {
+    Batch(crate::batch::DataBatch),
+    Wide(Row),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_HOT_FAIL_AFTER: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
 // Keep hot-row input bounded independently of the number of live rows. The
 // cursor and all row reads use the same snapshot as the sealed-block scan.
 fn for_each_column_hot(
@@ -87,7 +97,23 @@ fn for_each_column_hot_bounded(
     budget: usize,
     mut emit: impl FnMut(u64, u64, Row) -> Result<bool>,
 ) -> Result<()> {
+    for_each_column_hot_pages(view, tenant, table, cancel, budget, |row| match row {
+        Some((id, seq, row)) => emit(id, seq, row),
+        None => Ok(true),
+    })
+}
+
+fn for_each_column_hot_pages(
+    view: &column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    cancel: &AtomicBool,
+    budget: usize,
+    mut emit: impl FnMut(Option<(u64, u64, Row)>) -> Result<bool>,
+) -> Result<()> {
     let mut cursor = None;
+    #[cfg(test)]
+    let mut read_rows = 0usize;
     loop {
         check_cancel(cancel)?;
         let page = column_layout::select_hot_candidates(
@@ -101,17 +127,29 @@ fn for_each_column_hot_bounded(
         .map_err(storage)?;
         for (id, seq) in page.rows {
             check_cancel(cancel)?;
+            #[cfg(test)]
+            {
+                if TEST_HOT_FAIL_AFTER.with(|limit| read_rows >= limit.get()) {
+                    return Err(storage("injected hot row read failure"));
+                }
+                read_rows += 1;
+            }
             let hot = column_layout::hot_row(view, tenant, table, id, seq).map_err(storage)?;
             let row = hot
                 .row
                 .ok_or_else(|| storage("live hot row is a tombstone"))?;
-            if !emit(id, seq, row)? {
+            if !emit(Some((id, seq, row)))? {
                 return Ok(());
             }
         }
         match page.next {
             None => return Ok(()),
-            Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
+            Some(next) if cursor.as_ref() != Some(&next) => {
+                if !emit(None)? {
+                    return Ok(());
+                }
+                cursor = Some(next);
+            }
             Some(_) => return Err(storage("hot scan cursor did not advance")),
         }
     }
@@ -2155,6 +2193,156 @@ impl View<'_> {
                 Ok(None)
             }
         }
+    }
+
+    /// Stream an authoritative read-only column scan with bounded output batches.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_each_column_probe(
+        &self,
+        name: &str,
+        schema: &Schema,
+        cancel: &AtomicBool,
+        projection: Option<&[bool]>,
+        column_prune: &[(usize, column_engine_read::PruneOp)],
+        batch_bytes: usize,
+        emit: &mut dyn FnMut(ColumnProbeDelivery) -> Result<bool>,
+    ) -> Result<()> {
+        let Self::Read(snapshot, _, _) = self else {
+            return Err(storage("column probe requires a read view"));
+        };
+        let (tenant, stored) = self
+            .column_table(name)?
+            .ok_or_else(|| storage("column probe requires an authoritative table"))?;
+        let table = stored
+            .id
+            .ok_or_else(|| storage("missing column table identity"))?;
+        let view = column_mvcc::ReadView::borrow_snapshot(snapshot).map_err(storage)?;
+        check_cancel(cancel)?;
+        let inputs = column_layout::scan_coverage(&view, tenant, table, 100_000, MAX_SCAN)
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+        let catalog = column_catalog::catalog_snapshot(snapshot, tenant, table).map_err(storage)?;
+        let prune = bind_column_prune(column_prune, schema, &catalog.schema);
+        let projection = (0..schema.fields.len())
+            .map(|i| projection.is_none_or(|p| p.get(i).copied().unwrap_or(true)))
+            .collect::<Vec<_>>();
+        let predicate_columns = vec![false; schema.fields.len()];
+        let accepting = std::cell::Cell::new(true);
+        let emit = std::cell::RefCell::new(emit);
+        let trace = column_engine_read::scan_rows_bounded(
+            &view,
+            tenant,
+            table,
+            column_engine_read::ScanRowsRequest {
+                scan: column_engine_read::ScanRequest {
+                    schema,
+                    projection: &projection,
+                    predicate_columns: &predicate_columns,
+                    inputs: &inputs,
+                    budget: MAX_SCAN,
+                    cancel,
+                },
+                private: &[],
+                target: None,
+            },
+            |block| {
+                Ok(prune
+                    .iter()
+                    .all(|p| p.may_match_block(block, &catalog.schema)))
+            },
+            |_| Ok(true),
+            |batch, _| {
+                check_cancel(cancel)?;
+                accepting.set(emit.borrow_mut()(ColumnProbeDelivery::Batch(batch))?);
+                Ok(accepting.get())
+            },
+            batch_bytes,
+            &mut |row, _| {
+                check_cancel(cancel)?;
+                accepting.set(emit.borrow_mut()(ColumnProbeDelivery::Wide(row))?);
+                Ok(accepting.get())
+            },
+        )?;
+        if accepting.get() {
+            let mut batch = crate::batch::DataBatch::new_empty(schema, Some(&projection))?;
+            let mut bytes = 0usize;
+            macro_rules! flush_hot_batch {
+                () => {{
+                    if batch.rows() != 0 {
+                        let full = std::mem::replace(
+                            &mut batch,
+                            crate::batch::DataBatch::new_empty(schema, Some(&projection))?,
+                        );
+                        bytes = 0;
+                        if !emit.borrow_mut()(ColumnProbeDelivery::Batch(full))? {
+                            accepting.set(false);
+                        } else {
+                            check_cancel(cancel)?;
+                        }
+                    }
+                    accepting.get()
+                }};
+            }
+            let hot_result =
+                for_each_column_hot_pages(&view, tenant, table, cancel, MAX_SCAN, |item| {
+                    let Some((_, _, mut row)) = item else {
+                        return Ok(flush_hot_batch!());
+                    };
+                    check_cancel(cancel)?;
+                    if row.len() != schema.fields.len() {
+                        return Err(storage("invalid hot row width"));
+                    }
+                    let cost = check_column_hot_row(&row, &projection)?;
+                    if batch.rows() > 0
+                        && (batch.rows() == crate::batch::BATCH_ROWS
+                            || bytes.saturating_add(cost) > batch_bytes)
+                        && !flush_hot_batch!()
+                    {
+                        return Ok(false);
+                    }
+                    if cost > batch_bytes {
+                        for (value, required) in row.iter_mut().zip(&projection) {
+                            if !required {
+                                *value = Cell::Null;
+                            }
+                        }
+                        check_cancel(cancel)?;
+                        accepting.set(emit.borrow_mut()(ColumnProbeDelivery::Wide(row))?);
+                        return Ok(accepting.get());
+                    }
+                    for (i, value) in row.iter().enumerate() {
+                        if projection[i] {
+                            batch.push_projected_value(i, value)?;
+                        }
+                    }
+                    batch.finish_projected_row();
+                    bytes = bytes.saturating_add(cost);
+                    if batch.rows() == crate::batch::BATCH_ROWS || bytes >= batch_bytes {
+                        return Ok(flush_hot_batch!());
+                    }
+                    Ok(true)
+                });
+            if let Err(error) = hot_result {
+                if batch.rows() != 0 {
+                    if !emit.borrow_mut()(ColumnProbeDelivery::Batch(batch))? {
+                        return Ok(());
+                    }
+                    check_cancel(cancel)?;
+                }
+                return Err(error);
+            }
+            if accepting.get() && batch.rows() != 0 {
+                check_cancel(cancel)?;
+                if emit.borrow_mut()(ColumnProbeDelivery::Batch(batch))? {
+                    check_cancel(cancel)?;
+                }
+            }
+        }
+        #[cfg(test)]
+        COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = Some(trace));
+        #[cfg(not(test))]
+        let _ = trace;
+        Ok(())
     }
 
     /// Decode a persistent range directly into typed columns in the same view.

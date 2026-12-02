@@ -1260,6 +1260,11 @@ impl crate::storage::ParallelBlockReducer for AggregateReducer<'_> {
 type AggregateRowVisitor<'a> = dyn FnMut(crate::batch::RowRef<'_>) -> Result<bool> + 'a;
 type AggregateBatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch, &[u32]) -> Result<bool> + 'a;
 
+pub(crate) enum GroupInput<'a> {
+    Batch(&'a crate::batch::DataBatch, &'a [u32]),
+    Row(&'a [Cell]),
+}
+
 fn compact_group_hash(
     row: crate::batch::BatchRow<'_>,
     columns: &[usize],
@@ -3233,6 +3238,24 @@ impl Plan {
     where
         F: FnOnce(&mut AggregateBatchVisitor<'_>) -> Result<()>,
     {
+        self.execute_group_inputs(
+            |consume| input(&mut |batch, selection| consume(GroupInput::Batch(batch, selection))),
+            source,
+            context,
+            cancel,
+        )
+    }
+
+    pub(crate) fn execute_group_inputs<F>(
+        &self,
+        input: F,
+        source: &Schema,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut dyn FnMut(GroupInput<'_>) -> Result<bool>) -> Result<()>,
+    {
         let columns = self
             .groups
             .iter()
@@ -3262,8 +3285,35 @@ impl Plan {
                     && aggregate.compiled.is_none()
                     && aggregate.constant.is_none()
             });
-        input(&mut |batch, selection| {
+        input(&mut |input| {
             check_cancel(cancel)?;
+            let (batch, selection) = match input {
+                GroupInput::Batch(batch, selection) => (batch, selection),
+                GroupInput::Row(row) => {
+                    let values = columns
+                        .iter()
+                        .map(|&column| row[column].clone())
+                        .collect::<Row>();
+                    let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                    let id = if let Some(&id) = indices.get(&keys) {
+                        id
+                    } else {
+                        let id = groups.len();
+                        groups.push(self.group(values, &mut bytes)?);
+                        indices.insert(keys, id);
+                        id
+                    };
+                    self.add_row(
+                        &mut groups[id],
+                        crate::batch::RowRef::Cells(row),
+                        Some(source),
+                        context,
+                        &mut bytes,
+                    )?;
+                    rows += 1;
+                    return Ok(true);
+                }
+            };
             if columns.is_empty()
                 && self
                     .aggregates

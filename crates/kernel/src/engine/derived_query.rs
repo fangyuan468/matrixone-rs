@@ -691,7 +691,7 @@ fn execute_uncached(
                             && plan.batch_support(&schema)
                             && filter.as_ref().is_none_or(|filter| filter.batch_support())
                         {
-                            let result = plan.execute_group_batches(
+                            let result = plan.execute_group_inputs(
                                 |consume| {
                                     let execute_system = |name: &str| {
                                         virtual_system_rows(
@@ -714,17 +714,35 @@ fn execute_uncached(
                                         depth + 1,
                                         &execute_system,
                                         &schema,
-                                        &mut |batch| {
-                                            let selected = if let Some(filter) = &filter {
-                                                filter.select_batch(
-                                                    batch,
-                                                    Some(&schema),
-                                                    context,
-                                                )?
-                                            } else {
-                                                (0..batch.rows() as u32).collect()
-                                            };
-                                            consume(batch, &selected)
+                                        &mut |input| match input {
+                                            crate::join::ProjectionInput::Batch(batch) => {
+                                                let selected = if let Some(filter) = &filter {
+                                                    filter.select_batch(
+                                                        batch,
+                                                        Some(&schema),
+                                                        context,
+                                                    )?
+                                                } else {
+                                                    (0..batch.rows() as u32).collect()
+                                                };
+                                                consume(crate::aggregate::GroupInput::Batch(
+                                                    batch, &selected,
+                                                ))
+                                            }
+                                            crate::join::ProjectionInput::Row(row) => {
+                                                if let Some(filter) = &filter
+                                                    && crate::expr::truth(
+                                                        filter.eval_with_prefilter(
+                                                            Some(&schema),
+                                                            row,
+                                                            context,
+                                                        )?,
+                                                    )? != Some(true)
+                                                {
+                                                    return Ok(true);
+                                                }
+                                                consume(crate::aggregate::GroupInput::Row(row))
+                                            }
                                         },
                                     )
                                 },

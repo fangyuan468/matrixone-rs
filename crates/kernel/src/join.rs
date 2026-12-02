@@ -27,7 +27,12 @@ const MAX_JOIN_BUILD_BYTES: usize = 128 * 1024 * 1024;
 // MO's default non-primary-key IN filter cardinality limit.
 const RUNTIME_FILTER_MAX_KEYS: usize = 10_000;
 type BatchVisitor<'a> = dyn FnMut(&crate::batch::DataBatch) -> Result<bool> + 'a;
-type BatchProjectionRequest<'a, 'b> = (&'a Schema, &'a mut BatchVisitor<'b>);
+pub(crate) enum ProjectionInput<'a> {
+    Batch(&'a crate::batch::DataBatch),
+    Row(&'a [Cell]),
+}
+type ProjectionVisitor<'a> = dyn FnMut(ProjectionInput<'_>) -> Result<bool> + 'a;
+type BatchProjectionRequest<'a, 'b> = (&'a Schema, &'a mut ProjectionVisitor<'b>);
 
 #[cfg(test)]
 thread_local! {
@@ -51,6 +56,11 @@ thread_local! {
     static BATCH_SPILL_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_JOIN_BUILD_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static TEST_SPILL_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_COLUMN_PROBE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_COLUMN_PROBE_WIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_COLUMN_PROBE_CANCEL_AFTER: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static TEST_COLUMN_PROBE_SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_FORCE_RF_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CASCADE_CREATED_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CASCADE_FILTER_WIDTH_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static EXTERNAL_JOIN_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3474,6 +3484,10 @@ fn runtime_filter_estimate(
 }
 
 fn runtime_filter_worthwhile(estimate: Option<(f64, f64, f64)>) -> bool {
+    #[cfg(test)]
+    if TEST_FORCE_RF_PASS.with(|force| force.get()) {
+        return false;
+    }
     estimate.is_none_or(|(build, probe, _)| probe > 0.0 && build / probe < 0.1)
 }
 
@@ -5780,24 +5794,28 @@ fn execute_node_impl<const DIAG: bool>(
         diag.update(|d| d.rf_enabled = probe_prefilter.is_some());
         // Outer joins must retain every probe row; this mapping is used only
         // to locate key columns and never filters the scan.
+        let authoritative_probe = if matches!(view, View::Read(..))
+            && let NodeKind::Leaf { index, .. } = &probe_node.kind
+            && let Input::Stored(name, false) = &inputs[*index]
+            && view.temporary(name)?.is_none()
+            && view.virtual_system_table(name)?.is_none()
+        {
+            view.column_table(name)?.is_some()
+        } else {
+            false
+        };
         let outer_batch_keys = (!matches!(mode, Mode::Inner)
             && table.len() <= RUNTIME_FILTER_MAX_KEYS)
             .then(|| join_probe_prefilter(probe_node, inputs, sources, probe_columns, &table))
             .flatten();
-        // PASS does not publish a filter. Admit a separate mapping only for a
-        // predicate-free integer leaf feeding an existing batch consumer, so
-        // evaluating a leaf predicate cannot move behind the hash probe.
+        // PASS does not publish a filter. The authoritative column path also
+        // evaluates supported leaf predicates before looking up each row.
         let probe_schema = schema(&sources[probe_node.start..probe_node.end]);
         let pass_batch_keys = (matches!(mode, Mode::Inner)
-            && batch_emit.is_some()
+            && (batch_emit.is_some() || authoritative_probe)
             && probe_prefilter.is_none()
-            && matches!(
-                &probe_node.kind,
-                NodeKind::Leaf {
-                    predicate: None,
-                    ..
-                }
-            )
+            && matches!(&probe_node.kind, NodeKind::Leaf { predicate, .. }
+                if predicate.is_none() || authoritative_probe && predicate.as_deref().is_some_and(simple_batch_predicate))
             && build_columns
                 .iter()
                 .zip(probe_columns)
@@ -5819,6 +5837,15 @@ fn execute_node_impl<const DIAG: bool>(
                     .as_ref()
                     .map(|(_, _, columns)| columns.as_slice())
             });
+        let authoritative_keys =
+            (authoritative_probe && batch_keys.is_none() && !matches!(mode, Mode::Inner))
+                .then(|| leaf_key_mapping(probe_node, inputs, sources, probe_columns))
+                .flatten();
+        let batch_keys = batch_keys.or_else(|| {
+            authoritative_keys
+                .as_ref()
+                .map(|(_, _, columns)| columns.as_slice())
+        });
         // Batch lookup returns build buckets before materializing probe rows.
         // Keep cached scans and row identities on their existing paths. Hash
         // keys use the same encoding as row probes; a deterministic leaf filter
@@ -5842,6 +5869,11 @@ fn execute_node_impl<const DIAG: bool>(
             && let Input::Stored(name, false) = &inputs[*index]
             && execute_system(name)?.is_none()
             && view.temporary(name)?.is_none()
+            && {
+                let mut pk_schema = schema(&sources[*index..*index + 1]);
+                pk_schema.primary = sources[*index].primary.clone();
+                crate::expr::primary_key_prefix(predicate.as_deref(), &pk_schema, context).is_none()
+            }
         {
             let stored = view.schema(name)?;
             let projection = storage_projection.as_deref();
@@ -5883,7 +5915,7 @@ fn execute_node_impl<const DIAG: bool>(
                     _ => false,
                 }
             });
-            let text_allowance = if text_projection && bounded_projection {
+            let text_allowance = if text_projection && bounded_projection && !authoritative_probe {
                 let stats = view.scan_stats(name, cancel, crate::batch::BATCH_ROWS * 8)?;
                 stats.complete.then(|| {
                     usize::try_from(stats.bytes)
@@ -5893,15 +5925,23 @@ fn execute_node_impl<const DIAG: bool>(
             } else {
                 Some(0)
             };
-            let scan_allowance = crate::batch::BATCH_BYTES
-                .saturating_add(
-                    scan_rows
-                        .saturating_mul(selected_columns)
-                        .saturating_mul(24),
+            let scan_allowance = if authoritative_probe {
+                crate::batch::BATCH_BYTES.saturating_mul(2).saturating_add(
+                    crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>(),
                 )
-                .saturating_add(scan_rows.saturating_mul(extra_per_row))
-                .saturating_add(text_allowance.unwrap_or(usize::MAX))
-                .saturating_add(crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>());
+            } else {
+                crate::batch::BATCH_BYTES
+                    .saturating_add(
+                        scan_rows
+                            .saturating_mul(selected_columns)
+                            .saturating_mul(24),
+                    )
+                    .saturating_add(scan_rows.saturating_mul(extra_per_row))
+                    .saturating_add(text_allowance.unwrap_or(usize::MAX))
+                    .saturating_add(
+                        crate::batch::BATCH_ROWS * std::mem::size_of::<Option<&[usize]>>(),
+                    )
+            };
             if bounded_projection
                 && scan_allowance <= MAX_RESULT
                 && scan_allowance <= build_limit.saturating_sub(build_workspace)
@@ -5914,11 +5954,18 @@ fn execute_node_impl<const DIAG: bool>(
                 let batch_predicate = predicate.as_deref().and_then(|predicate| {
                     batch_leaf_filter(predicate, columns.as_deref(), &stored, context)
                 });
-                let mut column_prune = batch_predicate
-                    .as_ref()
-                    .map_or_else(Vec::new, |(filter, schema)| {
-                        filter.column_prune(schema, context)
-                    });
+                let mut column_prune = if authoritative_probe && predicate.is_some() {
+                    // A leaf predicate may report an error on a row ahead of
+                    // a later conjunct; keep only RF block pruning that the
+                    // row path applies ahead of leaf evaluation.
+                    Vec::new()
+                } else {
+                    batch_predicate
+                        .as_ref()
+                        .map_or_else(Vec::new, |(filter, schema)| {
+                            filter.column_prune(schema, context)
+                        })
+                };
                 if matches!(mode, Mode::Inner)
                     && let Some(filter) = &probe_prefilter
                 {
@@ -5959,71 +6006,223 @@ fn execute_node_impl<const DIAG: bool>(
                     None
                 };
                 let mut output_bytes = 0usize;
-                view.for_each_batch(
-                    name,
-                    &stored,
-                    cancel,
-                    projection,
-                    &|zones, _| {
-                        probe_prefilter
-                            .as_ref()
-                            .is_none_or(|filter| filter.date_may_match(zones))
-                            && probe_filters
-                                .iter()
-                                .all(|filter| filter.date_may_match(zones))
-                    },
-                    &column_prune,
-                    &mut |batch| {
-                        check_cancel(cancel)?;
-                        // The scanner bounds batches to BATCH_ROWS. Keeping the
-                        // selections on the stack adds no per-row allocation.
-                        let mut selections: [Option<&[usize]>; crate::batch::BATCH_ROWS] =
-                            [None; crate::batch::BATCH_ROWS];
-                        if batch.rows() > selections.len() {
-                            return Err(storage("batch probe exceeds row limit"));
-                        }
-                        batch_count += 1;
-                        input_rows += batch.rows();
-                        diag.update(|d| {
-                            d.probe_batches += 1;
-                            d.used_batch_probe = true;
-                        });
-                        if let [column] = batch_keys
-                            && let Some((values, valid)) = batch.signed_column_bits(*column)
-                        {
-                            for (offset, &value) in values.iter().enumerate() {
-                                diag.update(|d| d.probe_rows_in += 1);
-                                if valid.is_none_or(|bits| {
-                                    bits[offset / 64] & (1 << (offset % 64)) != 0
-                                }) {
-                                    let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
-                                    selections[offset] = table.get(&key).map(Vec::as_slice);
-                                }
-                            }
-                        } else {
-                            for (offset, selection) in
-                                selections[..batch.rows()].iter_mut().enumerate()
+                let mut consume = |delivery| {
+                    let batch = match delivery {
+                        crate::storage::ColumnProbeDelivery::Batch(batch) => batch,
+                        crate::storage::ColumnProbeDelivery::Wide(mut row) => {
+                            check_cancel(cancel)?;
+                            #[cfg(test)]
+                            TEST_COLUMN_PROBE_WIDE.with(|count| count.set(count.get() + 1));
+                            if let Some(output) = &mut output_batch
+                                && output.rows() > 0
                             {
-                                check_cancel(cancel)?;
-                                diag.update(|d| d.probe_rows_in += 1);
-                                if let Some(key) = batch_hash_key(batch.row(offset), batch_keys)? {
-                                    *selection = table.get(&key).map(Vec::as_slice);
+                                if !batch_emit.as_deref_mut().unwrap()(output)? {
+                                    completed = false;
+                                    return Ok(false);
                                 }
+                                *output = crate::batch::DataBatch::new_gather(&current_schema)?;
+                                output_bytes = 0;
+                            }
+                            input_rows += 1;
+                            diag.update(|d| d.probe_rows_in += 1);
+                            let check_key_workspace = |row: &Row,
+                                                       key_cols: &[usize]|
+                             -> Result<()> {
+                                let key_bytes = key_cols.iter().fold(0usize, |acc, &col| {
+                                    acc.saturating_add(
+                                        std::mem::size_of::<crate::keys::EqualityKey>(),
+                                    )
+                                    .saturating_add(crate::aggregate::payload(&row[col]))
+                                });
+                                if row_size(row)
+                                    .saturating_add(key_bytes)
+                                    .saturating_add(output_bytes)
+                                    > build_limit.saturating_sub(build_workspace)
+                                {
+                                    let mut error =
+                                        Error::resource("join probe workspace exceeds budget");
+                                    error.no_batch_retry = true;
+                                    return Err(error);
+                                }
+                                Ok(())
+                            };
+                            if let Some(filter) = probe_prefilter.as_ref() {
+                                check_key_workspace(&row, batch_keys)?;
+                                if !filter.accepts(hash_key(&row, batch_keys)?) {
+                                    return Ok(true);
+                                }
+                            }
+                            let mut probe: Row = if let Some(columns) = columns {
+                                columns
+                                    .iter()
+                                    .map(|&column| std::mem::replace(&mut row[column], Cell::Null))
+                                    .collect()
+                            } else {
+                                std::mem::take(&mut row)
+                            };
+                            materialized += 1;
+                            if let Some(predicate) = &compiled_predicate
+                                && truth(predicate.eval_with_prefilter(
+                                    Some(&source_schema),
+                                    &probe,
+                                    context,
+                                )?)? != Some(true)
+                            {
+                                return Ok(true);
+                            }
+                            if let Some(columns) = columns {
+                                for (&column, value) in columns.iter().zip(&mut probe) {
+                                    std::mem::swap(&mut row[column], value);
+                                }
+                            } else {
+                                std::mem::swap(&mut row, &mut probe);
+                            }
+                            check_key_workspace(&row, batch_keys)?;
+                            let bucket = {
+                                let key = hash_key(&row, batch_keys)?;
+                                key.as_ref().and_then(|key| table.get(key))
+                            };
+                            let accepted =
+                                probe_filters.iter().try_fold(true, |accepted, filter| {
+                                    check_cancel(cancel)?;
+                                    if !accepted {
+                                        return Ok::<_, Error>(false);
+                                    }
+                                    check_key_workspace(&row, &filter.columns)?;
+                                    Ok(filter.accepts(hash_key(&row, &filter.columns)?))
+                                })?;
+                            if !accepted || (bucket.is_none() && !preserve_probe) {
+                                return Ok(true);
+                            }
+                            if let Some(columns) = columns {
+                                for (&column, value) in columns.iter().zip(&mut probe) {
+                                    std::mem::swap(&mut row[column], value);
+                                }
+                            } else {
+                                std::mem::swap(&mut row, &mut probe);
+                            }
+                            #[cfg(test)]
+                            {
+                                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                                crate::exec_guard::record_rf_probe_rows(1);
+                            }
+                            let mut any = false;
+                            for &index in bucket.into_iter().flatten() {
+                                check_cancel(cancel)?;
+                                let build = &build_rows[index];
+                                // Both the scanner batch and output_batch have
+                                // already been flushed before delivering a wide
+                                // row, so only live probe/pair allocations count.
+                                let pair_workspace = row_size(&probe)
+                                    .saturating_mul(2)
+                                    .saturating_add(row_size(build))
+                                    .saturating_add(output_bytes);
+                                if pair_workspace > build_limit.saturating_sub(build_workspace) {
+                                    let mut error =
+                                        Error::resource("join probe workspace exceeds budget");
+                                    error.no_batch_retry = true;
+                                    return Err(error);
+                                }
+                                let (l, r) = if build_right {
+                                    (&probe, build)
+                                } else {
+                                    (build, &probe)
+                                };
+                                if let Some(row) = pair(l, r, false)? {
+                                    if !any {
+                                        diag.update(|d| d.probe_rows_matched += 1);
+                                    }
+                                    any = true;
+                                    matched[index] = true;
+                                    if !emit((String::new(), row))? {
+                                        completed = false;
+                                        return Ok(false);
+                                    }
+                                }
+                            }
+                            if !any && preserve_probe {
+                                let pad_width = if build_right { right.width } else { left.width };
+                                let null_pad_workspace = row_size(&probe)
+                                    .saturating_add(
+                                        pad_width.saturating_mul(std::mem::size_of::<Cell>()),
+                                    )
+                                    .saturating_add(output_bytes);
+                                if null_pad_workspace > build_limit.saturating_sub(build_workspace)
+                                {
+                                    let mut error =
+                                        Error::resource("join probe workspace exceeds budget");
+                                    error.no_batch_retry = true;
+                                    return Err(error);
+                                }
+                                let row = if build_right {
+                                    let mut row = probe;
+                                    row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                                    row
+                                } else {
+                                    let mut row = vec![Cell::Null; left.width];
+                                    row.extend(probe);
+                                    row
+                                };
+                                if !emit((String::new(), row))? {
+                                    completed = false;
+                                    return Ok(false);
+                                }
+                            }
+                            return Ok(true);
+                        }
+                    };
+                    check_cancel(cancel)?;
+                    // The scanner bounds batches to BATCH_ROWS. Keeping the
+                    // selections on the stack adds no per-row allocation.
+                    let mut selections: [Option<&[usize]>; crate::batch::BATCH_ROWS] =
+                        [None; crate::batch::BATCH_ROWS];
+                    if batch.rows() > selections.len() {
+                        return Err(storage("batch probe exceeds row limit"));
+                    }
+                    batch_count += 1;
+                    #[cfg(test)]
+                    TEST_COLUMN_PROBE_SEEN.with(|count| count.set(count.get() + 1));
+                    input_rows += batch.rows();
+                    diag.update(|d| {
+                        d.probe_batches += 1;
+                        d.used_batch_probe = true;
+                    });
+                    let ordered_predicate = authoritative_probe
+                        && compiled_predicate.is_some()
+                        && probe_prefilter.is_none();
+                    // With a leaf predicate, evaluate it before deriving that
+                    // row's key so their first error follows row scan order.
+                    if !ordered_predicate
+                        && let [column] = batch_keys
+                        && let Some((values, valid)) = batch.signed_column_bits(*column)
+                    {
+                        for (offset, &value) in values.iter().enumerate() {
+                            check_cancel(cancel)?;
+                            diag.update(|d| d.probe_rows_in += 1);
+                            if valid
+                                .is_none_or(|bits| bits[offset / 64] & (1 << (offset % 64)) != 0)
+                            {
+                                let key = HashKey::Scalar(crate::keys::EqualityKey::Int(value));
+                                selections[offset] = table.get(&key).map(Vec::as_slice);
                             }
                         }
-                        'probe: for (offset, bucket) in
-                            selections[..batch.rows()].iter().enumerate()
+                    } else if !ordered_predicate {
+                        for (offset, selection) in selections[..batch.rows()].iter_mut().enumerate()
                         {
-                            let batch_row = batch.row(offset);
-                            for filter in &probe_filters {
-                                check_cancel(cancel)?;
-                                if !filter.accepts(batch_hash_key(batch_row, &filter.columns)?) {
-                                    continue 'probe;
-                                }
+                            check_cancel(cancel)?;
+                            diag.update(|d| d.probe_rows_in += 1);
+                            if let Some(key) = batch_hash_key(batch.row(offset), batch_keys)? {
+                                *selection = table.get(&key).map(Vec::as_slice);
                             }
-                            if bucket.is_none() && !preserve_probe {
-                                continue;
-                            }
+                        }
+                    }
+                    'probe: for (offset, bucket) in selections[..batch.rows()].iter().enumerate() {
+                        let batch_row = batch.row(offset);
+                        if probe_prefilter.is_some() && bucket.is_none() {
+                            continue;
+                        }
+                        let mut early_probe = None;
+                        if authoritative_probe && let Some(predicate) = &compiled_predicate {
                             check_cancel(cancel)?;
                             if let Some((filter, filter_schema)) = &batch_predicate {
                                 typed_filter_rows += 1;
@@ -6032,8 +6231,68 @@ fn execute_node_impl<const DIAG: bool>(
                                 {
                                     continue;
                                 }
+                            } else {
+                                let probe = if let Some(columns) = columns {
+                                    columns
+                                        .iter()
+                                        .map(|&column| {
+                                            batch_row
+                                                .value(column)
+                                                .map(crate::batch::BatchValue::into_cell)
+                                        })
+                                        .collect::<Result<Row>>()?
+                                } else {
+                                    (0..stored.fields.len())
+                                        .map(|column| {
+                                            batch_row
+                                                .value(column)
+                                                .map(crate::batch::BatchValue::into_cell)
+                                        })
+                                        .collect::<Result<Row>>()?
+                                };
+                                materialized += 1;
+                                if truth(predicate.eval_with_prefilter(
+                                    Some(&source_schema),
+                                    &probe,
+                                    context,
+                                )?)? != Some(true)
+                                {
+                                    continue;
+                                }
+                                early_probe = Some(probe);
                             }
-                            let probe = diag.materialize(|| -> Result<Row> {
+                        }
+                        let bucket = if ordered_predicate {
+                            diag.update(|d| d.probe_rows_in += 1);
+                            batch_hash_key(batch_row, batch_keys)?
+                                .and_then(|key| table.get(&key).map(Vec::as_slice))
+                        } else {
+                            *bucket
+                        };
+                        for filter in &probe_filters {
+                            check_cancel(cancel)?;
+                            if !filter.accepts(batch_hash_key(batch_row, &filter.columns)?) {
+                                continue 'probe;
+                            }
+                        }
+                        if bucket.is_none() && !preserve_probe {
+                            continue;
+                        }
+                        check_cancel(cancel)?;
+                        if !authoritative_probe
+                            && let Some((filter, filter_schema)) = &batch_predicate
+                        {
+                            typed_filter_rows += 1;
+                            if filter.eval_batch(Some(filter_schema), batch_row, context)?
+                                != Some(true)
+                            {
+                                continue;
+                            }
+                        }
+                        let probe = if let Some(probe) = early_probe {
+                            probe
+                        } else {
+                            diag.materialize(|| -> Result<Row> {
                                 Ok(if let Some(columns) = columns {
                                     columns
                                         .iter()
@@ -6052,90 +6311,166 @@ fn execute_node_impl<const DIAG: bool>(
                                         })
                                         .collect::<Result<Row>>()?
                                 })
-                            })?;
+                            })?
+                        };
+                        if !authoritative_probe
+                            || compiled_predicate.is_none()
+                            || batch_predicate.is_some()
+                        {
                             materialized += 1;
-                            if batch_predicate.is_none()
-                                && let Some(predicate) = &compiled_predicate
-                                && truth(predicate.eval_with_prefilter(
-                                    Some(&source_schema),
-                                    &probe,
-                                    context,
-                                )?)? != Some(true)
-                            {
-                                continue;
+                        }
+                        if !authoritative_probe
+                            && batch_predicate.is_none()
+                            && let Some(predicate) = &compiled_predicate
+                            && truth(predicate.eval_with_prefilter(
+                                Some(&source_schema),
+                                &probe,
+                                context,
+                            )?)? != Some(true)
+                        {
+                            continue;
+                        }
+                        #[cfg(test)]
+                        {
+                            RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
+                            crate::exec_guard::record_rf_probe_rows(1);
+                        }
+                        let mut any = false;
+                        for &index in bucket.unwrap_or(&[]) {
+                            check_cancel(cancel)?;
+                            let build = &build_rows[index];
+                            if authoritative_probe {
+                                let pair_workspace = scan_allowance
+                                    .saturating_add(output_bytes)
+                                    .saturating_add(row_size(&probe).saturating_mul(2))
+                                    .saturating_add(row_size(build));
+                                if pair_workspace > build_limit.saturating_sub(build_workspace) {
+                                    let mut error =
+                                        Error::resource("join probe workspace exceeds budget");
+                                    error.no_batch_retry = true;
+                                    return Err(error);
+                                }
                             }
-                            #[cfg(test)]
-                            {
-                                RUNTIME_FILTER_TRACE.with(|trace| trace.borrow_mut().3 += 1);
-                                crate::exec_guard::record_rf_probe_rows(1);
-                            }
-                            let mut any = false;
-                            for &index in bucket.unwrap_or(&[]) {
-                                let build = &build_rows[index];
-                                let (l, r) = if build_right {
-                                    (&probe, build)
-                                } else {
-                                    (build, &probe)
-                                };
-                                if let Some(row) = pair(l, r, false)? {
-                                    if !any {
-                                        diag.update(|d| d.probe_rows_matched += 1);
-                                    }
-                                    any = true;
-                                    matched[index] = true;
-                                    if let Some(output) = &mut output_batch {
-                                        let charge = row_size(&row).saturating_mul(3);
-                                        if output.rows() > 0
-                                            && (output.rows() == crate::batch::BATCH_ROWS
-                                                || charge
-                                                    > output_allowance.saturating_sub(output_bytes))
-                                        {
-                                            if !batch_emit.as_deref_mut().unwrap()(output)? {
-                                                completed = false;
-                                                return Ok(false);
-                                            }
-                                            *output = crate::batch::DataBatch::new_gather(
-                                                &current_schema,
-                                            )?;
-                                            output_bytes = 0;
-                                        }
-                                        if charge <= output_allowance {
-                                            output.push_join_match(
-                                                batch_row,
-                                                columns.as_deref(),
-                                                build,
-                                                build_right,
-                                            )?;
-                                            output_bytes = output_bytes.saturating_add(charge);
-                                        } else if !emit((String::new(), row))? {
+                            let (l, r) = if build_right {
+                                (&probe, build)
+                            } else {
+                                (build, &probe)
+                            };
+                            if let Some(row) = pair(l, r, false)? {
+                                if !any {
+                                    diag.update(|d| d.probe_rows_matched += 1);
+                                }
+                                any = true;
+                                matched[index] = true;
+                                if let Some(output) = &mut output_batch {
+                                    let charge = row_size(&row).saturating_mul(3);
+                                    if output.rows() > 0
+                                        && (output.rows() == crate::batch::BATCH_ROWS
+                                            || charge
+                                                > output_allowance.saturating_sub(output_bytes))
+                                    {
+                                        if !batch_emit.as_deref_mut().unwrap()(output)? {
                                             completed = false;
                                             return Ok(false);
                                         }
+                                        *output =
+                                            crate::batch::DataBatch::new_gather(&current_schema)?;
+                                        output_bytes = 0;
+                                    }
+                                    if charge <= output_allowance {
+                                        output.push_join_match(
+                                            batch_row,
+                                            columns.as_deref(),
+                                            build,
+                                            build_right,
+                                        )?;
+                                        output_bytes = output_bytes.saturating_add(charge);
                                     } else if !emit((String::new(), row))? {
                                         completed = false;
                                         return Ok(false);
                                     }
-                                }
-                            }
-                            if !any && preserve_probe {
-                                let row = if build_right {
-                                    let mut row = probe;
-                                    row.extend(std::iter::repeat_n(Cell::Null, right.width));
-                                    row
-                                } else {
-                                    let mut row = vec![Cell::Null; left.width];
-                                    row.extend(probe);
-                                    row
-                                };
-                                if !emit((String::new(), row))? {
+                                } else if !emit((String::new(), row))? {
                                     completed = false;
                                     return Ok(false);
                                 }
                             }
                         }
-                        Ok(true)
-                    },
-                )?;
+                        if !any && preserve_probe {
+                            let row = if build_right {
+                                let mut row = probe;
+                                row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                                row
+                            } else {
+                                let mut row = vec![Cell::Null; left.width];
+                                row.extend(probe);
+                                row
+                            };
+                            if !emit((String::new(), row))? {
+                                completed = false;
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    #[cfg(test)]
+                    if TEST_COLUMN_PROBE_CANCEL_AFTER.with(|limit| batch_count >= limit.get()) {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Ok(true)
+                };
+                let consumer_error = SharedCell::new(false);
+                if authoritative_probe {
+                    #[allow(unused_mut)]
+                    let mut batch_bytes = crate::batch::BATCH_BYTES;
+                    #[cfg(test)]
+                    TEST_COLUMN_PROBE_BYTES
+                        .with(|limit| batch_bytes = batch_bytes.min(limit.get()));
+                    view.for_each_column_probe(
+                        name,
+                        &stored,
+                        cancel,
+                        projection,
+                        &column_prune,
+                        batch_bytes,
+                        &mut |delivery| {
+                            let result = consume(delivery);
+                            consumer_error.set(result.is_err());
+                            result
+                        },
+                    )
+                    .map_err(|mut error| {
+                        if !consumer_error.get() {
+                            error.no_batch_retry = true;
+                        }
+                        error
+                    })?;
+                } else {
+                    view.for_each_batch(
+                        name,
+                        &stored,
+                        cancel,
+                        projection,
+                        &|zones, _| {
+                            probe_prefilter
+                                .as_ref()
+                                .is_none_or(|filter| filter.date_may_match(zones))
+                                && probe_filters
+                                    .iter()
+                                    .all(|filter| filter.date_may_match(zones))
+                        },
+                        &column_prune,
+                        &mut |batch| {
+                            let result = consume(crate::storage::ColumnProbeDelivery::Batch(batch));
+                            consumer_error.set(result.is_err());
+                            result
+                        },
+                    )
+                    .map_err(|mut error| {
+                        if !consumer_error.get() {
+                            error.no_batch_retry = true;
+                        }
+                        error
+                    })?;
+                }
                 if completed
                     && let Some(output) = &output_batch
                     && output.rows() > 0
@@ -6786,7 +7121,7 @@ pub(crate) fn projected_batches(
     depth: usize,
     execute_system: &SystemExecutor<'_>,
     output: &Schema,
-    consume: &mut BatchVisitor<'_>,
+    consume: &mut ProjectionVisitor<'_>,
 ) -> Result<()> {
     select_impl(
         query,
@@ -7633,6 +7968,7 @@ fn select_impl(
             .selection
             .as_ref()
             .map(|expr| crate::expr::CompiledFilter::compile(expr, Some(&combined), context));
+        let consume = std::cell::RefCell::new(consume);
         input(
             Some(&mut |batch| {
                 let mut output = crate::batch::DataBatch::new_gather(output_schema)?;
@@ -7657,7 +7993,7 @@ fn select_impl(
                         && (output.rows() == crate::batch::BATCH_ROWS
                             || output_bytes >= crate::batch::BATCH_BYTES / 2)
                     {
-                        if !consume(&output)? {
+                        if !consume.borrow_mut()(ProjectionInput::Batch(&output))? {
                             return Ok(false);
                         }
                         output = crate::batch::DataBatch::new_gather(output_schema)?;
@@ -7691,12 +8027,30 @@ fn select_impl(
                     if std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_some() {
                         eprintln!("batch_derived_projection rows={}", output.rows());
                     }
-                    consume(&output)
+                    consume.borrow_mut()(ProjectionInput::Batch(&output))
                 } else {
                     Ok(true)
                 }
             }),
-            &mut |_| Err(Error::resource("derived join requires row fallback")),
+            &mut |(_, row)| {
+                if let Some(filter) = &filter
+                    && truth(filter.eval_with_prefilter(Some(&combined), &row, context)?)?
+                        != Some(true)
+                {
+                    return Ok(true);
+                }
+                let projected = select
+                    .projection
+                    .iter()
+                    .map(|item| match item {
+                        SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                            crate::expr::eval(expr, Some(&combined), &row, context)
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect::<Result<Row>>()?;
+                consume.borrow_mut()(ProjectionInput::Row(&projected))
+            },
         )?;
         return Ok((Reply::default(), output_schema.clone()));
     }
@@ -7752,9 +8106,9 @@ fn select_impl(
                 sink,
                 |_, _, emit, precheck| {
                     if batch_group {
-                        let row_fallback = SharedCell::new(false);
-                        let result = plan.execute_group_batches(
+                        let result = plan.execute_group_inputs(
                             |consume| {
+                                let consume = std::cell::RefCell::new(consume);
                                 input(
                                     Some(&mut |batch| {
                                         #[cfg(test)]
@@ -7774,12 +8128,22 @@ fn select_impl(
                                         } else {
                                             (0..batch.rows() as u32).collect()
                                         };
-                                        consume(batch, &selected)
+                                        consume.borrow_mut()(crate::aggregate::GroupInput::Batch(
+                                            batch, &selected,
+                                        ))
                                     }),
-                                    &mut |_| {
-                                        row_fallback.set(true);
-                                        Err(Error::resource(
-                                            "join batch input requires row fallback",
+                                    &mut |(_, row)| {
+                                        if let Some(filter) = &batch_filter
+                                            && truth(filter.eval_with_prefilter(
+                                                Some(&combined),
+                                                &row,
+                                                context,
+                                            )?)? != Some(true)
+                                        {
+                                            return Ok(true);
+                                        }
+                                        consume.borrow_mut()(crate::aggregate::GroupInput::Row(
+                                            &row,
                                         ))
                                     },
                                 )
@@ -7798,10 +8162,7 @@ fn select_impl(
                                 }
                                 return Ok(());
                             }
-                            Err(error)
-                                if !error.no_batch_retry
-                                    && (row_fallback.get() || error.code == 1037) =>
-                            {
+                            Err(error) if !error.no_batch_retry && error.code == 1037 => {
                                 #[cfg(test)]
                                 {
                                     BATCH_JOIN_GROUP_FALLBACK_TRACE

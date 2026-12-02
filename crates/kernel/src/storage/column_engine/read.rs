@@ -558,6 +558,7 @@ pub(crate) struct ScanRow<'a> {
 }
 
 type ColdPredicate<'a> = dyn Fn(&ScanRow<'_>) -> Result<bool> + 'a;
+type WideRowVisitor<'a> = dyn FnMut(crate::types::Row, RowIdentity) -> Result<bool> + 'a;
 
 impl<'a> ScanRow<'a> {
     pub(crate) fn value(&self, column: usize) -> Result<crate::batch::BatchValue<'a>> {
@@ -717,7 +718,43 @@ pub(crate) fn scan_rows(
     emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
 ) -> Result<ReadTrace> {
     scan_rows_impl(
-        view, tenant, table, request, may_match, predicate, emit, None, None, None, None,
+        view, tenant, table, request, may_match, predicate, emit, None, None, None, None, None,
+    )
+}
+
+/// Like `scan_rows`, but split output before exceeding the byte target and
+/// deliver an oversized projected row separately from the column batch.
+/// This entry accepts only coverage inputs; hot rows are streamed by its caller.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_rows_bounded(
+    view: &super::column_mvcc::ReadView<'_>,
+    tenant: u64,
+    table: u64,
+    request: ScanRowsRequest<'_>,
+    may_match: impl FnMut(&super::column_catalog::BlockMeta) -> Result<bool>,
+    predicate: impl FnMut(&[crate::types::Cell]) -> Result<bool>,
+    emit: impl FnMut(crate::batch::DataBatch, &[RowIdentity]) -> Result<bool>,
+    batch_bytes: usize,
+    wide: &mut WideRowVisitor<'_>,
+) -> Result<ReadTrace> {
+    if !request.private.is_empty() || !request.scan.inputs.deltas.is_empty() {
+        return Err(corrupt(
+            "bounded column probe requires coverage-only inputs",
+        ));
+    }
+    scan_rows_impl(
+        view,
+        tenant,
+        table,
+        request,
+        may_match,
+        predicate,
+        emit,
+        None,
+        None,
+        None,
+        None,
+        Some((batch_bytes, wide)),
     )
 }
 
@@ -734,6 +771,7 @@ fn scan_rows_impl(
     shared_catalog: Option<&super::column_catalog::CatalogSnapshot<'_>>,
     stop: Option<&AtomicBool>,
     cold_predicate: Option<&ColdPredicate<'_>>,
+    mut bounded: Option<(usize, &mut WideRowVisitor<'_>)>,
 ) -> Result<ReadTrace> {
     use super::{column_catalog as catalog, column_format as format};
     use crate::batch::{BATCH_ROWS, DataBatch};
@@ -990,7 +1028,7 @@ fn scan_rows_impl(
         }
         let mut batch = DataBatch::new_empty(schema, Some(projection))?;
         let mut identities = Vec::new();
-        let mut batch_used = 0;
+        let mut batch_used = 0usize;
         let mut window = 0;
         for ordinal in filtered {
             check()?;
@@ -1005,6 +1043,49 @@ fn scan_rows_impl(
             }
             window = next_window;
             let offset = selected[ordinal as usize];
+            if let Some((target, wide)) = bounded.as_mut() {
+                let mut row_used = 0;
+                charge_batch_sizes(
+                    &mut row_used,
+                    budget.saturating_sub(used),
+                    projection
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, required)| **required)
+                        .map(|(i, _)| columns[i].as_ref().unwrap().payload(offset as usize)),
+                )?;
+                if batch.rows() != 0
+                    && (batch_used.saturating_add(row_used) > *target
+                        || batch_used.saturating_add(row_used) > budget.saturating_sub(used))
+                {
+                    if !emit(batch, &identities)? {
+                        return Ok(trace);
+                    }
+                    identities.clear();
+                    batch_used = 0;
+                    batch = DataBatch::new_empty(schema, Some(projection))?;
+                }
+                if row_used > *target {
+                    check()?;
+                    let mut row = vec![Cell::Null; schema.fields.len()];
+                    for (i, required) in projection.iter().enumerate() {
+                        if *required {
+                            row[i] = columns[i].as_ref().unwrap().cell(offset as usize)?;
+                        }
+                    }
+                    let version = base[offset as usize];
+                    if !wide(
+                        row,
+                        RowIdentity {
+                            row_id: version.row_id,
+                            begin_seq: Some(version.begin_seq),
+                        },
+                    )? {
+                        return Ok(trace);
+                    }
+                    continue;
+                }
+            }
             charge_batch_sizes(
                 &mut batch_used,
                 budget.saturating_sub(used),
@@ -1395,6 +1476,7 @@ fn parallel_count_cold_attempt(
                             Some(catalog),
                             Some(stop),
                             None,
+                            None,
                         )
                         .map(|trace| (counts, batches, trace, std::thread::current().id()));
                         #[cfg(test)]
@@ -1638,6 +1720,7 @@ fn parallel_group_count_cold_attempt<R: super::ParallelBlockReducer>(
                             Some(block),
                             Some(catalog),
                             Some(stop),
+                            None,
                             None,
                         )
                         .map(|_| state);
@@ -1907,6 +1990,7 @@ fn parallel_aggregate_cold_attempt<
                             Some(catalog),
                             Some(stop),
                             predicate.map(|_| &cold_filter as &ColdPredicate<'_>),
+                            None,
                         )
                     };
                     let result = if let Some(predicate) = predicate {
@@ -3257,8 +3341,48 @@ mod authoritative_tests {
 
         let engine = Engine::open_column_candidate(&path).unwrap();
         engine.stop_column_maintenance_for_test();
-        let old = engine.test_db().begin_read().unwrap();
+        // Exercise the SQL consumer, not just the values-only storage API.
+        // Compare the read-only SELECT with the keyed scan over the same data.
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let access = view.column_access();
+        let mut baseline = Vec::new();
+        view.scan_rows(
+            "default.sample",
+            &cancel,
+            RowScan::default(),
+            None,
+            &mut |(_, row)| {
+                baseline.push(vec![row[1].clone(), row[2].clone()]);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        drop(access);
+        drop(snapshot);
         let mut session = engine.session();
+        COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+        let rows = session
+            .execute("SELECT b, payload FROM sample", &[], false)
+            .unwrap()
+            .rows;
+        assert_eq!(rows, baseline);
+        assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+        let _guard = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        COLUMN_OUTPUT_KEY_TRACE.with(|c| c.set(0));
+        assert_eq!(
+            session
+                .execute("SELECT SUM(b) FROM sample", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int((0..256).sum())]]
+        );
+        assert_eq!(COLUMN_OUTPUT_KEY_TRACE.with(|c| c.get()), 0);
+        drop(_guard);
+        let old = engine.test_db().begin_read().unwrap();
         for sql in [
             "UPDATE sample SET a=2, payload='updated' WHERE a=1 AND b=5",
             "DELETE FROM sample WHERE a=1 AND b=6",
