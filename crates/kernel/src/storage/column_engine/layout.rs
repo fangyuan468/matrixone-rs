@@ -3114,16 +3114,7 @@ pub(crate) fn read_version_projected(
             }
             Position::Block { block, offset } => {
                 let cat = catalog::catalog_snapshot(view.snapshot(), tenant, table)?;
-                let mut pages = cat.block_pages();
-                let meta = loop {
-                    let p = pages.next_page(1)?;
-                    let Some(b) = p.into_iter().next() else {
-                        return Err(invalid("missing block for row position"));
-                    };
-                    if b.block_id == block {
-                        break b;
-                    }
-                };
+                let meta = cat.block_by_id(block)?;
                 (meta, offset, cat)
             }
         }
@@ -3693,6 +3684,89 @@ mod tests {
         seqs
     }
     #[test]
+    fn point_directory_get_is_constant_for_cold_blocks() {
+        let dir = path("point-directory-get");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (_, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let seqs = make_small_blocks(&db, &publisher);
+            let hot = put(&db, 30, 4, None, 4, Some(40));
+            let view = publisher.read_view().unwrap();
+            let directory = catalog::catalog_snapshot(view.snapshot(), 1, 2).unwrap();
+            catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+            let mut pages = directory.block_pages();
+            loop {
+                if pages
+                    .next_page(1)
+                    .unwrap()
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .block_id
+                    == 23
+                {
+                    break;
+                }
+            }
+            assert_eq!(catalog::BLOCK_READ_TRACE.with(|trace| trace.get()), (0, 3));
+            for id in [1, 3] {
+                catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+                POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().clear());
+                let (row, seq) = lookup(&view, 1, 2, 7, &key(id), 20, 65536)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row, id as u64);
+                assert_eq!(seq, seqs[(id - 1) as usize]);
+                assert_eq!(
+                    read_version_projected(&view, 1, 2, row, seq, 65536, Some(&[false, true]))
+                        .unwrap(),
+                    Some(vec![Cell::Null, Cell::Int(id * 10)])
+                );
+                assert_eq!(catalog::BLOCK_READ_TRACE.with(|trace| trace.get()), (1, 0));
+                POINT_COLUMN_TRACE.with(|trace| {
+                    assert_eq!(
+                        &*trace.borrow(),
+                        &[format::ROW_ID_COLUMN, format::BEGIN_SEQ_COLUMN, 3]
+                    )
+                });
+            }
+            catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+            assert_eq!(lookup(&view, 1, 2, 7, &key(99), 20, 65536).unwrap(), None);
+            assert_eq!(
+                read_version_projected(&view, 1, 2, 4, hot, 65536, Some(&[false, true])).unwrap(),
+                Some(vec![Cell::Int(4), Cell::Int(40)])
+            );
+            assert_eq!(catalog::BLOCK_READ_TRACE.with(|trace| trace.get()), (0, 0));
+            drop(view);
+            put(&db, 31, 3, Some(seqs[2]), 3, None);
+            let current = publisher.read_view().unwrap();
+            assert_eq!(lookup(&current, 1, 2, 7, &key(3), 20, 65536).unwrap(), None);
+            drop(current);
+            let tx = db.begin_write().unwrap();
+            tx.column_put(
+                format::row_position_key(1, 2, 1, seqs[0]),
+                encode(&Position::Block {
+                    block: 22,
+                    offset: 0,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let damaged = publisher.read_view().unwrap();
+            assert_eq!(
+                read_version_projected(&damaged, 1, 2, 1, seqs[0], 65536, Some(&[false, true]))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rocks_compact_conflict_snapshot_gc_and_reopen() {
         let dir = path("compact-snapshot");
         {
@@ -3739,6 +3813,13 @@ mod tests {
             );
             assert_eq!(rows(&current, &schema().0), before);
             assert_eq!(rows(&old, &schema().0), before);
+            catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+            assert_eq!(
+                read_version_projected(&old, 1, 2, 3, seqs[2], 65536, Some(&[false, true]))
+                    .unwrap(),
+                Some(vec![Cell::Null, Cell::Int(30)])
+            );
+            assert_eq!(catalog::BLOCK_READ_TRACE.with(|trace| trace.get()), (1, 0));
             drop(current);
             assert_eq!(
                 catalog::try_reclaim_unreachable_objects(&db)
@@ -3764,6 +3845,12 @@ mod tests {
                     vec![Cell::Int(1), Cell::Int(11)],
                     vec![Cell::Int(3), Cell::Int(30)]
                 ]
+            );
+            let view = publisher.read_view().unwrap();
+            let (id, seq) = lookup(&view, 1, 2, 7, &key(3), 20, 65536).unwrap().unwrap();
+            assert_eq!(
+                read_version_projected(&view, 1, 2, id, seq, 65536, Some(&[false, true])).unwrap(),
+                Some(vec![Cell::Null, Cell::Int(30)])
             );
             let tx = db.begin_write().unwrap();
             catalog::inspect_sql_catalog(&tx, 85).unwrap();
