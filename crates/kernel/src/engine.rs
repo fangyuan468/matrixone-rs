@@ -467,12 +467,6 @@ impl Engine {
     pub(crate) fn test_db(&self) -> &Database {
         &self.db
     }
-    #[cfg(test)]
-    pub(crate) fn stop_column_maintenance_for_test(&self) {
-        if let Some(maintenance) = &self.column_maintenance {
-            maintenance.stop_for_test();
-        }
-    }
     fn new_session(self: &Arc<Self>, tenant: u64) -> Session {
         Session {
             engine: self.clone(),
