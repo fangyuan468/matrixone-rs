@@ -65,6 +65,37 @@ fn read_u64(bytes: Option<Vec<u8>>) -> io::Result<Option<u64>> {
         .transpose()
 }
 
+/// Distinguish an untouched column namespace from incomplete MVCC metadata.
+/// This must run on the same protected snapshot used by GC.
+pub(crate) fn gc_watermark(snapshot: &ReadTransaction) -> io::Result<Option<u64>> {
+    let marker = snapshot.column_get(INITIALIZED)?;
+    let watermark = read_u64(snapshot.column_get(WATERMARK)?)?;
+    let root = read_u64(snapshot.column_get(ROOT)?)?;
+    match (marker.as_deref(), watermark, root) {
+        (Some([1]), Some(watermark), Some(_)) => Ok(Some(watermark)),
+        (None, None, None) => {
+            for kind in 1..=9 {
+                // SQL private spill fragments can survive a crash independently
+                // of the published column MVCC namespace.
+                if kind == super::column_format::KeyKind::Private as u8 {
+                    continue;
+                }
+                let prefix = [1, kind];
+                if snapshot
+                    .column_page(&prefix, &prefix, 1)?
+                    .next()
+                    .transpose()?
+                    .is_some()
+                {
+                    return Err(invalid("column keys without MVCC metadata"));
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(invalid("incomplete column MVCC metadata")),
+    }
+}
+
 fn txn_key(id: u64) -> Vec<u8> {
     [b"\x01\x09\x03".as_slice(), &id.to_be_bytes()].concat()
 }

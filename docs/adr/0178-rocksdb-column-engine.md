@@ -333,3 +333,7 @@ DECIMAL 候选要求全部目标列为 DECIMAL(1–65, scale ≤ precision)，�
 ## 2026-12-02：只读 JOIN Probe 的有界列批
 
 权威列布局在只读 JOIN Probe 中沿用同一快照、可见性覆盖和冷块后热行的扫描顺序。整列读取及解码继续受 16 MiB 扫描预算限制；投影按槽位和实际变长载荷保守计费，在追加前按 1024 行及调用者的 1 MiB 目标切批。超过批目标的单行先交付已累积批，再作为独立行交付；这不放宽存储硬预算。取消、停止和真实读取错误沿扫描路径传播。写视图和其他列扫描入口保持原契约，格式与持久化语义不变。
+
+## 2026-12-02：普通冷块点读按块 ID 直接寻址与校验边界
+
+普通冷行回表在已知 `(tenant, table, generation, block_id)` 时经 `CatalogSnapshot::block_by_id` 单键读取 `BlockMeta`，不再从目录头逐页 `next_page(1)` 线性扫描。单键点查复用 `Head` CRC、非空目录（`block_count > 0`）、块类型与 `block_indexed_count` 双向一致性以及目标块 CRC/ID/格式/schema/`validate_block` 校验；不扫描前缀内其他目录项，非零全目录块总数一致性继续由 `BlockPages` 全量遍历与维护路径校验。块级索引候选发现（`block_indexed_count != 0`）仍沿用目录分页遍历。
