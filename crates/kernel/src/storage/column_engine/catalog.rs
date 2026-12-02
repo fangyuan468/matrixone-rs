@@ -739,7 +739,12 @@ thread_local! {
 }
 
 impl CatalogSnapshot<'_> {
+    /// Validate a nonempty head, its indexed count against the target block, and
+    /// the block metadata. BlockPages checks total directory counts by scanning.
     pub(crate) fn block_by_id(&self, id: u64) -> Result<BlockMeta> {
+        if self.block_count == 0 {
+            return Err(invalid("block reference in empty directory"));
+        }
         #[cfg(test)]
         BLOCK_READ_TRACE.with(|trace| {
             let (gets, pages) = trace.get();
@@ -749,7 +754,11 @@ impl CatalogSnapshot<'_> {
             .view
             .column_get(block_key(self.tenant, self.table, self.generation, id))?
             .ok_or_else(|| invalid("missing published block directory entry"))?;
-        self.decode_validated_block(id, &bytes, &mut BTreeMap::new())
+        let block = self.decode_validated_block(id, &bytes, &mut BTreeMap::new())?;
+        if !block.block_indexed && self.block_indexed_count == self.block_count {
+            return Err(invalid("unexpected non-indexed block"));
+        }
+        Ok(block)
     }
 
     fn decode_validated_block(
@@ -806,6 +815,21 @@ impl CatalogSnapshot<'_> {
             done: false,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn set_head_counts_for_test(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: u64,
+    block_count: u64,
+    block_indexed_count: u64,
+) -> Result<()> {
+    let key = head_key(tenant, table);
+    let mut head: Head = load_tx(tx, &key)?;
+    head.block_count = block_count;
+    head.block_indexed_count = block_indexed_count;
+    tx.column_put(key, encode(&head)?)
 }
 
 impl BlockPages<'_> {
@@ -2598,7 +2622,24 @@ mod tests {
         assert_eq!(blocks[0].primary_columns, vec![2]);
         assert_eq!(blocks[0].min_row_id, Some(10));
         assert_eq!(blocks[0].max_row_id, Some(11));
+        assert!(cat.block_by_id(9).unwrap().block_indexed);
         drop(view);
+        let tx = db.begin_write().unwrap();
+        set_head_counts_for_test(&tx, 1, 2, 1, 0).unwrap();
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        assert_eq!(
+            catalog_snapshot(&view, 1, 2)
+                .unwrap()
+                .block_by_id(9)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        drop(view);
+        let tx = db.begin_write().unwrap();
+        set_head_counts_for_test(&tx, 1, 2, 1, 1).unwrap();
+        tx.commit().unwrap();
         // Format gate must fail closed if format version is below 86.
         let tx = db.begin_write().unwrap();
         tx.open_table(crate::storage::FORMAT)
