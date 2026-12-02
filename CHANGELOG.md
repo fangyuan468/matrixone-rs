@@ -30,6 +30,13 @@
 - Validation：真实列存测试 `storage::column_` 152/152、维护测试 4/4、严格 Clippy、代码盘点与 `git diff --check` 均通过；覆盖跨表及同表双代快照、共享对象、活跃读者、普通保留根、根/清单/摘要/冷对象损坏拒绝及真实后台维护。指定的 `storage::column_engine::` 过滤器不匹配实际模块名，执行成功但筛选出 0 项。
 - Limitations：命名根表的热行和可达块覆盖仍保守保留；普通根缺冻结目录时保留其表历史，无法归属的列键会阻止回收。列存命名快照 SQL 历史读、完整热版本裁剪与真实断电验收仍未完成，不提升 MO 兼容声明。
 
+### 2026-12-03 — W3A 切片 2（实例预算、三处发布边界强杀与并发可见性门修复）
+
+- Fixed：修复 `WriteTransaction::commit_locked_with_unknown` 在普通同步提交（`sync=true`）期间关闭全量 `Visibility` 写锁导致并发共享 autocommit 写入者触发 `visibility.try_read()` 返回 `physical visibility gate unavailable` 并误停机的问题；`Visibility` 拆分为 `gate`（仅 `sync=false` 测试屏障/配对提交窗口关闭）与 `reader_gate`（普通 `sync=true` 提交通过 `close_readers()` 关闭以阻断并发 `SELECT` 在 `Unknown` 前后取到未确认快照），并配合 `AtomicBool` 故障位与快照后 `check_open()` 复检，`CommitFailure::Unknown` 先置位故障并在释放 `reader_gate` 前拦截所有等待读者，再调用 `on_unknown()`。
+- Changed：事务工作区与逻辑锁接入共享 `InstanceBudget`（数量及字节双层计费），并在 `replay_into` 回放行存键值与列存增量（含解码/克隆/重编码峰值倍数）前统一预留预算且挂接到原生 `WriteTransaction` 生命周期；启动时分页回收 `(0,0,0)` 作用域 SQL 私有片段；补充三处发布边界真实进程强杀回归、多会话实例预算退费回归、读者可见性门单测与 16 线程共享 autocommit + staged 显式事务（逐行校验最终值）+ 并发点查压测回归。
+- Validation：待本轮全量 `make check`、R2 独立复审与 Linux arm64 2C4G `mixed_10_100000` 60 并发实测确认。
+- Limitations：唯一键候选在 `row_lock_sql.rs` 扫描解码、行克隆及锁键构造阶段早于 `acquire_many()` 预算预留，该路径及列存 spill 片段编码时的超细粒度预留留待后续切片；当前不据此提升完整 MO 事务或持久性兼容声明。
+
 ### 2026-12-03 — W3A 切片 1 终审 P2 收口
 
 - Fixed：回放失败路径按 `(permit, tx)` 顺序确保先释放原生事务/Rocks lease 再释放 Engine permit；向量表保留 staged `DELETE` 路径（支持活跃保存点下删除）；已提升行存 RC 事务对 `SAVEPOINT` / `ROLLBACK TO` / `RELEASE SAVEPOINT` 统一返回 `1235`。

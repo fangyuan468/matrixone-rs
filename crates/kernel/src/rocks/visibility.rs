@@ -2,59 +2,107 @@
 //!
 //! Only the commit owner may close the gate around native publication.
 use std::io;
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{
+    RwLock, RwLockReadGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Default)]
-pub(super) struct Visibility(RwLock<bool>);
+pub(super) struct Visibility {
+    gate: RwLock<()>,
+    reader_gate: RwLock<()>,
+    faulted: AtomicBool,
+}
+
+pub(super) struct ReadGuard<'a> {
+    _gate: RwLockReadGuard<'a, ()>,
+    _reader_gate: Option<RwLockReadGuard<'a, ()>>,
+}
 
 impl Visibility {
-    pub(super) fn read(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
-        let state = self
-            .0
-            .read()
-            .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
-        if *state {
+    pub(super) fn check_open(&self) -> io::Result<()> {
+        if self.faulted.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "physical visibility fault; reopen database",
             ));
         }
-        Ok(state)
+        Ok(())
+    }
+
+    pub(super) fn read(&self) -> io::Result<ReadGuard<'_>> {
+        let gate = self
+            .gate
+            .read()
+            .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
+        let reader_gate = self
+            .reader_gate
+            .read()
+            .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
+        self.check_open()?;
+        Ok(ReadGuard {
+            _gate: gate,
+            _reader_gate: Some(reader_gate),
+        })
     }
 
     /// Do not wait while the caller holds a native key lock.
-    pub(super) fn try_read(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
-        let state = self.0.try_read().map_err(|_| {
+    pub(super) fn try_read(&self) -> io::Result<ReadGuard<'_>> {
+        let gate = self.gate.try_read().map_err(|_| {
             io::Error::other("physical visibility gate unavailable; abort transaction")
         })?;
-        if *state {
-            return Err(io::Error::other(
-                "physical visibility fault; reopen database",
-            ));
-        }
-        Ok(state)
+        self.check_open()?;
+        Ok(ReadGuard {
+            _gate: gate,
+            _reader_gate: None,
+        })
     }
 
     pub(super) fn close(&self) -> io::Result<Closed<'_>> {
-        let state = self
-            .0
+        let gate = self
+            .gate
             .write()
             .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
-        if *state {
-            return Err(io::Error::other(
-                "physical visibility fault; reopen database",
-            ));
-        }
+        let reader_gate = self
+            .reader_gate
+            .write()
+            .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
+        self.check_open()?;
         Ok(Closed {
-            state,
+            visibility: self,
+            _gate: gate,
+            _reader_gate: reader_gate,
             durable: false,
             entered: false,
         })
+    }
+
+    /// Close blocking snapshot readers around a synchronous commit without
+    /// aborting concurrent shared writers calling `try_read`.
+    pub(super) fn close_readers(&self) -> io::Result<ClosedReaders<'_>> {
+        let reader_gate = self
+            .reader_gate
+            .write()
+            .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
+        self.check_open()?;
+        Ok(ClosedReaders {
+            visibility: self,
+            _reader_gate: reader_gate,
+            durable: false,
+            entered: false,
+        })
+    }
+
+    /// Fence all subsequent snapshots and latest reads without waiting for readers.
+    pub(super) fn fault(&self) {
+        self.faulted.store(true, Ordering::Release);
     }
 }
 
 /// Unconfirmed native commits fence the instance before blocked readers wake.
 pub(super) struct Closed<'a> {
-    state: std::sync::RwLockWriteGuard<'a, bool>,
+    visibility: &'a Visibility,
+    _gate: std::sync::RwLockWriteGuard<'a, ()>,
+    _reader_gate: std::sync::RwLockWriteGuard<'a, ()>,
     durable: bool,
     entered: bool,
 }
@@ -78,7 +126,33 @@ impl Closed<'_> {
 impl Drop for Closed<'_> {
     fn drop(&mut self) {
         if self.entered && !self.durable {
-            *self.state = true;
+            self.visibility.fault();
+        }
+    }
+}
+
+/// Reader-only visibility fence for synchronous native commits.
+pub(super) struct ClosedReaders<'a> {
+    visibility: &'a Visibility,
+    _reader_gate: std::sync::RwLockWriteGuard<'a, ()>,
+    durable: bool,
+    entered: bool,
+}
+
+impl ClosedReaders<'_> {
+    pub(super) fn before_native_commit(&mut self) {
+        self.entered = true;
+    }
+
+    pub(super) fn durable(mut self) {
+        self.durable = true;
+    }
+}
+
+impl Drop for ClosedReaders<'_> {
+    fn drop(&mut self) {
+        if self.entered && !self.durable {
+            self.visibility.fault();
         }
     }
 }
@@ -598,6 +672,55 @@ mod tests {
         drop(view);
         drop(snapshot);
         drop(reopened);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn close_readers_fences_blocked_reader_while_allowing_shared_try_read() -> Result<()> {
+        let (db, path) = database("close-readers")?;
+        native_commit(&db, &[(b"k", b"old")], true)?;
+        let shared = db.begin_shared_write()?;
+        let owner = db.0.clone();
+        let reader_owner = owner.clone();
+        let commit = owner.commit.lock().unwrap();
+        let mut closed = owner.visibility.close_readers()?;
+        closed.before_native_commit();
+        // Concurrent shared writer nonblocking reads must stay open under close_readers.
+        assert!(!shared.history_registered("default.t")?);
+        assert_eq!(shared.column_get([1, 2, 42])?, None);
+        native_commit(&db, &[(b"k", b"new")], true)?;
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let db = Database(reader_owner);
+            started_tx.send(()).unwrap();
+            let result = db
+                .begin_read()
+                .and_then(|view| view.snapshot.get(b"k").map_err(io::Error::other));
+            result_tx.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(result_rx.recv_timeout(Duration::from_millis(100)).is_err());
+
+        // Dropping without durable() models Unknown: faulted is published before
+        // reader_gate unlocks, so the blocked reader cannot observe the commit.
+        drop(closed);
+        drop(commit);
+        let reader_err = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            reader_err.to_string().contains("physical visibility fault"),
+            "{reader_err}"
+        );
+        reader.join().unwrap();
+        assert!(shared.column_get([1, 2, 42]).is_err());
+        shared.abort()?;
+        drop(owner);
+        drop(db);
         std::fs::remove_dir_all(path)?;
         Ok(())
     }

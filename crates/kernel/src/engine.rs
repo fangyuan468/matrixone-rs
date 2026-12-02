@@ -142,6 +142,7 @@ pub struct Engine {
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: Mutex<WriteGate>,
     logical_locks: Arc<row_locks::Owner>,
+    instance_budget: Arc<crate::rocks::sql_writes::InstanceBudget>,
     ready_ingress: Arc<ready_ingress::Ingress>,
     write_available: Condvar,
     // Advances before a potentially publishing write permit is released.
@@ -235,6 +236,7 @@ struct StagedStatement {
 struct StagedSavepoint {
     name: String,
     undo: usize,
+    _charge: crate::rocks::sql_writes::Charge,
 }
 
 impl StagedWriteTxn {
@@ -257,7 +259,36 @@ impl StagedWriteTxn {
 
     fn replay_into(&self, tx: &WriteTransaction, cancel: &AtomicBool) -> Result<()> {
         use crate::rocks::sql_writes::ColumnValue;
-        let (kv, columns, bindings) = self.writes.snapshot_state();
+        let (kv, columns, bindings, _charge) = self.writes.snapshot_state().map_err(storage)?;
+        // Native table insertion and column staging copy encoded keys and rows
+        // (including decoded + cloned + re-encoded buffers) while staged
+        // payloads are still live. Reserve before building batches and retain
+        // the charge until the native write transaction finishes.
+        let kv_replay_bytes = kv
+            .iter()
+            .try_fold(0usize, |total, (key, value)| {
+                total
+                    .checked_add(key.len())?
+                    .checked_add(value.as_ref().map_or(0, |value| value.bytes().len()))
+            })
+            .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
+        let col_replay_bytes = columns
+            .iter()
+            .try_fold(0usize, |total, (key, delta)| {
+                let row_bytes = match &delta.current {
+                    Some(ColumnValue::KeepIdentity(v) | ColumnValue::Insert(v)) => v.bytes().len(),
+                    None => 0,
+                };
+                total
+                    .checked_add(key.sort_key.len().checked_mul(2)?)?
+                    .checked_add(row_bytes.checked_mul(3)?)?
+                    .checked_add(256)
+            })
+            .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
+        let replay_bytes = kv_replay_bytes
+            .checked_add(col_replay_bytes)
+            .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
+        let replay_charge = self.writes.charge(replay_bytes).map_err(storage)?;
         for ((tenant, name), binding) in bindings {
             check_cancel(cancel)?;
             let view = View::Write(tx, tenant, None);
@@ -387,6 +418,7 @@ impl StagedWriteTxn {
                 return Err(storage("invalid SQL workspace table"));
             }
         }
+        tx.attach_replay_charge(replay_charge);
         Ok(())
     }
 }
@@ -628,6 +660,7 @@ impl Engine {
         #[cfg(test)]
         crate::ownership::checkpoint("ivfflat_layout_before_commit")?;
         tx.commit().map_err(storage)?;
+        db.reclaim_sql_private_fragments().map_err(storage)?;
         crate::rocks::generation::reclaim_unreferenced(&db).map_err(storage)?;
         let main = db.begin_read().map_err(storage)?;
         let query_results = query_result::Store::open(path, &main)?;
@@ -642,6 +675,7 @@ impl Engine {
         } else {
             None
         };
+        let instance_budget = Arc::new(crate::rocks::sql_writes::InstanceBudget::default());
         let engine = Arc::new(Self {
             db,
             sequences,
@@ -655,7 +689,8 @@ impl Engine {
             column_candidate,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
-            logical_locks: Arc::default(),
+            logical_locks: Arc::new(row_locks::Owner::new(instance_budget.clone())),
+            instance_budget,
             ready_ingress: Arc::default(),
             write_available: Condvar::new(),
             write_epoch: AtomicU64::new(0),
@@ -2124,6 +2159,11 @@ impl Session {
                         ));
                     }
                     if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                        let size = name
+                            .len()
+                            .checked_add(std::mem::size_of::<StagedSavepoint>())
+                            .ok_or_else(|| Error::resource("savepoint size overflow"))?;
+                        let charge = staged.writes.charge(size).map_err(storage)?;
                         if let Some(index) = staged
                             .savepoints
                             .iter()
@@ -2137,6 +2177,7 @@ impl Session {
                         staged.savepoints.push(StagedSavepoint {
                             name,
                             undo: staged.writes.checkpoint(),
+                            _charge: charge,
                         });
                         staged.compact_undo();
                     } else if let Some(Transaction::Write(tx)) = &self.transaction {
@@ -3527,7 +3568,9 @@ impl Session {
             temporary.begin()?;
         }
         self.transaction = Some(if self.isolation == TransactionIsolation::ReadCommitted {
-            let writes = Arc::new(crate::rocks::sql_writes::SqlWrites::default());
+            let writes = Arc::new(crate::rocks::sql_writes::SqlWrites::for_instance(
+                self.engine.instance_budget.clone(),
+            ));
             Transaction::Staged(StagedWriteTxn {
                 snapshot: tx.with_sql_writes(writes.clone()),
                 writes,
@@ -3794,7 +3837,13 @@ impl Session {
     ) -> Result<Arc<row_locks::Transaction>> {
         let logical = match &self.logical {
             Some(logical) => Arc::clone(logical),
-            None => Arc::new(self.engine.logical_locks.transaction()?),
+            None => Arc::new(match &self.transaction {
+                Some(Transaction::Staged(staged)) => self
+                    .engine
+                    .logical_locks
+                    .transaction_with_budget(staged.writes.budget())?,
+                _ => self.engine.logical_locks.transaction()?,
+            }),
         };
         logical.acquire(
             lock,

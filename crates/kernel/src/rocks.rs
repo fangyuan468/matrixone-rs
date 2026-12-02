@@ -31,6 +31,20 @@ pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
+#[cfg(test)]
+fn test_crash_marker(variable: &str) -> io::Result<()> {
+    if let Some(path) = std::env::var_os(variable) {
+        let path = PathBuf::from(path);
+        if path.with_extension("arm").exists() {
+            std::fs::write(path, b"ready")?;
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) enum CommitFailure {
     Rejected(io::Error),
     Unknown(io::Error),
@@ -813,6 +827,7 @@ impl Database {
             new_column_tables: RefCell::new(BTreeSet::new()),
             column_snapshot,
             statement_snapshot: None,
+            replay_charge: RefCell::new(None),
             #[cfg(test)]
             history_test_clock: None,
             #[cfg(test)]
@@ -1027,6 +1042,7 @@ impl ReadTransaction {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let snapshot = owner.db.snapshot();
+        owner.visibility.check_open()?;
         // Missing, damaged or unreadable metadata conservatively pins sequence zero.
         let watermark = snapshot
             .get(b"\x05column/\x01\x09\x01")
@@ -1089,6 +1105,7 @@ pub(crate) struct WriteTransaction {
     sql_savepoints: RefCell<Vec<SqlSavepoint>>,
     new_column_tables: RefCell<BTreeSet<(u64, u64)>>,
     column_snapshot: ReadTransaction,
+    replay_charge: RefCell<Option<sql_writes::Charge>>,
     lease: WriterLease,
 }
 struct SqlColumnPending {
@@ -1825,6 +1842,10 @@ impl WriteTransaction {
         Ok(true)
     }
 
+    pub(crate) fn attach_replay_charge(&self, charge: sql_writes::Charge) {
+        *self.replay_charge.borrow_mut() = Some(charge);
+    }
+
     // Hold the same gate for publication preparation and the durable commit.
     pub(crate) fn with_commit_lock<T>(self, f: impl FnOnce(Self) -> T) -> Result<T> {
         let owner = self.lease.0.clone();
@@ -1858,22 +1879,23 @@ impl WriteTransaction {
             }
             self.finish_history().map_err(CommitFailure::Rejected)?;
             let owner = self.lease.0.clone();
-            let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
             #[cfg(test)]
             let barrier = self.test_barrier.borrow_mut().take();
-            closed.before_native_commit();
-            // SAFETY: after entering native commit, self.tx is only dropped;
-            // keeping it alive lets the caller fence the engine on an unknown result.
-            unsafe { self.tx.commit_retaining() }
-                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
-            #[cfg(test)]
-            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
-                return Err(CommitFailure::Unknown(io::Error::other(
-                    "injected lost commit acknowledgement",
-                )));
-            }
             #[cfg(test)]
             if let Some(barrier) = barrier {
+                let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
+                closed.before_native_commit();
+                // SAFETY: after entering native commit, self.tx is only dropped;
+                // keeping it alive lets the caller fence the engine on an unknown result.
+                unsafe { self.tx.commit_retaining() }
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                test_crash_marker("MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY")
+                    .map_err(CommitFailure::Unknown)?;
+                if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                    return Err(CommitFailure::Unknown(io::Error::other(
+                        "injected lost commit acknowledgement",
+                    )));
+                }
                 barrier
                     .entered
                     .send(())
@@ -1894,6 +1916,27 @@ impl WriteTransaction {
                 closed.durable();
                 return Ok(());
             }
+            // Ordinary commits use synchronous WAL durability; closing only
+            // reader_gate fences concurrent snapshot readers on Unknown without
+            // aborting concurrent shared writers calling visibility.try_read.
+            let mut closed = owner
+                .visibility
+                .close_readers()
+                .map_err(CommitFailure::Rejected)?;
+            closed.before_native_commit();
+            // SAFETY: after entering native commit, self.tx is only dropped;
+            // keeping it alive lets the caller fence the engine on an unknown result.
+            unsafe { self.tx.commit_retaining() }
+                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+            #[cfg(test)]
+            test_crash_marker("MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY")
+                .map_err(CommitFailure::Unknown)?;
+            #[cfg(test)]
+            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                return Err(CommitFailure::Unknown(io::Error::other(
+                    "injected lost commit acknowledgement",
+                )));
+            }
             closed.durable();
             #[cfg(not(test))]
             if crate::batch::telemetry_enabled() {
@@ -1902,6 +1945,7 @@ impl WriteTransaction {
             Ok(())
         })();
         if matches!(result, Err(CommitFailure::Unknown(_))) {
+            self.lease.0.visibility.fault();
             on_unknown();
             #[cfg(test)]
             {

@@ -12,7 +12,8 @@ use std::{
 
 pub(crate) type SqlKey = Box<[u8]>;
 pub(crate) type Payload = Arc<ChargedBytes>;
-const LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 32 * 1024 * 1024;
+const INSTANCE_LIMIT: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(crate) enum BudgetKind {
@@ -24,9 +25,29 @@ impl BudgetKind {
         self as usize
     }
 }
-#[derive(Default)]
 pub(crate) struct InstanceBudget {
     used: [AtomicUsize; 2],
+    limit: usize,
+}
+impl Default for InstanceBudget {
+    fn default() -> Self {
+        Self {
+            used: Default::default(),
+            limit: INSTANCE_LIMIT,
+        }
+    }
+}
+#[cfg(test)]
+impl InstanceBudget {
+    pub(crate) fn with_limit(limit: usize) -> Self {
+        Self {
+            used: Default::default(),
+            limit,
+        }
+    }
+    pub(crate) fn used(&self, kind: BudgetKind) -> usize {
+        self.used[kind.index()].load(Ordering::Acquire)
+    }
 }
 pub(crate) struct TxnBudget {
     local: [AtomicUsize; 2],
@@ -55,7 +76,7 @@ impl TxnBudget {
             .map_err(|_| budget_error())?;
         if self.instance.used[index]
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes)
+                n.checked_add(bytes).filter(|n| *n <= self.instance.limit)
             })
             .is_err()
         {
@@ -70,6 +91,10 @@ impl TxnBudget {
     }
     fn used(&self) -> usize {
         self.local[0].load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    pub(crate) fn used_kind(&self, kind: BudgetKind) -> usize {
+        self.local[kind.index()].load(Ordering::Acquire)
     }
 }
 impl Drop for Charge {
@@ -147,13 +172,19 @@ impl Default for SqlWrites {
     }
 }
 impl SqlWrites {
+    pub(crate) fn budget(&self) -> Arc<TxnBudget> {
+        self.budget.clone()
+    }
+    pub(crate) fn for_instance(instance: Arc<InstanceBudget>) -> Self {
+        Self::new(TxnBudget::new(instance, LIMIT))
+    }
     pub(crate) fn new(budget: Arc<TxnBudget>) -> Self {
         Self {
             state: Mutex::new(SqlWriteState::default()),
             budget,
         }
     }
-    fn charge(&self, bytes: usize) -> io::Result<Charge> {
+    pub(crate) fn charge(&self, bytes: usize) -> io::Result<Charge> {
         self.budget.reserve(BudgetKind::Workspace, bytes)
     }
     pub(crate) fn payload(&self, bytes: &[u8]) -> io::Result<Payload> {
@@ -350,13 +381,24 @@ impl SqlWrites {
     #[allow(clippy::type_complexity)]
     pub(crate) fn snapshot_state(
         &self,
-    ) -> (
+    ) -> io::Result<(
         Vec<(SqlKey, Option<Payload>)>,
         Vec<(ColumnKey, ColumnDelta)>,
         Vec<((u64, String), RelationBinding)>,
-    ) {
+        Charge,
+    )> {
         let s = self.state.lock().unwrap();
-        (
+        let size =
+            s.kv.keys()
+                .map(|key| key.len())
+                .chain(s.columns.keys().map(|key| key.sort_key.len()))
+                .chain(s.bindings.keys().map(|(_, name)| name.len()))
+                .try_fold(0usize, |total, size| {
+                    total.checked_add(size)?.checked_add(128)
+                })
+                .ok_or_else(budget_error)?;
+        let charge = self.charge(size)?;
+        Ok((
             s.kv.iter()
                 .map(|(k, v)| (k.clone(), v.value.clone()))
                 .collect(),
@@ -368,13 +410,59 @@ impl SqlWrites {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.value.clone()))
                 .collect(),
-        )
+            charge,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_reservation_failure_preserves_writes_and_refunds() {
+        let instance = Arc::new(InstanceBudget::with_limit(2048));
+        let writes = SqlWrites::for_instance(instance.clone());
+        let payload = writes.payload(b"value").unwrap();
+        writes
+            .put_kv(b"key".as_slice().into(), Some(payload))
+            .unwrap();
+        let before = instance.used(BudgetKind::Workspace);
+        let other = TxnBudget::new(instance.clone(), LIMIT);
+        let blocker = other.reserve(BudgetKind::Workspace, 2048 - before).unwrap();
+        assert!(writes.snapshot_state().is_err());
+        assert_eq!(instance.used(BudgetKind::Workspace), 2048);
+        assert_eq!(writes.get_kv(b"key").unwrap().unwrap().bytes(), b"value");
+        drop(blocker);
+        let (kv, _, _, charge) = writes.snapshot_state().unwrap();
+        assert_eq!(kv[0].1.as_ref().unwrap().bytes(), b"value");
+        assert!(instance.used(BudgetKind::Workspace) > before);
+        drop(kv);
+        drop(charge);
+        assert_eq!(instance.used(BudgetKind::Workspace), before);
+        drop(writes);
+        assert_eq!(instance.used(BudgetKind::Workspace), 0);
+    }
+    #[test]
+    fn instance_limit_is_shared_and_failed_reservations_are_refunded() {
+        let instance = Arc::new(InstanceBudget {
+            used: Default::default(),
+            limit: 10,
+        });
+        let first = TxnBudget::new(instance.clone(), 10);
+        let second = TxnBudget::new(instance.clone(), 10);
+        let charge = first.reserve(BudgetKind::Workspace, 7).ok().unwrap();
+        assert!(second.reserve(BudgetKind::Workspace, 4).is_err());
+        assert_eq!(second.used(), 0);
+        assert_eq!(instance.used[0].load(Ordering::Acquire), 7);
+        let other_kind = second.reserve(BudgetKind::Locks, 10).ok().unwrap();
+        drop(charge);
+        drop(other_kind);
+        assert_eq!(instance.used[0].load(Ordering::Acquire), 0);
+        assert_eq!(instance.used[1].load(Ordering::Acquire), 0);
+        assert_eq!(first.used(), 0);
+        assert_eq!(second.used(), 0);
+    }
     #[test]
     fn undo_restores_indexes_and_releases_charges() -> io::Result<()> {
         let budget = TxnBudget::new(Arc::new(InstanceBudget::default()), 8192);

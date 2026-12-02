@@ -2,6 +2,7 @@
 //! (lock.go and lock_table_local.go, Apache-2.0). Rows and conservative
 //! exclusive requests share one conflict domain.
 use super::{Error, Result, storage};
+use crate::rocks::sql_writes::{BudgetKind, Charge, InstanceBudget, LIMIT, TxnBudget};
 use crate::types::check_cancel;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -97,18 +98,35 @@ impl State {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Owner {
     state: Mutex<State>,
     changed: Condvar,
+    instance: Arc<InstanceBudget>,
+    lock_limit: usize,
 }
 
 pub(super) struct Transaction {
     owner: Arc<Owner>,
     id: u64,
+    budget: Arc<TxnBudget>,
+    charges: Mutex<Vec<Charge>>,
+}
+
+impl Default for Owner {
+    fn default() -> Self {
+        Self::new(Arc::default())
+    }
 }
 
 impl Owner {
+    pub(super) fn new(instance: Arc<InstanceBudget>) -> Self {
+        Self {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            instance,
+            lock_limit: 128 * 1024,
+        }
+    }
     pub(super) fn wake_with_flag(&self, flag: &AtomicBool) {
         let _state = self
             .state
@@ -119,6 +137,13 @@ impl Owner {
     }
 
     pub(super) fn transaction(self: &Arc<Self>) -> Result<Transaction> {
+        self.transaction_with_budget(TxnBudget::new(self.instance.clone(), LIMIT))
+    }
+
+    pub(super) fn transaction_with_budget(
+        self: &Arc<Self>,
+        budget: Arc<TxnBudget>,
+    ) -> Result<Transaction> {
         let mut state = self
             .state
             .lock()
@@ -130,6 +155,8 @@ impl Owner {
         Ok(Transaction {
             owner: self.clone(),
             id: state.next_id,
+            budget,
+            charges: Mutex::new(Vec::new()),
         })
     }
 }
@@ -156,6 +183,10 @@ impl Transaction {
                 state.holders.remove(&self.id);
             }
         }
+        self.charges
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .truncate(checkpoint);
         self.owner.changed.notify_all();
     }
 
@@ -171,6 +202,23 @@ impl Transaction {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| storage("lock deadline overflow"))?;
+        let bytes = requests
+            .iter()
+            .try_fold(0usize, |total, lock| {
+                let size = match lock {
+                    Lock::Row(key) => key.len(),
+                    Lock::Range { start, end } => start.len().checked_add(end.len())?,
+                    Lock::Exclusive => 0,
+                };
+                total
+                    .checked_add(size)?
+                    .checked_add(std::mem::size_of::<Lock>())
+            })
+            .ok_or_else(|| Error::resource("logical lock request size overflow"))?;
+        let _charge = self
+            .budget
+            .reserve(BudgetKind::Locks, bytes)
+            .map_err(storage)?;
         let mut requests = requests.to_vec();
         requests.sort_unstable();
         requests.dedup();
@@ -216,6 +264,25 @@ impl Transaction {
             }
             return Ok(());
         }
+        if state.holders.get(&self.id).map_or(0, Vec::len) >= self.owner.lock_limit {
+            return Err(Error::resource("logical lock count limit exceeded"));
+        }
+        let key_bytes = match &lock {
+            Lock::Row(key) => key.len(),
+            Lock::Range { start, end } => start
+                .len()
+                .checked_add(end.len())
+                .ok_or_else(|| Error::resource("logical lock size overflow"))?,
+            Lock::Exclusive => 0,
+        };
+        let bytes = key_bytes
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(256))
+            .ok_or_else(|| Error::resource("logical lock size overflow"))?;
+        let charge = self
+            .budget
+            .reserve(BudgetKind::Locks, bytes)
+            .map_err(storage)?;
         state.next_waiter = state
             .next_waiter
             .checked_add(1)
@@ -236,6 +303,10 @@ impl Transaction {
                 state.waiters.retain(|(id, _, _)| *id != waiter);
                 let held = state.holders.entry(self.id).or_default();
                 held.push(lock);
+                self.charges
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(charge);
                 self.owner.changed.notify_all();
                 return Ok(());
             }
@@ -252,7 +323,21 @@ impl Transaction {
                     },
                 ));
             }
-            match state.closes_cycle(self.id) {
+            let graph_bytes = state
+                .waiters
+                .len()
+                .checked_mul(192)
+                .ok_or_else(|| Error::resource("logical lock graph size overflow"));
+            let graph_charge = graph_bytes.and_then(|bytes| {
+                self.budget
+                    .reserve(BudgetKind::Locks, bytes)
+                    .map_err(storage)
+            });
+            let outcome = match graph_charge {
+                Ok(_charge) => state.closes_cycle(self.id),
+                Err(error) => Err(error),
+            };
+            match outcome {
                 Ok(false) => {}
                 outcome => {
                     state.waiters.retain(|(id, _, _)| *id != waiter);
@@ -294,6 +379,284 @@ impl Drop for Transaction {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn lock_count_and_bytes_are_released_on_rollback_and_drop() {
+        let owner = Owner {
+            lock_limit: 2,
+            ..Owner::default()
+        };
+        let owner = Arc::new(owner);
+        let tx = owner.transaction().unwrap();
+        take(&tx, Lock::Row(vec![1])).unwrap();
+        let checkpoint = tx.checkpoint().unwrap();
+        take(&tx, Lock::Row(vec![2])).unwrap();
+        let error = take(&tx, Lock::Row(vec![3])).unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.fatal),
+            (1037, "HY001", false)
+        );
+        tx.rollback_to(checkpoint);
+        assert_eq!(tx.charges.lock().unwrap().len(), 1);
+        take(&tx, Lock::Row(vec![3])).unwrap();
+        tx.rollback_to(0);
+        assert!(tx.charges.lock().unwrap().is_empty());
+        assert_eq!(tx.budget.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(owner.instance.used(BudgetKind::Locks), 0);
+        assert!(owner.state.lock().unwrap().holders.is_empty());
+    }
+
+    #[test]
+    fn instance_lock_budget_limits_multiple_transactions_and_is_refunded() {
+        let instance = Arc::new(InstanceBudget::with_limit(600));
+        let owner = Arc::new(Owner::new(instance.clone()));
+        let first = owner.transaction().unwrap();
+        let second = owner.transaction().unwrap();
+        take(&first, Lock::Row(vec![1; 40])).unwrap();
+        let error = take(&second, Lock::Row(vec![2; 40])).unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.fatal),
+            (1037, "HY001", false)
+        );
+        assert_eq!(second.budget.used_kind(BudgetKind::Locks), 0);
+        drop(first);
+        take(&second, Lock::Row(vec![2; 40])).unwrap();
+        drop(second);
+        assert_eq!(instance.used(BudgetKind::Locks), 0);
+    }
+
+    #[test]
+    fn session_disconnect_refunds_workspace_and_locks_after_statement_failure() {
+        use super::super::{Engine, Transaction as SqlTransaction, TransactionIsolation};
+        let path =
+            std::env::temp_dir().join(format!("mors-budget-disconnect-{}", std::process::id()));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session.execute("BEGIN", &[], false).unwrap();
+        session
+            .execute("INSERT INTO t VALUES(1)", &[], false)
+            .unwrap();
+        let SqlTransaction::Staged(staged) = session.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let budget = staged.writes.budget();
+        assert!(budget.used_kind(BudgetKind::Workspace) > 0);
+        assert!(budget.used_kind(BudgetKind::Locks) > 0);
+        assert!(
+            session
+                .execute("INSERT INTO t VALUES(1)", &[], false)
+                .is_err()
+        );
+        drop(session);
+        assert_eq!(budget.used_kind(BudgetKind::Workspace), 0);
+        assert_eq!(budget.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(engine.instance_budget.used(BudgetKind::Workspace), 0);
+        assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn sessions_share_workspace_limit_and_refund_on_rollback_and_disconnect() {
+        use super::super::{Engine, Transaction as SqlTransaction, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!(
+            "mors-budget-multiple-sessions-{}",
+            std::process::id()
+        ));
+        let mut engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        {
+            let mut setup = engine.session();
+            setup
+                .execute(
+                    "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(4000))",
+                    &[],
+                    false,
+                )
+                .unwrap();
+        }
+        let instance = Arc::new(InstanceBudget::with_limit(6000));
+        let inner = Arc::get_mut(&mut engine).unwrap();
+        inner.instance_budget = instance.clone();
+        inner.logical_locks = Arc::new(Owner::new(instance.clone()));
+        let mut first = engine.session();
+        let mut second = engine.session();
+        first.execute("BEGIN", &[], false).unwrap();
+        second.execute("BEGIN", &[], false).unwrap();
+        let value = "x".repeat(2200);
+        first
+            .execute(&format!("INSERT INTO t VALUES(1, '{value}')"), &[], false)
+            .unwrap();
+        let SqlTransaction::Staged(staged) = first.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let first_budget = staged.writes.budget();
+        let first_used = first_budget.used_kind(BudgetKind::Workspace);
+        assert!(first_used > 0 && first_used < 6000);
+        let error = second
+            .execute(&format!("INSERT INTO t VALUES(2, '{value}')"), &[], false)
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.fatal),
+            (1037, "HY001", false)
+        );
+        assert_eq!(instance.used(BudgetKind::Workspace), first_used);
+        first.execute("ROLLBACK", &[], false).unwrap();
+        assert_eq!(first_budget.used_kind(BudgetKind::Workspace), 0);
+        assert_eq!(first_budget.used_kind(BudgetKind::Locks), 0);
+        second
+            .execute(&format!("INSERT INTO t VALUES(2, '{value}')"), &[], false)
+            .unwrap();
+        let SqlTransaction::Staged(staged) = second.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let second_budget = staged.writes.budget();
+        drop(second);
+        assert_eq!(second_budget.used_kind(BudgetKind::Workspace), 0);
+        assert_eq!(second_budget.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(instance.used(BudgetKind::Workspace), 0);
+        assert_eq!(instance.used(BudgetKind::Locks), 0);
+        let mut third = engine.session();
+        third
+            .execute("INSERT INTO t VALUES(3, 'ok')", &[], false)
+            .unwrap();
+        drop(third);
+        drop(first);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn sessions_share_lock_limit_and_failed_statement_refunds() {
+        use super::super::{Engine, Transaction as SqlTransaction, TransactionIsolation};
+        let path =
+            std::env::temp_dir().join(format!("mors-session-lock-limit-{}", std::process::id()));
+        let mut engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        {
+            let mut setup = engine.session();
+            setup
+                .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                .unwrap();
+            setup
+                .execute("INSERT INTO t VALUES(1),(2)", &[], false)
+                .unwrap();
+        }
+        let instance = Arc::new(InstanceBudget::with_limit(500));
+        let inner = Arc::get_mut(&mut engine).unwrap();
+        inner.instance_budget = instance.clone();
+        inner.logical_locks = Arc::new(Owner::new(instance.clone()));
+        let mut a = engine.session();
+        let mut b = engine.session();
+        a.execute("BEGIN", &[], false).unwrap();
+        b.execute("BEGIN", &[], false).unwrap();
+        a.execute("SELECT id FROM t WHERE id=1 FOR UPDATE", &[], false)
+            .unwrap();
+        let SqlTransaction::Staged(staged) = a.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let budget_a = staged.writes.budget();
+        let held = budget_a.used_kind(BudgetKind::Locks);
+        assert!(held > 0 && held < 500);
+        let error = b
+            .execute("SELECT id FROM t WHERE id=2 FOR UPDATE", &[], false)
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.fatal),
+            (1037, "HY001", false)
+        );
+        assert_eq!(instance.used(BudgetKind::Locks), held);
+        a.execute("ROLLBACK", &[], false).unwrap();
+        assert_eq!(budget_a.used_kind(BudgetKind::Locks), 0);
+        b.execute("SELECT id FROM t WHERE id=2 FOR UPDATE", &[], false)
+            .unwrap();
+        let SqlTransaction::Staged(staged) = b.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let budget_b = staged.writes.budget();
+        drop(b);
+        assert_eq!(budget_b.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(instance.used(BudgetKind::Locks), 0);
+        assert_eq!(instance.used(BudgetKind::Workspace), 0);
+        drop(a);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn replay_buffer_limit_preserves_transaction_and_locks() {
+        use super::super::{Engine, Transaction as SqlTransaction, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!("mors-replay-budget-{}", std::process::id()));
+        let mut engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        {
+            let mut setup = engine.session();
+            setup
+                .execute(
+                    "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(4000))",
+                    &[],
+                    false,
+                )
+                .unwrap();
+        }
+        const LIMIT_BYTES: usize = 20_000;
+        let instance = Arc::new(InstanceBudget::with_limit(LIMIT_BYTES));
+        let inner = Arc::get_mut(&mut engine).unwrap();
+        inner.instance_budget = instance.clone();
+        inner.logical_locks = Arc::new(Owner::new(instance.clone()));
+        let mut session = engine.session();
+        session.execute("BEGIN", &[], false).unwrap();
+        session
+            .execute(
+                &format!("INSERT INTO t VALUES(1, '{}')", "x".repeat(2000)),
+                &[],
+                false,
+            )
+            .unwrap();
+        let SqlTransaction::Staged(staged) = session.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let budget = staged.writes.budget();
+        let before = instance.used(BudgetKind::Workspace);
+        let (kv, columns, bindings, snapshot_charge) = staged.writes.snapshot_state().unwrap();
+        let snapshot_bytes = instance.used(BudgetKind::Workspace) - before;
+        let replay_bytes: usize = kv
+            .iter()
+            .map(|(key, value)| key.len() + value.as_ref().map_or(0, |value| value.bytes().len()))
+            .sum();
+        assert!(replay_bytes > 0);
+        drop((kv, columns, bindings, snapshot_charge));
+        let other = TxnBudget::new(instance.clone(), LIMIT_BYTES);
+        let blocker = other
+            .reserve(
+                BudgetKind::Workspace,
+                LIMIT_BYTES - before - snapshot_bytes - replay_bytes + 1,
+            )
+            .unwrap();
+        let held_locks = budget.used_kind(BudgetKind::Locks);
+        let error = session.execute("COMMIT", &[], false).unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.fatal),
+            (1037, "HY001", false)
+        );
+        assert!(matches!(
+            session.transaction,
+            Some(SqlTransaction::Staged(_))
+        ));
+        assert_eq!(budget.used_kind(BudgetKind::Locks), held_locks);
+        drop(blocker);
+        assert_eq!(instance.used(BudgetKind::Workspace), before);
+        session.execute("COMMIT", &[], false).unwrap();
+        assert_eq!(instance.used(BudgetKind::Workspace), 0);
+        assert_eq!(instance.used(BudgetKind::Locks), 0);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     fn take(tx: &Transaction, lock: Lock) -> Result<()> {
         tx.acquire(
@@ -407,6 +770,7 @@ mod tests {
             .unwrap()
             .unwrap();
         worker.join().unwrap();
+        assert_eq!(owner.instance.used(BudgetKind::Locks), 0);
     }
 
     #[test]
@@ -700,7 +1064,7 @@ mod tests {
 
     #[test]
     fn sql_deadlock_aborts_victim_and_wakes_survivor() {
-        use super::super::{Engine, TransactionIsolation};
+        use super::super::{Engine, Transaction as SqlTransaction, TransactionIsolation};
         let path = std::env::temp_dir().join(format!("mors-lock-cycle-{}", std::process::id()));
         let engine =
             Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
@@ -715,6 +1079,11 @@ mod tests {
         sql(&mut b, "BEGIN");
         sql(&mut a, "SELECT id FROM t WHERE id=1 FOR UPDATE");
         sql(&mut b, "SELECT id FROM t WHERE id=2 FOR UPDATE");
+        let SqlTransaction::Staged(staged) = a.transaction.as_ref().unwrap() else {
+            panic!("expected staged transaction")
+        };
+        let victim_budget = staged.writes.budget();
+        assert!(victim_budget.used_kind(BudgetKind::Locks) > 0);
         let (sender, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let result = b.execute("SELECT id FROM t WHERE id=1 FOR UPDATE", &[], false);
@@ -740,11 +1109,15 @@ mod tests {
             (20701, "HY000", "deadlock detected")
         );
         assert!(!sql(&mut a, "SELECT 1").in_transaction);
+        assert_eq!(victim_budget.used_kind(BudgetKind::Locks), 0);
+        assert_eq!(victim_budget.used_kind(BudgetKind::Workspace), 0);
         let (result, mut b) = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
         result.unwrap();
         worker.join().unwrap();
         sql(&mut b, "UPDATE t SET v=1 WHERE id=1");
         sql(&mut b, "COMMIT");
+        assert_eq!(engine.instance_budget.used(BudgetKind::Locks), 0);
+        assert_eq!(engine.instance_budget.used(BudgetKind::Workspace), 0);
         assert_eq!(
             sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
             vec![vec![super::super::Cell::Int(1)]]
