@@ -4,7 +4,7 @@ mod common;
 mod physical;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::{Cell, Engine, Reply, Session};
+use mors_kernel::engine::{Cell, Engine, Reply, Session, TransactionIsolation};
 
 fn sidecar(path: &std::path::Path) -> rocksdb::DB {
     rocksdb::DB::open(
@@ -24,6 +24,124 @@ fn query_id(session: &mut Session, offset: i64) -> String {
 
 fn scan(session: &mut Session, id: &str) -> Reply {
     sql(session, &format!("SELECT * FROM result_scan('{id}') AS t"))
+}
+
+#[test]
+fn service_column_query_result_scan_survives_reopen() {
+    let fixture = Fixture::new();
+    let path = fixture.path.join("column-service");
+    let saved_id;
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+        let mut session = engine.session();
+        for statement in [
+            "CREATE TABLE sales(id INT PRIMARY KEY, region VARCHAR(20), amount INT)",
+            "CREATE TABLE regions(id INT PRIMARY KEY, label VARCHAR(20))",
+            "INSERT INTO sales VALUES (1, 'east', 10), (2, 'west', 20)",
+            "INSERT INTO regions VALUES (1, 'A'), (2, 'B')",
+            "SET save_query_result = ON",
+        ] {
+            sql(&mut session, statement);
+        }
+        let expected = sql(
+            &mut session,
+            "/* save_result */ SELECT s.id, r.label, s.amount FROM sales s JOIN regions r ON s.id = r.id ORDER BY s.id",
+        );
+        assert_eq!(
+            expected.rows,
+            vec![
+                vec![Cell::Int(1), Cell::Text("A".into()), Cell::Int(10)],
+                vec![Cell::Int(2), Cell::Text("B".into()), Cell::Int(20)],
+            ]
+        );
+        assert_eq!(
+            sql(&mut session, "SELECT * FROM result_scan(last_query_id())").rows,
+            expected.rows
+        );
+        saved_id = query_id(&mut session, -2);
+        sql(&mut session, "UPDATE sales SET amount = 99 WHERE id = 1");
+        assert_eq!(scan(&mut session, &saved_id).rows, expected.rows);
+        assert_eq!(
+            sql(
+                &mut session,
+                &format!(
+                    "SELECT saved.id, saved.amount, sales.amount FROM result_scan('{saved_id}') saved JOIN sales ON saved.id = sales.id ORDER BY saved.id"
+                )
+            )
+            .rows,
+            vec![
+                vec![Cell::Int(1), Cell::Int(10), Cell::Int(99)],
+                vec![Cell::Int(2), Cell::Int(20), Cell::Int(20)],
+            ]
+        );
+    }
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "SET save_query_result = ON");
+        assert_eq!(
+            scan(&mut session, &saved_id).rows,
+            vec![
+                vec![Cell::Int(1), Cell::Text("A".into()), Cell::Int(10)],
+                vec![Cell::Int(2), Cell::Text("B".into()), Cell::Int(20)],
+            ]
+        );
+    }
+}
+
+#[test]
+fn service_column_saved_result_rechecks_revoked_privilege_and_empty_result() {
+    let fixture = Fixture::new();
+    let engine = Engine::open_service(
+        &fixture.path.join("column-result-auth"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE items(id INT PRIMARY KEY)",
+        "INSERT INTO items VALUES (1)",
+        "CREATE ROLE result_reader",
+        "CREATE USER result_user IDENTIFIED BY 'synthetic' DEFAULT ROLE result_reader",
+        "GRANT SELECT ON TABLE default.items TO result_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "result_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut reader = engine.session_for_user(identity).unwrap();
+    sql(&mut reader, "SET save_query_result = ON");
+    let empty = sql(
+        &mut reader,
+        "/* save_result */ SELECT id FROM items WHERE id = 99",
+    );
+    assert!(empty.rows.is_empty());
+    let empty_id = query_id(&mut reader, -1);
+    assert!(
+        reader
+            .execute(
+                &format!("SELECT * FROM result_scan('{empty_id}')"),
+                &[],
+                false
+            )
+            .is_err()
+    );
+    sql(&mut reader, "/* save_result */ SELECT id FROM items");
+    let saved = query_id(&mut reader, -1);
+    assert_eq!(scan(&mut reader, &saved).rows, vec![vec![Cell::Int(1)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.items FROM result_reader",
+    );
+    assert!(
+        reader
+            .execute(&format!("SELECT * FROM result_scan('{saved}')"), &[], false)
+            .is_err()
+    );
 }
 
 #[test]

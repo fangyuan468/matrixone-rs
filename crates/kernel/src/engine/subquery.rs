@@ -1467,7 +1467,7 @@ fn scan_cache_bytes(
 const SHARED_DERIVED_LIMIT: usize = 32;
 
 /// A body's materialized rows plus the schema its execution produced.
-type SharedDerived = (Rc<Vec<Row>>, Schema);
+type SharedDerived = (Rc<Vec<Row>>, Schema, usize);
 
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
@@ -1484,7 +1484,7 @@ pub(super) struct Execution<'a, 'v> {
     // A CTE inlined into several derived positions deep-equals on its Query
     // AST (sqlparser derives Eq/Hash), so the first execution can be shared
     // with every later reference instead of rescanning the base tables.
-    derived: RefCell<HashMap<Query, SharedDerived>>,
+    derived: RefCell<HashMap<(Query, bool), SharedDerived>>,
     depth: Counter<usize>,
     bytes: Counter<usize>,
     hash_bytes: Counter<usize>,
@@ -2657,6 +2657,18 @@ impl<'a, 'v> Execution<'a, 'v> {
                     current = current.saturating_sub(candidate.take().unwrap().bytes);
                 }
             }
+            if amount > MAX_RESULT.saturating_sub(current) {
+                let needed = amount - MAX_RESULT.saturating_sub(current);
+                let mut released = 0usize;
+                self.derived.borrow_mut().retain(|_, (rows, _, bytes)| {
+                    if released >= needed || Rc::strong_count(rows) > 1 {
+                        return true;
+                    }
+                    released = released.saturating_add(*bytes);
+                    false
+                });
+                current = current.saturating_sub(released);
+            }
             self.bytes.set(current);
         }
         let bytes = current.saturating_add(amount);
@@ -2703,22 +2715,43 @@ impl<'a, 'v> Execution<'a, 'v> {
     /// within this statement. Charging keeps the memo inside the execution's
     /// existing materialization budget; the count cap and budget overruns
     /// leave the body unshared and later references keep streaming it.
-    fn share_derived(&self, query: &Query, rows: Rc<Vec<Row>>, schema: &Schema) -> Result<()> {
+    fn share_derived(
+        &self,
+        query: &Query,
+        reorder_forbidden: bool,
+        rows: Rc<Vec<Row>>,
+        schema: &Schema,
+    ) -> Result<()> {
         if self.derived.borrow().len() >= SHARED_DERIVED_LIMIT {
             return Ok(());
         }
-        self.charge_rows(&rows)?;
-        self.derived
-            .borrow_mut()
-            .insert(query.clone(), (rows, schema.clone()));
+        let bytes = serde_json::to_vec(&*rows).map_err(storage)?.len();
+        self.charge_bytes(bytes)?;
+        if let Some((_, _, old_bytes)) = self.derived.borrow_mut().insert(
+            (query.clone(), reorder_forbidden),
+            (rows, schema.clone(), bytes),
+        ) {
+            self.bytes.set(self.bytes.get().saturating_sub(old_bytes));
+        }
         Ok(())
     }
 
-    fn shared_derived(&self, query: &Query) -> Option<(Rc<Vec<Row>>, Schema)> {
-        self.derived
-            .borrow()
-            .get(query)
-            .map(|(rows, schema)| (rows.clone(), schema.clone()))
+    fn shared_derived(
+        &self,
+        query: &Query,
+        reorder_forbidden: bool,
+    ) -> Option<(Rc<Vec<Row>>, Schema)> {
+        let derived = self.derived.borrow();
+        // An order-preserving execution can serve an unconstrained consumer.
+        // Never replay a reordered execution for an order-sensitive consumer.
+        derived
+            .get(&(query.clone(), reorder_forbidden))
+            .or_else(|| {
+                (!reorder_forbidden)
+                    .then(|| derived.get(&(query.clone(), true)))
+                    .flatten()
+            })
+            .map(|(rows, schema, _)| (rows.clone(), schema.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5645,12 +5678,26 @@ impl Subqueries for Execution<'_, '_> {
         Ok(Some(matches))
     }
 
-    fn derived_rows(&self, query: &Query) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
-        Ok(self.shared_derived(query))
+    fn derived_safe_to_share(&self, query: &Query, context: EvalContext<'_>) -> Result<bool> {
+        self.closed_deterministic_query(query, context)
     }
 
-    fn remember_derived(&self, query: &Query, rows: Rc<Vec<Row>>, schema: &Schema) -> Result<()> {
-        self.share_derived(query, rows, schema)
+    fn derived_rows(
+        &self,
+        query: &Query,
+        reorder_forbidden: bool,
+    ) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
+        Ok(self.shared_derived(query, reorder_forbidden))
+    }
+
+    fn remember_derived(
+        &self,
+        query: &Query,
+        reorder_forbidden: bool,
+        rows: Rc<Vec<Row>>,
+        schema: &Schema,
+    ) -> Result<()> {
+        self.share_derived(query, reorder_forbidden, rows, schema)
     }
 }
 

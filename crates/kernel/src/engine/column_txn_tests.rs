@@ -10,6 +10,111 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
         .unwrap_or_else(|error| panic!("{statement}: {error:?}"))
 }
 
+#[test]
+fn column_index_budget_stops_before_later_invalid_row() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-index-budget-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id BIGINT PRIMARY KEY, v INT, KEY idx(v))",
+    );
+    let tx = engine.db.begin_write().unwrap();
+    let view = View::Write(&tx, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema("default.t").unwrap();
+    let table = view.key("default.t");
+    let row = serde_json::to_vec(&vec![Cell::Int(1), Cell::Int(1)]).unwrap();
+    let mut changes = vec![(format!("{table}/k01"), Some(row)); 100_001];
+    changes.push((format!("{table}/k02"), Some(b"invalid".to_vec())));
+    let error = match crate::indexes::prepare_column(
+        &tx,
+        &table,
+        &schema,
+        &Default::default(),
+        &changes,
+        &AtomicBool::new(false),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("expected budget error"),
+    };
+    assert_eq!(error.code, 1037, "{error:?}");
+    drop(_access);
+    drop(tx);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_parquet_publication_failure_rolls_back() {
+    use parquet::{
+        basic::{Repetition, Type as PhysicalType},
+        data_type::Int64Type,
+        file::writer::SerializedFileWriter,
+        schema::types::Type,
+    };
+    let path = std::env::temp_dir().join(format!(
+        "mors-parquet-fault-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let schema = std::sync::Arc::new(
+        Type::group_type_builder("schema")
+            .with_fields(vec![std::sync::Arc::new(
+                Type::primitive_type_builder("id", PhysicalType::INT64)
+                    .with_repetition(Repetition::REQUIRED)
+                    .build()
+                    .unwrap(),
+            )])
+            .build()
+            .unwrap(),
+    );
+    let mut writer = SerializedFileWriter::new(Vec::new(), schema, Default::default()).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut column = group.next_column().unwrap().unwrap();
+    column
+        .typed::<Int64Type>()
+        .write_batch(&[1, 2, 3], None, None)
+        .unwrap();
+    column.close().unwrap();
+    group.close().unwrap();
+    let input = path.join("input.parquet");
+    std::fs::write(&input, writer.into_inner().unwrap()).unwrap();
+    let db = path.join("db");
+    {
+        let engine = Engine::open_column_candidate(&db).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id BIGINT PRIMARY KEY)");
+        sql(&mut session, "BEGIN");
+        sql(
+            &mut session,
+            &format!(
+                "LOAD DATA INFILE {{'format'='parquet','filepath'='{}'}} INTO TABLE t PARALLEL 'TRUE'",
+                input.display()
+            ),
+        );
+        FAIL_COLUMN_SQL_BEFORE_PUBLISH.with(|armed| armed.set(true));
+        assert!(!session.execute("COMMIT", &[], false).unwrap_err().fatal);
+        assert_eq!(
+            sql(&mut session, "SELECT count(*) FROM t").rows,
+            vec![vec![Cell::Int(0)]]
+        );
+    }
+    let engine = Engine::open_column_candidate(&db).unwrap();
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT count(*) FROM t").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn create_column_test_user(engine: &std::sync::Arc<Engine>) {
     let mut admin = engine.session();
     for statement in [

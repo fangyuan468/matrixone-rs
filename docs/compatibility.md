@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+**Partially confirmed（2026-12-02，默认列存）：** Engine 集成测试覆盖表级 SELECT/INSERT 授权、撤权与重开、REFERENCE/INDEX 授权目录；本地 Parquet 导入、重复主键及唯一约束拒绝、事务回滚、正常重开、提交前后进程强杀恢复和发布前故障注入。`save_result` 覆盖两表 JOIN、结果与更新后表 JOIN、重开后重扫、撤权重扫拒绝及空结果不产生可扫结果。建表对外键、特殊索引和无主键二级索引报告各自原因。授权记录仍按租户及名称范围存储；S3 回归因沙箱监听限制未通过，真实断电、MySQL 服务及完整 MO 行为未在本次验证。
+
 **Partially confirmed（2026-12-02，P3A 多来源相关标量聚合）：** 多普通来源相关标量聚合仅对内表等值条件连通、JOIN ON 闭合的 MIN/MAX/COUNT 尝试共享分组；SUM/AVG、算术包装和无界笛卡尔形状回退逐行路径。分组按固定类型列键执行，缓存和探测按精确数值比较键执行，规范键重复时在发布前回退。三轮独立复审 `Approve`，各表物理扫描次数及性能未验收，不改变现有兼容性声明。见 [ADR 0179](adr/0179-general-correlated-subquery-decorrelation.md)。
 
 **已确认限制（2026-12-02）：** 分组后的 HAVING 中，相关标量聚合引用外层分组列的回归目前返回 1235，尚不支持；对应测试暂时忽略，不能计为通过。
@@ -229,6 +231,8 @@ Confirmed（第 101 块发布订阅分派补充）：Matrixflow 租户连接器�
 `focused_fresh_moi_lifecycle_accepted=true`、`fresh_account_user_default_role_reconnect_accepted=true`、`production_workitem_repository_probe_accepted=true`、`official_no_lost_success_or_unmatched_added_error_rows=true` 只接受上述有界范围。`selected_official_files_accepted=false`、`full_matrixflow_product_accepted=false`、`user_development_replacement_line_complete=false`。官方 case/result/resources/comparator 与 Matrixflow 源码未改；tester 仅保留既有 `RSMetaData.equals` null/列数防护，补丁与冻结 `tester-pj.patch` 逐字一致。未跑完整 Matrixflow 产品套件、1009、make experiments、真实断电或满盘恢复；未清理 target，未触碰 6001、现有 MO 容器或既有数据，第 102、103 块未执行。
 
 Confirmed（Publication / Subscription 与动态目录，`ec2e7ba0…`，2026-11-20）：v75 在同一 redb 事务保存发布定义和实际订阅，订阅库保留本地 `DATABASES/DATABASE_IDS` 身份，读取时以发布者租户键解析实时 schema、表、行、索引、视图和 CLONE 来源。支持发布 DDL、授权、目标账号订阅库、固定 8/9 列 SHOW、动态 13/12 列 `mo_pubs/mo_subs` 和状态 0/1/2；`mo_tables/mo_columns` 与 information_schema 使用相同事实合并有效订阅关系。写路径在目标分类阶段拒绝订阅库 DML、DDL 和 LOAD。目录扫描限 16 MiB/100,000 条，既有 64 列和 16 MiB 扫描/写集预算不变。详见 [ADR 0169](adr/0169-publication-subscription.md)。ABI 14、feature bits 31 不变，无新增依赖、wire 或 spill。
+
+订阅库中的表别名不支持表级 GRANT、REVOKE 或 GRANT OWNERSHIP；这些操作在写入权限元数据之前明确拒绝。
 
 最终同一 SHA256 `ec2e7ba080387df33fcd122cd32d38cc435d92b021bdb2fc2784a407021f4157`（mtime `2026-11-20 18:24:18 +0800`，size 43159666）串行回放五份未改官方文件，`metadata_compared=true`：pub_sub 从 **17/20/0/0** 变为 **36/1/0/0**，pub_sub2 从 **153/201/0/0** 变为 **256/98/0/0**，pub_sub3 从 **36/35/0/0** 变为 **59/12/0/0**，pub_sub4 从 **5/4/0/0** 变为 **8/1/0/0**，publish_subscribe 从 **62/193/0/0** 变为 **191/64/0/0**。合计新增成功 **277**，丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，共同错误块变化 **97** 处。五份 tester/runner exit 均为 **1**，没有 strict complete scope。45 个最终产物及 45 个基线产物见[逐文件结果](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json)。
 

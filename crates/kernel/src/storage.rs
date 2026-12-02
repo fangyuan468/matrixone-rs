@@ -1537,9 +1537,9 @@ impl View<'_> {
         Ok(schema)
     }
 
-    // Foreign-key dependency discovery only inspects metadata. It must be
-    // able to inspect column tables while operating on an unrelated row table;
-    // any subsequent row access still goes through the regular layout guard.
+    // Metadata-only callers (such as dependency discovery and grant target
+    // validation) may inspect column tables without enabling row access.
+    // Subsequent data access still goes through the regular layout guard.
     pub(crate) fn constraint_schema(&self, name: &str) -> Result<Schema> {
         let (schema, tenant) = self.schema_metadata(name)?;
         if let (Some(tenant), Some(id)) = (tenant, schema.id) {
