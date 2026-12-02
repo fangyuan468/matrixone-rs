@@ -852,10 +852,40 @@ mod tests {
         sql(&mut b, "BEGIN");
         sql(&mut a, "UPDATE t SET v=10 WHERE id=1");
         sql(&mut b, "UPDATE t SET v=20 WHERE id=2");
-        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        // Staged RC writers hold no native shared permit; cache_epoch remains even
+        // while explicit transactions stay uncacheable via `with_view_cached`.
+        let epoch_before_commit = engine.cache_epoch.load(Ordering::SeqCst);
+        assert_eq!(epoch_before_commit % 2, 0);
         sql(&mut b, "COMMIT");
-        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        let epoch_after_commit = engine.cache_epoch.load(Ordering::SeqCst);
+        assert_eq!(epoch_after_commit % 2, 0);
+        assert!(epoch_after_commit > epoch_before_commit);
         sql(&mut a, "ROLLBACK");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
+        // Native shared write permits still mark cache_epoch odd until the last drops.
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let (tx1, p1) = engine
+            .write_wait(
+                &cancel,
+                std::time::Duration::from_secs(5),
+                Arc::new(engine.logical_locks.transaction().unwrap()),
+                true,
+            )
+            .unwrap();
+        let (tx2, p2) = engine
+            .write_wait(
+                &cancel,
+                std::time::Duration::from_secs(5),
+                Arc::new(engine.logical_locks.transaction().unwrap()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        drop(tx1);
+        drop(p1);
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        drop(tx2);
+        drop(p2);
         assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
     }
 }
