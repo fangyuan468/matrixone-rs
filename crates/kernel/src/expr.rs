@@ -554,15 +554,26 @@ impl CompiledFilter {
         use crate::storage::column_engine_read::{PruneOp, PrunePredicate};
         fn column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<usize> {
             match crate::bind::unparenthesized(expr) {
-                Expr::Identifier(name) => field_index(schema, &name.value).ok(),
-                Expr::CompoundIdentifier(parts) if (2..=3).contains(&parts.len()) => resolve_scope(
-                    Some(schema),
-                    context.scope_columns,
-                    &parts[parts.len() - 2].value,
-                    &parts[parts.len() - 1].value,
-                )
-                .ok()?
-                .map(|column| column.index()),
+                Expr::Identifier(name)
+                    if name.quote_style.is_some() || !name.value.starts_with('@') =>
+                {
+                    field_index(schema, &name.value).ok()
+                }
+                Expr::CompoundIdentifier(parts)
+                    if (2..=3).contains(&parts.len())
+                        && parts.iter().all(|part| {
+                            part.quote_style.is_some() || !part.value.starts_with('@')
+                        }) =>
+                {
+                    resolve_scope(
+                        Some(schema),
+                        context.scope_columns,
+                        &parts[parts.len() - 2].value,
+                        &parts[parts.len() - 1].value,
+                    )
+                    .ok()?
+                    .map(|column| column.index())
+                }
                 _ => None,
             }
         }
@@ -1191,6 +1202,9 @@ impl CompiledFilter {
         let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
             return None;
         };
+        if name.quote_style.is_none() && name.value.starts_with('@') {
+            return None;
+        }
         Some((&name.value, negated))
     }
 

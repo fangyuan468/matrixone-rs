@@ -1032,14 +1032,375 @@ impl ParallelCountGroups {
 pub(crate) struct ParallelAggregates {
     groups: Vec<Group>,
     indices: HashMap<Vec<Key>, usize>,
+    borrowed_indices: HashMap<u64, Vec<usize>>,
+    hash_state: std::collections::hash_map::RandomState,
     used: usize,
     limit: usize,
+}
+
+fn parallel_key_hash(
+    row: crate::batch::RowRef<'_>,
+    columns: &[usize],
+    state: &std::collections::hash_map::RandomState,
+) -> Result<u64> {
+    fn hash_value(value: crate::batch::BatchValue<'_>, hasher: &mut impl Hasher) -> Result<()> {
+        use crate::batch::BatchValue;
+        match value {
+            BatchValue::Null => 0u8.hash(hasher),
+            BatchValue::Int(v) => {
+                1u8.hash(hasher);
+                v.hash(hasher);
+            }
+            BatchValue::UInt(v) => {
+                2u8.hash(hasher);
+                v.hash(hasher);
+            }
+            BatchValue::Text(v) => {
+                3u8.hash(hasher);
+                v.hash(hasher);
+            }
+            BatchValue::Date(v) => {
+                4u8.hash(hasher);
+                if let Some(days) = crate::batch::canonical_date_days(v) {
+                    0u8.hash(hasher);
+                    days.hash(hasher);
+                } else {
+                    1u8.hash(hasher);
+                    v.hash(hasher);
+                }
+            }
+            BatchValue::DateDays(days) => {
+                4u8.hash(hasher);
+                0u8.hash(hasher);
+                days.hash(hasher);
+            }
+            BatchValue::Cell(
+                cell @ (Cell::Null | Cell::Int(_) | Cell::UInt(_) | Cell::Text(_) | Cell::Date(_)),
+            ) => {
+                hash_value(BatchValue::from_cell(cell), hasher)?;
+            }
+            _ => return Err(Error::resource("unsupported parallel group key")),
+        }
+        Ok(())
+    }
+    let mut hasher = state.build_hasher();
+    for &column in columns {
+        hash_value(row.value(column)?, &mut hasher)?;
+    }
+    Ok(hasher.finish())
 }
 
 pub(crate) struct ParallelAggregateInput {
     pub groups: Vec<usize>,
     pub columns: Vec<Option<usize>>,
     pub projection: Vec<usize>,
+    integers: Vec<Option<ParallelIntegerExpr>>,
+    mixed: Vec<Option<ParallelMixedExpr>>,
+}
+
+pub(crate) fn parallel_has_variable(expr: &Expr) -> bool {
+    struct Variables;
+    impl Visitor for Variables {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Identifier(name) if name.quote_style.is_none() && name.value.starts_with('@'))
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    expr.visit(&mut Variables).is_break()
+}
+
+enum ParallelIntegerExpr {
+    Column(usize),
+    Constant(i64),
+    Binary(Box<Self>, BinaryOperator, Box<Self>),
+}
+
+impl ParallelIntegerExpr {
+    fn compile(
+        expr: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+        projection: &mut Vec<usize>,
+    ) -> Option<Self> {
+        if crate::scalar_math::constant(expr) {
+            return match eval(expr, None, &[], context).ok()? {
+                Cell::Int(value) => Some(Self::Constant(value)),
+                _ => None,
+            };
+        }
+        match crate::bind::unparenthesized(expr) {
+            Expr::Identifier(name) => {
+                let column = crate::schema::field_index(schema, &name.value).ok()?;
+                if !matches!(
+                    schema.fields[column].kind,
+                    Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32
+                ) {
+                    return None;
+                }
+                projection.push(column);
+                Some(Self::Column(column))
+            }
+            Expr::Value(Value::Number(number, _)) => number.parse().ok().map(Self::Constant),
+            Expr::BinaryOp { left, op, right }
+                if matches!(
+                    op,
+                    BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+                ) =>
+            {
+                Some(Self::Binary(
+                    Box::new(Self::compile(left, schema, context, projection)?),
+                    op.clone(),
+                    Box::new(Self::compile(right, schema, context, projection)?),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn eval(&self, row: crate::batch::RowRef<'_>) -> Option<Option<i64>> {
+        match self {
+            Self::Column(column) => match row.value(*column).ok()? {
+                crate::batch::BatchValue::Null => Some(None),
+                crate::batch::BatchValue::Int(value) => Some(Some(value)),
+                _ => None,
+            },
+            Self::Constant(value) => Some(Some(*value)),
+            Self::Binary(left, op, right) => {
+                let left = left.eval(row)?;
+                let right = right.eval(row)?;
+                match (left, right) {
+                    (Some(left), Some(right)) => match op {
+                        BinaryOperator::Plus => left.checked_add(right),
+                        BinaryOperator::Minus => left.checked_sub(right),
+                        BinaryOperator::Multiply => left.checked_mul(right),
+                        _ => unreachable!(),
+                    }
+                    .map(Some),
+                    _ => Some(None),
+                }
+            }
+        }
+    }
+}
+
+enum ParallelMixedExpr {
+    Integer(ParallelIntegerExpr),
+    Fixed(crate::expr::CompiledExpr),
+    Decimal {
+        left: Box<Self>,
+        right: Box<Self>,
+        op: BinaryOperator,
+        plan: crate::decimal::ArithmeticPlan,
+    },
+}
+
+impl ParallelMixedExpr {
+    fn compile(
+        expr: &Expr,
+        schema: &Schema,
+        context: EvalContext<'_>,
+        projection: &mut Vec<usize>,
+    ) -> Option<Self> {
+        fn integer_tree(expr: &Expr) -> bool {
+            match expr {
+                Expr::Nested(inner) => integer_tree(inner),
+                Expr::Value(Value::Number(value, _)) => !value.contains(['.', 'e', 'E']),
+                Expr::UnaryOp {
+                    op: UnaryOperator::Plus | UnaryOperator::Minus,
+                    expr,
+                } => integer_tree(expr),
+                Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+                    right,
+                } => integer_tree(left) && integer_tree(right),
+                _ => false,
+            }
+        }
+        struct InvalidInteger<'a>(EvalContext<'a>);
+        impl Visitor for InvalidInteger<'_> {
+            type Break = ();
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+                if !matches!(expr, Expr::Value(_))
+                    && integer_tree(expr)
+                    && !matches!(eval(expr, None, &[], self.0), Ok(Cell::Int(_)))
+                {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        if expr.visit(&mut InvalidInteger(context)).is_break() {
+            return None;
+        }
+        if let Some(integer) = ParallelIntegerExpr::compile(expr, schema, context, projection) {
+            return Some(Self::Integer(integer));
+        }
+        if let Some(compiled) = crate::expr::CompiledExpr::compile(expr, Some(schema), context)
+            && parallel_fixed_columns(&compiled, schema, projection)
+        {
+            return Some(Self::Fixed(compiled));
+        }
+        let Expr::BinaryOp { left, op, right } = crate::bind::unparenthesized(expr) else {
+            return None;
+        };
+        if !matches!(
+            op,
+            BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+        ) {
+            return None;
+        }
+        let left_kind = crate::string_functions::numeric_kind(
+            left,
+            &validate_expr_in(left, Some(schema), context).ok()?,
+        )
+        .ok()?;
+        let right_kind = crate::string_functions::numeric_kind(
+            right,
+            &validate_expr_in(right, Some(schema), context).ok()?,
+        )
+        .ok()?;
+        let plan =
+            crate::decimal::arithmetic_plan(op, left, &left_kind, right, &right_kind).ok()??;
+        if !matches!(plan.result(), Kind::Decimal(1..=38, _)) {
+            return None;
+        }
+        let operand = |expr: &Expr, projection: &mut Vec<usize>| {
+            if let Some(value) = crate::decimal::arithmetic_literal_value(expr).ok()? {
+                let fixed = crate::decimal::FixedDecimal::from_cell(&value);
+                return Some(Self::Fixed(crate::expr::CompiledExpr::Constant {
+                    value,
+                    fixed,
+                }));
+            }
+            Self::compile(expr, schema, context, projection)
+        };
+        Some(Self::Decimal {
+            left: Box::new(operand(left, projection)?),
+            right: Box::new(operand(right, projection)?),
+            op: op.clone(),
+            plan,
+        })
+    }
+
+    fn eval(&self, row: crate::batch::RowRef<'_>) -> Option<Option<crate::decimal::FixedDecimal>> {
+        match self {
+            Self::Integer(expr) => {
+                Some(expr.eval(row)?.map(|value| crate::decimal::FixedDecimal {
+                    coefficient: i128::from(value),
+                    scale: 0,
+                }))
+            }
+            Self::Fixed(expr) => parallel_fixed_value(expr, row),
+            Self::Decimal {
+                left,
+                right,
+                op,
+                plan,
+            } => {
+                let left = left.eval(row)?;
+                let right = right.eval(row)?;
+                match (left, right) {
+                    (Some(left), Some(right)) => {
+                        crate::decimal::fixed_compiled_arithmetic(op, left, right, plan).map(Some)
+                    }
+                    _ => Some(None),
+                }
+            }
+        }
+    }
+}
+
+// Only admit expressions for which every operation uses the same fixed
+// arithmetic plan as the ordinary evaluator. A failed fixed operation is
+// replayed by the sequential owner, which reports any semantic error.
+fn parallel_fixed_columns(
+    expr: &crate::expr::CompiledExpr,
+    schema: &Schema,
+    projection: &mut Vec<usize>,
+) -> bool {
+    use crate::expr::CompiledExpr;
+    match expr {
+        CompiledExpr::Column(index) => {
+            let Some(field) = schema.fields.get(*index) else {
+                return false;
+            };
+            if !field.kind.is_integer() && !matches!(field.kind, Kind::Decimal(1..=38, _)) {
+                return false;
+            }
+            projection.push(*index);
+            true
+        }
+        CompiledExpr::Constant { value, fixed } => matches!(value, Cell::Null) || fixed.is_some(),
+        CompiledExpr::Decimal {
+            left,
+            right,
+            op,
+            plan,
+            ..
+        } => {
+            matches!(
+                op,
+                BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+            ) && matches!(plan.result(), Kind::Decimal(1..=38, _))
+                && parallel_fixed_columns(left, schema, projection)
+                && parallel_fixed_columns(right, schema, projection)
+        }
+    }
+}
+
+fn parallel_fixed_value(
+    expr: &crate::expr::CompiledExpr,
+    row: crate::batch::RowRef<'_>,
+) -> Option<Option<crate::decimal::FixedDecimal>> {
+    use crate::expr::CompiledExpr;
+    match expr {
+        CompiledExpr::Column(index) => {
+            let value = row.value(*index).ok()?;
+            if value.is_null() {
+                Some(None)
+            } else {
+                value.fixed().map(Some)
+            }
+        }
+        CompiledExpr::Constant {
+            value: Cell::Null, ..
+        } => Some(None),
+        CompiledExpr::Constant { fixed, .. } => fixed.map(Some),
+        CompiledExpr::Decimal {
+            left,
+            right,
+            op,
+            plan,
+            ..
+        } => {
+            // Evaluate both operands even if one is NULL, matching eval_batch.
+            let left = parallel_fixed_value(left, row)?;
+            let right = parallel_fixed_value(right, row)?;
+            match (left, right) {
+                (Some(left), Some(right)) => {
+                    crate::decimal::fixed_compiled_arithmetic(op, left, right, plan).map(Some)
+                }
+                _ => Some(None),
+            }
+        }
+    }
+}
+
+fn parallel_group_charge(keys: &[Cell], aggregates: usize) -> usize {
+    1024usize
+        .saturating_add(aggregates.saturating_mul(512))
+        .saturating_add(keys.len().saturating_mul(256))
+        // Two retained copies plus temporary keys and records during merge.
+        .saturating_add(
+            keys.iter()
+                .fold(0usize, |total, value| total.saturating_add(payload(value)))
+                .saturating_mul(4),
+        )
 }
 
 impl ParallelAggregates {
@@ -1047,6 +1408,8 @@ impl ParallelAggregates {
         Self {
             groups: Vec::new(),
             indices: HashMap::new(),
+            borrowed_indices: HashMap::new(),
+            hash_state: std::collections::hash_map::RandomState::new(),
             used: 0,
             limit,
         }
@@ -1058,22 +1421,78 @@ impl ParallelAggregates {
         input: &ParallelAggregateInput,
         row: crate::batch::RowRef<'_>,
     ) -> Result<()> {
-        let keys = input
-            .groups
-            .iter()
-            .map(|&i| row.value(i).map(|v| v.into_cell()))
-            .collect::<Result<Row>>()?;
-        if keys
-            .iter()
-            .any(|v| !matches!(v, Cell::Null | Cell::Int(_) | Cell::UInt(_)))
-        {
-            return Err(Error::resource("unsupported parallel group key"));
+        let hash = parallel_key_hash(row, &input.groups, &self.hash_state)?;
+        let mut existing = None;
+        if let Some(candidates) = self.borrowed_indices.get(&hash) {
+            for &id in candidates {
+                let mut equal = true;
+                for (&column, key) in input.groups.iter().zip(&self.groups[id].keys) {
+                    if !row.equals_cell(column, Some(key))? {
+                        equal = false;
+                        break;
+                    }
+                }
+                if equal {
+                    existing = Some(id);
+                    break;
+                }
+            }
         }
-        let index_key = keys.iter().map(key).collect::<Result<Vec<_>>>()?;
-        let id = if let Some(&id) = self.indices.get(&index_key) {
+        let id = if let Some(id) = existing {
             id
         } else {
-            self.used = self.used.saturating_add(1024 + plan.aggregates.len() * 512);
+            // Reserve the worst-case new group before materializing either key copy.
+            let mut key_payload = 0usize;
+            for &column in &input.groups {
+                use crate::batch::BatchValue;
+                let size = match row.value(column)? {
+                    BatchValue::Null | BatchValue::Int(_) | BatchValue::UInt(_) => 0,
+                    BatchValue::Text(value) | BatchValue::Date(value) => value.len(),
+                    BatchValue::DateDays(_) => 10,
+                    BatchValue::Cell(
+                        value @ (Cell::Null
+                        | Cell::Int(_)
+                        | Cell::UInt(_)
+                        | Cell::Text(_)
+                        | Cell::Date(_)),
+                    ) => payload(value),
+                    _ => return Err(Error::resource("unsupported parallel group key")),
+                };
+                key_payload = key_payload.saturating_add(size);
+            }
+            let reserve = 1024usize
+                .saturating_add(plan.aggregates.len().saturating_mul(512))
+                .saturating_add(input.groups.len().saturating_mul(256))
+                .saturating_add(key_payload.saturating_mul(4));
+            if self.used.saturating_add(reserve) > self.limit {
+                return Err(Error::resource("parallel aggregate budget exceeded"));
+            }
+            let keys = input
+                .groups
+                .iter()
+                .map(|&i| row.value(i).map(|v| v.into_cell()))
+                .collect::<Result<Row>>()?;
+            if keys.iter().any(|v| {
+                !matches!(
+                    v,
+                    Cell::Null | Cell::Int(_) | Cell::UInt(_) | Cell::Text(_) | Cell::Date(_)
+                )
+            }) {
+                return Err(Error::resource("unsupported parallel group key"));
+            }
+            let index_key = keys
+                .iter()
+                .map(|value| match value {
+                    Cell::Date(text) => match crate::batch::canonical_date_days(text) {
+                        Some(days) => Ok(Key::DateDays(days)),
+                        None => key(value),
+                    },
+                    _ => key(value),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.used = self
+                .used
+                .saturating_add(parallel_group_charge(&keys, plan.aggregates.len()));
             if self.used > self.limit {
                 return Err(Error::resource("parallel aggregate budget exceeded"));
             }
@@ -1081,6 +1500,7 @@ impl ParallelAggregates {
             let mut bytes = 0;
             self.groups.push(plan.group_partial(keys, &mut bytes)?);
             self.indices.insert(index_key, id);
+            self.borrowed_indices.entry(hash).or_default().push(id);
             id
         };
         let group = &mut self.groups[id];
@@ -1096,44 +1516,36 @@ impl ParallelAggregates {
                 }
             } else if plan.aggregates[index].argument.is_none() {
                 Cell::Int(1).into()
+            } else if let Some(expr) = &input.integers[index] {
+                match expr.eval(row).ok_or_else(|| {
+                    Error::resource("parallel integer requires sequential evaluation")
+                })? {
+                    Some(value) => Cell::Int(value).into(),
+                    None => Cell::Null.into(),
+                }
+            } else if let Some(expr) = &input.mixed[index] {
+                match expr.eval(row).ok_or_else(|| {
+                    Error::resource("parallel decimal requires sequential evaluation")
+                })? {
+                    Some(value) => crate::expr::CompiledValue::Decimal(value),
+                    None => Cell::Null.into(),
+                }
             } else {
-                let Some(crate::expr::CompiledExpr::Decimal {
-                    left,
-                    right,
-                    op,
-                    plan: arithmetic,
-                    ..
-                }) = &plan.aggregates[index].compiled
-                else {
+                let Some(expr) = &plan.aggregates[index].compiled else {
                     return Err(Error::resource("unsupported parallel expression"));
                 };
-                let (
-                    crate::expr::CompiledExpr::Column(left),
-                    crate::expr::CompiledExpr::Column(right),
-                ) = (left.as_ref(), right.as_ref())
-                else {
-                    return Err(Error::resource("unsupported parallel expression"));
-                };
-                let left = row.value(*left)?;
-                let right = row.value(*right)?;
-                if left.is_null() || right.is_null() {
-                    Cell::Null.into()
-                } else {
-                    let left = left
-                        .fixed()
-                        .ok_or_else(|| Error::resource("unsupported parallel decimal"))?;
-                    let right = right
-                        .fixed()
-                        .ok_or_else(|| Error::resource("unsupported parallel decimal"))?;
-                    crate::expr::CompiledValue::Decimal(
-                        crate::decimal::fixed_compiled_arithmetic(op, left, right, arithmetic)
-                            .ok_or_else(|| {
-                                Error::resource("parallel decimal requires sequential evaluation")
-                            })?,
-                    )
+                match parallel_fixed_value(expr, row).ok_or_else(|| {
+                    Error::resource("parallel decimal requires sequential evaluation")
+                })? {
+                    Some(value) => crate::expr::CompiledValue::Decimal(value),
+                    None => Cell::Null.into(),
                 }
             };
             plan.add_value(group, index, value, &mut bytes)?;
+        }
+        self.used = self.used.saturating_add(bytes);
+        if self.used > self.limit {
+            return Err(Error::resource("parallel aggregate budget exceeded"));
         }
         Ok(())
     }
@@ -1178,34 +1590,54 @@ impl ParallelAggregates {
     }
 
     pub(crate) fn merge(&mut self, plan: &Plan, other: Self) -> Result<()> {
-        for group in other.groups {
-            let record = plan.parallel_record(group)?;
-            let index_key = record.keys.clone();
-            let id = if let Some(&id) = self.indices.get(&index_key) {
+        let mut keys_by_id: Vec<_> = (0..other.groups.len()).map(|_| None).collect();
+        for (keys, id) in other.indices {
+            keys_by_id[id] = Some(keys);
+        }
+        for (group, keys) in other.groups.into_iter().zip(keys_by_id) {
+            let record = plan.parallel_record(group, keys.expect("indexed parallel group"))?;
+            let id = if let Some(&id) = self.indices.get(&record.keys) {
                 id
             } else {
-                self.used = self.used.saturating_add(1024 + plan.aggregates.len() * 512);
+                self.used = self
+                    .used
+                    .saturating_add(parallel_group_charge(&record.values, plan.aggregates.len()));
                 if self.used > self.limit {
                     return Err(Error::resource("parallel aggregate budget exceeded"));
                 }
                 let id = self.groups.len();
                 let mut bytes = 0;
-                self.groups
-                    .push(plan.group(record.values.clone(), &mut bytes)?);
-                self.indices.insert(index_key, id);
-                id
+                let mut group = plan.group(record.values, &mut bytes)?;
+                bytes = 0;
+                plan.merge_partial(&mut group, &record.row, &mut bytes)?;
+                self.used = self.used.saturating_add(bytes);
+                if self.used > self.limit {
+                    return Err(Error::resource("parallel aggregate budget exceeded"));
+                }
+                self.groups.push(group);
+                let columns: Vec<_> = (0..self.groups[id].keys.len()).collect();
+                let hash = parallel_key_hash(
+                    crate::batch::RowRef::Cells(&self.groups[id].keys),
+                    &columns,
+                    &self.hash_state,
+                )?;
+                self.borrowed_indices.entry(hash).or_default().push(id);
+                self.indices.insert(record.keys, id);
+                continue;
             };
-            // Reuse the spill reducer for its prefix checks, then restore the
-            // ordinary accumulator. A failed reduction is retried sequentially.
-            let left = plan.parallel_record(std::mem::replace(
-                &mut self.groups[id],
-                plan.group(Vec::new(), &mut 0)?,
-            ))?;
-            let merged = plan.merge_partial_records(left, record)?;
+            // The global state contains ordinary accumulators; the partial row
+            // carries the prefix bounds needed to detect intermediate overflow.
+            let old_payload = self.groups[id].values.iter().map(payload).sum::<usize>();
             let mut bytes = 0;
-            let mut group = plan.group(merged.values, &mut bytes)?;
-            plan.merge_partial(&mut group, &merged.row, &mut bytes)?;
-            self.groups[id] = group;
+            plan.merge_partial(&mut self.groups[id], &record.row, &mut bytes)?;
+            let new_payload = self.groups[id].values.iter().map(payload).sum::<usize>();
+            self.used = self
+                .used
+                .saturating_sub(old_payload)
+                .saturating_add(new_payload);
+            if self.used > self.limit {
+                return Err(Error::resource("parallel aggregate budget exceeded"));
+            }
         }
         Ok(())
     }
@@ -1542,8 +1974,19 @@ impl Plan {
         &self,
         schema: &Schema,
         allow_count_only: bool,
+        context: EvalContext<'_>,
     ) -> Option<ParallelAggregateInput> {
-        if self.groups.len() > 2 || self.aggregates.is_empty() || self.aggregates.len() > 64 {
+        if self.groups.len() > 8 || self.aggregates.is_empty() || self.aggregates.len() > 64 {
+            return None;
+        }
+        if self.groups.iter().any(parallel_has_variable)
+            || self.aggregates.iter().any(|aggregate| {
+                aggregate
+                    .argument
+                    .as_ref()
+                    .is_some_and(parallel_has_variable)
+            })
+        {
             return None;
         }
         let groups = self
@@ -1554,14 +1997,20 @@ impl Plan {
                     return None;
                 };
                 let column = crate::schema::field_index(schema, &name.value).ok()?;
-                schema.fields[column].kind.is_integer().then_some(column)
+                let kind = &schema.fields[column].kind;
+                (kind.is_integer() || kind.is_text() || matches!(kind, Kind::Date))
+                    .then_some(column)
             })
             .collect::<Option<Vec<_>>>()?;
         let mut projection = groups.clone();
+        let mut integers = Vec::with_capacity(self.aggregates.len());
+        let mut mixed = Vec::with_capacity(self.aggregates.len());
         let columns = self
             .aggregates
             .iter()
             .map(|a| {
+                integers.push(None);
+                mixed.push(None);
                 if a.distinct || a.constant.is_some() {
                     return None;
                 }
@@ -1592,31 +2041,39 @@ impl Plan {
                                 projection.push(*i);
                                 Some(Some(*i))
                             }
-                            Some(crate::expr::CompiledExpr::Decimal {
-                                left,
-                                right,
-                                op: BinaryOperator::Multiply,
-                                ..
-                            }) if !matches!(a.operation, Operation::Count)
-                                && matches!(a.argument_kind, Some(Kind::Decimal(1..=38, _))) =>
+                            Some(expr @ crate::expr::CompiledExpr::Decimal { .. })
+                                if parallel_fixed_columns(expr, schema, &mut projection) =>
                             {
-                                let (
-                                    crate::expr::CompiledExpr::Column(left),
-                                    crate::expr::CompiledExpr::Column(right),
-                                ) = (left.as_ref(), right.as_ref())
-                                else {
-                                    return None;
-                                };
-                                if !matches!(schema.fields[*left].kind, Kind::Decimal(1..=38, _))
-                                    || !matches!(
-                                        schema.fields[*right].kind,
-                                        Kind::Decimal(1..=38, _)
-                                    )
-                                {
-                                    return None;
-                                }
-                                projection.push(*left);
-                                projection.push(*right);
+                                Some(None)
+                            }
+                            None if matches!(
+                                a.argument_kind,
+                                Some(
+                                    Kind::Int
+                                        | Kind::Int8
+                                        | Kind::Int16
+                                        | Kind::Int24
+                                        | Kind::Int32
+                                )
+                            ) =>
+                            {
+                                let expr = ParallelIntegerExpr::compile(
+                                    a.argument.as_ref()?,
+                                    schema,
+                                    context,
+                                    &mut projection,
+                                )?;
+                                *integers.last_mut()? = Some(expr);
+                                Some(None)
+                            }
+                            None if matches!(a.argument_kind, Some(Kind::Decimal(1..=38, _))) => {
+                                let expr = ParallelMixedExpr::compile(
+                                    a.argument.as_ref()?,
+                                    schema,
+                                    context,
+                                    &mut projection,
+                                )?;
+                                *mixed.last_mut()? = Some(expr);
                                 Some(None)
                             }
                             _ => None,
@@ -1628,10 +2085,16 @@ impl Plan {
             .collect::<Option<Vec<_>>>()?;
         // Leave the existing optimized COUNT-only paths untouched.
         if !allow_count_only
+            && self.count_columns().is_some()
             && self
                 .aggregates
                 .iter()
                 .all(|a| matches!(a.operation, Operation::Count))
+            && (groups.is_empty()
+                || (groups.len() <= 2
+                    && groups
+                        .iter()
+                        .all(|&column| schema.fields[column].kind.is_integer())))
         {
             return None;
         }
@@ -1639,10 +2102,12 @@ impl Plan {
             groups,
             columns,
             projection,
+            integers,
+            mixed,
         })
     }
 
-    fn parallel_record(&self, group: Group) -> Result<external::Record> {
+    fn parallel_record(&self, group: Group, keys: Vec<Key>) -> Result<external::Record> {
         let Group {
             keys: values,
             values: mut row,
@@ -1650,7 +2115,6 @@ impl Plan {
             prefixes,
             ..
         } = group;
-        let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
         let width = row.len();
         let mut minimums = vec![Cell::Null; width];
         let mut maximums = vec![Cell::Null; width];
@@ -1722,6 +2186,9 @@ impl Plan {
                 if a.argument.is_none() {
                     return Some(None);
                 }
+                if a.argument.as_ref().is_some_and(parallel_has_variable) {
+                    return None;
+                }
                 match a.compiled {
                     Some(crate::expr::CompiledExpr::Column(column)) => Some(Some(column)),
                     _ => None,
@@ -1741,6 +2208,9 @@ impl Plan {
             .groups
             .iter()
             .map(|expr| {
+                if parallel_has_variable(expr) {
+                    return None;
+                }
                 let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
                     return None;
                 };
@@ -1832,27 +2302,29 @@ impl Plan {
             Float(f64),
             Decimal(FixedDecimal),
         }
-        fn decimal_size(value: FixedDecimal) -> usize {
-            let digits = value
-                .coefficient
-                .unsigned_abs()
-                .checked_ilog10()
-                .unwrap_or(0) as usize
-                + 1;
-            usize::from(value.coefficient < 0)
+        fn decimal_size(value: FixedDecimal, powers: &[u128; 39]) -> (usize, usize) {
+            let digits = powers
+                .partition_point(|&power| power <= value.coefficient.unsigned_abs())
+                .max(1);
+            let size = usize::from(value.coefficient < 0)
                 + if value.scale == 0 {
                     digits
                 } else if digits <= value.scale {
                     value.scale + 2
                 } else {
                     digits + 1
-                }
+                };
+            (size, digits)
+        }
+        let mut powers = [1u128; 39];
+        for index in 1..powers.len() {
+            powers[index] = powers[index - 1] * 10;
         }
         let n = self.aggregates.len();
         let Some(scratch) = groups
             .len()
             .checked_mul(n)
-            .and_then(|n| n.checked_mul(std::mem::size_of::<(State, i64)>()))
+            .and_then(|n| n.checked_mul(std::mem::size_of::<(State, i64, usize, usize)>()))
         else {
             return Ok(false);
         };
@@ -1894,7 +2366,11 @@ impl Plan {
                     ) => State::Float(*v),
                     _ => return Ok(false),
                 };
-                states.push((state, group.counts[i]));
+                let (size, digits) = match state {
+                    State::Decimal(value) => decimal_size(value, &powers),
+                    _ => (0, 0),
+                };
+                states.push((state, group.counts[i], size, digits));
             }
         }
         let mut next_bytes = *bytes;
@@ -1902,7 +2378,7 @@ impl Plan {
             check_cancel(cancel)?;
             let row = batch.row(offset as usize);
             for (index, aggregate) in self.aggregates.iter().enumerate() {
-                let (state, count) = &mut states[id * n + index];
+                let (state, count, size, digits) = &mut states[id * n + index];
                 if matches!(aggregate.operation, Operation::Count)
                     && aggregate.argument.is_none()
                     && aggregate.constant.is_none()
@@ -2086,18 +2562,27 @@ impl Plan {
                     }
                     _ => return Ok(false),
                 };
-                let old_size = match old {
-                    State::Decimal(v) => decimal_size(v),
-                    _ => 0,
-                };
-                let new_size = match next {
-                    State::Decimal(v) => decimal_size(v),
-                    _ => 0,
+                let old_size = *size;
+                let (new_size, new_digits) = match (old, next) {
+                    (State::Decimal(previous), State::Decimal(value))
+                        if previous.scale == value.scale
+                            && (previous.coefficient < 0) == (value.coefficient < 0)
+                            && (*digits == 1
+                                || value.coefficient.unsigned_abs() >= powers[*digits - 1])
+                            && (*digits == powers.len()
+                                || value.coefficient.unsigned_abs() < powers[*digits]) =>
+                    {
+                        (*size, *digits)
+                    }
+                    (_, State::Decimal(value)) => decimal_size(value, &powers),
+                    _ => (0, 0),
                 };
                 if charge(&mut next_bytes, new_size.saturating_sub(old_size)).is_err() {
                     return Ok(false);
                 }
                 *state = next;
+                *size = new_size;
+                *digits = new_digits;
                 if matches!(aggregate.operation, Operation::Avg) {
                     let Some(next) = count.checked_add(1) else {
                         return Ok(false);
@@ -2108,7 +2593,7 @@ impl Plan {
         }
         for (id, group) in groups.iter_mut().enumerate() {
             for index in 0..n {
-                let (state, count) = states[id * n + index];
+                let (state, count, _, _) = states[id * n + index];
                 group.values[index] = match state {
                     State::Count(v) | State::Signed(v) => Cell::Int(v),
                     State::Unsigned(v) => Cell::UInt(v),
@@ -2527,7 +3012,7 @@ impl Plan {
         &self,
         left: &external::Record,
         right: &external::Record,
-    ) -> Result<Option<external::Record>> {
+    ) -> Result<Option<Row>> {
         let width = self.aggregates.len();
         if left.row.len() != width.saturating_mul(4) || right.row.len() != width.saturating_mul(4) {
             return Err(bad("invalid external aggregate state"));
@@ -2664,12 +3149,7 @@ impl Plan {
                 _ => return Ok(None),
             }
         }
-        Ok(Some(external::Record {
-            keys: left.keys.clone(),
-            values: left.values.clone(),
-            row,
-            sequence: left.sequence.min(right.sequence),
-        }))
+        Ok(Some(row))
     }
 
     fn merge_partial_records(
@@ -2680,22 +3160,27 @@ impl Plan {
         if left.keys != right.keys {
             return Err(bad("external aggregate reducer received different groups"));
         }
-        if let Some(record) = self.merge_fixed_partial_records(&left, &right)? {
-            return Ok(record);
+        if let Some(row) = self.merge_fixed_partial_records(&left, &right)? {
+            return Ok(external::Record {
+                keys: left.keys,
+                values: left.values,
+                row,
+                sequence: left.sequence.min(right.sequence),
+            });
         }
         self.merge_wide_partial_records(left, right)
     }
 
     fn merge_wide_partial_records(
         &self,
-        left: external::Record,
+        mut left: external::Record,
         right: external::Record,
     ) -> Result<external::Record> {
         if left.keys != right.keys {
             return Err(bad("external aggregate reducer received different groups"));
         }
         let mut bytes = 0;
-        let mut group = self.group(left.values.clone(), &mut bytes)?;
+        let mut group = self.group(std::mem::take(&mut left.values), &mut bytes)?;
         self.merge_partial(&mut group, &left.row, &mut bytes)?;
         self.merge_partial(&mut group, &right.row, &mut bytes)?;
         let width = self.aggregates.len();
@@ -2767,12 +3252,7 @@ impl Plan {
                 _ => return Err(bad("invalid external aggregate reducer input")),
             }
         }
-        let external::Record {
-            keys,
-            values,
-            sequence,
-            ..
-        } = left;
+        let external::Record { keys, sequence, .. } = left;
         let sequence = sequence.min(right.sequence);
         let mut row = group.values;
         row.extend(group.counts.into_iter().map(Cell::Int));
@@ -2780,7 +3260,7 @@ impl Plan {
         row.extend(maximums);
         Ok(external::Record {
             keys,
-            values,
+            values: group.keys,
             row,
             sequence,
         })
@@ -3639,6 +4119,206 @@ mod tests {
             ],
             sequence: 0,
         }
+    }
+
+    #[test]
+    fn parallel_text_key_budget_charges_both_worker_and_merge() {
+        let mut plan = plan(Kind::Int);
+        plan.aggregates[0].operation = Operation::Count;
+        let input = ParallelAggregateInput {
+            groups: (0..8).collect(),
+            columns: vec![None],
+            projection: (0..8).collect(),
+            integers: vec![None],
+            mixed: vec![None],
+        };
+        let row = vec![Cell::Text("x".repeat(10 * 1024)); 8];
+        let cost = parallel_group_charge(&row, 1);
+        let mut too_small = ParallelAggregates::new(cost - 1);
+        assert_eq!(
+            too_small
+                .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+                .unwrap_err()
+                .code,
+            1037
+        );
+        let mut partial = ParallelAggregates::new(cost * 13 / 10);
+        partial
+            .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+            .unwrap();
+        assert_eq!(partial.groups.len(), 1);
+        partial
+            .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+            .unwrap();
+        let mut final_state = ParallelAggregates::new(cost - 1);
+        assert_eq!(final_state.merge(&plan, partial).unwrap_err().code, 1037);
+    }
+
+    #[test]
+    fn wide_keys_are_rejected_before_materialization() {
+        let mut plan = plan(Kind::Int);
+        plan.aggregates[0].operation = Operation::Count;
+        let input = ParallelAggregateInput {
+            groups: (0..8).collect(),
+            columns: vec![None],
+            projection: (0..8).collect(),
+            integers: vec![None],
+            mixed: vec![None],
+        };
+        let row = vec![Cell::Text("x".repeat(40 * 1024)); 8];
+        let mut state = ParallelAggregates::new(512 * 1024);
+        assert_eq!(
+            state
+                .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+                .unwrap_err()
+                .code,
+            1037
+        );
+        assert!(state.groups.is_empty());
+        assert_eq!(state.used, 0);
+    }
+
+    #[test]
+    fn repeated_decimal_merges_replace_payload_charge() {
+        let plan = plan(Kind::Decimal(38, 0));
+        let input = ParallelAggregateInput {
+            groups: vec![0],
+            columns: vec![Some(1)],
+            projection: vec![0, 1],
+            integers: vec![None],
+            mixed: vec![None],
+        };
+        let row = [Cell::Int(1), Cell::Decimal("0".into())];
+        let mut total = ParallelAggregates::new(parallel_group_charge(&row[..1], 1) + 4);
+        let mut first_used = 0;
+        for i in 0..100 {
+            let mut partial = ParallelAggregates::new(10000);
+            partial
+                .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+                .unwrap();
+            total.merge(&plan, partial).unwrap();
+            if i == 0 {
+                first_used = total.used;
+            }
+            assert_eq!(total.used, first_used);
+        }
+    }
+
+    #[test]
+    fn parallel_merge_moves_local_keys_and_retains_global_keys() {
+        let plan = plan(Kind::Int);
+        let input = ParallelAggregateInput {
+            groups: vec![0],
+            columns: vec![Some(1)],
+            projection: vec![0, 1],
+            integers: vec![None],
+            mixed: vec![None],
+        };
+        let row = [Cell::Text("x".repeat(30 * 1024)), Cell::Int(1)];
+        let partial = || {
+            let mut state = ParallelAggregates::new(1_000_000);
+            state
+                .add_row(&plan, &input, crate::batch::RowRef::Cells(&row))
+                .unwrap();
+            state
+        };
+        let local = partial();
+        let local_ptr = match &local.indices.keys().next().unwrap()[0] {
+            Key::Text(value) => value.as_ptr(),
+            _ => unreachable!(),
+        };
+        let mut global = ParallelAggregates::new(1_000_000);
+        global.merge(&plan, local).unwrap();
+        let global_ptr = match &global.indices.keys().next().unwrap()[0] {
+            Key::Text(value) => value.as_ptr(),
+            _ => unreachable!(),
+        };
+        let representative_ptr = match &global.groups[0].keys[0] {
+            Cell::Text(value) => value.as_ptr(),
+            _ => unreachable!(),
+        };
+        assert_eq!(global_ptr, local_ptr);
+        global.merge(&plan, partial()).unwrap();
+        assert!(
+            matches!(&global.indices.keys().next().unwrap()[0], Key::Text(value) if value.as_ptr() == global_ptr)
+        );
+        assert!(
+            matches!(&global.groups[0].keys[0], Cell::Text(value) if value.as_ptr() == representative_ptr)
+        );
+        assert_eq!(global.groups[0].values[0], Cell::Int(2));
+    }
+
+    #[test]
+    fn parallel_date_keys_preserve_canonical_and_legacy_equality() {
+        use crate::batch::{BatchValue, RowRef, canonical_date_days};
+        let state = std::collections::hash_map::RandomState::new();
+        let canonical = Cell::Date("1994-01-01".into());
+        let legacy = Cell::Date("1994-1-1".into());
+        let days = canonical_date_days("1994-01-01").unwrap();
+        assert!(BatchValue::DateDays(days).equals_cell(&canonical).unwrap());
+        assert!(!BatchValue::DateDays(days).equals_cell(&legacy).unwrap());
+        assert!(BatchValue::Date("1994-1-1").equals_cell(&legacy).unwrap());
+        assert_ne!(
+            parallel_key_hash(
+                RowRef::Cells(std::slice::from_ref(&canonical)),
+                &[0],
+                &state
+            )
+            .unwrap(),
+            parallel_key_hash(RowRef::Cells(std::slice::from_ref(&legacy)), &[0], &state).unwrap()
+        );
+        let plan = plan(Kind::Int);
+        let input = ParallelAggregateInput {
+            groups: vec![0],
+            columns: vec![Some(1)],
+            projection: vec![0, 1],
+            integers: vec![None],
+            mixed: vec![None],
+        };
+        let mut global = ParallelAggregates::new(1_000_000);
+        for date in [&canonical, &legacy, &canonical, &legacy] {
+            let mut local = ParallelAggregates::new(1_000_000);
+            let row = [date.clone(), Cell::Int(1)];
+            local.add_row(&plan, &input, RowRef::Cells(&row)).unwrap();
+            let index = &local.indices.keys().next().unwrap()[0];
+            if date == &canonical {
+                assert!(matches!(index, Key::DateDays(value) if *value == days));
+            } else {
+                assert!(matches!(index, Key::Date(value) if value == "1994-1-1"));
+            }
+            global.merge(&plan, local).unwrap();
+        }
+        assert_eq!(global.groups.len(), 2);
+        assert_eq!(global.indices.get(&vec![Key::DateDays(days)]), Some(&0));
+        assert_eq!(
+            global.indices.get(&vec![Key::Date("1994-1-1".into())]),
+            Some(&1)
+        );
+        assert_eq!(global.groups[0].values[0], Cell::Int(2));
+        assert_eq!(global.groups[1].values[0], Cell::Int(2));
+    }
+
+    #[test]
+    fn fixed_merge_reuses_wide_left_keys_and_values() {
+        let plan = plan(Kind::Int);
+        let mut left = record(1, 1, 1);
+        left.keys = vec![Key::Text("x".repeat(30 * 1024)); 8];
+        left.values = vec![Cell::Text("x".repeat(30 * 1024)); 8];
+        let key_ptr = match &left.keys[0] {
+            Key::Text(value) => value.as_ptr(),
+            _ => unreachable!(),
+        };
+        let value_ptr = match &left.values[0] {
+            Cell::Text(value) => value.as_ptr(),
+            _ => unreachable!(),
+        };
+        let mut right = record(1, 1, 1);
+        right.keys = left.keys.clone();
+        right.values = left.values.clone();
+        let merged = plan.merge_partial_records(left, right).unwrap();
+        assert!(matches!(&merged.keys[0], Key::Text(value) if value.as_ptr() == key_ptr));
+        assert!(matches!(&merged.values[0], Cell::Text(value) if value.as_ptr() == value_ptr));
+        assert_eq!(merged.row[0], Cell::Int(2));
     }
 
     #[test]

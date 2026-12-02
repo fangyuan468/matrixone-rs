@@ -29,6 +29,7 @@ pub(crate) enum EqualityKey {
     Time(i64),
     Text(String),
     Binary(Vec<u8>),
+    DateDays(i32),
 }
 pub(crate) fn equality_key(value: &Cell) -> Result<EqualityKey> {
     Ok(match value {

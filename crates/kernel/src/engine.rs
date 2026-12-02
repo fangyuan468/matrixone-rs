@@ -279,6 +279,13 @@ impl Engine {
         Self::open_configured(path, TransactionIsolation::Snapshot, true, false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn stop_column_maintenance_for_test(&self) {
+        if let Some(maintenance) = &self.column_maintenance {
+            maintenance.stop_for_test();
+        }
+    }
+
     /// Open the service layout selected by its persisted format. `new` is only
     /// for explicitly asserting an empty service database.
     pub fn open_service(

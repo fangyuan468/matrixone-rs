@@ -2186,7 +2186,13 @@ impl View<'_> {
                 column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 4));
                 Ok(Some(state))
             }
-            Err(_) => {
+            Err(error) => {
+                #[cfg(test)]
+                if std::env::var_os("MORS_TEST_PARALLEL_DIAG").is_some() {
+                    eprintln!("aggregate hot error: {error:?}");
+                }
+                #[cfg(not(test))]
+                let _ = error;
                 #[cfg(test)]
                 column_engine_read::PARALLEL_OUTCOME.with(|slot| slot.set(slot.get() | 2));
                 check_cancel(cancel)?;

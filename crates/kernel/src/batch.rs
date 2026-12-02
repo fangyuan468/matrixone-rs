@@ -1649,6 +1649,7 @@ impl BatchValue<'_> {
             (Self::Null, Cell::Null) => true,
             (Self::Int(left), Cell::Int(right)) => left == *right,
             (Self::UInt(left), Cell::UInt(right)) => left == *right,
+            (Self::DateDays(left), Cell::Date(right)) => canonical_date_days(right) == Some(left),
             (Self::Float(left), Cell::Float(right)) => {
                 left.is_finite() && right.is_finite() && left == *right
             }

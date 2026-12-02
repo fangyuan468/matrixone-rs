@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn decimal_batch_size_boundaries_match_scalar() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-decimal-boundaries-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = crate::engine::Engine::open(&path).unwrap();
+    let mut session = engine.session();
+    let run =
+        |session: &mut crate::engine::Session, sql: &str| session.execute(sql, &[], false).unwrap();
+    run(&mut session, "CREATE TABLE d(k INT, v DECIMAL(18,2))");
+    run(
+        &mut session,
+        "INSERT INTO d VALUES (1,0.01),(1,9.99),(1,-10.00),(1,-0.01),(1,100.00),(1,-99.99),(2,NULL),(2,-0.01),(2,0.01)",
+    );
+    let statement = "SELECT k,SUM(v),AVG(v),MIN(v),MAX(v) FROM d GROUP BY k";
+    FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.set((0, 0)));
+    let actual = run(&mut session, statement);
+    assert!(FIXED_DECIMAL_BATCH_TRACE.with(|trace| trace.get().0) > 0);
+    let guard = crate::exec_guard::with_knobs(crate::exec_guard::ExecutionKnobs {
+        disable_batch_aggregate: true,
+        ..Default::default()
+    });
+    let expected = run(&mut session, statement);
+    drop(guard);
+    assert_eq!(
+        serde_json::to_vec(&actual).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn sql_batch_groups_nullable_composite_keys_and_distinct() {
     let path = std::env::temp_dir().join(format!(
         "mors-batch-group-{}-{}",

@@ -419,6 +419,9 @@ fn early_integer_predicate(expr: &Expr, schema: &Schema) -> Option<Vec<bool>> {
         let Expr::Identifier(name) = crate::bind::unparenthesized(expr) else {
             return None;
         };
+        if name.quote_style.is_none() && name.value.starts_with('@') {
+            return None;
+        }
         let index = crate::schema::field_index(schema, &name.value).ok()?;
         schema.fields[index].kind.is_integer().then_some(index)
     }
@@ -569,7 +572,8 @@ impl ParallelPredicate {
                 }
             }
         }
-        if expr.visit(&mut NodeCount(0)).is_break() {
+        if expr.visit(&mut NodeCount(0)).is_break() || crate::aggregate::parallel_has_variable(expr)
+        {
             return None;
         }
         let mut result = Self {
@@ -1401,6 +1405,10 @@ where
             && selection_batch_support;
         #[cfg(test)]
         let batch_enabled = batch_enabled && !crate::exec_guard::batch_aggregate_disabled();
+        let parallel_enabled =
+            batch_storage && context.candidate_primary_in.is_none() && !ordered_groups;
+        #[cfg(test)]
+        let parallel_enabled = parallel_enabled && !crate::exec_guard::batch_aggregate_disabled();
         if crate::batch::telemetry_enabled() && !batch_enabled {
             let query_id = crate::batch::telemetry_query_id();
             eprintln!(
@@ -1433,7 +1441,8 @@ where
                         && let Some(schema_ref) = schema.as_ref()
                         && let Some(predicate) =
                             ParallelPredicate::new(selection, schema_ref, context)
-                        && let Some(input) = plan.parallel_aggregate_input(schema_ref, true)
+                        && let Some(input) =
+                            plan.parallel_aggregate_input(schema_ref, true, context)
                         && let Some(state) = view.parallel_aggregate(
                             batch_name.as_ref().unwrap(),
                             schema_ref,
@@ -1444,6 +1453,37 @@ where
                                 input: &input,
                             },
                             Some(&predicate),
+                        )?
+                    {
+                        let rows = plan.finish_parallel_aggregates(state, cancel)?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    if !batch_enabled
+                        && select.selection.is_none()
+                        && parallel_enabled
+                        && !crate::batch::telemetry_enabled()
+                        && std::env::var_os("MORS_BATCH_OPERATOR_TRACE").is_none()
+                        && context.outer.is_none()
+                        && !has_subquery(query)
+                        && let Some(schema_ref) = schema.as_ref()
+                        && let Some(input) =
+                            plan.parallel_aggregate_input(schema_ref, false, context)
+                        && let Some(state) = view.parallel_aggregate(
+                            batch_name.as_ref().unwrap(),
+                            schema_ref,
+                            cancel,
+                            &input.projection,
+                            &crate::aggregate::AggregateReducer {
+                                plan: &plan,
+                                input: &input,
+                            },
+                            None::<&ParallelPredicate>,
                         )?
                     {
                         let rows = plan.finish_parallel_aggregates(state, cancel)?;
@@ -1489,7 +1529,8 @@ where
                             && select.selection.is_none()
                             && context.outer.is_none()
                             && !has_subquery(query)
-                            && let Some(input) = plan.parallel_aggregate_input(schema_ref, false)
+                            && let Some(input) =
+                                plan.parallel_aggregate_input(schema_ref, false, context)
                             && let Some(state) = view.parallel_aggregate(
                                 name,
                                 schema_ref,

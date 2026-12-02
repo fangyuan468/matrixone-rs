@@ -1893,6 +1893,9 @@ fn parallel_aggregate_cold_attempt<
     #[cfg(test)]
     let group_budget = PARALLEL_GROUP_BUDGET
         .with(|slot| slot.get().unwrap_or(crate::types::MAX_RESULT / 4 / workers));
+    #[cfg(test)]
+    let group_budget = PARALLEL_AGGREGATE_TOTAL_BUDGET
+        .with(|slot| slot.get().map_or(group_budget, |total| total / workers));
     #[cfg(not(test))]
     let group_budget = crate::types::MAX_RESULT / 4 / workers;
     #[cfg(test)]
@@ -1914,6 +1917,13 @@ fn parallel_aggregate_cold_attempt<
     let processed = (0..workers)
         .map(|_| AtomicUsize::new(0))
         .collect::<Vec<_>>();
+    #[cfg(test)]
+    let force_reorder_enabled =
+        PARALLEL_AGGREGATE_FORCE_REORDER.with(|slot| slot.get()) && workers >= 2;
+    #[cfg(test)]
+    let force_reorder_wave = AtomicBool::new(false);
+    #[cfg(test)]
+    let second_done = AtomicBool::new(false);
     let outcome = std::thread::scope(|scope| {
         let mut jobs = Vec::with_capacity(workers);
         let mut replies = Vec::with_capacity(workers);
@@ -1925,13 +1935,36 @@ fn parallel_aggregate_cold_attempt<
             let (stop, projection, predicate_columns, catalog, prune) =
                 (&stop, &projection, &predicate_columns, &catalog, &prune);
             #[cfg(test)]
-            let (worker_stats, exited, processed) = (&worker_stats, &exited, &processed);
+            let (worker_stats, exited, processed, force_reorder_wave, second_done) = (
+                &worker_stats,
+                &exited,
+                &processed,
+                &force_reorder_wave,
+                &second_done,
+            );
             #[cfg(test)]
             spawned.fetch_add(1, Ordering::Relaxed);
             scope.spawn(move || {
                 while let Ok((_index, block)) = rx.recv() {
                     if stop.load(Ordering::Acquire) {
-                        if result_tx.send(None).is_err() { break; }
+                        if result_tx.send(None).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    #[cfg(test)]
+                    while force_reorder_wave.load(Ordering::Acquire)
+                        && _index == 0
+                        && !second_done.load(Ordering::Acquire)
+                        && !stop.load(Ordering::Acquire)
+                        && !cancel.load(Ordering::Acquire)
+                    {
+                        std::thread::yield_now();
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        if result_tx.send(None).is_err() {
+                            break;
+                        }
                         continue;
                     }
                     #[cfg(test)]
@@ -2029,7 +2062,13 @@ fn parallel_aggregate_cold_attempt<
                         }),
                     ));
                     drop(block);
-                    if result_tx.send(Some(result)).is_err() { break; }
+                    #[cfg(test)]
+                    if force_reorder_wave.load(Ordering::Acquire) && _index == 1 {
+                        second_done.store(true, Ordering::Release);
+                    }
+                    if result_tx.send(Some(result)).is_err() {
+                        break;
+                    }
                 }
                 #[cfg(test)]
                 exited.fetch_add(1, Ordering::Relaxed);
@@ -2088,6 +2127,11 @@ fn parallel_aggregate_cold_attempt<
                 break;
             }
             let count = blocks.len();
+            #[cfg(test)]
+            {
+                second_done.store(false, Ordering::Release);
+                force_reorder_wave.store(force_reorder_enabled && count >= 2, Ordering::Release);
+            }
             for (index, block) in blocks.into_iter().enumerate() {
                 jobs[index]
                     .send((index, block))
@@ -2134,7 +2178,12 @@ fn parallel_aggregate_cold_attempt<
                 *retry = retryable_parallel_errors(&results);
                 return Ok(None);
             }
+            #[cfg(test)]
+            if force_reorder_wave.load(Ordering::Acquire) && second_done.load(Ordering::Acquire) {
+                PARALLEL_AGGREGATE_REORDERED.with(|slot| slot.set(true));
+            }
             for result in results {
+                check_cancel(cancel)?;
                 let Some(Ok(state)) = result else {
                     return Ok(None);
                 };
@@ -2145,8 +2194,10 @@ fn parallel_aggregate_cold_attempt<
                     }
                     #[cfg(not(test))]
                     let _ = error;
+                    check_cancel(cancel)?;
                     return Ok(None);
                 }
+                check_cancel(cancel)?;
             }
         }
         #[cfg(test)]
@@ -2175,6 +2226,9 @@ thread_local! {
     pub(crate) static PARALLEL_OUTCOME: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_COMPLETED_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_AGGREGATE_PRODUCTIVE_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARALLEL_AGGREGATE_FORCE_REORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARALLEL_AGGREGATE_REORDERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PARALLEL_AGGREGATE_TOTAL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static PARALLEL_COUNT_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static PARALLEL_COUNT_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static PARALLEL_COUNT_TEST_ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3572,7 +3626,7 @@ mod authoritative_tests {
         };
         sql(
             &mut session,
-            "CREATE TABLE sample(id INT PRIMARY KEY, a BIGINT, b INT, price DECIMAL(12,2), factor DECIMAL(6,2), day_col DATE, u BIGINT UNSIGNED, quantity DECIMAL(15,2))",
+            "CREATE TABLE sample(id INT PRIMARY KEY, a BIGINT, b INT, price DECIMAL(12,2), factor DECIMAL(6,2), day_col DATE, u BIGINT UNSIGNED, quantity DECIMAL(15,2), label VARCHAR(20), category CHAR(4), prefix_probe DECIMAL(38,0), `@@auto_increment_offset` INT)",
         );
         for start in (0..60_000).step_by(250) {
             let values = (start..start + 250)
@@ -3615,11 +3669,48 @@ mod authoritative_tests {
                         3 => "0.05",
                         _ => "0.04",
                     };
-                    format!("({i},{a},{},{price},{factor},{day},{u},{quantity})", i % 5)
+                    let label = if i % 11 == 0 {
+                        "NULL"
+                    } else if i % 2 == 0 {
+                        "'alpha'"
+                    } else {
+                        "'beta'"
+                    };
+                    let category = if i % 13 == 0 {
+                        "NULL"
+                    } else if i % 3 == 0 {
+                        "'x'"
+                    } else {
+                        "'y'"
+                    };
+                    let prefix_probe = match i {
+                        0 => "-1",
+                        4096 => "99999999999999999999999999999999999999",
+                        4097 => "1",
+                        _ => "NULL",
+                    };
+                    format!(
+                        "({i},{a},{},{price},{factor},{day},{u},{quantity},{label},{category},{prefix_probe},NULL)",
+                        i % 5
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(",");
             sql(&mut session, &format!("INSERT INTO sample VALUES {values}"));
+        }
+        sql(
+            &mut session,
+            "CREATE TABLE wide_keys(id INT PRIMARY KEY, k0 VARCHAR(4000), k1 VARCHAR(4000), k2 VARCHAR(4000), k3 VARCHAR(4000), k4 VARCHAR(4000), k5 VARCHAR(4000), k6 VARCHAR(4000), k7 VARCHAR(4000))",
+        );
+        let wide = format!("'{}'", "x".repeat(4_000));
+        for id in 0..8 {
+            sql(
+                &mut session,
+                &format!(
+                    "INSERT INTO wide_keys VALUES ({id},{})",
+                    vec![wide.as_str(); 8].join(",")
+                ),
+            );
         }
         drop(session);
         drop(engine);
@@ -3631,7 +3722,31 @@ mod authoritative_tests {
             let _access = view.column_access();
             view.schema("default.sample").unwrap()
         };
+        let wide_schema = {
+            let view = View::Read(&snapshot, 0, None);
+            let _access = view.column_access();
+            view.schema("default.wide_keys").unwrap()
+        };
         drop(snapshot);
+        for _ in 0..8 {
+            assert!(matches!(
+                try_auto_seal_table(
+                    &db,
+                    0,
+                    wide_schema.id.unwrap(),
+                    &wide_schema.primary,
+                    1,
+                    4 * 1024 * 1024,
+                    SealBudget {
+                        max_rows: 1,
+                        max_bytes: 4 * 1024 * 1024,
+                        max_blocks: 1024
+                    }
+                )
+                .unwrap(),
+                Some(mvcc::CommitOutcome::Committed(_))
+            ));
+        }
         let mut blocks = 0;
         let forced_large = try_auto_seal_table(
             &db,
@@ -4017,6 +4132,7 @@ mod authoritative_tests {
         drop(db);
 
         let engine = Engine::open_column_candidate(&path).unwrap();
+        engine.stop_column_maintenance_for_test();
         let mut session = engine.session();
         crate::storage::COLUMN_BATCH_TRACE.with(|slot| *slot.borrow_mut() = None);
         PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
@@ -4055,7 +4171,7 @@ mod authoritative_tests {
         drop(old_snapshot);
         sql(
             &mut session,
-            "INSERT INTO sample VALUES (60000,NULL,3,12.50,0.04,'1994-01-01',NULL,23.00)",
+            "INSERT INTO sample VALUES (60000,NULL,3,12.50,0.04,'1994-01-01',NULL,23.00,'hot','x',NULL,NULL)",
         );
         assert_eq!(
             sql(&mut session, "SELECT a, price FROM sample WHERE id=10").rows,
@@ -4119,6 +4235,158 @@ mod authoritative_tests {
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(8);
+        for statement in [
+            "SELECT SUM(b + @@auto_increment_offset) FROM sample",
+            "SELECT SUM(b + `@@auto_increment_offset`) FROM sample",
+            "SELECT SUM(price + b + @@auto_increment_offset) FROM sample",
+            "SELECT SUM(price + b + `@@auto_increment_offset`) FROM sample",
+            "SELECT COUNT(@@auto_increment_offset) FROM sample",
+            "SELECT COUNT(`@@auto_increment_offset`) FROM sample",
+        ] {
+            let actual = sql(&mut session, statement);
+            let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let expected = sql(&mut session, statement);
+            drop(guard);
+            assert_eq!(actual.rows, expected.rows, "{statement}");
+            if !statement.contains('`') {
+                assert_eq!(outcome, 0, "{statement}");
+            }
+        }
+        for (statement, empty) in [
+            (
+                "SELECT label,SUM(id + 1) FROM sample WHERE @@auto_increment_offset IS NULL GROUP BY label",
+                true,
+            ),
+            (
+                "SELECT label,SUM(id + 1) FROM sample WHERE `@@auto_increment_offset` IS NULL GROUP BY label",
+                false,
+            ),
+            (
+                "SELECT label,SUM(id + 1) FROM sample WHERE @@auto_increment_offset IS NOT NULL GROUP BY label",
+                false,
+            ),
+            (
+                "SELECT label,SUM(id + 1) FROM sample WHERE `@@auto_increment_offset` IS NOT NULL GROUP BY label",
+                true,
+            ),
+            (
+                "SELECT label,COUNT(*) FROM sample WHERE @@auto_increment_offset IS NOT NULL GROUP BY label",
+                false,
+            ),
+            (
+                "SELECT label,COUNT(*) FROM sample WHERE `@@auto_increment_offset` IS NOT NULL GROUP BY label",
+                true,
+            ),
+        ] {
+            let actual = sql(&mut session, statement);
+            let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let expected = sql(&mut session, statement);
+            drop(guard);
+            assert_eq!(actual.rows, expected.rows, "{statement}");
+            assert_eq!(actual.rows.is_empty(), empty, "{statement}");
+            if statement.contains("WHERE @@auto_increment_offset IS NOT NULL") {
+                let baseline_sql = if statement.contains("COUNT(*)") {
+                    "SELECT label,COUNT(*) FROM sample GROUP BY label"
+                } else {
+                    "SELECT label,SUM(id + 1) FROM sample GROUP BY label"
+                };
+                assert_eq!(actual.rows, sql(&mut session, baseline_sql).rows);
+            }
+            if statement.contains('`')
+                && !empty
+                && requested >= 2
+                && std::thread::available_parallelism().unwrap().get() >= 2
+            {
+                assert_eq!(outcome & 7, 5, "{statement}: {outcome}");
+            }
+        }
+        let wide_statement = "SELECT k0,k1,k2,k3,k4,k5,k6,k7,SUM(id) FROM wide_keys GROUP BY k0,k1,k2,k3,k4,k5,k6,k7";
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(48 * 1024)));
+        let wide_actual = sql(&mut session, wide_statement);
+        let wide_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let wide_expected = sql(&mut session, wide_statement);
+        drop(guard);
+        assert_eq!(wide_actual.rows, wide_expected.rows);
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(
+                wide_outcome & 19,
+                19,
+                "wide group budget did not trigger fallback: {wide_outcome}"
+            );
+        }
+        for id in 8..10 {
+            sql(
+                &mut session,
+                &format!(
+                    "INSERT INTO wide_keys VALUES ({id},{})",
+                    vec![wide.as_str(); 8].join(",")
+                ),
+            );
+        }
+        let actual = sql(&mut session, wide_statement);
+        let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = sql(&mut session, wide_statement);
+        drop(guard);
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(actual.rows[0][8], Cell::Int(45));
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(
+                outcome & 7,
+                5,
+                "parallel hot-tail merge did not complete: {outcome}"
+            );
+        }
+        for statement in [
+            "SELECT SUM(b * -(-(-9223372036854775808))) FROM sample WHERE b=0",
+            "SELECT b,SUM(b * -(-(-9223372036854775808))) FROM sample WHERE b=0 GROUP BY b",
+            "SELECT SUM(price + b * -(-(-9223372036854775808))) FROM sample WHERE b=0",
+        ] {
+            let actual = session.execute(statement, &[], false).unwrap_err();
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let expected = session.execute(statement, &[], false).unwrap_err();
+            drop(guard);
+            assert_eq!(actual.code, 1064, "{statement}");
+            assert_eq!(
+                (actual.code, actual.state, actual.message),
+                (expected.code, expected.state, expected.message)
+            );
+        }
+        // Many cold blocks contribute zero to the same decimal accumulator.
+        let statement = "SELECT b,SUM(price * 0.00) FROM sample WHERE b=0 GROUP BY b";
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(Some(4096)));
+        let actual = sql(&mut session, statement);
+        let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        PARALLEL_GROUP_BUDGET.with(|slot| slot.set(None));
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let expected = sql(&mut session, statement);
+        drop(guard);
+        assert_eq!(actual.rows, expected.rows);
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(outcome & 7, 5, "parallel merge did not complete: {outcome}");
+        }
         if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
             assert!(
                 count_threads >= 2,
@@ -4216,6 +4484,15 @@ mod authoritative_tests {
             );
         }
         for statement in [
+            "SELECT a,COUNT(a + 1) FROM sample GROUP BY a",
+            "SELECT COUNT(a + 1) FROM sample",
+            "SELECT label,category,SUM(price),SUM(quantity),SUM(price * (1 - factor)),SUM(price * (1 - factor) * (1 + factor)),AVG(price),AVG(quantity),COUNT(*),COUNT(price) FROM sample GROUP BY label,category",
+            "SELECT day_col,COUNT(*),SUM(price),AVG(price) FROM sample GROUP BY day_col",
+            "SELECT label,category,COUNT(*),COUNT(price) FROM sample GROUP BY label,category",
+            "SELECT label,category,day_col,COUNT(*),SUM(price) FROM sample GROUP BY label,category,day_col",
+            "SELECT label,COUNT(*),SUM(price * (1 - factor)) FROM sample WHERE id < 0 GROUP BY label",
+            "SELECT label,COUNT(*),SUM(id + 1),SUM((id + 1) * 2),AVG(a + 1) FROM sample GROUP BY label",
+            "SELECT label,COUNT(*),SUM(price * (id + 1)),AVG(price * (a + 1)) FROM sample GROUP BY label",
             "SELECT COUNT(*),COUNT(a),SUM(a),AVG(a),MIN(a),MAX(a),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample",
             "SELECT a,b,COUNT(*),COUNT(a),SUM(id),AVG(id),MIN(id),MAX(id),SUM(price * factor),AVG(price),MIN(price),MAX(price) FROM sample GROUP BY a,b",
             "SELECT a,b,COUNT(*),SUM(a),AVG(a),SUM(price * factor),AVG(price) FROM sample GROUP BY a,b",
@@ -4242,6 +4519,10 @@ mod authoritative_tests {
         ] {
             // Arithmetic on a column retains the ordinary path.
             let expects_parallel = !statement.contains("a + 0");
+            let reorder = statement.starts_with("SELECT label,category,SUM(price),SUM(quantity)");
+            PARALLEL_AGGREGATE_REORDERED.with(|slot| slot.set(false));
+            PARALLEL_AGGREGATE_FORCE_REORDER.with(|slot| slot.set(reorder));
+            PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
             PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
@@ -4249,6 +4530,8 @@ mod authoritative_tests {
             PARALLEL_AGGREGATE_ATTEMPTS.with(|slot| slot.borrow_mut().clear());
             let started = std::time::Instant::now();
             let parallel = sql(&mut session, statement);
+            PARALLEL_AGGREGATE_FORCE_REORDER.with(|slot| slot.set(false));
+            let productive = PARALLEL_AGGREGATE_PRODUCTIVE_THREADS.with(|slot| slot.get());
             let parallel_elapsed = started.elapsed();
             if statement.starts_with("SELECT a,b,COUNT(*),SUM(id)")
                 && requested >= 2
@@ -4328,6 +4611,13 @@ mod authoritative_tests {
                 && requested >= 2
                 && std::thread::available_parallelism().unwrap().get() >= 2
             {
+                if reorder {
+                    assert!(PARALLEL_AGGREGATE_REORDERED.with(|slot| slot.get()));
+                    assert!(
+                        productive >= 2,
+                        "only {productive} workers produced cold batches"
+                    );
+                }
                 assert!(
                     threads >= 2,
                     "aggregate only used {threads} workers: {statement}; outcome={parallel_outcome}, stats={parallel_stats:?}"
@@ -4352,6 +4642,48 @@ mod authoritative_tests {
             eprintln!(
                 "mixed aggregate actual_workers={threads} elapsed={parallel_elapsed:?} workers1={serial_elapsed:?} scalar={scalar_elapsed:?}: {statement}"
             );
+        }
+        // The first manually sealed block contributes -1. The next block's
+        // maximum + 1 overflows locally, but its serial prefix is valid.
+        PARALLEL_OUTCOME.with(|slot| slot.set(0));
+        let prefix_result = sql(&mut session, "SELECT SUM(prefix_probe) FROM sample");
+        let prefix_outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+        let guard = with_knobs(ExecutionKnobs {
+            disable_batch_aggregate: true,
+            ..Default::default()
+        });
+        let prefix_scalar = sql(&mut session, "SELECT SUM(prefix_probe) FROM sample");
+        drop(guard);
+        assert_eq!(
+            serde_json::to_vec(&prefix_result).unwrap(),
+            serde_json::to_vec(&prefix_scalar).unwrap()
+        );
+        assert_eq!(prefix_result.rows[0][0], Cell::Decimal("9".repeat(38)));
+        if requested >= 2 && std::thread::available_parallelism().unwrap().get() >= 2 {
+            assert_eq!(prefix_outcome & 3, 3, "local decimal prefix did not retry");
+        }
+        if requested >= 4 && std::thread::available_parallelism().unwrap().get() >= 4 {
+            let statement = "SELECT label,category,SUM(price),SUM(quantity),SUM(price * (1 - factor)),SUM(price * (1 - factor) * (1 + factor)),AVG(price),AVG(quantity),COUNT(*),COUNT(price) FROM sample GROUP BY label,category";
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(Some(4)));
+            PARALLEL_AGGREGATE_TOTAL_BUDGET.with(|slot| slot.set(Some(200_000)));
+            PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
+            let retried = sql(&mut session, statement);
+            let outcome = PARALLEL_OUTCOME.with(|slot| slot.get());
+            let completed = PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.get());
+            PARALLEL_AGGREGATE_TOTAL_BUDGET.with(|slot| slot.set(None));
+            PARALLEL_COUNT_TEST_LIMIT.with(|slot| slot.set(None));
+            let guard = with_knobs(ExecutionKnobs {
+                disable_batch_aggregate: true,
+                ..Default::default()
+            });
+            let expected = sql(&mut session, statement);
+            drop(guard);
+            assert_eq!(
+                serde_json::to_vec(&retried).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
+            assert_eq!(outcome & 23, 21, "4-to-2 retry did not complete: {outcome}");
+            assert_eq!(completed, 2);
         }
         // The same SQL is run through the normal entry and the forced original
         // row path, over sealed blocks plus the update/delete and hot insert above.
@@ -4517,7 +4849,7 @@ mod authoritative_tests {
                 "scan budget did not trigger fallback"
             );
         }
-        let mixed = "SELECT a,b,COUNT(*),SUM(id),AVG(price),SUM(price * factor) FROM sample WHERE a >= 2 GROUP BY a,b";
+        let mixed = "SELECT label,category,COUNT(*),SUM(id),AVG(price),SUM(price * (1 - factor)) FROM sample WHERE a >= 2 GROUP BY label,category";
         PARALLEL_COUNT_THREADS.with(|slot| slot.set(0));
         PARALLEL_COUNT_COMPLETED_THREADS.with(|slot| slot.set(0));
         PARALLEL_COUNT_COMPLETE.with(|slot| slot.set(false));
