@@ -2548,6 +2548,13 @@ pub(crate) fn retain(
         return Err(invalid("named snapshot roots require retain_named"));
     }
     let mut retention = lock_retention(tx, tenant, table)?;
+    let key = root_key(root.kind, name);
+    if let Some(previous) = retention.roots.get(&key) {
+        if previous == &root {
+            return Ok(());
+        }
+        return Err(invalid("retention root name already exists"));
+    }
     if root.read_seq < retention.floor {
         return Err(invalid("root predates retention floor"));
     }
@@ -2557,24 +2564,34 @@ pub(crate) fn retain(
         return Err(invalid("retention root exceeds committed watermark"));
     }
     // Legacy named roots have no manifest and deliberately block GC until release.
-    if !history_available(tx.column_read_snapshot(), tenant, table, root.read_seq)?
-        && root.kind != RootKind::NamedSnapshot
+    if !history_available(
+        tx.column_read_snapshot(),
+        tenant,
+        table,
+        root.read_seq,
+        &retention,
+    )? && root.kind != RootKind::NamedSnapshot
     {
         return Err(invalid("root predates pruned history"));
-    }
-    let key = root_key(root.kind, name);
-    if let Some(previous) = retention.roots.get(&key) {
-        if previous == &root {
-            return Ok(());
-        }
-        return Err(invalid("retention root name already exists"));
     }
     retention.roots.insert(key, root);
     tx.column_put(retention_key(tenant, table), encode(&retention)?)
 }
-// The head has no persisted effective sequence, so only the current watermark
-// or a complete, validated retirement chain can prove older history exists.
-fn history_available(view: &ReadTransaction, tenant: u64, table: u64, seq: u64) -> Result<bool> {
+// A regular root protects all history; otherwise verify the head or retirement chain.
+fn history_available(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    seq: u64,
+    retention: &Retention,
+) -> Result<bool> {
+    if retention
+        .roots
+        .values()
+        .any(|root| root.kind != RootKind::NamedSnapshot && root.read_seq <= seq)
+    {
+        return Ok(true);
+    }
     let Some(watermark) = super::column_mvcc::gc_watermark(view)? else {
         return Ok(true);
     };
@@ -2582,6 +2599,9 @@ fn history_available(view: &ReadTransaction, tenant: u64, table: u64, seq: u64) 
         return Ok(true);
     }
     let head: Head = load_snapshot(view, &head_key(tenant, table))?;
+    if head.generation == 0 {
+        return Ok(true);
+    }
     let mut entries = Vec::new();
     let mut after = None;
     loop {
@@ -2917,6 +2937,7 @@ fn gc_tables(view: &ReadTransaction) -> Result<BTreeSet<(u64, u64)>> {
 struct TableReachability {
     generations: BTreeSet<u64>,
     blocks: BTreeSet<u64>,
+    block_entries: BTreeMap<u64, usize>,
     objects: BTreeSet<u64>,
     floor: u64,
     preserve_history: bool,
@@ -3066,6 +3087,7 @@ fn mark_live_and_named(view: &ReadTransaction, budget: usize) -> Result<Reachabi
                 }
                 let generation = u64::from_be_bytes(key[18..26].try_into().unwrap());
                 let block_id = u64::from_be_bytes(key[26..34].try_into().unwrap());
+                *reachable.block_entries.entry(block_id).or_default() += 1;
                 let block = decode_block(
                     &view
                         .column_get(&key)?
@@ -3134,8 +3156,8 @@ fn prune_table_history(
     }
     let view = tx.column_read_snapshot();
     // Overlays may be removed incrementally; their absence does not invalidate
-    // block metadata. Delete each block's columns and all its obsolete directory
-    // entries atomically so a newly registered root never sees a partial block.
+    // block metadata. Delete columns with their last directory entry so a
+    // newly registered root never sees a partially removed block.
     let prefix = table_prefix(KeyKind::Overlay, tenant, table);
     let mut start = prefix.clone();
     while let Some(key) = view.column_next_key(&prefix, &start)? {
@@ -3153,71 +3175,53 @@ fn prune_table_history(
         start = key;
         start.push(0);
     }
-    let mut processed = BTreeSet::new();
-    for kind in [KeyKind::Column, KeyKind::Block] {
-        let prefix = table_prefix(kind, tenant, table);
-        let mut start = prefix.clone();
-        while let Some(key) = view.column_next_key(&prefix, &start)? {
-            let (id, obsolete) = match kind {
-                KeyKind::Block if key.len() == 34 => {
-                    let generation = u64::from_be_bytes(key[18..26].try_into().unwrap());
-                    (
-                        u64::from_be_bytes(key[26..34].try_into().unwrap()),
-                        !reach.generations.contains(&generation),
-                    )
-                }
-                KeyKind::Column if key.len() == 30 => {
-                    let id = u64::from_be_bytes(key[18..26].try_into().unwrap());
-                    (id, !reach.blocks.contains(&id))
-                }
-                _ => return Err(invalid("invalid physical column history key")),
-            };
-            if obsolete && !processed.contains(&id) {
-                let mut keys = Vec::new();
-                if !reach.blocks.contains(&id) {
-                    let mut column_prefix = table_prefix(KeyKind::Column, tenant, table);
-                    column_prefix.extend_from_slice(&id.to_be_bytes());
-                    let mut next = column_prefix.clone();
-                    while let Some(column) = view.column_next_key(&column_prefix, &next)? {
-                        if column.len() != 30 {
-                            return Err(invalid("invalid physical column history key"));
-                        }
-                        next = column.clone();
-                        next.push(0);
-                        keys.push(column);
-                    }
-                }
-                let block_prefix = table_prefix(KeyKind::Block, tenant, table);
-                let mut next = block_prefix.clone();
-                while let Some(block) = view.column_next_key(&block_prefix, &next)? {
-                    if block.len() != 34 {
+    if *budget == 0 {
+        return Ok(false);
+    }
+    let prefix = table_prefix(KeyKind::Block, tenant, table);
+    let mut start = prefix.clone();
+    let mut remaining = BTreeMap::new();
+    while let Some(key) = view.column_next_key(&prefix, &start)? {
+        if key.len() != 34 {
+            return Err(invalid("invalid physical column history key"));
+        }
+        let generation = u64::from_be_bytes(key[18..26].try_into().unwrap());
+        let id = u64::from_be_bytes(key[26..34].try_into().unwrap());
+        if !reach.generations.contains(&generation) {
+            let mut keys = Vec::new();
+            let entries = *remaining
+                .entry(id)
+                .or_insert_with(|| reach.block_entries.get(&id).copied().unwrap_or(1));
+            if !reach.blocks.contains(&id) && entries == 1 {
+                let mut column_prefix = table_prefix(KeyKind::Column, tenant, table);
+                column_prefix.extend_from_slice(&id.to_be_bytes());
+                let mut next = column_prefix.clone();
+                while let Some(column) = view.column_next_key(&column_prefix, &next)? {
+                    if column.len() != 30 {
                         return Err(invalid("invalid physical column history key"));
                     }
-                    let generation = u64::from_be_bytes(block[18..26].try_into().unwrap());
-                    let block_id = u64::from_be_bytes(block[26..34].try_into().unwrap());
-                    next = block.clone();
+                    next = column.clone();
                     next.push(0);
-                    if block_id == id && !reach.generations.contains(&generation) {
-                        keys.push(block);
-                    }
-                }
-                let size = keys.len();
-                if size > *budget && (*budget != GC_DELETES || size <= GC_DELETES) {
-                    return Ok(false);
-                }
-                // A single oversized block must remain atomic and make progress.
-                for key in keys {
-                    tx.column_delete(key)?;
-                }
-                *budget = budget.saturating_sub(size);
-                processed.insert(id);
-                if *budget == 0 {
-                    return Ok(false);
+                    keys.push(column);
                 }
             }
-            start = key;
-            start.push(0);
+            let size = keys.len() + 1;
+            if size > *budget && (*budget != GC_DELETES || size <= GC_DELETES) {
+                return Ok(false);
+            }
+            // A single oversized block must remain atomic and make progress.
+            for column in keys {
+                tx.column_delete(column)?;
+            }
+            tx.column_delete(&key)?;
+            remaining.insert(id, entries - 1);
+            *budget = budget.saturating_sub(size);
+            if *budget == 0 {
+                return Ok(false);
+            }
         }
+        start = key;
+        start.push(0);
     }
     for tag in [3u8, 8u8] {
         let mut prefix = table_prefix(KeyKind::Table, tenant, table);
@@ -3943,12 +3947,58 @@ mod tests {
     }
 
     #[test]
+    fn retain_protected_history_after_watermark_advances() {
+        use super::super::column_mvcc::{CommitOutcome, Publisher};
+        for replace_generation in [false, true] {
+            let root = TestDir::new();
+            let db = root.open();
+            let publisher = Publisher::open(&db).unwrap();
+            let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+            let tx = db.begin_write().unwrap();
+            create(&tx, 1, 2, &schema).unwrap();
+            let pitr = RetentionRoot {
+                kind: RootKind::Pitr,
+                read_seq: 0,
+            };
+            retain(&tx, 1, 2, "current", pitr.clone()).unwrap();
+            tx.commit().unwrap();
+            if replace_generation {
+                let tx = db.begin_write().unwrap();
+                publish(&tx, 1, 2, 0, &schema, &[]).unwrap();
+                tx.commit().unwrap();
+            }
+            assert!(matches!(
+                publisher.publish(42, None, None, |_, _| Ok(())),
+                CommitOutcome::Committed(_)
+            ));
+            let tx = db.begin_write().unwrap();
+            retain(&tx, 1, 2, "current", pitr).unwrap();
+            retain(
+                &tx,
+                1,
+                2,
+                "b1",
+                RetentionRoot {
+                    kind: RootKind::Backup,
+                    read_seq: 0,
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+    }
+
+    #[test]
     fn gc_batch_stops_collecting_after_budget() {
         let root = TestDir::new();
         let db = root.open();
         let tx = db.begin_write().unwrap();
         let first = column_key(1, 2, 1, 0);
         tx.column_put(&first, b"obsolete").unwrap();
+        let first_block = block_key(1, 2, 1, 1);
+        tx.column_put(&first_block, b"obsolete").unwrap();
+        let later_block = block_key(1, 2, 1, 2);
+        tx.column_put(&later_block, b"obsolete").unwrap();
         let mut later = table_prefix(KeyKind::Column, 1, 2);
         later.extend_from_slice(&2u64.to_be_bytes());
         tx.column_put(&later, b"malformed").unwrap();
@@ -3957,11 +4007,75 @@ mod tests {
         let reach = Reachability {
             tables: [((1, 2), TableReachability::default())].into(),
         };
-        assert!(!prune_table_history(&tx, 1, 2, &reach, &mut 1).unwrap());
+        assert!(!prune_table_history(&tx, 1, 2, &reach, &mut 2).unwrap());
         tx.commit().unwrap();
         let view = db.begin_read().unwrap();
         assert!(view.column_get(first).unwrap().is_none());
+        assert!(view.column_get(first_block).unwrap().is_none());
+        assert!(view.column_get(later_block).unwrap().is_some());
         assert!(view.column_get(later).unwrap().is_some());
+    }
+
+    #[test]
+    fn gc_overlay_budget_stops_before_block_scan() {
+        let root = TestDir::new();
+        let db = root.open();
+        let tx = db.begin_write().unwrap();
+        let mut overlay = table_prefix(KeyKind::Overlay, 1, 2);
+        overlay.extend_from_slice(&[0; 20]);
+        tx.column_put(&overlay, b"obsolete").unwrap();
+        let malformed = table_prefix(KeyKind::Block, 1, 2);
+        tx.column_put(&malformed, b"malformed").unwrap();
+        tx.commit().unwrap();
+        let tx = db.begin_write().unwrap();
+        let reach = Reachability {
+            tables: [((1, 2), TableReachability::default())].into(),
+        };
+        assert!(!prune_table_history(&tx, 1, 2, &reach, &mut 1).unwrap());
+        tx.commit().unwrap();
+        let view = db.begin_read().unwrap();
+        assert!(view.column_get(overlay).unwrap().is_none());
+        assert!(view.column_get(malformed).unwrap().is_some());
+    }
+
+    #[test]
+    fn gc_shared_block_keeps_columns_until_last_directory() {
+        let root = TestDir::new();
+        let db = root.open();
+        super::super::column_mvcc::Publisher::open(&db).unwrap();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        let tx = db.begin_write().unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let block = stage_with_row_ids(&tx, 9);
+        publish(&tx, 1, 2, 0, &schema, std::slice::from_ref(&block)).unwrap();
+        publish(&tx, 1, 2, 1, &schema, &[block]).unwrap();
+        publish(&tx, 1, 2, 2, &schema, &[]).unwrap();
+        tx.commit().unwrap();
+        gc_phase(&db, false, |tx, _| {
+            let reach = mark_live_and_named(tx.column_read_snapshot(), 128)?;
+            assert!(!prune_table_history(tx, 1, 2, &reach, &mut 1)?);
+            Ok(())
+        })
+        .unwrap();
+        let view = db.begin_read().unwrap();
+        assert!(view.column_get(block_key(1, 2, 1, 9)).unwrap().is_none());
+        assert!(view.column_get(block_key(1, 2, 2, 9)).unwrap().is_some());
+        assert!(view.column_get(column_key(1, 2, 9, 0)).unwrap().is_some());
+        drop(view);
+        let tx = db.begin_write().unwrap();
+        retain(
+            &tx,
+            1,
+            2,
+            "current",
+            RetentionRoot {
+                kind: RootKind::Pitr,
+                read_seq: 0,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        reclaim_unreachable_objects(&db).unwrap();
     }
 
     #[test]
