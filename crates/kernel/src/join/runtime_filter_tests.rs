@@ -195,8 +195,10 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
 
         let snapshot = engine.test_db().begin_read().unwrap();
         let view = View::Read(&snapshot, 0, None);
-        let schema = view.schema("default.text_probe").unwrap();
-        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+        let _access = view.column_access();
+        let (tenant, schema) = view.column_table("default.text_probe").unwrap().unwrap();
+        let catalog =
+            column_catalog::catalog_snapshot(&snapshot, tenant, schema.id.unwrap()).unwrap();
         let id = catalog
             .schema
             .columns
