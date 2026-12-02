@@ -75,6 +75,11 @@ pub(crate) fn gc_watermark(snapshot: &ReadTransaction) -> io::Result<Option<u64>
         (Some([1]), Some(watermark), Some(_)) => Ok(Some(watermark)),
         (None, None, None) => {
             for kind in 1..=9 {
+                // SQL private spill fragments can survive a crash independently
+                // of the published column MVCC namespace.
+                if kind == super::column_format::KeyKind::Private as u8 {
+                    continue;
+                }
                 let prefix = [1, kind];
                 if snapshot
                     .column_page(&prefix, &prefix, 1)?

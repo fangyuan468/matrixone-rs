@@ -18,6 +18,25 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl ReadTransaction {
+    /// Find the first logical key at or after `from` without copying its value.
+    pub(crate) fn column_next_key(&self, prefix: &[u8], from: &[u8]) -> Result<Option<Vec<u8>>> {
+        if !from.starts_with(prefix) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid column key bounds",
+            ));
+        }
+        let first = physical_key(from)?;
+        let physical_prefix = physical_key(prefix)?;
+        let mut iter = self.snapshot.raw_iterator();
+        iter.seek(first);
+        iter.status().map_err(io::Error::other)?;
+        Ok(iter
+            .key()
+            .filter(|key| key.starts_with(&physical_prefix))
+            .map(|key| key[PREFIX.len()..].to_vec()))
+    }
+
     pub(crate) fn column_get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>> {
         self.column_get_bounded(key, usize::MAX)
     }

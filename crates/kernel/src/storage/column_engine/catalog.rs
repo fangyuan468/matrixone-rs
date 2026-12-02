@@ -1235,6 +1235,7 @@ fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
 
 fn validate_pin(
     get: impl Fn(&[u8]) -> Result<Option<Vec<u8>>>,
+    objects_view: Option<&ReadTransaction>,
     tenant: u64,
     table: u64,
     generation: u64,
@@ -1329,8 +1330,15 @@ fn validate_pin(
         let first_column = item.references.len() - block.columns.len();
         for (column, reference) in block.columns.iter().zip(&item.references[first_column..]) {
             let value = get(&reference.key)?.ok_or_else(|| invalid("missing pinned column"))?;
-            if resolve_location(marker.as_deref(), &value, item.block, column)?.is_none() {
-                check_payload(Some(value), column)?;
+            match resolve_location(marker.as_deref(), &value, item.block, column)? {
+                None => {
+                    check_payload(Some(value), column)?;
+                }
+                Some(location) => {
+                    if let Some(view) = objects_view {
+                        read_object_column(view, &location, column, crate::types::MAX_SCAN)?;
+                    }
+                }
             }
         }
     }
@@ -1395,7 +1403,13 @@ pub(crate) fn pin_generation(
     }
     let key = pinned_generation_key(tenant, table, head.generation, 0);
     if tx.column_get(&key)?.is_some() {
-        let pin = validate_pin(|key| tx.column_get(key), tenant, table, head.generation)?;
+        let pin = validate_pin(
+            |key| tx.column_get(key),
+            Some(tx.column_read_snapshot()),
+            tenant,
+            table,
+            head.generation,
+        )?;
         return Ok(PinnedGenerationRef {
             generation: head.generation,
             manifest_digest: pin.digest,
@@ -1481,7 +1495,13 @@ pub(crate) fn pin_generation(
         digest,
     };
     tx.column_put(key, encode_snapshot_record(b"MPG1", &pin)?)?;
-    validate_pin(|key| tx.column_get(key), tenant, table, generation)?;
+    validate_pin(
+        |key| tx.column_get(key),
+        Some(tx.column_read_snapshot()),
+        tenant,
+        table,
+        generation,
+    )?;
     Ok(PinnedGenerationRef {
         generation,
         manifest_digest: digest,
@@ -1494,7 +1514,13 @@ pub(crate) fn catalog_snapshot_at<'a>(
     table: u64,
     pinned: &PinnedGenerationRef,
 ) -> Result<CatalogSnapshot<'a>> {
-    let pin = validate_pin(|key| view.column_get(key), tenant, table, pinned.generation)?;
+    let pin = validate_pin(
+        |key| view.column_get(key),
+        None,
+        tenant,
+        table,
+        pinned.generation,
+    )?;
     if pin.digest != pinned.manifest_digest {
         return Err(invalid("pinned generation digest mismatch"));
     }
@@ -1859,6 +1885,7 @@ pub(crate) fn retain_named(
     }
     let pin = validate_pin(
         |key| tx.column_get(key),
+        Some(tx.column_read_snapshot()),
         tenant,
         table,
         root.pinned.generation,
@@ -1945,6 +1972,7 @@ pub(crate) fn release_named(
     {
         let pin = validate_pin(
             |key| tx.column_get(key),
+            None,
             tenant,
             table,
             root.pinned.generation,
@@ -2546,6 +2574,7 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
             let catalog = catalog_snapshot_at(view, tenant, table, &root.pinned)?;
             let pin = validate_pin(
                 |key| view.column_get(key),
+                None,
                 tenant,
                 table,
                 root.pinned.generation,
@@ -2737,30 +2766,31 @@ fn gc_tables(view: &ReadTransaction) -> Result<BTreeSet<(u64, u64)>> {
         start = page.last().unwrap().0.to_vec();
         start.push(0);
     }
-    for kind in 2..=8 {
+    let mut checked = BTreeSet::new();
+    for kind in KeyKind::Block as u8..=KeyKind::Overlay as u8 {
         let prefix = [1, kind];
         let mut start = prefix.to_vec();
-        loop {
-            let page: Vec<_> = view
-                .column_page(&prefix, &start, 256)?
-                .collect::<Result<_>>()?;
-            if page.is_empty() {
+        while let Some(key) = view.column_next_key(&prefix, &start)? {
+            if key.len() < 18 {
+                return Err(invalid("invalid physical column key"));
+            }
+            let tenant = u64::from_be_bytes(key[2..10].try_into().unwrap());
+            let table = u64::from_be_bytes(key[10..18].try_into().unwrap());
+            if checked.insert((tenant, table))
+                && (!tables.contains(&(tenant, table))
+                    || view.column_get(head_key(tenant, table))?.is_none())
+            {
+                return Err(invalid("physical column key without table head"));
+            }
+            start = key[..18].to_vec();
+            let Some(index) = start.iter().rposition(|byte| *byte != u8::MAX) else {
+                break;
+            };
+            start[index] += 1;
+            start.truncate(index + 1);
+            if !start.starts_with(&prefix) {
                 break;
             }
-            for (key, _) in &page {
-                if key.len() < 18 {
-                    return Err(invalid("invalid physical column key"));
-                }
-                let tenant = u64::from_be_bytes(key[2..10].try_into().unwrap());
-                let table = u64::from_be_bytes(key[10..18].try_into().unwrap());
-                if !tables.contains(&(tenant, table))
-                    || view.column_get(head_key(tenant, table))?.is_none()
-                {
-                    return Err(invalid("physical column key without table head"));
-                }
-            }
-            start = page.last().unwrap().0.to_vec();
-            start.push(0);
         }
     }
     Ok(tables)
@@ -3353,6 +3383,113 @@ mod tests {
     }
 
     #[test]
+    fn pin_and_retain_reject_missing_or_corrupt_objects() {
+        let root = TestDir::new();
+        let db = root.open();
+        super::super::column_mvcc::Publisher::open(&db).unwrap();
+        let view = db.begin_read().unwrap();
+        let object_root = view.create_column_object_root().unwrap().to_owned();
+        let objects = super::super::column_objects::ColumnObjects::open(&object_root).unwrap();
+        let object = object_root.join("000000000000002a.mobj");
+        drop(view);
+        let tx = db.begin_write().unwrap();
+        let schema = SchemaVersion::new(1, vec![field("a")], vec![]).unwrap();
+        create(&tx, 1, 2, &schema).unwrap();
+        let block = stage_with_row_ids(&tx, 9);
+        let columns: Vec<_> = block
+            .columns
+            .iter()
+            .map(|c| {
+                (
+                    c.column_id,
+                    tx.column_get(column_key(1, 2, 9, c.column_id))
+                        .unwrap()
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let inputs: Vec<_> = columns
+            .iter()
+            .map(|(id, bytes)| (9, *id, bytes.as_slice()))
+            .collect();
+        let ranges = objects.persist(42, &inputs, 1024 * 1024).unwrap();
+        mark_object_block(&tx, 1, 2, 9).unwrap();
+        for range in ranges {
+            let location = ObjectLocation {
+                object_id: range.object_id,
+                block_id: range.block_id,
+                column_id: range.column_id,
+                offset: range.offset,
+                len: range.len,
+                checksum: range.checksum,
+                directory_index: range.directory_index,
+            };
+            tx.column_put(
+                column_key(1, 2, 9, range.column_id),
+                encode_object_location(&location).unwrap(),
+            )
+            .unwrap();
+        }
+        publish(&tx, 1, 2, 0, &schema, &[block]).unwrap();
+        tx.commit().unwrap();
+        let saved = std::fs::read(&object).unwrap();
+        std::fs::remove_file(&object).unwrap();
+        let tx = db.begin_write().unwrap();
+        assert!(pin_generation(&tx, 1, 2, 7, 0).is_err());
+        drop(tx);
+        std::fs::write(&object, &saved).unwrap();
+        let tx = db.begin_write().unwrap();
+        let pinned = pin_generation(&tx, 1, 2, 7, 0).unwrap();
+        std::fs::remove_file(&object).unwrap();
+        assert!(
+            retain_named(
+                &tx,
+                1,
+                2,
+                7,
+                NamedSnapshotRoot {
+                    read_seq: 0,
+                    pinned,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                }
+            )
+            .is_err()
+        );
+        drop(tx);
+        std::fs::write(&object, &saved).unwrap();
+        let tx = db.begin_write().unwrap();
+        let pinned = pin_generation(&tx, 1, 2, 7, 0).unwrap();
+        tx.commit().unwrap();
+        for bytes in [None, Some(vec![0; saved.len()])] {
+            match bytes {
+                None => std::fs::remove_file(&object).unwrap(),
+                Some(bytes) => std::fs::write(&object, bytes).unwrap(),
+            }
+            let tx = db.begin_write().unwrap();
+            assert!(pin_generation(&tx, 1, 2, 8, 0).is_err());
+            assert!(
+                retain_named(
+                    &tx,
+                    1,
+                    2,
+                    7,
+                    NamedSnapshotRoot {
+                        read_seq: 0,
+                        pinned: pinned.clone(),
+                        private_row_count: 0,
+                        private_overlay_count: 0,
+                        private_digest: [0; 32],
+                    }
+                )
+                .is_err()
+            );
+            drop(tx);
+        }
+    }
+
+    #[test]
     fn gc_rejects_physical_keys_without_table_head() {
         let root = TestDir::new();
         let db = root.open();
@@ -3413,6 +3550,29 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert_eq!(std::fs::read(object).unwrap(), saved_object);
+    }
+
+    #[test]
+    fn gc_rejects_each_published_key_kind_without_head() {
+        let root = TestDir::new();
+        let db = root.open();
+        super::super::column_mvcc::Publisher::open(&db).unwrap();
+        for kind in KeyKind::Block as u8..=KeyKind::Overlay as u8 {
+            let mut key = vec![1, kind];
+            key.extend_from_slice(&u64::MAX.to_be_bytes());
+            key.extend_from_slice(&u64::MAX.to_be_bytes());
+            key.push(1);
+            let tx = db.begin_write().unwrap();
+            tx.column_put(&key, [1]).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(
+                gc_tables(&db.begin_read().unwrap()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            let tx = db.begin_write().unwrap();
+            tx.column_delete(&key).unwrap();
+            tx.commit().unwrap();
+        }
     }
 
     #[test]
@@ -3846,6 +4006,28 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert!(orphan.exists());
+    }
+
+    #[test]
+    fn gc_allows_private_fragment_without_initialized_mvcc() {
+        let root = TestDir::new();
+        let db = root.open();
+        let tx = db.begin_write().unwrap();
+        let key = crate::column_buffer::FragmentRef {
+            tenant: 0,
+            table: 0,
+            owner: 1,
+            generation: 1,
+            piece: 0,
+            bytes: 0,
+            checksum: 0,
+            first_sequence: 0,
+            end_sequence: 0,
+        }
+        .key();
+        tx.column_stage_private(&key, b"private").unwrap();
+        drop(tx);
+        assert_eq!(reclaim_unreachable_objects(&db).unwrap(), 0);
     }
 
     #[test]
