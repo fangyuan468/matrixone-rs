@@ -3171,6 +3171,9 @@ fn prune_table_history(
             }
             tx.column_delete(&key)?;
             *budget -= 1;
+            if *budget == 0 {
+                return Ok(false);
+            }
         }
         start = key;
         start.push(0);
