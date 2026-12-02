@@ -144,6 +144,7 @@ fn shared_writer_upgrades_only_after_other_row_owner_releases() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
     sql(&mut a, "BEGIN");
@@ -347,6 +348,7 @@ fn indexed_points_keep_unique_keys_and_private_writes_across_transactions() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
     let mut outside = f.session();
     sql(
         &mut a,
@@ -404,6 +406,7 @@ fn failed_unique_lock_acquisition_releases_new_row_lock() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
     let mut c = f.session();
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
@@ -436,6 +439,8 @@ fn indexed_delete_reinsert_null_rollback_and_ddl_conflict() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
+    sql(&mut b, "SET lock_wait_timeout=1");
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
     sql(&mut a, "BEGIN");

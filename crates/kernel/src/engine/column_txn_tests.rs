@@ -3821,8 +3821,10 @@ fn staged_unknown_commit_stops_before_waiter_can_proceed() {
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     ));
     crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    crate::rocks::TEST_UNKNOWN_RETAINED.with(|observed| observed.set(false));
     assert!(writer.execute("COMMIT", &[], false).unwrap_err().fatal);
     assert!(engine.stopped.load(Ordering::Acquire));
+    assert!(crate::rocks::TEST_UNKNOWN_RETAINED.with(|observed| observed.get()));
     assert!(
         done_rx
             .recv_timeout(Duration::from_secs(5))
@@ -7182,5 +7184,55 @@ fn column_insert_select_stream_process_kill_recovery() {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn staged_commit_admission_timeout_and_cancel_preserve_transaction() {
+    for cancel_commit in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-staged-commit-retry-{cancel_commit}-{}",
+            std::process::id()
+        ));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "INSERT INTO t VALUES(1,10)");
+        sql(&mut session, "SET lock_wait_timeout=1");
+        let native = engine.db.begin_write().unwrap();
+        let cancel = session.cancel.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let result = session.execute("COMMIT", &[], false);
+            (session, result)
+        });
+        ready.recv().unwrap();
+        if cancel_commit {
+            std::thread::sleep(Duration::from_millis(100));
+            engine.cancel(&cancel);
+        }
+        let (mut session, result) = worker.join().unwrap();
+        assert_eq!(
+            result.unwrap_err().code,
+            if cancel_commit { 1317 } else { 1205 }
+        );
+        cancel.store(false, Ordering::Release);
+        let own = sql(&mut session, "SELECT v FROM t WHERE id=1");
+        assert!(own.in_transaction);
+        assert_eq!(own.rows, vec![vec![Cell::Int(10)]]);
+        drop(native);
+        sql(&mut session, "COMMIT");
+        let mut reader = engine.session();
+        assert_eq!(
+            sql(&mut reader, "SELECT v FROM t WHERE id=1").rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        drop(reader);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

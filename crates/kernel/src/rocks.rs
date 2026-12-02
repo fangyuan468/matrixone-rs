@@ -871,6 +871,7 @@ thread_local! {
     pub(crate) static TEST_WRITER_ADMISSION_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<bool>>> = const { RefCell::new(None) };
     pub(crate) static TEST_COMMIT_BARRIER: RefCell<Option<TestCommitBarrier>> = const { RefCell::new(None) };
     pub(crate) static FAIL_SQL_AFTER_NATIVE_COMMIT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static TEST_UNKNOWN_RETAINED: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_SNAPSHOT_ENTERED: RefCell<Option<std::sync::mpsc::Sender<()>>> = const { RefCell::new(None) };
     pub(crate) static TEST_RECORD_COLUMN_LOCKS: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_GROUP_TX: Cell<bool> = const { Cell::new(false) };
@@ -1842,54 +1843,75 @@ impl WriteTransaction {
     }
 
     pub(crate) fn commit_locked_typed(self) -> std::result::Result<(), CommitFailure> {
-        if self.poisoned.get() {
-            return Err(CommitFailure::Rejected(io::Error::other(
-                "transaction cannot commit after a failed statement rollback or visibility check",
-            )));
-        }
-        self.finish_history().map_err(CommitFailure::Rejected)?;
-        let owner = self.lease.0.clone();
-        let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
-        #[cfg(test)]
-        let barrier = self.test_barrier.borrow_mut().take();
-        closed.before_native_commit();
-        self.tx
-            .commit()
-            .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
-        #[cfg(test)]
-        if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
-            return Err(CommitFailure::Unknown(io::Error::other(
-                "injected lost commit acknowledgement",
-            )));
-        }
-        #[cfg(test)]
-        if let Some(barrier) = barrier {
-            barrier
-                .entered
-                .send(())
-                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
-            barrier
-                .resume
-                .recv_timeout(std::time::Duration::from_secs(15))
-                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
-            if barrier.fail {
-                return Err(CommitFailure::Unknown(io::Error::other(
-                    "simulated WAL barrier failure",
+        self.commit_locked_with_unknown(|| {})
+    }
+
+    pub(crate) fn commit_locked_with_unknown(
+        mut self,
+        on_unknown: impl FnOnce(),
+    ) -> std::result::Result<(), CommitFailure> {
+        let result = (|| {
+            if self.poisoned.get() {
+                return Err(CommitFailure::Rejected(io::Error::other(
+                    "transaction cannot commit after a failed statement rollback or visibility check",
                 )));
             }
-            owner
-                .db
-                .flush_wal(true)
+            self.finish_history().map_err(CommitFailure::Rejected)?;
+            let owner = self.lease.0.clone();
+            let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
+            #[cfg(test)]
+            let barrier = self.test_barrier.borrow_mut().take();
+            closed.before_native_commit();
+            // SAFETY: after entering native commit, self.tx is only dropped;
+            // keeping it alive lets the caller fence the engine on an unknown result.
+            unsafe { self.tx.commit_retaining() }
                 .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+            #[cfg(test)]
+            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                return Err(CommitFailure::Unknown(io::Error::other(
+                    "injected lost commit acknowledgement",
+                )));
+            }
+            #[cfg(test)]
+            if let Some(barrier) = barrier {
+                barrier
+                    .entered
+                    .send(())
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                barrier
+                    .resume
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                if barrier.fail {
+                    return Err(CommitFailure::Unknown(io::Error::other(
+                        "simulated WAL barrier failure",
+                    )));
+                }
+                owner
+                    .db
+                    .flush_wal(true)
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                closed.durable();
+                return Ok(());
+            }
             closed.durable();
-            return Ok(());
+            #[cfg(not(test))]
+            if crate::batch::telemetry_enabled() {
+                eprintln!("paired_wal ordinary_sync_commit=1");
+            }
+            Ok(())
+        })();
+        if matches!(result, Err(CommitFailure::Unknown(_))) {
+            on_unknown();
+            #[cfg(test)]
+            {
+                assert!(self.lease.0.visibility.read().is_err());
+                let state = self.lease.0.writing.lock().unwrap();
+                assert!(state.exclusive || state.shared > 0 || !self.lease.3);
+                TEST_UNKNOWN_RETAINED.with(|observed| observed.set(true));
+            }
         }
-        closed.durable();
-        #[cfg(not(test))]
-        if crate::batch::telemetry_enabled() {
-            eprintln!("paired_wal ordinary_sync_commit=1");
-        }
-        Ok(())
+        result
     }
 
     pub(crate) fn commit(self) -> Result<()> {

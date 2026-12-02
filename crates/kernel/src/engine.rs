@@ -238,6 +238,23 @@ struct StagedSavepoint {
 }
 
 impl StagedWriteTxn {
+    fn compact_undo(&mut self) {
+        let min = self
+            .savepoints
+            .iter()
+            .map(|p| p.undo)
+            .chain(self.statement.iter().map(|s| s.undo))
+            .min()
+            .unwrap_or_else(|| self.writes.checkpoint());
+        self.writes.discard_undo_prefix(min);
+        for point in &mut self.savepoints {
+            point.undo -= min;
+        }
+        if let Some(statement) = &mut self.statement {
+            statement.undo -= min;
+        }
+    }
+
     fn replay_into(&self, tx: &WriteTransaction, cancel: &AtomicBool) -> Result<()> {
         use crate::rocks::sql_writes::ColumnValue;
         let (kv, columns, bindings) = self.writes.snapshot_state();
@@ -1372,8 +1389,15 @@ fn apply_sql_column_rows(tx: &WriteTransaction, seq: u64) -> std::io::Result<()>
     Ok(())
 }
 
+fn stop_on_unknown(engine: &Engine) {
+    engine.stop();
+    #[cfg(test)]
+    assert!(engine.stopped.load(Ordering::Acquire));
+}
+
 fn commit_sql_write(
     tx: WriteTransaction,
+    engine: &Engine,
     mut pair: Option<(
         &ready_ingress::Ticket,
         &Engine,
@@ -1397,7 +1421,9 @@ fn commit_sql_write(
                 std::thread::park();
             }
         }
-        return match tx.with_commit_lock(WriteTransaction::commit_locked_typed) {
+        return match tx
+            .with_commit_lock(|tx| tx.commit_locked_with_unknown(|| stop_on_unknown(engine)))
+        {
             Ok(Ok(())) => Ok(()),
             Ok(Err(crate::rocks::CommitFailure::Rejected(error))) | Err(error) => Err(Error::new(
                 1105,
@@ -1460,21 +1486,23 @@ fn commit_sql_write(
                 crate::storage::column_mvcc::CommitOutcome::Unknown(std::io::Error::other(error))
             })
     } else {
-        crate::storage::column_mvcc::Publisher::publish_in(
+        crate::storage::column_mvcc::Publisher::publish_in_with_unknown(
             tx,
             id,
             None,
             None,
             apply_sql_column_rows,
+            || stop_on_unknown(engine),
         )
     };
     #[cfg(not(test))]
-    let outcome = crate::storage::column_mvcc::Publisher::publish_in(
+    let outcome = crate::storage::column_mvcc::Publisher::publish_in_with_unknown(
         tx,
         id,
         None,
         None,
         apply_sql_column_rows,
+        || stop_on_unknown(engine),
     );
     match outcome {
         crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
@@ -2105,6 +2133,7 @@ impl Session {
                             name,
                             undo: staged.writes.checkpoint(),
                         });
+                        staged.compact_undo();
                     } else if let Some(Transaction::Write(tx)) = &self.transaction {
                         tx.end_statement(false).map_err(storage)?;
                         tx.sql_savepoint(name).map_err(|error| {
@@ -2127,6 +2156,12 @@ impl Session {
                         }
                         self.logical_savepoints.push(name);
                     }
+                }
+                if !self.engine.column_candidate
+                    && self.isolation == TransactionIsolation::ReadCommitted
+                    && matches!(self.transaction, Some(Transaction::Write(_)))
+                {
+                    return Err(Error::unsupported("SAVEPOINT in a promoted transaction"));
                 }
                 Ok(Reply::default())
             }
@@ -2158,9 +2193,7 @@ impl Session {
                                 staged.writes.rollback_to(staged.savepoints[index].undo);
                             }
                             staged.savepoints.truncate(index + usize::from(rollback));
-                            if staged.savepoints.is_empty() {
-                                staged.writes.discard_undo();
-                            }
+                            staged.compact_undo();
                             true
                         } else {
                             false
@@ -3218,6 +3251,7 @@ impl Session {
                         drop(_view_access);
                         if let Err(error) = commit_sql_write(
                             tx,
+                            &self.engine,
                             pair_seal.map(|seal| {
                                 (
                                     ready_ticket.as_ref().expect("paired ticket"),
@@ -3583,6 +3617,12 @@ impl Session {
             let _access = view.column_access();
             let schema = view.schema(&name)?;
             Ok(!schema.view
+                && !schema.fields.iter().any(|field| {
+                    matches!(
+                        field.kind,
+                        crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
+                    )
+                })
                 && !schema.primary.is_empty()
                 && schema.foreign_keys.is_empty()
                 && crate::foreign_keys::dependents(&view, &name)?.is_empty()
@@ -3671,7 +3711,9 @@ impl Session {
         let shared = candidate.as_ref().is_some_and(|value| value.shared_write);
         let upgrade =
             for_write && !shared && self.permit.as_ref().is_some_and(|permit| permit.shared);
-        let lock = if upgrade {
+        let lock = if upgrade
+            || (for_write && !shared && matches!(self.transaction, Some(Transaction::Staged(_))))
+        {
             row_locks::Lock::Exclusive
         } else {
             candidate
@@ -3908,6 +3950,38 @@ impl Session {
     }
 
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
+        if commit
+            && matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.writes.is_empty())
+        {
+            let logical = self
+                .logical
+                .as_ref()
+                .ok_or_else(|| storage("staged writes without logical owner"))?
+                .clone();
+            let (tx, permit) = self.engine.write_wait(
+                &self.cancel,
+                self.statement_write_timeout(None),
+                logical,
+                false,
+            )?;
+            if let Some(Transaction::Staged(staged)) = &self.transaction {
+                staged.replay_into(&tx, &self.cancel).map_err(|mut error| {
+                    error.fatal = false;
+                    error
+                })?;
+            }
+            self.transaction.take();
+            let result = commit_sql_write(tx, &self.engine, None);
+            if result.as_ref().is_err_and(|error| error.fatal) {
+                self.engine.stop();
+            }
+            drop(permit);
+            self.logical.take();
+            if let Some(temporary) = &mut self.temporary {
+                temporary.finish(result.is_ok())?;
+            }
+            return result;
+        }
         let result =
             (|| match self.transaction.take() {
                 Some(Transaction::Write(tx)) => {
@@ -3922,7 +3996,7 @@ impl Session {
                                     |_| storage("temporary database versions lock poisoned"),
                                 )?)
                             };
-                        commit_sql_write(*tx, None)?;
+                        commit_sql_write(*tx, &self.engine, None)?;
                         if let Some(versions) = &mut versions {
                             for (tenant, name) in &self.dropped_databases {
                                 temporary::record_drop(versions, *tenant, name)?;
@@ -3935,33 +4009,7 @@ impl Session {
                         tx.abort().map_err(storage)
                     }
                 }
-                Some(Transaction::Staged(staged)) => {
-                    if commit && !staged.writes.is_empty() {
-                        let logical = self
-                            .logical
-                            .as_ref()
-                            .ok_or_else(|| storage("staged writes without logical owner"))?
-                            .clone();
-                        let (permit, tx) = {
-                            let (tx, permit) = self.engine.write_wait(
-                                &self.cancel,
-                                self.statement_write_timeout(None),
-                                logical,
-                                false,
-                            )?;
-                            (permit, tx)
-                        };
-                        staged.replay_into(&tx, &self.cancel)?;
-                        let result = commit_sql_write(tx, None);
-                        if result.as_ref().is_err_and(|error| error.fatal) {
-                            self.engine.stop();
-                        }
-                        drop(permit);
-                        result
-                    } else {
-                        Ok(())
-                    }
-                }
+                Some(Transaction::Staged(_)) => Ok(()),
                 Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
         self.dropped_databases.clear();

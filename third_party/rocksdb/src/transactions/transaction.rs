@@ -222,7 +222,16 @@ impl<DB> Transaction<'_, DB> {
     /// [`Busy`]: crate::ErrorKind::Busy
     /// [`TryAgain`]: crate::ErrorKind::TryAgain
     /// [`Options::set_max_write_buffer_size_to_maintain`]: crate::Options::set_max_write_buffer_size_to_maintain
-    pub fn commit(self) -> Result<(), Error> {
+    pub fn commit(mut self) -> Result<(), Error> {
+        // SAFETY: self is dropped immediately after this call.
+        unsafe { self.commit_retaining() }
+    }
+
+    /// Commit while retaining the native transaction until the caller drops it.
+    ///
+    /// # Safety
+    /// The caller must only drop the transaction after this call, even on error.
+    pub unsafe fn commit_retaining(&mut self) -> Result<(), Error> {
         unsafe {
             ffi_try!(ffi::rocksdb_transaction_commit(self.inner));
         }

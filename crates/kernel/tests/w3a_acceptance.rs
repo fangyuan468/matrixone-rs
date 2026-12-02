@@ -770,3 +770,113 @@ fn service_waiting_update_replans_old_unique_key_after_commit() {
         std::fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[test]
+fn auto_increment_allocation_serializes_with_explicit_primary_key() {
+    for row_store in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-w3a-auto-lock-{row_store}-{}",
+            std::process::id()
+        ));
+        let engine = if row_store {
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+        } else {
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+        }
+        .unwrap();
+        let mut a = engine.session();
+        for sql in [
+            "CREATE TABLE t(id INT AUTO_INCREMENT PRIMARY KEY, v INT)",
+            "BEGIN",
+            "INSERT INTO t VALUES(0,10)",
+        ] {
+            a.execute(sql, &[], false).unwrap();
+        }
+        let other = engine.clone();
+        let (start_tx, start_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut b = other.session();
+            b.execute("SET lock_wait_timeout=5", &[], false).unwrap();
+            b.execute("BEGIN", &[], false).unwrap();
+            start_tx.send(()).unwrap();
+            let result = b.execute("INSERT INTO t VALUES(1,20)", &[], false);
+            done_tx.send(result).unwrap();
+            b.execute("ROLLBACK", &[], false).unwrap();
+        });
+        start_rx.recv().unwrap();
+        assert!(matches!(
+            done_rx.recv_timeout(Duration::from_millis(250)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        a.execute("COMMIT", &[], false).unwrap();
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err()
+                .code,
+            1062
+        );
+        thread.join().unwrap();
+        assert_eq!(
+            a.execute("SELECT id,v FROM t", &[], false).unwrap().rows,
+            vec![vec![Cell::Int(1), Cell::Int(10)]]
+        );
+        drop(a);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn overwritten_savepoint_reclaims_unreachable_undo_budget() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-undo-{}", std::process::id()));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut s = engine.session();
+    for sql in [
+        "CREATE TABLE t(id INT PRIMARY KEY, v TEXT)",
+        "INSERT INTO t VALUES(1,'initial')",
+        "BEGIN",
+    ] {
+        s.execute(sql, &[], false).unwrap();
+    }
+    for _ in 0..80 {
+        s.execute("SAVEPOINT s", &[], false).unwrap();
+        s.execute("UPDATE t SET v=REPEAT('x',500000) WHERE id=1", &[], false)
+            .unwrap();
+    }
+    s.execute("ROLLBACK TO s", &[], false).unwrap();
+    s.execute("RELEASE SAVEPOINT s", &[], false).unwrap();
+    s.execute("COMMIT", &[], false).unwrap();
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn promoted_row_transaction_rejects_savepoint_immediately() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-w3a-promoted-savepoint-{}",
+        std::process::id()
+    ));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut s = engine.session();
+    for sql in [
+        "CREATE TABLE t(id INT PRIMARY KEY)",
+        "BEGIN",
+        "ALTER TABLE t ADD COLUMN v INT",
+    ] {
+        s.execute(sql, &[], false).unwrap();
+    }
+    assert_eq!(s.execute("SAVEPOINT s", &[], false).unwrap_err().code, 1235);
+    assert!(
+        s.execute("SELECT * FROM t", &[], false)
+            .unwrap()
+            .in_transaction
+    );
+    s.execute("ROLLBACK", &[], false).unwrap();
+    drop(s);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

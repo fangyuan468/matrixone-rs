@@ -266,7 +266,18 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
-        Self::publish_checked_in(tx, id, generation, root, None, apply)
+        Self::publish_checked_in(tx, id, generation, root, None, apply, || {})
+    }
+
+    pub(crate) fn publish_in_with_unknown(
+        tx: WriteTransaction,
+        id: u64,
+        generation: Option<Generation>,
+        root: Option<u64>,
+        apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+        on_unknown: impl FnOnce(),
+    ) -> CommitOutcome {
+        Self::publish_checked_in(tx, id, generation, root, None, apply, on_unknown)
     }
 
     /// Publish objects encoded with a predetermined sequence only if the
@@ -278,7 +289,7 @@ impl<'a> Publisher<'a> {
         expected_seq: u64,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
     ) -> CommitOutcome {
-        Self::publish_checked_in(tx, id, generation, None, Some(expected_seq), apply)
+        Self::publish_checked_in(tx, id, generation, None, Some(expected_seq), apply, || {})
     }
 
     fn publish_checked_in(
@@ -288,6 +299,7 @@ impl<'a> Publisher<'a> {
         root: Option<u64>,
         expected_seq: Option<u64>,
         apply: impl FnOnce(&WriteTransaction, u64) -> io::Result<()>,
+        on_unknown: impl FnOnce(),
     ) -> CommitOutcome {
         match tx.with_commit_lock(|tx| {
             let seq = match Self::prepare_in(&tx, id, generation, root, expected_seq, apply) {
@@ -295,7 +307,7 @@ impl<'a> Publisher<'a> {
                 Ok((seq, true)) => seq,
                 Err(error) => return CommitOutcome::Rejected(error),
             };
-            match tx.commit_locked_typed() {
+            match tx.commit_locked_with_unknown(on_unknown) {
                 Ok(()) => CommitOutcome::Committed(seq),
                 Err(crate::rocks::CommitFailure::Rejected(error)) => CommitOutcome::Rejected(error),
                 Err(crate::rocks::CommitFailure::Unknown(error)) => CommitOutcome::Unknown(error),

@@ -337,6 +337,9 @@ impl SqlWrites {
         }
         s.undo.shrink_to_fit();
     }
+    pub(crate) fn discard_undo_prefix(&self, count: usize) {
+        self.state.lock().unwrap().undo.drain(..count);
+    }
     pub(crate) fn discard_undo(&self) {
         self.state.lock().unwrap().undo = Vec::new();
     }
