@@ -2741,30 +2741,32 @@ pub(crate) fn inspect_named_roots(view: &ReadTransaction) -> Result<()> {
     }
     Ok(())
 }
+fn next_table_prefix(prefix: &[u8; 2], table_prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut next = table_prefix.to_vec();
+    let index = next.iter().rposition(|byte| *byte != u8::MAX)?;
+    next[index] += 1;
+    next.truncate(index + 1);
+    next.starts_with(prefix).then_some(next)
+}
+
 /// List every table owning column metadata, including tables no longer in SQL's
 /// current catalog. Missing heads are damage, never evidence of unreachability.
 fn gc_tables(view: &ReadTransaction) -> Result<BTreeSet<(u64, u64)>> {
     let prefix = [1, KeyKind::Table as u8];
     let mut start = prefix.to_vec();
     let mut tables = BTreeSet::new();
-    loop {
-        let page: Vec<_> = view
-            .column_page(&prefix, &start, 256)?
-            .collect::<Result<_>>()?;
-        if page.is_empty() {
+    while let Some(key) = view.column_next_key(&prefix, &start)? {
+        if key.len() < 19 {
+            return Err(invalid("invalid column table metadata key"));
+        }
+        tables.insert((
+            u64::from_be_bytes(key[2..10].try_into().unwrap()),
+            u64::from_be_bytes(key[10..18].try_into().unwrap()),
+        ));
+        let Some(next) = next_table_prefix(&prefix, &key[..18]) else {
             break;
-        }
-        for (key, _) in &page {
-            if key.len() < 19 {
-                return Err(invalid("invalid column table metadata key"));
-            }
-            tables.insert((
-                u64::from_be_bytes(key[2..10].try_into().unwrap()),
-                u64::from_be_bytes(key[10..18].try_into().unwrap()),
-            ));
-        }
-        start = page.last().unwrap().0.to_vec();
-        start.push(0);
+        };
+        start = next;
     }
     let mut checked = BTreeSet::new();
     for kind in KeyKind::Block as u8..=KeyKind::Overlay as u8 {
@@ -2782,15 +2784,10 @@ fn gc_tables(view: &ReadTransaction) -> Result<BTreeSet<(u64, u64)>> {
             {
                 return Err(invalid("physical column key without table head"));
             }
-            start = key[..18].to_vec();
-            let Some(index) = start.iter().rposition(|byte| *byte != u8::MAX) else {
+            let Some(next) = next_table_prefix(&prefix, &key[..18]) else {
                 break;
             };
-            start[index] += 1;
-            start.truncate(index + 1);
-            if !start.starts_with(&prefix) {
-                break;
-            }
+            start = next;
         }
     }
     Ok(tables)
@@ -3573,6 +3570,17 @@ mod tests {
             tx.column_delete(&key).unwrap();
             tx.commit().unwrap();
         }
+        // Short key under KeyKind::Table (18 bytes < 19) must still be rejected.
+        let mut short_table_key = vec![1, KeyKind::Table as u8];
+        short_table_key.extend_from_slice(&1_u64.to_be_bytes());
+        short_table_key.extend_from_slice(&2_u64.to_be_bytes());
+        let tx = db.begin_write().unwrap();
+        tx.column_put(&short_table_key, [1]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            gc_tables(&db.begin_read().unwrap()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
