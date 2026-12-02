@@ -2512,11 +2512,84 @@ pub(crate) fn eval(
     {
         return Ok(value);
     }
-    let result = eval_uncached(expr, schema, row, context);
+    // String functions recurse through their arguments. Dispatch before the
+    // large general evaluator so its frame does not remain live at every level.
+    let result = if let Expr::Function(function) = expr
+        && crate::string_functions::is_string_function(&function.name.to_string())
+    {
+        let context = EvalContext {
+            fulltext_filter: false,
+            ..context
+        };
+        eval_string_function(expr, function, schema, row, context)
+    } else {
+        eval_uncached(expr, schema, row, context)
+    };
     if let (Some(cache), Ok(value)) = (cache, &result) {
         cache.insert_constant(expr, value.clone());
     }
     result
+}
+
+fn eval_string_function(
+    expr: &Expr,
+    function: &Function,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    let values = args(function)?;
+    let function_name = function.name.to_string().to_ascii_lowercase();
+    let name = function_name.as_str();
+    let recurse = |e: &Expr| eval(e, schema, row, context);
+    if crate::string_codecs::supports(name) {
+        crate::bind::validate_expr_in(expr, schema, context)?;
+        let kinds = values
+            .iter()
+            .map(|value| crate::bind::validate_expr_in(value, schema, context))
+            .collect::<Result<Vec<_>>>()?;
+        return crate::string_codecs::evaluate(name, &values, &kinds, context, recurse);
+    }
+    if name == "crc32" {
+        crate::bind::validate_expr_in(expr, schema, context)?;
+        return crate::string_functions::crc32(recurse(values[0])?, context.cancel);
+    }
+    if name == "binary" {
+        crate::bind::validate_expr_in(expr, schema, context)?;
+        let kind = crate::bind::validate_string_conversion(values[0], schema, context)?;
+        let value = crate::string_functions::expansion_value(values[0], &recurse)?;
+        return crate::string_functions::evaluate_binary(value, &kind, context.time_zone);
+    }
+    if crate::string_functions::is_expansion(name) {
+        // User-variable assignments and LIMIT can bypass the normal binder.
+        crate::bind::validate_expr_in(expr, schema, context)?;
+        let kinds = values
+            .iter()
+            .map(|value| crate::bind::validate_expr_in(value, schema, context))
+            .collect::<Result<Vec<_>>>()?;
+        return crate::string_functions::evaluate_expansion(
+            name,
+            &values,
+            &kinds,
+            context.time_zone,
+            recurse,
+        );
+    }
+    crate::bind::validate_expr_in(expr, schema, context)?;
+    let kinds = values
+        .iter()
+        .map(|value| crate::bind::validate_string_conversion(value, schema, context))
+        .collect::<Result<Vec<_>>>()?;
+    if matches!(
+        name,
+        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
+    ) {
+        return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
+    }
+    if matches!(name, "aes_encrypt" | "aes_decrypt") {
+        return crate::aes_functions::evaluate(name, &values, &kinds, context, recurse);
+    }
+    crate::string_functions::evaluate(name, &values, &kinds, context.time_zone, recurse)
 }
 
 fn eval_uncached(
@@ -3706,73 +3779,6 @@ fn eval_uncached(
                         &kind,
                         context.time_zone,
                         crate::string_cast::convert,
-                    )
-                }
-                name if crate::string_functions::is_string_function(name) => {
-                    if crate::string_codecs::supports(name) {
-                        crate::bind::validate_expr_in(expr, schema, context)?;
-                        let kinds = values
-                            .iter()
-                            .map(|value| crate::bind::validate_expr_in(value, schema, context))
-                            .collect::<Result<Vec<_>>>()?;
-                        return crate::string_codecs::evaluate(
-                            name, &values, &kinds, context, recurse,
-                        );
-                    }
-                    if name == "crc32" {
-                        crate::bind::validate_expr_in(expr, schema, context)?;
-                        return crate::string_functions::crc32(recurse(values[0])?, context.cancel);
-                    }
-                    if name == "binary" {
-                        crate::bind::validate_expr_in(expr, schema, context)?;
-                        let kind =
-                            crate::bind::validate_string_conversion(values[0], schema, context)?;
-                        let value = crate::string_functions::expansion_value(values[0], &recurse)?;
-                        return crate::string_functions::evaluate_binary(
-                            value,
-                            &kind,
-                            context.time_zone,
-                        );
-                    }
-                    if crate::string_functions::is_expansion(name) {
-                        // User-variable assignments and LIMIT can bypass the normal binder.
-                        crate::bind::validate_expr_in(expr, schema, context)?;
-                        let kinds = values
-                            .iter()
-                            .map(|value| crate::bind::validate_expr_in(value, schema, context))
-                            .collect::<Result<Vec<_>>>()?;
-                        return crate::string_functions::evaluate_expansion(
-                            name,
-                            &values,
-                            &kinds,
-                            context.time_zone,
-                            recurse,
-                        );
-                    }
-                    crate::bind::validate_expr_in(expr, schema, context)?;
-                    let kinds = values
-                        .iter()
-                        .map(|value| {
-                            crate::bind::validate_string_conversion(value, schema, context)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    if matches!(
-                        name,
-                        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
-                    ) {
-                        return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
-                    }
-                    if matches!(name, "aes_encrypt" | "aes_decrypt") {
-                        return crate::aes_functions::evaluate(
-                            name, &values, &kinds, context, recurse,
-                        );
-                    }
-                    crate::string_functions::evaluate(
-                        name,
-                        &values,
-                        &kinds,
-                        context.time_zone,
-                        recurse,
                     )
                 }
                 "version" => Ok(Cell::Text(format!(

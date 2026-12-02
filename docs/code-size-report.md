@@ -47,7 +47,7 @@
 | [crates/kernel/src/engine/cancellation_tests.rs](../crates/kernel/src/engine/cancellation_tests.rs) | 185 |
 | [crates/kernel/src/engine/column_concurrency_tests.rs](../crates/kernel/src/engine/column_concurrency_tests.rs) | 1548 |
 | [crates/kernel/src/engine/column_maintenance.rs](../crates/kernel/src/engine/column_maintenance.rs) | 347 |
-| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 6980 |
+| [crates/kernel/src/engine/column_txn_tests.rs](../crates/kernel/src/engine/column_txn_tests.rs) | 6984 |
 | [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 1255 |
 | [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 372 |
 | [crates/kernel/src/engine/login_control.rs](../crates/kernel/src/engine/login_control.rs) | 523 |
@@ -75,7 +75,7 @@
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 353 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 763 |
-| [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 7173 |
+| [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 7176 |
 | [crates/kernel/src/engine/subquery/correlation_tests.rs](../crates/kernel/src/engine/subquery/correlation_tests.rs) | 282 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 533 |
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 335 |
@@ -84,7 +84,7 @@
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 1610 |
 | [crates/kernel/src/exec_guard.rs](../crates/kernel/src/exec_guard.rs) | 205 |
 | [crates/kernel/src/exec_guard_tests.rs](../crates/kernel/src/exec_guard_tests.rs) | 1181 |
-| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4522 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 4528 |
 | [crates/kernel/src/foreign_key_write_tests.rs](../crates/kernel/src/foreign_key_write_tests.rs) | 215 |
 | [crates/kernel/src/foreign_keys.rs](../crates/kernel/src/foreign_keys.rs) | 428 |
 | [crates/kernel/src/fulltext.rs](../crates/kernel/src/fulltext.rs) | 1303 |
@@ -100,7 +100,7 @@
 | [crates/kernel/src/join/fulltext.rs](../crates/kernel/src/join/fulltext.rs) | 271 |
 | [crates/kernel/src/join/planner.rs](../crates/kernel/src/join/planner.rs) | 252 |
 | [crates/kernel/src/join/round18_tests.rs](../crates/kernel/src/join/round18_tests.rs) | 433 |
-| [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 1830 |
+| [crates/kernel/src/join/runtime_filter_tests.rs](../crates/kernel/src/join/runtime_filter_tests.rs) | 1917 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 750 |
 | [crates/kernel/src/keys.rs](../crates/kernel/src/keys.rs) | 128 |
 | [crates/kernel/src/keys/tests.rs](../crates/kernel/src/keys/tests.rs) | 112 |
@@ -328,7 +328,7 @@
 | [crates/kernel/tests/user_ddl_boundaries.rs](../crates/kernel/tests/user_ddl_boundaries.rs) | 129 |
 | [crates/kernel/tests/user_identifiers.rs](../crates/kernel/tests/user_identifiers.rs) | 181 |
 | [crates/kernel/tests/user_locks.rs](../crates/kernel/tests/user_locks.rs) | 190 |
-| [crates/kernel/tests/user_variables.rs](../crates/kernel/tests/user_variables.rs) | 171 |
+| [crates/kernel/tests/user_variables.rs](../crates/kernel/tests/user_variables.rs) | 202 |
 | [crates/kernel/tests/varchar.rs](../crates/kernel/tests/varchar.rs) | 203 |
 | [crates/kernel/tests/vector_literal.rs](../crates/kernel/tests/vector_literal.rs) | 187 |
 | [crates/kernel/tests/vector_metrics.rs](../crates/kernel/tests/vector_metrics.rs) | 252 |
@@ -593,6 +593,6 @@
 | [third_party/rocksdb/src/write_batch.rs](../third_party/rocksdb/src/write_batch.rs) | 540 |
 | [third_party/rocksdb/transaction_pop.cc](../third_party/rocksdb/transaction_pop.cc) | 46 |
 
-合计 586 个代码文件，281913 行。
+合计 586 个代码文件，282044 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环；未发现列出的 benchmark 标识及表名分支。

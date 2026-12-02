@@ -186,6 +186,93 @@ fn authoritative_text_probe_over_8192_in_pass_and_no_rf() {
         (expected.code, &expected.message)
     );
     assert!(TEST_COLUMN_PROBE_SEEN.with(|v| v.get()) > 0);
+    // Check the actual sealed-block statistics: id=0's block must be
+    // excluded by the later range, while another block can still match it.
+    {
+        use crate::kv::ReadableDatabase;
+        use crate::storage::column_engine_read::{PruneOp, PrunePredicate};
+        use crate::storage::{View, column_catalog};
+
+        let snapshot = engine.test_db().begin_read().unwrap();
+        let view = View::Read(&snapshot, 0, None);
+        let schema = view.schema("default.text_probe").unwrap();
+        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, schema.id.unwrap()).unwrap();
+        let id = catalog
+            .schema
+            .columns
+            .iter()
+            .find(|column| column.field.name == "id")
+            .unwrap();
+        let zero = PrunePredicate {
+            column_id: id.id,
+            kind: id.field.kind.clone(),
+            op: PruneOp::Eq(Cell::Int(0)),
+        };
+        let range = PrunePredicate {
+            column_id: id.id,
+            kind: id.field.kind.clone(),
+            op: PruneOp::Ge(Cell::Int(1024)),
+        };
+        let mut pages = catalog.block_pages();
+        let mut zero_blocks = 0;
+        let mut later_blocks = 0;
+        loop {
+            let page = pages.next_page(16).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            for block in page {
+                if zero.may_match_block(&block, &catalog.schema) {
+                    zero_blocks += 1;
+                    assert!(!range.may_match_block(&block, &catalog.schema));
+                }
+                if range.may_match_block(&block, &catalog.schema) {
+                    later_blocks += 1;
+                }
+            }
+        }
+        assert_eq!(zero_blocks, 1);
+        assert!(later_blocks > 0);
+        println!("prune statistics: zero_blocks={zero_blocks} later_blocks={later_blocks}");
+    }
+    assert!(
+        !session
+            .execute("SELECT p.id FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.id=1201 AND b.flag>0", &[], false)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    // A later numeric bound must not prune the cold block containing the
+    // earlier LIKE error. Verify that this error path actually probes batches.
+    let prune_error_sql = "SELECT p.id,p.payload FROM text_probe p JOIN text_small b ON p.k=b.k WHERE p.payload LIKE p.payload AND p.id>=1024 AND b.flag>0";
+    let scalar_error = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_batch_probe: true,
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        session.execute(prune_error_sql, &[], false).unwrap_err()
+    };
+    assert_eq!(scalar_error.code, 1037);
+    assert_eq!(scalar_error.message, "LIKE match exceeds work budget");
+    TEST_COLUMN_PROBE_SEEN.with(|v| v.set(0));
+    let batch_error = {
+        let _guard = with_knobs(ExecutionKnobs {
+            disable_runtime_filter: true,
+            ..Default::default()
+        });
+        session.execute(prune_error_sql, &[], false).unwrap_err()
+    };
+    let error_probe_batches = TEST_COLUMN_PROBE_SEEN.with(|v| v.get());
+    assert!(error_probe_batches > 0);
+    assert_eq!(
+        (batch_error.code, &batch_error.message),
+        (scalar_error.code, &scalar_error.message)
+    );
+    println!(
+        "prune error: batch_probes={error_probe_batches} code={} message={}",
+        batch_error.code, batch_error.message
+    );
     TEST_FORCE_RF_PASS.with(|v| v.set(true));
     let pass = session.execute(error_sql, &[], false).unwrap_err();
     TEST_FORCE_RF_PASS.with(|v| v.set(false));

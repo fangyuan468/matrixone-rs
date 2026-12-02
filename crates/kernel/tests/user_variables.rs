@@ -169,3 +169,34 @@ fn unsupported_reads_fail_even_without_rows_and_scope_guards_remain() {
         vec![vec![Cell::Float(2.25)]]
     );
 }
+
+#[test]
+fn nested_string_functions_keep_variable_checks_in_assignment_and_limit() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    sql(&mut s, "SET @s='abc',@f=1.25,@result='unchanged'");
+    let mut nested = "@s".to_string();
+    for _ in 0..20 {
+        nested = format!("LENGTH({nested})");
+    }
+    sql(&mut s, &format!("SET @result={nested}"));
+    assert_eq!(sql(&mut s, "SELECT @result").rows, vec![vec![text("1")]]);
+    assert_eq!(
+        sql(&mut s, &format!("SELECT 1 LIMIT {nested}")).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+
+    for statement in [
+        "SET @result=LENGTH(CONCAT(@f,LENGTH()))",
+        "SELECT 1 LIMIT LENGTH(CONCAT(@f,LENGTH()))",
+    ] {
+        let error = s.execute(statement, &[], false).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("user variable reads for this type are not implemented"),
+            "{statement}: {error:?}"
+        );
+    }
+    assert_eq!(sql(&mut s, "SELECT @result").rows, vec![vec![text("1")]]);
+}

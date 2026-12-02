@@ -98,6 +98,9 @@ struct ExistsFilterGroups {
 }
 
 #[cfg(test)]
+type CrossScopeStageTrace = (&'static str, usize, usize, usize, String);
+
+#[cfg(test)]
 thread_local! {
     static EXISTS_FILTER_BUILDS: Counter<usize> = const { Counter::new(0) };
     static EXISTS_FILTER_TEST_BUDGET: Counter<usize> = const { Counter::new(usize::MAX) };
@@ -119,7 +122,7 @@ thread_local! {
     static CROSS_SCOPE_TRACE_ENABLED: Counter<bool> = const { Counter::new(false) };
     static CROSS_SCOPE_TRACE: RefCell<Vec<(bool, String)>> = const { RefCell::new(Vec::new()) };
     static CROSS_SCOPE_MEMBERSHIP_TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static CROSS_SCOPE_STAGE_TRACE: RefCell<Vec<(&'static str, usize, usize, usize, String)>> =
+    static CROSS_SCOPE_STAGE_TRACE: RefCell<Vec<CrossScopeStageTrace>> =
         const { RefCell::new(Vec::new()) };
     static CROSS_SCOPE_AUTH_PROBES: Counter<usize> = const { Counter::new(0) };
     static CROSS_SCOPE_MAX_ALTS: Counter<usize> = const { Counter::new(0) };

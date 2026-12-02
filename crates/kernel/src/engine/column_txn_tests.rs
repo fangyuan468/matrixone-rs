@@ -2179,6 +2179,7 @@ fn column_sql_join_uses_batch_probe() {
     });
     sql(&mut session, "INSERT INTO b VALUES(3,90,1)");
     sql(&mut session, "UPDATE p SET payload=99 WHERE id=2");
+    crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow_mut() = (0, 0, 0));
     crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
     let mut result = sql(
         &mut session,
@@ -2190,12 +2191,15 @@ fn column_sql_join_uses_batch_probe() {
         _ => unreachable!(),
     });
     assert_eq!(result, vec![vec![Cell::Int(2)], vec![Cell::Int(90)]]);
+    let batch = crate::join::BATCH_PROBE_TRACE.with(|trace| *trace.borrow());
+    assert!(batch.0 > 0);
     crate::storage::COLUMN_BATCH_TRACE.with(|slot| {
         let trace = slot.borrow();
         let trace = trace.as_ref().expect("join must use column batches");
-        assert_eq!(trace.blocks, vec![blocks[1]]);
-        assert!(trace.column_bytes < baseline_bytes);
-        println!("join batch evidence: baseline_blocks=2 baseline_column_bytes={baseline_bytes} filtered_blocks=1 filtered_column_bytes={}", trace.column_bytes);
+        // Preserve errors in earlier conjuncts before a later predicate can prune.
+        assert_eq!(trace.blocks, blocks);
+        assert_eq!(trace.column_bytes, baseline_bytes);
+        println!("join batch evidence: result={result:?} batch={batch:?} baseline_bytes={baseline_bytes} blocks={:?} column_bytes={}", trace.blocks, trace.column_bytes);
     });
     drop(session);
     drop(engine);

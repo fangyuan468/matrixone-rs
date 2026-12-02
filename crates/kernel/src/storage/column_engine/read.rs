@@ -3708,7 +3708,7 @@ mod authoritative_tests {
                 &mut session,
                 &format!(
                     "INSERT INTO wide_keys VALUES ({id},{})",
-                    vec![wide.as_str(); 8].join(",")
+                    [wide.as_str(); 8].join(",")
                 ),
             );
         }
@@ -4332,7 +4332,7 @@ mod authoritative_tests {
                 &mut session,
                 &format!(
                     "INSERT INTO wide_keys VALUES ({id},{})",
-                    vec![wide.as_str(); 8].join(",")
+                    [wide.as_str(); 8].join(",")
                 ),
             );
         }
