@@ -889,19 +889,6 @@ impl CatalogSnapshot<'_> {
             done: false,
         }
     }
-
-    pub(crate) fn block_by_id(&self, id: u64) -> Result<Option<BlockMeta>> {
-        let mut pages = self.block_pages();
-        loop {
-            let blocks = pages.next_page(128)?;
-            if blocks.is_empty() {
-                return Ok(None);
-            }
-            if let Some(block) = blocks.into_iter().find(|block| block.block_id == id) {
-                return Ok(Some(block));
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -3201,7 +3188,7 @@ mod tests {
                 ),
                 (1, 2, 1)
             );
-            assert_eq!(historical.block_by_id(10).unwrap().unwrap().block_id, 10);
+            assert_eq!(historical.block_by_id(10).unwrap().block_id, 10);
             assert_eq!(historical.block_pages().next_page(10).unwrap().len(), 2);
             assert_eq!(retention_snapshot(&view, 1, 2).unwrap().named.len(), 1);
             inspect_named_roots(&view).unwrap();
