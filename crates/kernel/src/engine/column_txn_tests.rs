@@ -3761,6 +3761,10 @@ fn round12_seal_int_rows(engine: &Engine, ids: &[i64]) {
 }
 
 fn seal_int_rows(engine: &Engine, name: &str, ids: &[i64]) {
+    seal_int_rows_with_scope(engine, name, ids, None);
+}
+
+fn seal_int_rows_with_scope(engine: &Engine, name: &str, ids: &[i64], scope: Option<u64>) {
     use crate::object_ids::{ColumnIdKind, reserve_column_ids};
     use crate::storage::{column_format, column_layout};
     let snapshot = engine.db.begin_read().unwrap();
@@ -3802,7 +3806,7 @@ fn seal_int_rows(engine: &Engine, name: &str, ids: &[i64]) {
     )
     .unwrap();
     let transaction = reserve(ColumnIdKind::Transaction);
-    let generation = reserve(ColumnIdKind::Generation);
+    let generation = scope.unwrap_or_else(|| reserve(ColumnIdKind::Generation));
     assert!(matches!(
         column_layout::publish_seal(
             engine.db.begin_write().unwrap(),
@@ -3812,6 +3816,187 @@ fn seal_int_rows(engine: &Engine, name: &str, ids: &[i64]) {
         ),
         CommitOutcome::Committed(_)
     ));
+}
+
+#[test]
+fn column_sql_point_directory_get_for_text_and_prepared() {
+    use crate::storage::{column_catalog, column_layout};
+    let path = std::env::temp_dir().join(format!(
+        "mors-point-directory-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let scope = *crate::object_ids::reserve_column_ids(
+        &engine.db,
+        crate::object_ids::ColumnIdKind::Generation,
+        1,
+    )
+    .unwrap()
+    .start();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY, k INT, c CHAR(120), pad CHAR(60))",
+    );
+    for id in 1..=4 {
+        sql(
+            &mut session,
+            &format!("INSERT INTO t VALUES ({id},{},'c','pad')", id * 10),
+        );
+        if id <= 3 {
+            seal_int_rows_with_scope(&engine, "default.t", &[id], Some(scope));
+        }
+    }
+    session
+        .execute("SELECT k FROM t WHERE id = ?", &[], true)
+        .unwrap();
+    for (statement, params, expected) in [
+        ("SELECT k FROM t WHERE id = 1", vec![], 10),
+        ("SELECT k FROM t WHERE id = 3", vec![], 30),
+        ("SELECT k FROM t WHERE id = ?", vec![Cell::Int(3)], 30),
+    ] {
+        column_catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+        column_layout::POINT_COLUMN_TRACE.with(|trace| trace.borrow_mut().clear());
+        crate::storage::COLUMN_BATCH_TRACE.with(|trace| *trace.borrow_mut() = None);
+        assert_eq!(
+            session.execute(statement, &params, false).unwrap().rows,
+            vec![vec![Cell::Int(expected)]]
+        );
+        assert_eq!(
+            column_catalog::BLOCK_READ_TRACE.with(|trace| trace.get()),
+            (1, 0)
+        );
+        column_layout::POINT_COLUMN_TRACE.with(|trace| assert_eq!(&*trace.borrow(), &[0, 1, 2, 3]));
+        crate::storage::COLUMN_BATCH_TRACE.with(|trace| assert!(trace.borrow().is_none()));
+    }
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let table = {
+        let _access = view.column_access();
+        view.schema("default.t").unwrap().id.unwrap()
+    };
+    let catalog = column_catalog::catalog_snapshot(&snapshot, 0, table).unwrap();
+    let blocks = catalog.block_pages().next_page(4).unwrap();
+    assert_eq!(blocks.len(), 3);
+    let block_id = blocks.last().unwrap().block_id;
+    drop(snapshot);
+    for (count, indexed) in [(0, 0), (3, 3)] {
+        let tx = engine.db.begin_write().unwrap();
+        column_catalog::set_head_counts_for_test(&tx, 0, table, count, indexed).unwrap();
+        tx.commit().unwrap();
+        let snapshot = engine.db.begin_read().unwrap();
+        let catalog = column_catalog::catalog_snapshot(&snapshot, 0, table).unwrap();
+        assert_eq!(
+            catalog.block_by_id(block_id).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        drop(snapshot);
+    }
+    let tx = engine.db.begin_write().unwrap();
+    column_catalog::set_head_counts_for_test(&tx, 0, table, 3, 0).unwrap();
+    tx.commit().unwrap();
+    column_catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+    assert_eq!(
+        sql(&mut session, "SELECT k FROM t WHERE id=4").rows,
+        vec![vec![Cell::Int(40)]]
+    );
+    assert!(
+        sql(&mut session, "SELECT k FROM t WHERE id=99")
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        column_catalog::BLOCK_READ_TRACE.with(|trace| trace.get()),
+        (0, 0)
+    );
+    sql(&mut session, "DELETE FROM t WHERE id=3");
+    column_catalog::BLOCK_READ_TRACE.with(|trace| trace.set((0, 0)));
+    assert!(
+        sql(&mut session, "SELECT k FROM t WHERE id=3")
+            .rows
+            .is_empty()
+    );
+    assert_eq!(
+        column_catalog::BLOCK_READ_TRACE.with(|trace| trace.get()),
+        (0, 0)
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn column_sql_point_directory_rejects_empty_head() {
+    use crate::storage::column_catalog;
+    let path = std::env::temp_dir().join(format!(
+        "mors-point-empty-directory-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let scope = *crate::object_ids::reserve_column_ids(
+        &engine.db,
+        crate::object_ids::ColumnIdKind::Generation,
+        1,
+    )
+    .unwrap()
+    .start();
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, k INT)");
+    for id in 1..=3 {
+        sql(
+            &mut session,
+            &format!("INSERT INTO t VALUES ({id},{})", id * 10),
+        );
+        seal_int_rows_with_scope(&engine, "default.t", &[id], Some(scope));
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT k FROM t WHERE id = 3").rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    let snapshot = engine.db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let table = {
+        let _access = view.column_access();
+        view.schema("default.t").unwrap().id.unwrap()
+    };
+    let catalog = column_catalog::catalog_snapshot(&snapshot, 0, table).unwrap();
+    assert_eq!(catalog.block_count, 3);
+    let block_id = catalog
+        .block_pages()
+        .next_page(4)
+        .unwrap()
+        .last()
+        .unwrap()
+        .block_id;
+    drop(snapshot);
+    let tx = engine.db.begin_write().unwrap();
+    column_catalog::set_head_counts_for_test(&tx, 0, table, 0, 0).unwrap();
+    tx.commit().unwrap();
+    let snapshot = engine.db.begin_read().unwrap();
+    assert_eq!(
+        column_catalog::catalog_snapshot(&snapshot, 0, table)
+            .unwrap()
+            .block_by_id(block_id)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    drop(snapshot);
+    let error = session
+        .execute("SELECT k FROM t WHERE id = 3", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1105);
+    assert!(
+        error.message.contains("block reference in empty directory"),
+        "{error:?}"
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
