@@ -448,6 +448,133 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
     #[test]
+    fn maintenance_reclaims_other_table_while_named_snapshot_is_held() {
+        use crate::storage::{column_format, column_mvcc};
+        let path = std::env::temp_dir().join(format!(
+            "mors-maintenance-named-gc-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().stop_for_test();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE a(id INT PRIMARY KEY)",
+            "CREATE TABLE b(id INT PRIMARY KEY)",
+            "INSERT INTO a VALUES (1)",
+            "INSERT INTO b VALUES (1)",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        let view = engine.db.begin_read().unwrap();
+        let sql_view = View::Read(&view, 0, None);
+        let access = sql_view.column_access();
+        let a = sql_view.schema("default.a").unwrap();
+        let b = sql_view.schema("default.b").unwrap();
+        drop(access);
+        drop(view);
+        let limits = || column_layout::SealBudget {
+            max_rows: 10,
+            max_bytes: 65536,
+            max_blocks: 10,
+        };
+        for schema in [&a, &b] {
+            assert!(matches!(
+                column_layout::try_auto_seal_table(
+                    &engine.db,
+                    0,
+                    schema.id.unwrap(),
+                    &schema.primary,
+                    1,
+                    65536,
+                    limits()
+                )
+                .unwrap(),
+                Some(CommitOutcome::Committed(_))
+            ));
+        }
+        let view = engine.db.begin_read().unwrap();
+        let snapshot_seq = column_mvcc::gc_watermark(&view).unwrap().unwrap();
+        let a_catalog = column_catalog::catalog_snapshot(&view, 0, a.id.unwrap()).unwrap();
+        let a_block = a_catalog.block_pages().next_page(10).unwrap()[0].block_id;
+        let b_catalog = column_catalog::catalog_snapshot(&view, 0, b.id.unwrap()).unwrap();
+        let b_generation = b_catalog.generation;
+        let b_block = b_catalog.block_pages().next_page(10).unwrap()[0].block_id;
+        let object_root = view.column_object_root().unwrap().to_owned();
+        drop(view);
+        let tx = engine.db.begin_write().unwrap();
+        let pinned =
+            column_catalog::pin_generation(&tx, 0, a.id.unwrap(), 1, snapshot_seq).unwrap();
+        column_catalog::retain_named(
+            &tx,
+            0,
+            a.id.unwrap(),
+            1,
+            column_catalog::NamedSnapshotRoot {
+                read_seq: snapshot_seq,
+                pinned,
+                private_row_count: 0,
+                private_overlay_count: 0,
+                private_digest: [0; 32],
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        session
+            .execute("INSERT INTO b VALUES (2)", &[], false)
+            .unwrap();
+        assert!(matches!(
+            column_layout::try_auto_seal_table(
+                &engine.db,
+                0,
+                b.id.unwrap(),
+                &b.primary,
+                1,
+                65536,
+                limits()
+            )
+            .unwrap(),
+            Some(CommitOutcome::Committed(_))
+        ));
+        assert!(matches!(
+            column_layout::try_compact_table(&engine.db, 0, b.id.unwrap(), 2, limits()).unwrap(),
+            Some(CommitOutcome::Committed(_))
+        ));
+        drop(session);
+        let a_file = object_root.join(format!("{a_block:016x}.mobj"));
+        let b_file = object_root.join(format!("{b_block:016x}.mobj"));
+        assert!(a_file.exists() && b_file.exists());
+        let maintenance = Maintenance::start(engine.db.clone(), engine.stopped.clone()).unwrap();
+        maintenance.configure_test(4096, 4, Duration::from_millis(20));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while b_file.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "maintenance did not reclaim B's object"
+            );
+            assert!(!engine.stopped.load(Ordering::Acquire));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        maintenance.stop_for_test();
+        let view = engine.db.begin_read().unwrap();
+        assert!(
+            view.column_get(column_format::block_key(
+                0,
+                b.id.unwrap(),
+                b_generation,
+                b_block
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(a_file.exists());
+        column_catalog::inspect_named_roots(&view).unwrap();
+        drop(view);
+        drop(maintenance);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
     fn budget_exhaustion_skips_maintenance_without_stopping_engine() {
         let stopped = AtomicBool::new(false);
         let error = io::Error::other(crate::types::GenerationBudgetExceeded("test budget"));
