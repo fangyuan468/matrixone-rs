@@ -3741,7 +3741,21 @@ mod tests {
             );
             assert_eq!(rows(&current, &schema().0), before);
             assert_eq!(rows(&old, &schema().0), before);
+            let current_seq = current.read_seq;
+            let current_generation = catalog::catalog_snapshot(current.snapshot(), 1, 2)
+                .unwrap()
+                .generation;
+            let old_seq = old.read_seq;
             drop(current);
+            let tx = db.begin_write().unwrap();
+            assert!(catalog::pin_generation(&tx, 1, 2, 77, old_seq).is_err());
+            assert_eq!(
+                catalog::pin_generation(&tx, 1, 2, 77, current_seq)
+                    .unwrap()
+                    .generation,
+                current_generation
+            );
+            drop(tx);
             assert_eq!(
                 catalog::try_reclaim_unreachable_objects(&db)
                     .unwrap_err()

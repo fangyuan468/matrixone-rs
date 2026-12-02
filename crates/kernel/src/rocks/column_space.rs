@@ -81,6 +81,33 @@ impl ReadTransaction {
 }
 
 impl WriteTransaction {
+    pub(crate) fn require_column_exclusive(&self) -> Result<()> {
+        if self.lease.1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "column snapshot requires exclusive writer",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Enumerate a prefix in the native transaction, including staged writes.
+    pub(crate) fn column_keys(&self, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+        let first = physical_key(prefix)?;
+        let mut keys = Vec::new();
+        for item in self
+            .tx
+            .iterator(IteratorMode::From(&first, Direction::Forward))
+        {
+            let (key, _) = item.map_err(io::Error::other)?;
+            if !key.starts_with(&first) {
+                break;
+            }
+            keys.push(key[PREFIX.len()..].to_vec());
+        }
+        Ok(keys)
+    }
+
     /// Read a private record from the current database state rather than the
     /// transaction's older SQL snapshot. Only an explicit reference grants
     /// access; the record is validated before its rows are returned.
