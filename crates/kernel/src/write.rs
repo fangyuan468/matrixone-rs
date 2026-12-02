@@ -2882,15 +2882,6 @@ fn apply_referential_writes(
                 None => Ok(None),
             }
         };
-        let index_changes = crate::indexes::prepare_column(
-            tx,
-            &view.key(&root.name),
-            &schema,
-            &root.column_original,
-            &root.changes,
-            cancel,
-        )?;
-        crate::indexes::apply(tx, index_changes)?;
         if root.operation != ReferentialOperation::Insert {
             if root.changes.is_empty() {
                 return Ok(0);
@@ -2988,6 +2979,15 @@ fn apply_referential_writes(
                     return Err(duplicate_primary(&schema, row)?);
                 }
             }
+            let index_changes = crate::indexes::prepare_column(
+                tx,
+                &view.key(&root.name),
+                &schema,
+                &root.column_original,
+                &root.changes,
+                cancel,
+            )?;
+            crate::indexes::apply(tx, index_changes)?;
             if !inserts.is_empty() {
                 let ids = crate::object_ids::reserve_column_ids_in(
                     tx,
@@ -3015,6 +3015,7 @@ fn apply_referential_writes(
             return Err(Error::unsupported("column insert requires ordinary rows"));
         }
         let mut staged = Vec::with_capacity(root.changes.len());
+        let mut target_keys = HashSet::new();
         for (row_key, value) in &root.changes {
             check_cancel(cancel)?;
             let row: Row =
@@ -3033,11 +3034,13 @@ fn apply_referential_writes(
             let pending = tx
                 .column_row_by_key(tenant, table, index, &key)
                 .map_err(storage)?;
-            if if let Some(pending) = pending {
-                pending.row.is_some()
-            } else {
-                lookup(&key)?.is_some()
-            } {
+            if !target_keys.insert(key.clone())
+                || if let Some(pending) = pending {
+                    pending.row.is_some()
+                } else {
+                    lookup(&key)?.is_some()
+                }
+            {
                 return Err(duplicate_primary(&schema, &row)?);
             }
             let row_id = if schema.primary.is_empty() {
@@ -3053,6 +3056,15 @@ fn apply_referential_writes(
         if staged.is_empty() {
             return Ok(0);
         }
+        let index_changes = crate::indexes::prepare_column(
+            tx,
+            &view.key(&root.name),
+            &schema,
+            &root.column_original,
+            &root.changes,
+            cancel,
+        )?;
+        crate::indexes::apply(tx, index_changes)?;
         let ids = if schema.primary.is_empty() {
             None
         } else {
@@ -3705,6 +3717,19 @@ fn execute_with_columns(
                 &mut schema,
             )?;
             drop(catalog);
+            if tx.column_candidate()
+                && !create.temporary
+                && create.constraints.iter().any(|constraint| {
+                    matches!(
+                        constraint,
+                        sqlparser::ast::TableConstraint::ForeignKey { .. }
+                    )
+                })
+            {
+                return Err(Error::unsupported(
+                    "foreign keys are not supported on column tables",
+                ));
+            }
             if clone_input
                 .as_ref()
                 .is_some_and(|input| !input.schema.foreign_keys.is_empty())
@@ -3861,26 +3886,37 @@ fn execute_with_columns(
                 }
             }
             if tx.column_candidate() && !create.temporary {
-                if (schema.primary.is_empty() && !schema.indexes.is_empty())
-                    || schema.indexes.iter().any(|index| !index.is_regular())
-                    || !schema.foreign_keys.is_empty()
-                    || schema
-                        .fields
-                        .iter()
-                        .enumerate()
-                        .any(|(i, field)| field.auto_increment && !schema.primary.contains(&i))
-                    || create.query.is_some()
-                    || create.clone.is_some()
-                    || schema.primary.iter().any(|&i| {
-                        matches!(
-                            schema.fields[i].kind,
-                            Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
-                        )
-                    })
+                let unsupported = if schema.indexes.iter().any(|index| index.is_fulltext()) {
+                    Some("FULLTEXT indexes are not supported on column tables")
+                } else if schema.indexes.iter().any(|index| index.is_ivfflat()) {
+                    Some("IVFFLAT indexes are not supported on column tables")
+                } else if schema.indexes.iter().any(|index| !index.is_regular()) {
+                    Some("special indexes are not supported on column tables")
+                } else if !schema.foreign_keys.is_empty() {
+                    Some("foreign keys are not supported on column tables")
+                } else if schema.primary.is_empty() && !schema.indexes.is_empty() {
+                    Some("indexes without a primary key are not supported on column tables")
+                } else if schema
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .any(|(i, field)| field.auto_increment && !schema.primary.contains(&i))
                 {
-                    return Err(Error::unsupported(
-                        "column candidate requires a supported schema; indexes without a primary key are not supported",
-                    ));
+                    Some("auto increment outside the primary key is not supported on column tables")
+                } else if create.query.is_some() || create.clone.is_some() {
+                    Some("CREATE TABLE AS SELECT or CLONE is not supported on column tables")
+                } else if schema.primary.iter().any(|&i| {
+                    matches!(
+                        schema.fields[i].kind,
+                        Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+                    )
+                }) {
+                    Some("JSON and vector primary keys are not supported on column tables")
+                } else {
+                    None
+                };
+                if let Some(reason) = unsupported {
+                    return Err(Error::unsupported(reason));
                 }
                 let id = schema.id.ok_or_else(|| storage("missing table identity"))?;
                 let column_schema = crate::storage::column_catalog::SchemaVersion::new(

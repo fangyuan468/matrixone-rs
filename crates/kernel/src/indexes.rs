@@ -373,11 +373,27 @@ pub(crate) fn prepare_column(
     let mut remove = HashSet::new();
     let mut add = Vec::new();
     let mut size = 0usize;
+    let mut count = 0usize;
     for (key, row) in old_rows {
         for index in schema.indexes.iter().filter(|index| index.is_regular()) {
             check_cancel(cancel)?;
+            count += 1;
+            if count > MAX_WRITE_ENTRIES {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
             let entry = entry(table, index, schema, key, row)?;
-            size = size.saturating_add(entry.key.len());
+            size = size
+                .saturating_add(entry.key.len())
+                .saturating_add(entry.prefix.len())
+                .saturating_add(entry.duplicate.len())
+                .saturating_add(std::mem::size_of::<Entry>());
+            if size > MAX_SCAN {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
             if entries.get(entry.key.as_str()).map_err(storage)?.is_none()
                 || !remove.insert(entry.key)
             {
@@ -390,15 +406,25 @@ pub(crate) fn prepare_column(
         let row: Row = serde_json::from_slice(value).map_err(storage)?;
         for index in schema.indexes.iter().filter(|index| index.is_regular()) {
             check_cancel(cancel)?;
+            count += 1;
+            if count > MAX_WRITE_ENTRIES {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
             let entry = entry(table, index, schema, key, &row)?;
-            size = size.saturating_add(entry.key.len());
+            size = size
+                .saturating_add(entry.key.len())
+                .saturating_add(entry.prefix.len())
+                .saturating_add(entry.duplicate.len())
+                .saturating_add(std::mem::size_of::<Entry>());
+            if size > MAX_SCAN {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
             add.push(entry);
         }
-    }
-    if size > MAX_SCAN || add.len().saturating_add(remove.len()) > MAX_WRITE_ENTRIES {
-        return Err(Error::resource(
-            "secondary index write exceeds local-alpha budget",
-        ));
     }
     let mut keys = HashSet::new();
     let mut unique = HashSet::new();
