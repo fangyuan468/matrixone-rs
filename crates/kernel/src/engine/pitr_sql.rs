@@ -420,7 +420,7 @@ pub(super) fn execute(
     let (tx, _permit) = session.engine.write_with_policy(
         session.isolation,
         &session.cancel,
-        session.lock_wait_timeout,
+        session.statement_write_timeout(None),
     )?;
     let temporary = session
         .temporary

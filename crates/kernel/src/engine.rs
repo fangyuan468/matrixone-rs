@@ -85,7 +85,6 @@ impl TransactionIsolation {
     }
 }
 
-const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 31_536_000;
 const DEFAULT_ROCKSDB_CACHE_MIB: usize = 8;
 const MAX_ROCKSDB_CACHE_MIB: usize = 256;
 const MIB: usize = 1024 * 1024;
@@ -136,6 +135,8 @@ pub struct Engine {
     db: Arc<Database>,
     sequences: Sequences,
     default_isolation: TransactionIsolation,
+    default_display_isolation: TransactionIsolation,
+    service: bool,
     column_candidate: bool,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
@@ -165,6 +166,7 @@ impl Drop for Engine {
 struct WriteGate {
     shared: usize,
     paired: bool,
+    waiting_exclusive: usize,
 }
 
 struct Permit {
@@ -214,7 +216,162 @@ enum Transaction {
         tx: ReadTransaction,
         write_epoch: u64,
     },
+    Staged(StagedWriteTxn),
     Write(Box<WriteTransaction>),
+}
+
+struct StagedWriteTxn {
+    snapshot: ReadTransaction,
+    writes: Arc<crate::rocks::sql_writes::SqlWrites>,
+    statement: Option<StagedStatement>,
+    savepoints: Vec<StagedSavepoint>,
+}
+
+struct StagedStatement {
+    undo: usize,
+    locks: usize,
+}
+
+struct StagedSavepoint {
+    name: String,
+    undo: usize,
+}
+
+impl StagedWriteTxn {
+    fn replay_into(&self, tx: &WriteTransaction, cancel: &AtomicBool) -> Result<()> {
+        use crate::rocks::sql_writes::ColumnValue;
+        let (kv, columns, bindings) = self.writes.snapshot_state();
+        for ((tenant, name), binding) in bindings {
+            check_cancel(cancel)?;
+            let view = View::Write(tx, tenant, None);
+            let _access = view.column_access();
+            let schema = view.schema(&name)?;
+            let column = view.column_table(&name)?;
+            let index = column
+                .map(|(_, schema)| crate::storage::column_primary_index(&schema))
+                .transpose()?;
+            if schema.id != Some(binding.table_id) || index != binding.column_primary_index {
+                return Err(Error::new(
+                    20619,
+                    "HY000",
+                    "table identity changed during transaction",
+                ));
+            }
+        }
+        if !columns.is_empty() {
+            let read =
+                crate::storage::column_mvcc::ReadView::borrow_snapshot(tx.column_read_snapshot())
+                    .map_err(storage)?;
+            for (key, delta) in &columns {
+                check_cancel(cancel)?;
+                let found = crate::storage::column_layout::lookup(
+                    &read,
+                    key.tenant,
+                    key.table,
+                    key.primary_index,
+                    &key.sort_key,
+                    100_000,
+                    crate::types::MAX_SCAN,
+                )
+                .map_err(storage)?;
+                if found != delta.origin.map(|origin| (origin.row_id, origin.begin_seq)) {
+                    return Err(Error::new(
+                        20619,
+                        "HY000",
+                        "column row changed during transaction",
+                    ));
+                }
+            }
+        }
+        let count = columns
+            .iter()
+            .filter(|(_, delta)| matches!(delta.current, Some(ColumnValue::Insert(_))))
+            .count();
+        let mut ids = if count == 0 {
+            None
+        } else {
+            Some(crate::object_ids::reserve_column_ids_in(
+                tx,
+                crate::object_ids::ColumnIdKind::Row,
+                count as u64,
+            )?)
+        };
+        for (key, delta) in columns {
+            check_cancel(cancel)?;
+            let row = match &delta.current {
+                Some(ColumnValue::KeepIdentity(value) | ColumnValue::Insert(value)) => {
+                    Some(serde_json::from_slice(value.bytes()).map_err(storage)?)
+                }
+                None => None,
+            };
+            if let Some(origin) = delta.origin {
+                let keep = matches!(delta.current, Some(ColumnValue::KeepIdentity(_)));
+                tx.stage_column_row(
+                    key.tenant,
+                    key.table,
+                    key.primary_index,
+                    crate::rocks::ColumnRowMutation {
+                        row_id: origin.row_id,
+                        expected: Some(origin.begin_seq),
+                        sort_key: key.sort_key.to_vec(),
+                        row: if keep { row.clone() } else { None },
+                    },
+                )
+                .map_err(storage)?;
+            }
+            if matches!(delta.current, Some(ColumnValue::Insert(_))) {
+                tx.stage_column_row(
+                    key.tenant,
+                    key.table,
+                    key.primary_index,
+                    crate::rocks::ColumnRowMutation {
+                        row_id: ids
+                            .as_mut()
+                            .and_then(Iterator::next)
+                            .ok_or_else(|| storage("missing reserved row identity"))?,
+                        expected: None,
+                        sort_key: key.sort_key.to_vec(),
+                        row,
+                    },
+                )
+                .map_err(storage)?;
+            } else if delta.origin.is_none() && row.is_some() {
+                return Err(storage("column update missing original identity"));
+            }
+        }
+        let mut rows = tx.open_table(ROWS).map_err(storage)?;
+        let mut entries = tx
+            .open_table(crate::storage::SECONDARY_ENTRIES)
+            .map_err(storage)?;
+        for (key, value) in kv {
+            check_cancel(cancel)?;
+            if let Some(key) = key.strip_prefix(b"\x01rows_v1\0") {
+                let key = std::str::from_utf8(key).map_err(storage)?;
+                match value {
+                    Some(v) => {
+                        rows.insert(key, v.bytes()).map_err(storage)?;
+                    }
+                    None => {
+                        rows.remove(key).map_err(storage)?;
+                    }
+                }
+            } else if let Some(key) = key.strip_prefix(b"\x01secondary_indexes_v1\0") {
+                let key = std::str::from_utf8(key).map_err(storage)?;
+                match value {
+                    Some(v) if v.bytes().len() == 1 => {
+                        entries.insert(key, v.bytes()[0]).map_err(storage)?;
+                    }
+                    None => {
+                        entries.remove(key).map_err(storage)?;
+                    }
+                    _ => return Err(storage("invalid secondary index value")),
+                }
+            } else {
+                return Err(storage("invalid SQL workspace table"));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Session {
@@ -238,7 +395,7 @@ pub struct Session {
     privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
     transaction: Option<Transaction>,
-    transaction_read_only: bool,
+    session_transaction_read_only: bool,
     logical_savepoints: Vec<String>,
     temporary: Option<temporary::Temporary>,
     dropped_databases: Vec<(u64, String)>,
@@ -246,10 +403,12 @@ pub struct Session {
     logical: Option<Arc<row_locks::Transaction>>,
     autocommit: bool,
     isolation: TransactionIsolation,
+    display_isolation: TransactionIsolation,
     sql_mode: String,
     character_set_results: String,
     auto_increment_offset: u64,
     lock_wait_timeout: u64,
+    statement_deadline: Option<Instant>,
     pub cancel: Arc<AtomicBool>,
     last_insert_id: u64,
     sql_prepared: BTreeMap<String, (String, usize, String)>,
@@ -263,7 +422,27 @@ impl Engine {
         self.ready_ingress.opt_in.store(enabled, Ordering::Release);
     }
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.logical_locks.wake_with_flag(&self.stopped);
+        let _gate = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.write_available.notify_all();
+        drop(_gate);
+        self.db.wake_sql_writers();
+        self.ready_ingress.wake();
+    }
+
+    /// Cancel an in-flight session and wake logical lock waiters without taking its mutex.
+    pub fn cancel(&self, cancelled: &AtomicBool) {
+        self.logical_locks.wake_with_flag(cancelled);
+        let _gate = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.write_available.notify_all();
+        drop(_gate);
+        self.db.wake_sql_writers();
         self.ready_ingress.wake();
     }
     pub fn open(path: &Path) -> Result<Arc<Self>> {
@@ -444,7 +623,13 @@ impl Engine {
         let engine = Arc::new(Self {
             db,
             sequences,
-            default_isolation,
+            default_isolation: if service {
+                TransactionIsolation::ReadCommitted
+            } else {
+                default_isolation
+            },
+            default_display_isolation: default_isolation,
+            service,
             column_candidate,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
@@ -491,7 +676,7 @@ impl Engine {
             privilege_cache_hits: std::cell::Cell::new(0),
             database: "default".into(),
             transaction: None,
-            transaction_read_only: false,
+            session_transaction_read_only: false,
             logical_savepoints: Vec::new(),
             temporary: None,
             dropped_databases: Vec::new(),
@@ -499,10 +684,12 @@ impl Engine {
             logical: None,
             autocommit: true,
             isolation: self.default_isolation,
+            display_isolation: self.default_display_isolation,
             sql_mode: crate::variables::DEFAULT_SQL_MODE.into(),
             character_set_results: "utf8mb4".into(),
             auto_increment_offset: 1,
-            lock_wait_timeout: DEFAULT_LOCK_WAIT_TIMEOUT,
+            lock_wait_timeout: crate::variables::DEFAULT_LOCK_WAIT_TIMEOUT,
+            statement_deadline: None,
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
             sql_prepared: BTreeMap::new(),
@@ -518,7 +705,7 @@ impl Engine {
         }
         let result = self.create_tenant_namespace_inner(tenant);
         if result.as_ref().is_err_and(|error| error.fatal) {
-            self.stopped.store(true, Ordering::Release);
+            self.stop();
         }
         result
     }
@@ -606,7 +793,7 @@ impl Engine {
         self.write_with_policy(
             self.default_isolation,
             &AtomicBool::new(false),
-            DEFAULT_LOCK_WAIT_TIMEOUT,
+            Duration::from_secs(crate::variables::DEFAULT_LOCK_WAIT_TIMEOUT),
         )
     }
 
@@ -614,30 +801,38 @@ impl Engine {
         self: &Arc<Self>,
         isolation: TransactionIsolation,
         cancel: &AtomicBool,
-        timeout_seconds: u64,
+        timeout: Duration,
     ) -> Result<(WriteTransaction, Permit)> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| storage("lock deadline overflow"))?;
         let logical = {
             let transaction = Arc::new(self.logical_locks.transaction()?);
             transaction.acquire(
                 row_locks::Lock::Exclusive,
                 cancel,
                 Some(&self.stopped),
-                Duration::from_secs(timeout_seconds),
+                deadline.saturating_duration_since(Instant::now()),
                 isolation == TransactionIsolation::Snapshot,
             )?;
             transaction
         };
         match isolation {
-            TransactionIsolation::ReadCommitted => {
-                self.write_wait(cancel, Duration::from_secs(timeout_seconds), logical, false)
-            }
-            TransactionIsolation::Snapshot => self.write_nowait(logical),
+            TransactionIsolation::ReadCommitted => self.write_wait(
+                cancel,
+                deadline.saturating_duration_since(Instant::now()),
+                logical,
+                false,
+            ),
+            TransactionIsolation::Snapshot => self.write_nowait(logical, cancel, deadline),
         }
     }
 
     fn write_nowait(
         self: &Arc<Self>,
         logical: Arc<row_locks::Transaction>,
+        cancel: &AtomicBool,
+        deadline: Instant,
     ) -> Result<(WriteTransaction, Permit)> {
         let gate = self
             .write_gate
@@ -663,7 +858,7 @@ impl Engine {
         let _ = self
             .cache_epoch
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
-        self.open_write(logical, false)
+        self.open_write(logical, false, cancel, deadline)
     }
 
     fn write_wait(
@@ -674,16 +869,27 @@ impl Engine {
         shared: bool,
     ) -> Result<(WriteTransaction, Permit)> {
         let started = Instant::now();
+        let deadline = started
+            .checked_add(timeout)
+            .ok_or_else(|| storage("lock deadline overflow"))?;
         let mut gate = self
             .write_gate
             .lock()
             .map_err(|_| storage("write gate lock poisoned"))?;
-        loop {
-            check_cancel(cancel)?;
-            if self.stopped.load(Ordering::Acquire) {
-                return Err(storage("engine stopped; reopen after storage failure"));
+        if !shared {
+            gate.waiting_exclusive += 1;
+        }
+        let admitted = loop {
+            if let Err(error) = check_cancel(cancel).and_then(|()| check_cancel(&self.stopped)) {
+                break Err(error);
             }
-            if !self.writing.load(Ordering::Acquire) && !gate.paired && (shared || gate.shared == 0)
+            if !self.writing.load(Ordering::Acquire)
+                && !gate.paired
+                && if shared {
+                    gate.waiting_exclusive == 0
+                } else {
+                    gate.shared == 0
+                }
             {
                 let first = gate.shared == 0;
                 if shared {
@@ -696,51 +902,72 @@ impl Engine {
                         self.cache_epoch
                             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
                 }
-                drop(gate);
-                return self.open_write(logical, shared);
+                break Ok(());
             }
             let elapsed = started.elapsed();
             if elapsed >= timeout {
-                return Err(Error::new(
+                break Err(Error::new(
                     1205,
                     "HY000",
                     "Lock wait timeout exceeded; try restarting transaction",
                 ));
             }
             let slice = (timeout - elapsed).min(Duration::from_millis(10));
-            let (next, _) = self
-                .write_available
-                .wait_timeout(gate, slice)
-                .map_err(|_| storage("write gate lock poisoned"))?;
-            gate = next;
+            match self.write_available.wait_timeout(gate, slice) {
+                Ok((next, _)) => gate = next,
+                Err(poisoned) => {
+                    gate = poisoned.into_inner().0;
+                    break Err(storage("write gate lock poisoned"));
+                }
+            }
+        };
+        if !shared {
+            gate.waiting_exclusive -= 1;
+            self.write_available.notify_all();
         }
+        drop(gate);
+        admitted?;
+        self.open_write(logical, shared, cancel, deadline)
     }
 
-    fn write_transaction(&self) -> Result<WriteTransaction> {
-        let tx = self.db.begin_write().map_err(storage)?;
-        Ok(tx)
-    }
-
-    fn open_write_transaction(&self) -> Result<WriteTransaction> {
-        self.write_transaction()
+    fn open_write_transaction(
+        &self,
+        shared: bool,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<WriteTransaction> {
+        match self
+            .db
+            .begin_sql_write(shared, deadline, cancel, &self.stopped)
+        {
+            Ok(Some(tx)) => Ok(tx),
+            Ok(None) => Err(Error::new(
+                1205,
+                "HY000",
+                "Lock wait timeout exceeded; try restarting transaction",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                Err(Error::new(1317, "70100", "query interrupted"))
+            }
+            Err(error) => Err(storage(error)),
+        }
     }
 
     fn open_write(
         self: &Arc<Self>,
         logical: Arc<row_locks::Transaction>,
         shared: bool,
+        cancel: &AtomicBool,
+        deadline: Instant,
     ) -> Result<(WriteTransaction, Permit)> {
-        let permit = Permit {
+        let mut permit = Permit {
             engine: self.clone(),
             shared,
-            may_publish: true,
+            may_publish: false,
             _logical: logical,
         };
-        let tx = if shared {
-            self.db.begin_shared_write().map_err(storage)?
-        } else {
-            self.write_transaction()?
-        };
+        let tx = self.open_write_transaction(shared, cancel, deadline)?;
+        permit.may_publish = true;
         #[cfg(test)]
         TEST_LAST_WRITE_SHARED.with(|value| value.set(Some(shared)));
         Ok((tx, permit))
@@ -1096,7 +1323,6 @@ fn execute_persistent_write(
 #[cfg(test)]
 thread_local! {
     static FAIL_COLUMN_SQL_BEFORE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAIL_COLUMN_SQL_AFTER_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TEST_SQL_STAGING: std::cell::RefCell<Option<TestSqlStagingHook>> = const { std::cell::RefCell::new(None) };
     static TEST_SQL_GROUP: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<TestSqlGroupItem>>> = const { std::cell::RefCell::new(None) };
     static TEST_SQL_BEFORE_WRITE: std::cell::RefCell<Option<TestSqlBeforeWrite>> = const { std::cell::RefCell::new(None) };
@@ -1171,9 +1397,17 @@ fn commit_sql_write(
                 std::thread::park();
             }
         }
-        return tx
-            .commit()
-            .map_err(|e| storage(format!("commit outcome unknown: {e}")));
+        return match tx.with_commit_lock(WriteTransaction::commit_locked_typed) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(crate::rocks::CommitFailure::Rejected(error))) | Err(error) => Err(Error::new(
+                1105,
+                "HY000",
+                format!("commit rejected: {error}"),
+            )),
+            Ok(Err(crate::rocks::CommitFailure::Unknown(error))) => {
+                Err(storage(format!("commit outcome unknown: {error}")))
+            }
+        };
     }
     // A lone slot remains reversible before rendezvous. Private fragments or
     // multiple staged rows are ordinary writes, not storage corruption.
@@ -1242,19 +1476,6 @@ fn commit_sql_write(
         None,
         apply_sql_column_rows,
     );
-    #[cfg(test)]
-    let outcome = if FAIL_COLUMN_SQL_AFTER_COMMIT.with(|armed| armed.replace(false)) {
-        match outcome {
-            crate::storage::column_mvcc::CommitOutcome::Committed(_) => {
-                crate::storage::column_mvcc::CommitOutcome::Unknown(std::io::Error::other(
-                    "injected lost commit acknowledgement",
-                ))
-            }
-            outcome => outcome,
-        }
-    } else {
-        outcome
-    };
     match outcome {
         crate::storage::column_mvcc::CommitOutcome::Committed(_) => Ok(()),
         crate::storage::column_mvcc::CommitOutcome::Rejected(error) => Err(Error::new(
@@ -1273,7 +1494,7 @@ impl Session {
     pub(crate) fn test_write_view(&self) -> Option<View<'_>> {
         match self.transaction.as_ref()? {
             Transaction::Write(tx) => Some(View::Write(tx, self.tenant, None)),
-            Transaction::Snapshot { .. } => None,
+            Transaction::Snapshot { .. } | Transaction::Staged(_) => None,
         }
     }
 
@@ -1291,6 +1512,12 @@ impl Session {
         };
         if !source.local {
             return Ok(None);
+        }
+        if matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.savepoints.is_empty())
+        {
+            return Err(Error::unsupported(
+                "native transaction promotion with active savepoints",
+            ));
         }
         self.execute(sql, &[], true)?;
         Ok(Some(source.path))
@@ -1319,6 +1546,8 @@ impl Session {
             ));
         }
         let query_id = self.begin_query_result()?;
+        self.statement_deadline =
+            Instant::now().checked_add(Duration::from_secs(self.lock_wait_timeout));
         let _query_telemetry = crate::batch::QueryTelemetry::start(&query_id);
         let mut result = self
             .execute_inner(sql, params, prepare)
@@ -1341,9 +1570,27 @@ impl Session {
         {
             result = Err(storage(format!("statement checkpoint failed: {error}")));
         }
+        if let Some(Transaction::Staged(staged)) = &mut self.transaction
+            && let Some(statement) = staged.statement.take()
+        {
+            if result.is_err() {
+                staged.writes.rollback_to(statement.undo);
+                if let Some(logical) = &self.logical {
+                    logical.rollback_to(statement.locks);
+                }
+            } else if staged.savepoints.is_empty() {
+                staged.writes.discard_undo();
+            }
+        }
+        if result.as_ref().is_err_and(|e| e.code == 20701)
+            && let Err(error) = self.finish_transaction(false)
+        {
+            result = Err(error);
+        }
         self.finish_query_result(query_id.clone());
+        self.statement_deadline = None;
         if result.as_ref().is_err_and(|e| e.fatal) {
-            self.engine.stopped.store(true, Ordering::Release);
+            self.engine.stop();
             self.transaction.take();
             self.permit.take();
             self.logical.take();
@@ -1470,6 +1717,7 @@ impl Session {
             && self.temporary.is_none()
         {
             if !self.logical_savepoints.is_empty()
+                || matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.savepoints.is_empty())
                 || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints())
             {
                 return Err(Error::unsupported(
@@ -1601,6 +1849,7 @@ impl Session {
                 temporary::target(&command, &view, &self.database)
             })?;
             if (!self.logical_savepoints.is_empty()
+                || matches!(&self.transaction, Some(Transaction::Staged(staged)) if !staged.savepoints.is_empty())
                 || matches!(&self.transaction, Some(Transaction::Write(tx)) if tx.has_sql_savepoints()))
                 && (temporary
                     || !matches!(
@@ -1641,7 +1890,16 @@ impl Session {
                     }
                 }
             }
+            if !prepare && temporary && matches!(self.transaction, Some(Transaction::Staged(_))) {
+                self.promote_staged_exclusive()?;
+                self.ensure_write_transaction(false)?;
+            }
             if !prepare && !temporary {
+                let staged_dml = matches!(self.transaction, Some(Transaction::Staged(_)))
+                    && self.supports_staged_dml(&command)?;
+                if matches!(self.transaction, Some(Transaction::Staged(_))) && !staged_dml {
+                    self.promote_staged_exclusive()?;
+                }
                 if self.isolation == TransactionIsolation::ReadCommitted {
                     if self.engine.ready_ingress.enabled()
                         && self.engine.db.is_persistent()
@@ -1658,7 +1916,7 @@ impl Session {
                             sql.len(),
                             self.cancel.clone(),
                             &self.engine.stopped,
-                            Duration::from_secs(self.lock_wait_timeout),
+                            self.statement_write_timeout(None),
                         )?;
                     }
                     if let Some(ticket) = &ready_ticket {
@@ -1677,7 +1935,9 @@ impl Session {
                         }
                     }
                 }
-                self.ensure_write_transaction(statement_shared)?;
+                if !staged_dml {
+                    self.ensure_write_transaction(statement_shared)?;
+                }
             }
             Some(temporary)
         } else {
@@ -1697,11 +1957,10 @@ impl Session {
             self.begin_transaction(false)?;
         }
         let lock_result = if select_lock && self.isolation == TransactionIsolation::ReadCommitted {
-            self.ensure_transaction_writable().and_then(|()| {
-                let (logical, _) = self.acquire_sql_lock(&command, false, None)?;
-                self.logical = Some(logical);
-                Ok(())
-            })
+            self.acquire_sql_lock(&command, false, None)
+                .map(|(logical, _)| {
+                    self.logical = Some(logical);
+                })
         } else if select_lock {
             self.ensure_select_lock()
         } else {
@@ -1739,7 +1998,8 @@ impl Session {
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
-            transaction_isolation: self.isolation.name(),
+            transaction_isolation: self.display_isolation.name(),
+            transaction_read_only: self.session_transaction_read_only,
             sql_mode: &self.sql_mode,
             character_set_results: &self.character_set_results,
             auto_increment_offset: self.auto_increment_offset,
@@ -1821,13 +2081,31 @@ impl Session {
                         "transaction commands cannot be prepared",
                     ));
                 }
-                if self.engine.column_candidate && self.transaction.is_some() {
+                if (self.engine.column_candidate
+                    || matches!(self.transaction, Some(Transaction::Staged(_))))
+                    && self.transaction.is_some()
+                {
                     if self.temporary.is_some() || !self.dropped_databases.is_empty() {
                         return Err(Error::unsupported(
                             "column savepoints do not support temporary tables or database drops",
                         ));
                     }
-                    if let Some(Transaction::Write(tx)) = &self.transaction {
+                    if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                        if let Some(index) = staged
+                            .savepoints
+                            .iter()
+                            .position(|point| point.name == name)
+                        {
+                            staged.savepoints.truncate(index);
+                        }
+                        if staged.savepoints.len() >= 1024 {
+                            return Err(Error::resource("savepoint limit exceeded"));
+                        }
+                        staged.savepoints.push(StagedSavepoint {
+                            name,
+                            undo: staged.writes.checkpoint(),
+                        });
+                    } else if let Some(Transaction::Write(tx)) = &self.transaction {
                         tx.end_statement(false).map_err(storage)?;
                         tx.sql_savepoint(name).map_err(|error| {
                             if error.kind() == std::io::ErrorKind::OutOfMemory {
@@ -1860,7 +2138,9 @@ impl Session {
                     ));
                 }
                 let rollback = matches!(command, crate::sql::Command::RollbackTo(_));
-                if !self.engine.column_candidate {
+                if !self.engine.column_candidate
+                    && !matches!(self.transaction, Some(Transaction::Staged(_)))
+                {
                     if rollback {
                         return Err(Error::unsupported(
                             "ROLLBACK TO SAVEPOINT is not implemented",
@@ -1868,7 +2148,24 @@ impl Session {
                     }
                     Ok(Reply::default())
                 } else {
-                    let found = if let Some(Transaction::Write(tx)) = &self.transaction {
+                    let found = if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+                        if let Some(index) = staged
+                            .savepoints
+                            .iter()
+                            .rposition(|point| point.name == *name)
+                        {
+                            if rollback {
+                                staged.writes.rollback_to(staged.savepoints[index].undo);
+                            }
+                            staged.savepoints.truncate(index + usize::from(rollback));
+                            if staged.savepoints.is_empty() {
+                                staged.writes.discard_undo();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else if let Some(Transaction::Write(tx)) = &self.transaction {
                         if rollback {
                             tx.sql_rollback_to(name)
                         } else {
@@ -2458,6 +2755,41 @@ impl Session {
                             .expect("temporary create initializes session storage")
                             .write(command, selected_rows, &view, context, &versions)
                     })
+                } else if let Some(Transaction::Staged(staged)) = &self.transaction {
+                    let temporary = self
+                        .temporary
+                        .as_ref()
+                        .map(temporary::Temporary::read)
+                        .transpose()?;
+                    let view = View::Read(&staged.snapshot, self.tenant, temporary.as_ref());
+                    if let Some(principal) = &self.principal {
+                        roles::check(&view, principal, false, self.secondary_roles, &self.cancel)?;
+                        roles::authorize(
+                            &view,
+                            principal,
+                            &command,
+                            &self.database,
+                            self.secondary_roles,
+                            &self.cancel,
+                        )?;
+                    }
+                    self.check_ctes(&cte_checks, &view, context, false)?;
+                    let subqueries = subquery::Execution::new(self, &view, context);
+                    let context = EvalContext {
+                        subqueries: Some(&subqueries),
+                        ..context
+                    };
+                    let creator = view_creator(&command, &view, self.principal.as_ref())?;
+                    let _access = view.column_access();
+                    crate::write::execute_staged(
+                        command,
+                        &staged.snapshot,
+                        &view,
+                        context,
+                        &self.cancel,
+                        &self.engine.sequences,
+                        &creator,
+                    )
                 } else if self.transaction.is_some() {
                     'transactional_write: {
                         let Some(Transaction::Write(tx)) = &self.transaction else {
@@ -2607,7 +2939,7 @@ impl Session {
                             let (tx, permit) = self.engine.write_with_policy(
                                 self.isolation,
                                 &self.cancel,
-                                self.lock_wait_timeout,
+                                self.statement_write_timeout(None),
                             )?;
                             (tx, permit, None)
                         };
@@ -2884,7 +3216,7 @@ impl Session {
                         .transpose()?;
                         drop(_ddl_access);
                         drop(_view_access);
-                        commit_sql_write(
+                        if let Err(error) = commit_sql_write(
                             tx,
                             pair_seal.map(|seal| {
                                 (
@@ -2893,7 +3225,12 @@ impl Session {
                                     seal,
                                 )
                             }),
-                        )?;
+                        ) {
+                            if error.fatal {
+                                self.engine.stop();
+                            }
+                            return Err(error);
+                        }
                         if is_pair_member {
                             ready_ticket
                                 .as_mut()
@@ -3057,6 +3394,15 @@ impl Session {
                 }
                 f(view, None)
             }
+            Some(Transaction::Staged(staged)) => {
+                let view = View::Read(&staged.snapshot, self.tenant, temporary.as_ref());
+                drop(versions);
+                view.check_tenant()?;
+                if let Some(principal) = &self.principal {
+                    roles::check(&view, principal, false, false, &self.cancel)?;
+                }
+                f(view, None)
+            }
             Some(Transaction::Write(tx)) => {
                 let view = View::Write(tx, self.tenant, temporary.as_ref());
                 drop(versions);
@@ -3084,7 +3430,10 @@ impl Session {
     }
 
     fn check_session_identity(&self) -> Result<()> {
-        if matches!(self.transaction, Some(Transaction::Snapshot { .. })) {
+        if matches!(
+            self.transaction,
+            Some(Transaction::Snapshot { .. } | Transaction::Staged(_))
+        ) {
             // Data reads retain the transaction snapshot. Authentication and
             // tenant revocation still use the latest committed identity.
             let tx = self.engine.db.begin_read().map_err(storage)?;
@@ -3099,6 +3448,12 @@ impl Session {
     }
 
     fn refresh_read_committed_snapshot(&mut self) -> Result<()> {
+        if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+            let tx = self.engine.db.begin_read().map_err(storage)?;
+            View::Read(&tx, self.tenant, None).check_tenant()?;
+            staged.snapshot = tx.with_sql_writes(staged.writes.clone());
+            return Ok(());
+        }
         if self.isolation == TransactionIsolation::ReadCommitted
             && let Some(Transaction::Write(tx)) = &mut self.transaction
         {
@@ -3117,7 +3472,7 @@ impl Session {
         Ok(())
     }
 
-    fn begin_transaction(&mut self, read_only: bool) -> Result<()> {
+    fn begin_transaction(&mut self, _read_only: bool) -> Result<()> {
         // Reading the epoch before creating the snapshot is conservative: a
         // concurrent finish can cause a retry, but can never be missed by the
         // later write upgrade.
@@ -3127,21 +3482,18 @@ impl Session {
         if let Some(temporary) = &mut self.temporary {
             temporary.begin()?;
         }
-        self.transaction = Some(Transaction::Snapshot { tx, write_epoch });
-        self.transaction_read_only = read_only;
-        Ok(())
-    }
-
-    fn ensure_transaction_writable(&self) -> Result<()> {
-        if self.transaction_read_only {
-            Err(Error::new(
-                1792,
-                "25006",
-                "Cannot execute statement in a READ ONLY transaction.",
-            ))
+        self.transaction = Some(if self.isolation == TransactionIsolation::ReadCommitted {
+            let writes = Arc::new(crate::rocks::sql_writes::SqlWrites::default());
+            Transaction::Staged(StagedWriteTxn {
+                snapshot: tx.with_sql_writes(writes.clone()),
+                writes,
+                statement: None,
+                savepoints: Vec::new(),
+            })
         } else {
-            Ok(())
-        }
+            Transaction::Snapshot { tx, write_epoch }
+        });
+        Ok(())
     }
 
     fn ready_pair_write(
@@ -3173,10 +3525,138 @@ impl Session {
     }
 
     fn statement_write_timeout(&self, ticket: Option<&ready_ingress::Ticket>) -> Duration {
-        ticket.map_or_else(
+        let remaining = self.statement_deadline.map_or_else(
             || Duration::from_secs(self.lock_wait_timeout),
-            ready_ingress::Ticket::remaining,
-        )
+            |deadline| deadline.saturating_duration_since(Instant::now()),
+        );
+        ticket.map_or(remaining, |ticket| remaining.min(ticket.remaining()))
+    }
+
+    fn supports_staged_dml(&self, command: &crate::sql::Command) -> Result<bool> {
+        use sqlparser::ast::{FromTable, SetExpr, Statement};
+        let relation = match command {
+            crate::sql::Command::Insert(insert, _)
+                if !insert.ignore
+                    && insert.on.is_none()
+                    && !insert.replace_into
+                    && insert
+                        .source
+                        .as_ref()
+                        .is_some_and(|query| matches!(query.body.as_ref(), SetExpr::Values(_))) =>
+            {
+                &insert.table_name
+            }
+            crate::sql::Command::Update(statement, _, _, _)
+                if !crate::sql::projected_update(command) =>
+            {
+                let Statement::Update {
+                    table, from: None, ..
+                } = statement.as_ref()
+                else {
+                    return Ok(false);
+                };
+                let Ok(relation) = crate::sql::relation(table) else {
+                    return Ok(false);
+                };
+                relation
+            }
+            crate::sql::Command::Delete(delete, _) => {
+                let FromTable::WithFromKeyword(from) = &delete.from else {
+                    return Ok(false);
+                };
+                let [table] = from.as_slice() else {
+                    return Ok(false);
+                };
+                if !delete.tables.is_empty() || delete.using.is_some() || delete.returning.is_some()
+                {
+                    return Ok(false);
+                }
+                let Ok(relation) = crate::sql::relation(table) else {
+                    return Ok(false);
+                };
+                relation
+            }
+            _ => return Ok(false),
+        };
+        let name = crate::schema::table_name(relation, &self.database)?;
+        self.with_view(|view| {
+            let _access = view.column_access();
+            let schema = view.schema(&name)?;
+            Ok(!schema.view
+                && !schema.primary.is_empty()
+                && schema.foreign_keys.is_empty()
+                && crate::foreign_keys::dependents(&view, &name)?.is_empty()
+                && schema.indexes.iter().all(|index| index.is_regular())
+                && view.temporary(&name)?.is_none()
+                && view.read_key(&name)? == view.key(&name))
+        })
+    }
+
+    fn staged_statement_checkpoint(&mut self) -> Result<()> {
+        if let Some(Transaction::Staged(staged)) = &mut self.transaction {
+            assert!(
+                self.permit.is_none(),
+                "staged logical wait holds native permit"
+            );
+            if staged.statement.is_none() {
+                staged.statement = Some(StagedStatement {
+                    undo: staged.writes.checkpoint(),
+                    locks: self
+                        .logical
+                        .as_ref()
+                        .map(|logical| logical.checkpoint())
+                        .transpose()?
+                        .unwrap_or(0),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn promote_staged_exclusive(&mut self) -> Result<()> {
+        let Some(Transaction::Staged(staged)) = &self.transaction else {
+            return Ok(());
+        };
+        if !staged.savepoints.is_empty() {
+            return Err(Error::unsupported(
+                "native transaction promotion with active savepoints",
+            ));
+        }
+        self.staged_statement_checkpoint()?;
+        let checkpoint = self
+            .logical
+            .as_ref()
+            .map(|logical| logical.checkpoint())
+            .transpose()?
+            .unwrap_or(0);
+        let logical = self.acquire_logical_lock(
+            row_locks::Lock::Exclusive,
+            self.statement_write_timeout(None),
+        )?;
+        let result = (|| {
+            self.refresh_read_committed_snapshot()?;
+            let (permit, tx) = {
+                let (tx, permit) = self.engine.write_wait(
+                    &self.cancel,
+                    self.statement_write_timeout(None),
+                    logical.clone(),
+                    false,
+                )?;
+                (permit, tx)
+            };
+            let Some(Transaction::Staged(staged)) = &self.transaction else {
+                unreachable!()
+            };
+            staged.replay_into(&tx, &self.cancel)?;
+            self.transaction = Some(Transaction::Write(Box::new(tx)));
+            self.permit = Some(permit);
+            self.logical = Some(logical.clone());
+            Ok(())
+        })();
+        if result.is_err() {
+            logical.rollback_to(checkpoint);
+        }
+        result
     }
 
     fn acquire_sql_lock(
@@ -3185,7 +3665,7 @@ impl Session {
         for_write: bool,
         ticket: Option<&ready_ingress::Ticket>,
     ) -> Result<(Arc<row_locks::Transaction>, bool)> {
-        self.ensure_transaction_writable()?;
+        self.staged_statement_checkpoint()?;
         let candidate = row_lock_sql::candidate(self, command)?;
         let timeout = self.statement_write_timeout(ticket);
         let shared = candidate.as_ref().is_some_and(|value| value.shared_write);
@@ -3198,44 +3678,57 @@ impl Session {
                 .as_ref()
                 .map_or(row_locks::Lock::Exclusive, |value| value.lock.clone())
         };
+        let checkpoint = self
+            .logical
+            .as_ref()
+            .map(|logical| logical.checkpoint())
+            .transpose()?
+            .unwrap_or(0);
         let logical = self.acquire_logical_lock(lock, timeout)?;
-        // MO advances RC snapshots after lock handoff. Rebind on the latest
-        // view: a concurrent DDL may have changed the identity before acquire.
-        self.refresh_read_committed_snapshot()?;
-        if let Some(key) = &candidate
-            && row_lock_sql::candidate(self, command)?.as_ref() != Some(key)
-        {
-            return Err(Error::new(
-                1205,
-                "HY000",
-                "table definition changed while acquiring lock; retry transaction",
-            ));
-        }
-        if let Some(candidate) = &candidate {
-            for lock in &candidate.index_locks {
-                // Once a transaction can own a native write lease, never
-                // wait while holding its earlier row or index locks.
-                logical.acquire(
-                    lock.clone(),
-                    &self.cancel,
-                    Some(&self.engine.stopped),
-                    Duration::from_secs(self.lock_wait_timeout),
-                    true,
-                )?;
-            }
-            if !candidate.index_locks.is_empty() {
-                self.refresh_read_committed_snapshot()?;
-                if row_lock_sql::candidate(self, command)?.as_ref() != Some(candidate) {
+        let result = (|| {
+            // MO advances RC snapshots after lock handoff. Rebind on the latest
+            // view: a concurrent DDL may have changed the identity before acquire.
+            self.refresh_read_committed_snapshot()?;
+            if let Some(initial) = &candidate {
+                let candidate = row_lock_sql::candidate(self, command)?;
+                let Some(candidate) =
+                    candidate.filter(|current| initial.same_primary_scope(current))
+                else {
                     return Err(Error::new(
                         1205,
                         "HY000",
-                        "table or row changed while acquiring index locks; retry transaction",
+                        "table definition changed while acquiring lock; retry transaction",
                     ));
+                };
+                // Existing native writers must never wait while acquiring more logical locks.
+                // Before opening a native transaction, unique keys can wait normally.
+                logical.acquire_many(
+                    &candidate.index_locks,
+                    &self.cancel,
+                    Some(&self.engine.stopped),
+                    self.statement_write_timeout(ticket),
+                    self.permit.is_some()
+                        || matches!(self.transaction, Some(Transaction::Write(_))),
+                )?;
+                if !candidate.index_locks.is_empty() {
+                    self.refresh_read_committed_snapshot()?;
+                    if row_lock_sql::candidate(self, command)?.as_ref() != Some(&candidate) {
+                        return Err(Error::new(
+                            1205,
+                            "HY000",
+                            "table or row changed while acquiring index locks; retry transaction",
+                        ));
+                    }
                 }
             }
-        }
-        if upgrade {
-            self.upgrade_shared_writer()?;
+            if upgrade {
+                self.upgrade_shared_writer()?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            logical.rollback_to(checkpoint);
+            return Err(error);
         }
         Ok((logical, shared))
     }
@@ -3245,7 +3738,6 @@ impl Session {
         lock: row_locks::Lock,
         timeout: Duration,
     ) -> Result<Arc<row_locks::Transaction>> {
-        self.ensure_transaction_writable()?;
         let logical = match &self.logical {
             Some(logical) => Arc::clone(logical),
             None => Arc::new(self.engine.logical_locks.transaction()?),
@@ -3286,18 +3778,19 @@ impl Session {
     }
 
     fn ensure_select_lock(&mut self) -> Result<()> {
-        self.ensure_transaction_writable()?;
         if self.permit.is_some() || matches!(self.transaction, Some(Transaction::Write(_))) {
             return Ok(());
         }
         let write_epoch = match &self.transaction {
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
-            Some(Transaction::Write(_)) | None => return Ok(()),
+            Some(Transaction::Staged(_)) | Some(Transaction::Write(_)) | None => return Ok(()),
         };
         #[allow(unused_mut)]
-        let (tx, mut permit) =
-            self.engine
-                .write_with_policy(self.isolation, &self.cancel, self.lock_wait_timeout)?;
+        let (tx, mut permit) = self.engine.write_with_policy(
+            self.isolation,
+            &self.cancel,
+            self.statement_write_timeout(None),
+        )?;
         {
             // This native transaction is discarded without issuing writes.
             permit.may_publish = false;
@@ -3322,25 +3815,34 @@ impl Session {
     }
 
     fn ensure_write_transaction(&mut self, shared: bool) -> Result<()> {
-        self.ensure_transaction_writable()?;
         let write_epoch = match &self.transaction {
             Some(Transaction::Write(_tx)) => {
                 _tx.begin_statement().map_err(storage)?;
                 return Ok(());
             }
             Some(Transaction::Snapshot { write_epoch, .. }) => *write_epoch,
+            Some(Transaction::Staged(_)) => {
+                return Err(storage("staged transaction requires exclusive promotion"));
+            }
             None => return Ok(()),
         };
         // Keep the permit declared before the transaction so failure drops the
         // native transaction before admitting another writer.
         let (permit, tx) = if self.permit.is_some() {
             // A preceding locking read already owns this transaction's permit.
-            (None, self.engine.open_write_transaction()?)
+            let deadline = self
+                .statement_deadline
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(self.lock_wait_timeout));
+            (
+                None,
+                self.engine
+                    .open_write_transaction(false, &self.cancel, deadline)?,
+            )
         } else {
             let (tx, permit) = if let Some(logical) = &self.logical {
                 self.engine.write_wait(
                     &self.cancel,
-                    Duration::from_secs(self.lock_wait_timeout),
+                    self.statement_write_timeout(None),
                     Arc::clone(logical),
                     shared,
                 )?
@@ -3348,7 +3850,7 @@ impl Session {
                 self.engine.write_with_policy(
                     self.isolation,
                     &self.cancel,
-                    self.lock_wait_timeout,
+                    self.statement_write_timeout(None),
                 )?
             };
             (Some(permit), tx)
@@ -3433,11 +3935,40 @@ impl Session {
                         tx.abort().map_err(storage)
                     }
                 }
+                Some(Transaction::Staged(staged)) => {
+                    if commit && !staged.writes.is_empty() {
+                        let logical = self
+                            .logical
+                            .as_ref()
+                            .ok_or_else(|| storage("staged writes without logical owner"))?
+                            .clone();
+                        let (permit, tx) = {
+                            let (tx, permit) = self.engine.write_wait(
+                                &self.cancel,
+                                self.statement_write_timeout(None),
+                                logical,
+                                false,
+                            )?;
+                            (permit, tx)
+                        };
+                        staged.replay_into(&tx, &self.cancel)?;
+                        let result = commit_sql_write(tx, None);
+                        if result.as_ref().is_err_and(|error| error.fatal) {
+                            self.engine.stop();
+                        }
+                        drop(permit);
+                        result
+                    } else {
+                        Ok(())
+                    }
+                }
                 Some(Transaction::Snapshot { .. }) | None => Ok(()),
             })();
         self.dropped_databases.clear();
         self.logical_savepoints.clear();
-        self.transaction_read_only = false;
+        if result.as_ref().is_err_and(|error| error.fatal) {
+            self.engine.stop();
+        }
         if !commit
             && result.is_ok()
             && let Some(permit) = &mut self.permit
@@ -3462,6 +3993,77 @@ std::thread_local! {
 #[cfg(test)]
 mod write_checkpoint_failure_tests {
     use super::*;
+
+    #[test]
+    fn queued_exclusive_writer_blocks_new_shared_writers() {
+        use std::sync::mpsc;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-write-gate-fairness-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let logical = Arc::new(engine.logical_locks.transaction().unwrap());
+        let (first_tx, first_permit) = engine
+            .write_wait(
+                &AtomicBool::new(false),
+                Duration::from_secs(5),
+                logical,
+                true,
+            )
+            .unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let exclusive_engine = engine.clone();
+        let exclusive = std::thread::spawn(move || {
+            let logical = Arc::new(exclusive_engine.logical_locks.transaction().unwrap());
+            let (tx, permit) = exclusive_engine
+                .write_wait(
+                    &AtomicBool::new(false),
+                    Duration::from_secs(5),
+                    logical,
+                    false,
+                )
+                .unwrap();
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            drop(tx);
+            drop(permit);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.write_gate.lock().unwrap().waiting_exclusive == 0 {
+            assert!(Instant::now() < deadline, "exclusive writer did not queue");
+            std::thread::yield_now();
+        }
+        let (shared_tx, shared_rx) = mpsc::channel();
+        let shared_engine = engine.clone();
+        let shared = std::thread::spawn(move || {
+            let logical = Arc::new(shared_engine.logical_locks.transaction().unwrap());
+            let (tx, permit) = shared_engine
+                .write_wait(
+                    &AtomicBool::new(false),
+                    Duration::from_secs(5),
+                    logical,
+                    true,
+                )
+                .unwrap();
+            shared_tx.send(()).unwrap();
+            drop(tx);
+            drop(permit);
+        });
+        assert!(shared_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(first_tx);
+        drop(first_permit);
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(shared_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        release_tx.send(()).unwrap();
+        shared_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        exclusive.join().unwrap();
+        shared.join().unwrap();
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn first_write_checkpoint_failure_preserves_snapshot_and_releases_permit() {
@@ -3531,6 +4133,70 @@ fn namespace_checkpoint(stage: &str) -> Result<()> {
 #[cfg(test)]
 mod service_initialization_tests {
     use super::*;
+
+    #[test]
+    fn native_write_admission_observes_timeout_cancel_and_stop() {
+        let path = std::env::temp_dir().join(format!("mors-sql-admission-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let native = engine.db.begin_write().unwrap();
+        let epoch = engine.write_epoch.load(Ordering::Acquire);
+        let result = engine.write_with_policy(
+            TransactionIsolation::ReadCommitted,
+            &AtomicBool::new(false),
+            Duration::from_millis(30),
+        );
+        assert_eq!(result.err().unwrap().code, 1205);
+        assert_eq!(engine.write_epoch.load(Ordering::Acquire), epoch);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (started, received) = std::sync::mpsc::channel();
+        let waiter = {
+            let engine = Arc::clone(&engine);
+            let cancel = Arc::clone(&cancel);
+            std::thread::spawn(move || {
+                started.send(()).unwrap();
+                engine
+                    .write_with_policy(
+                        TransactionIsolation::ReadCommitted,
+                        &cancel,
+                        Duration::from_secs(5),
+                    )
+                    .err()
+                    .unwrap()
+                    .code
+            })
+        };
+        received.recv().unwrap();
+        engine.cancel(&cancel);
+        assert_eq!(waiter.join().unwrap(), 1317);
+        assert_eq!(engine.write_epoch.load(Ordering::Acquire), epoch);
+        drop(native);
+        drop(engine.write().unwrap());
+
+        let native = engine.db.begin_write().unwrap();
+        let (started, received) = std::sync::mpsc::channel();
+        let waiter = {
+            let engine = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                started.send(()).unwrap();
+                engine
+                    .write_with_policy(
+                        TransactionIsolation::ReadCommitted,
+                        &AtomicBool::new(false),
+                        Duration::from_secs(5),
+                    )
+                    .err()
+                    .unwrap()
+                    .code
+            })
+        };
+        received.recv().unwrap();
+        engine.stop();
+        assert_eq!(waiter.join().unwrap(), 1317);
+        drop(native);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn service_automatic_seal_and_drop_with_writer() {

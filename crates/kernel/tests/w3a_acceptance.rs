@@ -1,0 +1,772 @@
+use mors_kernel::engine::{Cell, Engine, TransactionIsolation};
+use std::{sync::mpsc, time::Duration};
+
+#[test]
+fn staged_writes_read_indexes_and_rollback_to_savepoint() {
+    for row_store in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-w3a-workspace-{row_store}-{}",
+            std::process::id()
+        ));
+        let engine = if row_store {
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+        } else {
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+        }
+        .unwrap();
+        let mut session = engine.session();
+        for sql in [
+            "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)",
+            "INSERT INTO t VALUES(1,10),(2,20),(3,30)",
+            "BEGIN",
+            "UPDATE t SET id=id+10 WHERE id IN (1,2)",
+            "DELETE FROM t WHERE id=3",
+            "INSERT INTO t VALUES(3,33)",
+            "SAVEPOINT p",
+            "UPDATE t SET u=99 WHERE id=11",
+        ] {
+            session.execute(sql, &[], false).unwrap();
+        }
+        assert_eq!(
+            session
+                .execute("SELECT id FROM t WHERE u=99", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(11)]]
+        );
+        session.execute("ROLLBACK TO p", &[], false).unwrap();
+        assert_eq!(
+            session
+                .execute("SELECT id FROM t WHERE u=10", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(11)]]
+        );
+        let expected = vec![
+            vec![Cell::Int(3), Cell::Int(33)],
+            vec![Cell::Int(11), Cell::Int(10)],
+            vec![Cell::Int(12), Cell::Int(20)],
+        ];
+        assert_eq!(
+            session
+                .execute("SELECT id,u FROM t WHERE id>=3 ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            expected
+        );
+        session.execute("COMMIT", &[], false).unwrap();
+        assert_eq!(
+            session
+                .execute("SELECT id,u FROM t ORDER BY id", &[], false)
+                .unwrap()
+                .rows,
+            expected
+        );
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn staged_workspace_limit_rolls_back_failing_statement() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-budget-{}", std::process::id()));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut session = engine.session();
+    session
+        .execute("CREATE TABLE t(id INT PRIMARY KEY, v TEXT)", &[], false)
+        .unwrap();
+    session.execute("BEGIN", &[], false).unwrap();
+    let mut error = None;
+    for id in 0..800 {
+        if let Err(err) = session.execute(
+            &format!("INSERT INTO t VALUES({id},REPEAT('x',60000))"),
+            &[],
+            false,
+        ) {
+            error = Some((id, err));
+            break;
+        }
+    }
+    let (count, error) = error.expect("transaction workspace limit must reject the writes");
+    assert_eq!((error.code, error.state), (1037, "HY001"));
+    let reply = session
+        .execute("SELECT COUNT(*) FROM t", &[], false)
+        .unwrap();
+    assert!(reply.in_transaction);
+    assert_eq!(reply.rows, vec![vec![Cell::Int(count)]]);
+    session.execute("ROLLBACK", &[], false).unwrap();
+    assert_eq!(
+        session
+            .execute("SELECT COUNT(*) FROM t", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn promotion_rejects_active_savepoint_without_losing_writes() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-promotion-{}", std::process::id()));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut session = engine.session();
+    for sql in [
+        "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+        "BEGIN",
+        "INSERT INTO t VALUES(1,10)",
+        "SAVEPOINT p",
+    ] {
+        session.execute(sql, &[], false).unwrap();
+    }
+    assert_eq!(
+        session
+            .execute("ALTER TABLE t ADD COLUMN extra INT", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    let own = session
+        .execute("SELECT v FROM t WHERE id=1", &[], false)
+        .unwrap();
+    assert!(own.in_transaction);
+    assert_eq!(own.rows, vec![vec![Cell::Int(10)]]);
+    session.execute("RELEASE SAVEPOINT p", &[], false).unwrap();
+    session
+        .execute("ALTER TABLE t ADD COLUMN extra INT", &[], false)
+        .unwrap();
+    session.execute("COMMIT", &[], false).unwrap();
+    assert_eq!(
+        session
+            .execute("SELECT v FROM t WHERE id=1", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(10)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn rollback_to_savepoint_keeps_successful_statement_locks() {
+    let path =
+        std::env::temp_dir().join(format!("mors-w3a-savepoint-locks-{}", std::process::id()));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut a = engine.session();
+    for sql in [
+        "CREATE TABLE t(id INT PRIMARY KEY, v INT)",
+        "INSERT INTO t VALUES(1,10)",
+        "BEGIN",
+        "SAVEPOINT p",
+        "UPDATE t SET v=11 WHERE id=1",
+        "ROLLBACK TO p",
+    ] {
+        a.execute(sql, &[], false).unwrap();
+    }
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let other = engine.clone();
+    let worker = std::thread::spawn(move || {
+        let mut b = other.session();
+        b.execute("SET lock_wait_timeout=5", &[], false).unwrap();
+        started_tx.send(()).unwrap();
+        finished_tx
+            .send(b.execute("UPDATE t SET v=12 WHERE id=1", &[], false))
+            .unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        finished_rx.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    a.execute("COMMIT", &[], false).unwrap();
+    finished_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        a.execute("SELECT v FROM t WHERE id=1", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(12)]]
+    );
+    drop(a);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn service_displays_isolation_separately_from_statement_snapshots() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-isolation-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut reader = engine.session();
+    let mut writer = engine.session();
+    reader
+        .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+        .unwrap();
+    reader
+        .execute("INSERT INTO t VALUES(1,30)", &[], false)
+        .unwrap();
+    for sql in [
+        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        "SET SESSION transaction_isolation='REPEATABLE-READ'",
+    ] {
+        reader.execute(sql, &[], false).unwrap();
+    }
+    let shown = reader
+        .execute("SELECT @@transaction_isolation, @@tx_isolation", &[], false)
+        .unwrap();
+    assert_eq!(
+        shown.rows,
+        vec![vec![
+            Cell::Text("REPEATABLE-READ".into()),
+            Cell::Text("REPEATABLE-READ".into())
+        ]]
+    );
+    reader.execute("BEGIN", &[], false).unwrap();
+    assert_eq!(
+        reader
+            .execute("SELECT v FROM t WHERE id=1", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(30)]]
+    );
+    writer
+        .execute("UPDATE t SET v=333 WHERE id=1", &[], false)
+        .unwrap();
+    assert_eq!(
+        reader
+            .execute("SELECT v FROM t WHERE id=1", &[], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(333)]]
+    );
+    reader.execute("ROLLBACK", &[], false).unwrap();
+    drop(reader);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn service_disjoint_writes_can_remain_uncommitted_together() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-disjoint-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut a = engine.session();
+    let mut observer = engine.session();
+    a.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+        .unwrap();
+    a.execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
+        .unwrap();
+    a.execute("BEGIN", &[], false).unwrap();
+    a.execute("UPDATE t SET v=11 WHERE id=1", &[], false)
+        .unwrap();
+    let (sent, received) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let other_engine = engine.clone();
+    let worker = std::thread::spawn(move || {
+        let mut b = other_engine.session();
+        b.execute("SET lock_wait_timeout=2", &[], false).unwrap();
+        b.execute("BEGIN", &[], false).unwrap();
+        let result = b.execute("UPDATE t SET v=21 WHERE id=2", &[], false);
+        let succeeded = result.is_ok();
+        sent.send(result).unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(5));
+        if succeeded {
+            b.execute("COMMIT", &[], false).unwrap();
+        }
+    });
+    let early = received.recv_timeout(Duration::from_millis(500));
+    let visible = observer
+        .execute("SELECT v FROM t ORDER BY id", &[], false)
+        .unwrap()
+        .rows;
+    a.execute("COMMIT", &[], false).unwrap();
+    let (concurrent, result) = match early {
+        Ok(result) => (true, result),
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            false,
+            received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ),
+        Err(error) => panic!("writer disappeared: {error}"),
+    };
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    drop(observer);
+    drop(a);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert!(
+        concurrent,
+        "disjoint writer waited for the first transaction: {result:?}"
+    );
+    result.unwrap();
+    assert_eq!(visible, vec![vec![Cell::Int(10)], vec![Cell::Int(20)]]);
+}
+
+#[test]
+fn service_write_deadlock_rolls_back_a_victim() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-deadlock-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut setup = engine.session();
+    setup
+        .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+        .unwrap();
+    setup
+        .execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
+        .unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let mut releases = Vec::new();
+    let mut workers = Vec::new();
+    for (first, second) in [(1, 2), (2, 1)] {
+        let engine = engine.clone();
+        let ready = ready_tx.clone();
+        let (release, released) = mpsc::channel();
+        releases.push(release);
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            session
+                .execute("SET lock_wait_timeout=2", &[], false)
+                .unwrap();
+            session.execute("BEGIN", &[], false).unwrap();
+            let first_result = session
+                .execute(&format!("UPDATE t SET v=v+1 WHERE id={first}"), &[], false)
+                .map(|_| ())
+                .map_err(|error| error.code);
+            ready.send(first_result).unwrap();
+            first_result?;
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+            let result =
+                session.execute(&format!("UPDATE t SET v=v+1 WHERE id={second}"), &[], false);
+            if result.is_ok() {
+                session.execute("COMMIT", &[], false).unwrap();
+            } else {
+                if result.as_ref().is_err_and(|error| error.code == 20701) {
+                    assert!(
+                        !session
+                            .execute("SELECT 1", &[], false)
+                            .unwrap()
+                            .in_transaction
+                    );
+                }
+                session.execute("ROLLBACK", &[], false).unwrap();
+            }
+            result.map(|_| ()).map_err(|error| error.code)
+        }));
+    }
+    for _ in 0..2 {
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+    }
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    let outcomes: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    let rows = setup
+        .execute("SELECT v FROM t ORDER BY id", &[], false)
+        .unwrap()
+        .rows;
+    drop(setup);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(
+        outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == Err(20701))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(rows, vec![vec![Cell::Int(11)], vec![Cell::Int(21)]]);
+}
+
+#[test]
+fn service_rr_same_row_waits_and_recalculates_after_commit() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-acceptance-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut a = engine.session();
+    let mut observer = engine.session();
+    a.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+        .unwrap();
+    a.execute("INSERT INTO t VALUES(1,100)", &[], false)
+        .unwrap();
+    a.execute("BEGIN", &[], false).unwrap();
+    a.execute("UPDATE t SET v=v+1 WHERE id=1", &[], false)
+        .unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker_engine = engine.clone();
+    let worker = std::thread::spawn(move || {
+        let mut b = worker_engine.session();
+        b.execute("SET lock_wait_timeout=2", &[], false).unwrap();
+        b.execute("BEGIN", &[], false).unwrap();
+        started_tx.send(()).unwrap();
+        let result = b.execute("UPDATE t SET v=v+4 WHERE id=1", &[], false);
+        if result.is_ok() {
+            b.execute("COMMIT", &[], false).unwrap();
+        }
+        result_tx.send(result).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let early = result_rx.recv_timeout(Duration::from_millis(250));
+    a.execute("COMMIT", &[], false).unwrap();
+    let (waited, result) = match early {
+        Ok(result) => (false, result),
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            true,
+            result_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ),
+        Err(error) => panic!("writer disappeared: {error}"),
+    };
+    worker.join().unwrap();
+    let rows = observer
+        .execute("SELECT v FROM t WHERE id=1", &[], false)
+        .unwrap()
+        .rows;
+    drop(observer);
+    drop(a);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert!(
+        waited,
+        "second writer returned before the first committed: {result:?}"
+    );
+    result.unwrap();
+    assert_eq!(rows, vec![vec![Cell::Int(105)]]);
+}
+
+#[test]
+fn service_waiter_recalculates_after_rollback() {
+    for row_store in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-w3a-rollback-{row_store}-{}",
+            std::process::id()
+        ));
+        let engine = if row_store {
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+        } else {
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+        }
+        .unwrap();
+        let mut a = engine.session();
+        a.execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+            .unwrap();
+        a.execute("INSERT INTO t VALUES(1,105)", &[], false)
+            .unwrap();
+        a.execute("BEGIN", &[], false).unwrap();
+        a.execute("UPDATE t SET v=v+100 WHERE id=1", &[], false)
+            .unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let other = engine.clone();
+        let worker = std::thread::spawn(move || {
+            let mut b = other.session();
+            b.execute("SET lock_wait_timeout=5", &[], false).unwrap();
+            started_tx.send(()).unwrap();
+            let result = b.execute("UPDATE t SET v=v+7 WHERE id=1", &[], false);
+            result_tx.send(result).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let early = result_rx.recv_timeout(Duration::from_millis(250));
+        a.execute("ROLLBACK", &[], false).unwrap();
+        let result = match early {
+            Ok(result) => panic!("waiter returned before rollback: {result:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                result_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            }
+            Err(error) => panic!("waiter disappeared: {error}"),
+        };
+        result.unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            a.execute("SELECT v FROM t WHERE id=1", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(112)]]
+        );
+        drop(a);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn service_autocommit_hot_row_increments_are_not_lost() {
+    for row_store in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-w3a-hot-row-{row_store}-{}",
+            std::process::id()
+        ));
+        let engine = if row_store {
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+        } else {
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+        }
+        .unwrap();
+        let mut setup = engine.session();
+        setup
+            .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+            .unwrap();
+        setup
+            .execute("INSERT INTO t VALUES(1,0)", &[], false)
+            .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(10));
+        let workers: Vec<_> = (0..10)
+            .map(|_| {
+                let engine = engine.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut session = engine.session();
+                    session
+                        .execute("SET lock_wait_timeout=10", &[], false)
+                        .unwrap();
+                    barrier.wait();
+                    (0..10)
+                        .filter_map(|_| {
+                            session
+                                .execute("UPDATE t SET v=v+1 WHERE id=1", &[], false)
+                                .err()
+                                .map(|e| (e.code, e.message))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let errors: Vec<_> = workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect();
+        let rows = setup
+            .execute("SELECT v FROM t WHERE id=1", &[], false)
+            .unwrap()
+            .rows;
+        drop(setup);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(rows, vec![vec![Cell::Int(100)]]);
+    }
+}
+
+#[test]
+fn service_three_writer_deadlock_rolls_back_one_victim() {
+    let path = std::env::temp_dir().join(format!("mors-w3a-deadlock-three-{}", std::process::id()));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut setup = engine.session();
+    setup
+        .execute("CREATE TABLE t(id INT PRIMARY KEY, v INT)", &[], false)
+        .unwrap();
+    setup
+        .execute("INSERT INTO t VALUES(1,0),(2,0),(3,0)", &[], false)
+        .unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let workers: Vec<_> = [(1, 2), (2, 3), (3, 1)]
+        .into_iter()
+        .map(|(first, second)| {
+            let engine = engine.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut session = engine.session();
+                session
+                    .execute("SET lock_wait_timeout=3", &[], false)
+                    .unwrap();
+                session.execute("BEGIN", &[], false).unwrap();
+                let first_result =
+                    session.execute(&format!("UPDATE t SET v=v+1 WHERE id={first}"), &[], false);
+                barrier.wait();
+                first_result.map_err(|e| e.code)?;
+                let result =
+                    session.execute(&format!("UPDATE t SET v=v+1 WHERE id={second}"), &[], false);
+                if result.as_ref().is_err_and(|error| error.code == 20701) {
+                    assert!(
+                        !session
+                            .execute("SELECT 1", &[], false)
+                            .unwrap()
+                            .in_transaction
+                    );
+                }
+                session
+                    .execute(
+                        if result.is_ok() { "COMMIT" } else { "ROLLBACK" },
+                        &[],
+                        false,
+                    )
+                    .unwrap();
+                result.map(|_| ()).map_err(|e| e.code)
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    let rows = setup
+        .execute("SELECT SUM(v) FROM t", &[], false)
+        .unwrap()
+        .rows;
+    drop(setup);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+    assert_eq!(
+        outcomes.iter().filter(|result| result.is_ok()).count(),
+        2,
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|result| **result == Err(20701))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(rows, vec![vec![Cell::Int(4)]]);
+}
+
+#[test]
+fn service_concurrent_unique_insert_waits_for_commit_or_rollback() {
+    for row_store in [false, true] {
+        for secondary in [false, true] {
+            for commit in [false, true] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-w3a-unique-{row_store}-{secondary}-{commit}-{}",
+                    std::process::id()
+                ));
+                let engine = if row_store {
+                    Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+                } else {
+                    Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+                }
+                .unwrap();
+                let mut a = engine.session();
+                a.execute(
+                    "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)",
+                    &[],
+                    false,
+                )
+                .unwrap();
+                a.execute("BEGIN", &[], false).unwrap();
+                a.execute("INSERT INTO t VALUES(1,10)", &[], false).unwrap();
+                let other = engine.clone();
+                let (started_tx, started_rx) = mpsc::channel();
+                let (result_tx, result_rx) = mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    let mut b = other.session();
+                    b.execute("SET lock_wait_timeout=5", &[], false).unwrap();
+                    started_tx.send(()).unwrap();
+                    let sql = if secondary {
+                        "INSERT INTO t VALUES(2,10)"
+                    } else {
+                        "INSERT INTO t VALUES(1,11)"
+                    };
+                    result_tx.send(b.execute(sql, &[], false)).unwrap();
+                });
+                started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let early = result_rx.recv_timeout(Duration::from_millis(250));
+                a.execute(if commit { "COMMIT" } else { "ROLLBACK" }, &[], false)
+                    .unwrap();
+                let (waited, result) = match early {
+                    Ok(result) => (false, result),
+                    Err(mpsc::RecvTimeoutError::Timeout) => (
+                        true,
+                        result_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                    ),
+                    Err(error) => panic!("inserter disappeared: {error}"),
+                };
+                worker.join().unwrap();
+                drop(a);
+                drop(engine);
+                std::fs::remove_dir_all(path).unwrap();
+                assert!(
+                    waited,
+                    "row_store={row_store} secondary={secondary} commit={commit}: {result:?}"
+                );
+                if commit {
+                    let error = result.unwrap_err();
+                    assert_eq!(
+                        (error.code, error.state),
+                        (1062, "23000"),
+                        "row_store={row_store} secondary={secondary} commit={commit}: {}",
+                        error.message
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn service_waiting_update_replans_old_unique_key_after_commit() {
+    for row_store in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-w3a-unique-update-{row_store}-{}",
+            std::process::id()
+        ));
+        let engine = if row_store {
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted)
+        } else {
+            Engine::open_service(&path, TransactionIsolation::Snapshot, false)
+        }
+        .unwrap();
+        let mut a = engine.session();
+        a.execute(
+            "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)",
+            &[],
+            false,
+        )
+        .unwrap();
+        a.execute("INSERT INTO t VALUES(1,10)", &[], false).unwrap();
+        a.execute("BEGIN", &[], false).unwrap();
+        a.execute("UPDATE t SET u=20 WHERE id=1", &[], false)
+            .unwrap();
+        let other = engine.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut b = other.session();
+            b.execute("SET lock_wait_timeout=5", &[], false).unwrap();
+            started_tx.send(()).unwrap();
+            result_tx
+                .send(b.execute("UPDATE t SET u=30 WHERE id=1", &[], false))
+                .unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let early = result_rx.recv_timeout(Duration::from_millis(250));
+        a.execute("COMMIT", &[], false).unwrap();
+        let result = match early {
+            Ok(result) => panic!("update did not wait: {result:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                result_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            }
+            Err(error) => panic!("updater disappeared: {error}"),
+        };
+        result.unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            a.execute("SELECT u FROM t WHERE id=1", &[], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(30)]]
+        );
+        drop(a);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}

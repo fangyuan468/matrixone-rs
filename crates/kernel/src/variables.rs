@@ -1,3 +1,5 @@
+pub(crate) const DEFAULT_LOCK_WAIT_TIMEOUT: u64 = 120;
+
 use crate::types::*;
 use crate::user_variable::{UserVariable, UserVariables};
 use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
@@ -265,14 +267,17 @@ pub(crate) fn read(
         "max_allowed_packet" => Cell::Int(MAX_SQL_REQUEST as i64),
         "interactive_timeout" | "wait_timeout" | "net_write_timeout" => Cell::Int(30),
         "lock_wait_timeout" => Cell::Int(if global {
-            31_536_000
+            DEFAULT_LOCK_WAIT_TIMEOUT as i64
         } else {
-            context.map_or(31_536_000, |context| context.lock_wait_timeout) as i64
+            context.map_or(DEFAULT_LOCK_WAIT_TIMEOUT, |context| {
+                context.lock_wait_timeout
+            }) as i64
         }),
         "performance_schema" => Cell::Int(0),
-        "query_cache_size" | "query_cache_type" | "transaction_read_only" | "tx_read_only" => {
-            Cell::Int(0)
-        }
+        "transaction_read_only" => Cell::Int(i64::from(
+            !global && context.is_some_and(|context| context.transaction_read_only),
+        )),
+        "query_cache_size" | "query_cache_type" | "tx_read_only" => Cell::Int(0),
         // The wire layer accepts and emits UTF-8 without result transcoding.
         "character_set_results" if !global => Cell::Text(
             context

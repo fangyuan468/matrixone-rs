@@ -7,6 +7,10 @@
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/parsers/tree/txn.go` 定义 `ReadWriteMode`，`pkg/sql/plan/build_transation.go` 将其映射为 `TransationBegin_READ_ONLY/READ_WRITE`。但 `pkg/frontend/mysql_cmd_executor.go::executeStmtWithWorkspace` 只向 `FeTxnOption` 传递 byBegin/byCommit/byRollback，`pkg/frontend/txn.go::createTxnOpUnsafe` 也只向 txn client 传递 BEGIN 与 autocommit；固定源码没有访问模式的执行消费者。Matrixflow `moi/pkg/components/database/sqlsource/sql_source.go` 在只读事务开始时真实发出 `START TRANSACTION READ ONLY`，因此本块不能只接受语法，必须把访问模式绑定到当前事务并明确记录与固定 MO 参考行为的差异。
 
+## 2026-12-02 决策修订：MO 4.2.8 事务访问模式
+
+固定 4.2.8 容器再次确认 `SET TRANSACTION READ ONLY`、`START TRANSACTION READ ONLY` 和 `SET SESSION transaction_read_only=1` 后可写；最后一项回读为 1。依用户决策，对事务访问模式不再执行下文历史 1792 拒绝：提交保留写入，回滚撤销，session 变量独立于事务生命周期。账号授权和表级写权限仍按原规则检查。`tx_read_only` 联动尚待差分，不因此推断。以下旧决策和验证结果保留历史记录，冲突处以本修订为准；实际实现与验收状态见 CHANGELOG 和兼容矩阵。
+
 ## 决策
 
 `sql.rs` 将无修饰 BEGIN/START TRANSACTION 归一为 READ WRITE，并接受零或一个 `READ ONLY` / `READ WRITE` 访问模式；同一 AST 下的 BEGIN 与 START TRANSACTION 共用此路径。多个访问模式、访问模式与 isolation mode 混合、SQLite modifier 及事务 PREPARE 继续明确拒绝。隔离级别仍由既有 `transaction_isolation` 会话变量控制，不在本块新增 START TRANSACTION isolation 语法。

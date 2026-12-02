@@ -295,9 +295,10 @@ impl<'a> Publisher<'a> {
                 Ok((seq, true)) => seq,
                 Err(error) => return CommitOutcome::Rejected(error),
             };
-            match tx.commit_locked() {
+            match tx.commit_locked_typed() {
                 Ok(()) => CommitOutcome::Committed(seq),
-                Err(error) => CommitOutcome::Unknown(error),
+                Err(crate::rocks::CommitFailure::Rejected(error)) => CommitOutcome::Rejected(error),
+                Err(crate::rocks::CommitFailure::Unknown(error)) => CommitOutcome::Unknown(error),
             }
         }) {
             Ok(outcome) => outcome,

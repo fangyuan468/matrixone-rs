@@ -33,6 +33,7 @@ fn cancelled_dense_update_restores_rows_columns_and_history() {
     );
     sql(&mut writer, "CREATE PITR p FOR TABLE default t RANGE 1 'h'");
     sql(&mut writer, "BEGIN");
+    writer.promote_staged_exclusive().unwrap();
     sql(&mut writer, "INSERT INTO prior VALUES(1)");
     crate::write::CANCEL_AFTER_ROWS.with(|armed| armed.set(true));
     let error = writer
@@ -99,6 +100,7 @@ fn repeated_successes_release_checkpoints_and_keep_prior_history() {
     sql(&mut writer, &format!("INSERT INTO t VALUES {values}"));
     sql(&mut writer, "CREATE PITR p FOR TABLE default t RANGE 1 'h'");
     sql(&mut writer, "BEGIN");
+    writer.promote_staged_exclusive().unwrap();
     for _ in 0..100 {
         sql(&mut writer, "UPDATE t SET v=v+1 WHERE id=100");
         let Some(Transaction::Write(tx)) = writer.transaction.as_ref() else {

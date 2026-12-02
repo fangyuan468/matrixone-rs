@@ -14,6 +14,17 @@ pub(super) struct Candidate {
     pub(super) identity: Option<(u64, u64, String)>,
 }
 
+impl Candidate {
+    // Unique keys are planned after acquiring the primary lock: the row's
+    // previous values may legitimately change while that lock is awaited.
+    pub(super) fn same_primary_scope(&self, other: &Self) -> bool {
+        self.lock == other.lock
+            && self.shared_write == other.shared_write
+            && self.ready_column == other.ready_column
+            && self.identity == other.identity
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReadyUpdate {
     pub(super) key: Vec<u8>,
@@ -111,7 +122,8 @@ pub(super) fn candidate(
         tenant: self_.tenant,
         last_insert_id: self_.last_insert_id,
         autocommit: self_.autocommit,
-        transaction_isolation: self_.isolation.name(),
+        transaction_isolation: self_.display_isolation.name(),
+        transaction_read_only: self_.session_transaction_read_only,
         sql_mode: &self_.sql_mode,
         character_set_results: &self_.character_set_results,
         auto_increment_offset: self_.auto_increment_offset,
@@ -401,11 +413,17 @@ fn index_locks(
     {
         return Ok(None);
     }
-    let old = view
-        .rows(name, context.cancel, Some(start))?
-        .into_iter()
-        .next()
-        .map(|(_, row)| row);
+    // Plain INSERT never changes an existing row. Its old unique keys do not
+    // belong to the write set: after waiting on the primary key, including
+    // those keys would change the candidate and hide the duplicate-key error.
+    let old = if insert.is_some() {
+        None
+    } else {
+        view.rows(name, context.cancel, Some(start))?
+            .into_iter()
+            .next()
+            .map(|(_, row)| row)
+    };
     let mut new = old.clone();
     if let Some(insert) = insert {
         let Some(source) = &insert.source else {

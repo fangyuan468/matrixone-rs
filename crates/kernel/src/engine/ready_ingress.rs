@@ -400,6 +400,7 @@ impl Engine {
             }
         };
         if gate.shared != 0
+            || gate.waiting_exclusive != 0
             || self.writing.load(Ordering::Acquire)
             || self.stopped.load(Ordering::Acquire)
         {

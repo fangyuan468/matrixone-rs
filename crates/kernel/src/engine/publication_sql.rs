@@ -642,6 +642,7 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
         session.begin_transaction(false)?;
     }
     if session.transaction.is_some() {
+        session.promote_staged_exclusive()?;
         if session.isolation == TransactionIsolation::ReadCommitted {
             let logical = session.acquire_logical_lock(
                 super::row_locks::Lock::Exclusive,
@@ -667,7 +668,7 @@ fn execute_write(session: &mut Session, statement: Statement) -> Result<Reply> {
     let (tx, _permit) = session.engine.write_with_policy(
         session.isolation,
         &session.cancel,
-        session.lock_wait_timeout,
+        session.statement_write_timeout(None),
     )?;
     let view = View::Write(&tx, session.tenant, None);
     view.check_tenant()?;

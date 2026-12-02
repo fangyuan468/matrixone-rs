@@ -1534,7 +1534,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         context: EvalContext<'a>,
     ) -> Self {
         let mut execution = Self::new(session, view, context);
-        if matches!(view, View::Read(_, _, None)) && session.temporary.is_none() {
+        if view.is_committed_read()
+            && matches!(view, View::Read(_, _, None))
+            && session.temporary.is_none()
+        {
             execution.select_context = Some(context);
             execution.select_scope = Some((
                 context.database.to_owned(),
@@ -1613,7 +1616,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         let Some(source) = source else {
             return Ok(None);
         };
-        if !matches!(self.view, View::Read(..))
+        if !self.view.is_committed_read()
             || caller.outer.is_some()
             || (inspect.is_none() && !self.prepare_shared(query, caller, Some(source))?.1)
             || query.with.is_some()
@@ -3205,7 +3208,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         expected: &Schema,
         row: &[Cell],
     ) -> Result<Option<Grouped>> {
-        if exists_only || !matches!(self.view, View::Read(..)) || self.view_definition {
+        if exists_only || !self.view.is_committed_read() || self.view_definition {
             return Ok(None);
         }
         let Some(source) = source else {
@@ -4240,7 +4243,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         let (_, correlated) = self.prepare_shared(query, context, source)?;
         // A write view can be used by UPDATE/DELETE while its input changes.
         // Until statement snapshot ownership is explicit, keep the old path.
-        if !correlated || self.view_definition || !matches!(self.view, View::Read(..)) {
+        if !correlated || self.view_definition || !self.view.is_committed_read() {
             return Ok(None);
         }
         let cached = self
@@ -4789,7 +4792,7 @@ impl RelationStatistics for Execution<'_, '_> {
         let name = format!("{database}.{table}");
         // A read transaction pins this statement's snapshot. Write views must
         // rescan so joins continue to observe their own writes.
-        if matches!(self.view, View::Read(..))
+        if self.view.is_committed_read()
             && let Some(stats) = self.relation_stats.borrow().get(&name)
         {
             return Ok(*stats);
@@ -4798,7 +4801,7 @@ impl RelationStatistics for Execution<'_, '_> {
         let stats =
             self.view
                 .scan_stats(&name, &self.session.cancel, crate::storage::STATS_SCAN_ROWS)?;
-        if matches!(self.view, View::Read(..)) {
+        if self.view.is_committed_read() {
             self.relation_stats.borrow_mut().insert(name, stats);
         }
         Ok(stats)

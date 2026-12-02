@@ -370,6 +370,20 @@ pub(crate) fn prepare_column(
         return Ok(None);
     }
     let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    prepare_regular(&entries, table, schema, old_rows, changes, cancel)
+}
+
+pub(crate) fn prepare_regular(
+    entries: &impl ReadableTable<&'static str, u8>,
+    table: &str,
+    schema: &Schema,
+    old_rows: &std::collections::HashMap<String, Row>,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if schema.indexes.is_empty() || changes.is_empty() {
+        return Ok(None);
+    }
     let mut remove = HashSet::new();
     let mut add = Vec::new();
     let mut size = 0usize;
@@ -671,11 +685,25 @@ fn apply_batched(
 
 fn apply_changes(tx: &WriteTransaction, changes: &Changes) -> Result<()> {
     let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+    apply_regular(&mut entries, changes)
+}
+
+pub(crate) fn apply_regular(
+    entries: &mut crate::kv::Table<'_, &'static str, u8>,
+    changes: &Changes,
+) -> Result<()> {
     for key in &changes.remove {
         entries.remove(key.as_str()).map_err(storage)?;
     }
     for key in &changes.insert {
         entries.insert(key.as_str(), 1).map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_regular_format(version: u64, schema: &Schema) -> Result<()> {
+    if schema.indexes.iter().any(|index| index.is_regular()) && version < VERSION {
+        return Err(storage("index definition predates its storage format"));
     }
     Ok(())
 }
