@@ -2176,6 +2176,11 @@ impl Session {
                 if !self.engine.column_candidate
                     && !matches!(self.transaction, Some(Transaction::Staged(_)))
                 {
+                    if self.isolation == TransactionIsolation::ReadCommitted
+                        && matches!(self.transaction, Some(Transaction::Write(_)))
+                    {
+                        return Err(Error::unsupported("SAVEPOINT in a promoted transaction"));
+                    }
                     if rollback {
                         return Err(Error::unsupported(
                             "ROLLBACK TO SAVEPOINT is not implemented",
@@ -3616,13 +3621,15 @@ impl Session {
         self.with_view(|view| {
             let _access = view.column_access();
             let schema = view.schema(&name)?;
+            let is_delete = matches!(command, crate::sql::Command::Delete(_, _));
             Ok(!schema.view
-                && !schema.fields.iter().any(|field| {
-                    matches!(
-                        field.kind,
-                        crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
-                    )
-                })
+                && (is_delete
+                    || !schema.fields.iter().any(|field| {
+                        matches!(
+                            field.kind,
+                            crate::types::Kind::Vector(_) | crate::types::Kind::Vector64(_)
+                        )
+                    }))
                 && !schema.primary.is_empty()
                 && schema.foreign_keys.is_empty()
                 && crate::foreign_keys::dependents(&view, &name)?.is_empty()
@@ -3958,12 +3965,15 @@ impl Session {
                 .as_ref()
                 .ok_or_else(|| storage("staged writes without logical owner"))?
                 .clone();
-            let (tx, permit) = self.engine.write_wait(
-                &self.cancel,
-                self.statement_write_timeout(None),
-                logical,
-                false,
-            )?;
+            let (permit, tx) = {
+                let (tx, permit) = self.engine.write_wait(
+                    &self.cancel,
+                    self.statement_write_timeout(None),
+                    logical,
+                    false,
+                )?;
+                (permit, tx)
+            };
             if let Some(Transaction::Staged(staged)) = &self.transaction {
                 staged.replay_into(&tx, &self.cancel).map_err(|mut error| {
                     error.fatal = false;

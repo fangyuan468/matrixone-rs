@@ -870,12 +870,50 @@ fn promoted_row_transaction_rejects_savepoint_immediately() {
         s.execute(sql, &[], false).unwrap();
     }
     assert_eq!(s.execute("SAVEPOINT s", &[], false).unwrap_err().code, 1235);
+    assert_eq!(
+        s.execute("ROLLBACK TO s", &[], false).unwrap_err().code,
+        1235
+    );
+    assert_eq!(
+        s.execute("RELEASE SAVEPOINT s", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
     assert!(
         s.execute("SELECT * FROM t", &[], false)
             .unwrap()
             .in_transaction
     );
     s.execute("ROLLBACK", &[], false).unwrap();
+    // Staged DELETE on a vector table must remain permitted under an active SAVEPOINT.
+    s.execute(
+        "CREATE TABLE v(id INT PRIMARY KEY, f VECF32(3))",
+        &[],
+        false,
+    )
+    .unwrap();
+    s.execute(
+        "INSERT INTO v VALUES (1, CAST('[1,2,3]' AS VECF32(3)))",
+        &[],
+        false,
+    )
+    .unwrap();
+    s.execute("BEGIN", &[], false).unwrap();
+    s.execute("SAVEPOINT s", &[], false).unwrap();
+    s.execute("DELETE FROM v WHERE id = 1", &[], false).unwrap();
+    assert!(
+        s.execute("SELECT id FROM v", &[], false)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    s.execute("ROLLBACK TO s", &[], false).unwrap();
+    assert_eq!(
+        s.execute("SELECT id FROM v", &[], false).unwrap().rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    s.execute("COMMIT", &[], false).unwrap();
     drop(s);
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
