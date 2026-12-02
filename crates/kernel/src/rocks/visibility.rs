@@ -2,18 +2,24 @@
 //!
 //! Only the commit owner may close the gate around native publication.
 use std::io;
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{
+    RwLock, RwLockReadGuard,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Default)]
-pub(super) struct Visibility(RwLock<bool>);
+pub(super) struct Visibility {
+    gate: RwLock<()>,
+    faulted: AtomicBool,
+}
 
 impl Visibility {
-    pub(super) fn read(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
+    pub(super) fn read(&self) -> io::Result<RwLockReadGuard<'_, ()>> {
         let state = self
-            .0
+            .gate
             .read()
             .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
-        if *state {
+        if self.faulted.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "physical visibility fault; reopen database",
             ));
@@ -22,11 +28,11 @@ impl Visibility {
     }
 
     /// Do not wait while the caller holds a native key lock.
-    pub(super) fn try_read(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
-        let state = self.0.try_read().map_err(|_| {
+    pub(super) fn try_read(&self) -> io::Result<RwLockReadGuard<'_, ()>> {
+        let state = self.gate.try_read().map_err(|_| {
             io::Error::other("physical visibility gate unavailable; abort transaction")
         })?;
-        if *state {
+        if self.faulted.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "physical visibility fault; reopen database",
             ));
@@ -36,25 +42,32 @@ impl Visibility {
 
     pub(super) fn close(&self) -> io::Result<Closed<'_>> {
         let state = self
-            .0
+            .gate
             .write()
             .map_err(|_| io::Error::other("physical visibility gate poisoned"))?;
-        if *state {
+        if self.faulted.load(Ordering::Acquire) {
             return Err(io::Error::other(
                 "physical visibility fault; reopen database",
             ));
         }
         Ok(Closed {
-            state,
+            visibility: self,
+            _state: state,
             durable: false,
             entered: false,
         })
+    }
+
+    /// Fence all subsequent snapshots and latest reads without waiting for readers.
+    pub(super) fn fault(&self) {
+        self.faulted.store(true, Ordering::Release);
     }
 }
 
 /// Unconfirmed native commits fence the instance before blocked readers wake.
 pub(super) struct Closed<'a> {
-    state: std::sync::RwLockWriteGuard<'a, bool>,
+    visibility: &'a Visibility,
+    _state: std::sync::RwLockWriteGuard<'a, ()>,
     durable: bool,
     entered: bool,
 }
@@ -78,7 +91,7 @@ impl Closed<'_> {
 impl Drop for Closed<'_> {
     fn drop(&mut self) {
         if self.entered && !self.durable {
-            *self.state = true;
+            self.visibility.fault();
         }
     }
 }

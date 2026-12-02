@@ -11,6 +11,168 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn w3a_publication_boundaries_survive_process_kill() {
+    const PATH_ENV: &str = "MORS_W3A_KILL_PATH";
+    const MODE_ENV: &str = "MORS_W3A_KILL_MODE";
+    if let Some(path) = std::env::var_os(PATH_ENV) {
+        let path = std::path::PathBuf::from(path);
+        let engine =
+            Engine::open_configured(&path, TransactionIsolation::ReadCommitted, true, false)
+                .unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "UPDATE row_t SET v=20 WHERE id=1");
+        sql(&mut session, "UPDATE col_t SET v=20 WHERE id=1");
+        crate::rocks::WriteTransaction::set_sql_spill_rows_for_test(1);
+        std::fs::write(path.join("ready").with_extension("arm"), b"arm").unwrap();
+        sql(&mut session, "COMMIT");
+        panic!("commit returned before crash marker");
+    }
+    for (mode, marker) in [
+        ("before", "MORS_TEST_COLUMN_SQL_BEFORE_PUBLISH"),
+        ("after", "MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY"),
+        ("fragment", "MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED"),
+    ] {
+        let path =
+            std::env::temp_dir().join(format!("mors-w3a-kill-{mode}-{}", std::process::id()));
+        {
+            let engine =
+                Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+            let mut session = engine.session();
+            sql(
+                &mut session,
+                "CREATE TABLE row_t(id INT PRIMARY KEY, v INT)",
+            );
+            sql(&mut session, "INSERT INTO row_t VALUES(1,10)");
+            sql(
+                &mut session,
+                "CREATE PITR p FOR TABLE default row_t RANGE 1 'h'",
+            );
+        }
+        let (before_seq, before_history, row_id, before_commits) = {
+            let engine = Engine::open_column_candidate(&path).unwrap();
+            let mut session = engine.session();
+            sql(
+                &mut session,
+                "CREATE TABLE col_t(id INT PRIMARY KEY, v INT UNIQUE)",
+            );
+            sql(&mut session, "INSERT INTO col_t VALUES(1,10)");
+            let view = Publisher::open(&engine.db).unwrap().read_view().unwrap();
+            let history = view.snapshot().history_time().unwrap().unwrap();
+            let schema: crate::types::Schema = serde_json::from_slice(
+                view.snapshot()
+                    .open_table(CATALOG)
+                    .unwrap()
+                    .get("default.row_t")
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+            )
+            .unwrap();
+            let commits = view
+                .snapshot()
+                .column_page(&[1, 9, 3], &[1, 9, 3], 4096)
+                .unwrap()
+                .collect::<std::io::Result<Vec<_>>>()
+                .unwrap();
+            (view.read_seq, history, schema.id.unwrap(), commits.len())
+        };
+        let ready = path.join("ready");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("engine::column_txn_tests::w3a_publication_boundaries_survive_process_kill")
+            .env(PATH_ENV, &path)
+            .env(MODE_ENV, mode)
+            .env(marker, &ready)
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ready.exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before {mode} marker"
+            );
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("missing {mode} marker");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        if mode == "fragment" {
+            let db = Database::builder()
+                .create(path.join(crate::storage::DATABASE_FILE))
+                .unwrap();
+            let snapshot = db.begin_read().unwrap();
+            let mut prefix = vec![1, 8];
+            prefix.extend_from_slice(&[0; 16]);
+            assert!(
+                snapshot
+                    .column_next_key(&prefix, &prefix)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let engine = Engine::open_column_candidate(&path).unwrap();
+        let mut session = engine.session();
+        let value = if mode == "after" { 20 } else { 10 };
+        for table in ["row_t", "col_t"] {
+            assert_eq!(
+                sql(&mut session, &format!("SELECT v FROM {table} WHERE id=1")).rows,
+                vec![vec![Cell::Int(value)]]
+            );
+            assert_eq!(
+                sql(
+                    &mut session,
+                    &format!("SELECT id FROM {table} WHERE v={value}")
+                )
+                .rows,
+                vec![vec![Cell::Int(1)]]
+            );
+        }
+        let view = Publisher::open(&engine.db).unwrap().read_view().unwrap();
+        assert_eq!(view.read_seq, before_seq + u64::from(mode == "after"));
+        let commits = view
+            .snapshot()
+            .column_page(&[1, 9, 3], &[1, 9, 3], 4096)
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(commits.len(), before_commits + usize::from(mode == "after"));
+        let mut private_prefix = vec![1, 8];
+        private_prefix.extend_from_slice(&[0; 16]);
+        assert!(
+            view.snapshot()
+                .column_next_key(&private_prefix, &private_prefix)
+                .unwrap()
+                .is_none()
+        );
+        let row = view
+            .snapshot()
+            .history_row_at(
+                "default.row_t",
+                row_id,
+                &crate::storage::row_key("default.row_t", 1),
+                before_history,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<Cell>>(&row).unwrap(),
+            vec![Cell::Int(1), Cell::Int(10)]
+        );
+        drop(view);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn column_index_budget_stops_before_later_invalid_row() {
     let path = std::env::temp_dir().join(format!(
         "mors-index-budget-{}-{:?}",
@@ -3066,11 +3228,7 @@ fn column_sql_explicit_transaction_survives_process_kill() {
         );
         let snapshot = engine.db.begin_read().unwrap();
         let private_count = snapshot.column_page(&[1, 8], &[1, 8], 100).unwrap().count();
-        if mode == "before" {
-            assert!(private_count >= 2);
-        } else {
-            assert_eq!(private_count, 0);
-        }
+        assert_eq!(private_count, 0);
         let entries = snapshot
             .open_table(crate::storage::SECONDARY_ENTRIES)
             .unwrap();

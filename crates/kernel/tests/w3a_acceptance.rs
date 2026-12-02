@@ -918,3 +918,126 @@ fn promoted_row_transaction_rejects_savepoint_immediately() {
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
+    let path =
+        std::env::temp_dir().join(format!("mors-w3a-mixed-visibility-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let mut setup = engine.session();
+    setup
+        .execute(
+            "CREATE TABLE sbtest(id INT PRIMARY KEY, k INT, c VARCHAR(64))",
+            &[],
+            false,
+        )
+        .unwrap();
+    for id in 1..=64 {
+        setup
+            .execute(
+                &format!("INSERT INTO sbtest VALUES ({id}, 0, 'init-{id}')"),
+                &[],
+                false,
+            )
+            .unwrap();
+    }
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+    let mut workers = Vec::new();
+    // 8 shared autocommit PK updaters on disjoint rows
+    for worker_id in 0..8 {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            barrier.wait();
+            for step in 0..40 {
+                let id = 1 + worker_id * 4 + (step % 4);
+                session
+                    .execute(
+                        &format!("UPDATE sbtest SET k = k + 1 WHERE id = {id}"),
+                        &[],
+                        false,
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "updater {worker_id} step {step}: {} ({})",
+                            e.message, e.code
+                        )
+                    })?;
+            }
+            Ok::<_, String>(())
+        }));
+    }
+    // 4 explicit-txn staged delete+insert workers on disjoint rows
+    for worker_id in 0..4 {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            barrier.wait();
+            for step in 0..25 {
+                let id = 33 + worker_id * 8 + (step % 8);
+                session
+                    .execute("BEGIN", &[], false)
+                    .map_err(|e| format!("di {worker_id} begin: {}", e.message))?;
+                session
+                    .execute(&format!("DELETE FROM sbtest WHERE id = {id}"), &[], false)
+                    .map_err(|e| format!("di {worker_id} delete: {}", e.message))?;
+                session
+                    .execute(
+                        &format!(
+                            "INSERT INTO sbtest VALUES ({id}, {step}, 'di-{worker_id}-{step}')"
+                        ),
+                        &[],
+                        false,
+                    )
+                    .map_err(|e| format!("di {worker_id} insert: {}", e.message))?;
+                session
+                    .execute("COMMIT", &[], false)
+                    .map_err(|e| format!("di {worker_id} commit: {}", e.message))?;
+            }
+            Ok::<_, String>(())
+        }));
+    }
+    // 4 concurrent point readers across all rows
+    for worker_id in 0..4 {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        workers.push(std::thread::spawn(move || {
+            let mut session = engine.session();
+            barrier.wait();
+            for step in 0..60 {
+                let id = 1 + ((worker_id * 17 + step) % 64);
+                let result = session
+                    .execute(&format!("SELECT k FROM sbtest WHERE id = {id}"), &[], false)
+                    .map_err(|e| format!("reader {worker_id} step {step}: {}", e.message))?;
+                if result.rows.len() != 1 {
+                    return Err(format!(
+                        "reader {worker_id} step {step} id {id}: expected 1 row, got {:?}",
+                        result.rows
+                    ));
+                }
+            }
+            Ok::<_, String>(())
+        }));
+    }
+    let errors: Vec<String> = workers
+        .into_iter()
+        .filter_map(|w| w.join().unwrap().err())
+        .collect();
+    let sum = setup
+        .execute("SELECT SUM(k) FROM sbtest WHERE id <= 32", &[], false)
+        .unwrap()
+        .rows;
+    let total_rows = setup
+        .execute("SELECT COUNT(*) FROM sbtest", &[], false)
+        .unwrap()
+        .rows;
+    drop(setup);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&path);
+    assert!(errors.is_empty(), "mixed concurrency errors: {errors:?}");
+    assert_eq!(sum, vec![vec![Cell::Int(8 * 40)]]);
+    assert_eq!(total_rows, vec![vec![Cell::Int(64)]]);
+}

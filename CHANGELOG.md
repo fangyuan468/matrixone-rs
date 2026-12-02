@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — W3A 切片 2（实例预算、三处发布边界强杀与并发可见性门修复）
+
+- Fixed：修复 `WriteTransaction::commit_locked_with_unknown` 在普通同步提交（`sync=true`）期间关闭 `Visibility` 写锁导致并发共享 autocommit 写入者触发 `visibility.try_read()` 返回 `physical visibility gate unavailable` 并错误停机的问题；`Visibility` 改以 `AtomicBool` 锁无关熔断 `fault()`，`close()` 仅保留给 `sync=false` 测试屏障/配对提交窗口，`CommitFailure::Unknown` 仍在释放原生事务与许可前先熔断可见性并调用 `on_unknown()`。
+- Changed：事务工作区与逻辑锁接入共享 `InstanceBudget`（数量及字节双层计费），并在 `replay_into` 回放行存键值与列存增量前统一预留峰值预算；启动时分页回收 `(0,0,0)` 作用域 SQL 私有片段；补充三处发布边界真实进程强杀回归、多会话实例预算退费回归与 16 线程共享 autocommit + staged 显式事务 + 并发点查压测回归。
+- Validation：待本轮全量 `make check`、独立复审与 Linux arm64 2C4G `mixed_10_100000` 60 并发实测确认。
+- Limitations：唯一键候选在存储层内部解码前的细粒度计费留待后续切片；当前仅覆盖 W3A 切片 2 范围，不扩大到完整 MO 事务兼容声明。
+
 ### 2026-12-03 — W3A 切片 1 终审 P2 收口
 
 - Fixed：回放失败路径按 `(permit, tx)` 顺序确保先释放原生事务/Rocks lease 再释放 Engine permit；向量表保留 staged `DELETE` 路径（支持活跃保存点下删除）；已提升行存 RC 事务对 `SAVEPOINT` / `ROLLBACK TO` / `RELEASE SAVEPOINT` 统一返回 `1235`。

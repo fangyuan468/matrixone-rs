@@ -908,7 +908,8 @@ impl ColumnPending<'_> {
                 result.map_err(storage)
             }
             Self::Sql(writes) => {
-                for (key, delta) in writes.snapshot_state().1 {
+                let (_, columns, _, _charge) = writes.snapshot_state().map_err(storage)?;
+                for (key, delta) in columns {
                     if key.tenant != tenant || key.table != table {
                         continue;
                     }

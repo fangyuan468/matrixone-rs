@@ -7,6 +7,55 @@ use std::ops::RangeInclusive;
 
 const PREFIX: &[u8] = b"\x05column/";
 
+impl super::Database {
+    /// Only the SQL spill namespace is ownerless after a process restart.
+    pub(crate) fn reclaim_sql_private_fragments(&self) -> Result<()> {
+        const PAGE: usize = 256;
+        let mut prefix = PREFIX.to_vec();
+        prefix.extend_from_slice(&[1, 8]);
+        prefix.extend_from_slice(&[0; 16]);
+        let mut from = prefix.clone();
+        loop {
+            let mut iter = self.0.db.raw_iterator();
+            iter.seek(&from);
+            let mut keys = Vec::new();
+            while keys.len() < PAGE {
+                let Some(key) = iter.key() else { break };
+                if !key.starts_with(&prefix) {
+                    break;
+                }
+                keys.push(key.to_vec());
+                iter.next();
+            }
+            iter.status().map_err(io::Error::other)?;
+            drop(iter);
+            if keys.is_empty() {
+                break;
+            }
+            from = keys.last().unwrap().clone();
+            from.push(0);
+            let mut batch = WriteBatchWithTransaction::<true>::default();
+            let mut deletes = 0;
+            for key in &keys {
+                let logical = &key[PREFIX.len()..];
+                if logical.len() == 38 && logical[18..26] != [0; 8] && logical[26..34] == [0; 8] {
+                    batch.delete(key);
+                    deletes += 1;
+                }
+            }
+            if deletes > 0 {
+                let mut options = WriteOptions::default();
+                options.set_sync(true);
+                self.0
+                    .db
+                    .write_opt(batch, &options)
+                    .map_err(io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
     if !matches!(logical, [1, 1..=9, ..]) {
         return Err(io::Error::new(
@@ -574,6 +623,10 @@ impl crate::column_buffer::PrivateWrites {
                     return Err(error);
                 }
             }
+            #[cfg(test)]
+            if tenant == 0 && table == 0 && generation == 0 {
+                super::test_crash_marker("MORS_TEST_COLUMN_PRIVATE_FRAGMENT_SYNCED")?;
+            }
             staged = Some(reference);
             Ok(())
         });
@@ -595,6 +648,60 @@ mod visibility_tests {
     use crate::rocks::Database;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn reclaim_sql_private_only_removes_well_formed_zero_scope_keys() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "mors-reclaim-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let db = Database::builder().create(&path)?;
+        let mut reference = crate::column_buffer::FragmentRef {
+            tenant: 0,
+            table: 0,
+            owner: 1,
+            generation: 0,
+            piece: 0,
+            bytes: 0,
+            checksum: 0,
+            first_sequence: 0,
+            end_sequence: 0,
+        };
+        for piece in 0..300 {
+            reference.piece = piece;
+            db.0.db
+                .put(physical_key(&reference.key())?, b"x")
+                .map_err(io::Error::other)?;
+        }
+        reference.generation = 1;
+        let other_generation = physical_key(&reference.key())?;
+        db.0.db
+            .put(&other_generation, b"x")
+            .map_err(io::Error::other)?;
+        reference.generation = 0;
+        reference.tenant = 1;
+        let other_tenant = physical_key(&reference.key())?;
+        db.0.db.put(&other_tenant, b"x").map_err(io::Error::other)?;
+        reference.tenant = 0;
+        let mut malformed = physical_key(&reference.key())?;
+        malformed.push(0);
+        db.0.db.put(&malformed, b"x").map_err(io::Error::other)?;
+        db.reclaim_sql_private_fragments()?;
+        reference.piece = 0;
+        assert!(
+            db.0.db
+                .get(physical_key(&reference.key())?)
+                .map_err(io::Error::other)?
+                .is_none()
+        );
+        for key in [&other_generation, &other_tenant, &malformed] {
+            assert!(db.0.db.get(key).map_err(io::Error::other)?.is_some());
+        }
+        drop(db);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
 
     #[test]
     fn locking_read_rechecks_without_waiting_and_poisoned_transaction_cannot_commit() -> Result<()>

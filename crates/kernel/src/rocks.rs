@@ -31,6 +31,20 @@ pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
 
+#[cfg(test)]
+fn test_crash_marker(variable: &str) -> io::Result<()> {
+    if let Some(path) = std::env::var_os(variable) {
+        let path = PathBuf::from(path);
+        if path.with_extension("arm").exists() {
+            std::fs::write(path, b"ready")?;
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) enum CommitFailure {
     Rejected(io::Error),
     Unknown(io::Error),
@@ -1858,22 +1872,23 @@ impl WriteTransaction {
             }
             self.finish_history().map_err(CommitFailure::Rejected)?;
             let owner = self.lease.0.clone();
-            let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
             #[cfg(test)]
             let barrier = self.test_barrier.borrow_mut().take();
-            closed.before_native_commit();
-            // SAFETY: after entering native commit, self.tx is only dropped;
-            // keeping it alive lets the caller fence the engine on an unknown result.
-            unsafe { self.tx.commit_retaining() }
-                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
-            #[cfg(test)]
-            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
-                return Err(CommitFailure::Unknown(io::Error::other(
-                    "injected lost commit acknowledgement",
-                )));
-            }
             #[cfg(test)]
             if let Some(barrier) = barrier {
+                let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
+                closed.before_native_commit();
+                // SAFETY: after entering native commit, self.tx is only dropped;
+                // keeping it alive lets the caller fence the engine on an unknown result.
+                unsafe { self.tx.commit_retaining() }
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                test_crash_marker("MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY")
+                    .map_err(CommitFailure::Unknown)?;
+                if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                    return Err(CommitFailure::Unknown(io::Error::other(
+                        "injected lost commit acknowledgement",
+                    )));
+                }
                 barrier
                     .entered
                     .send(())
@@ -1894,7 +1909,22 @@ impl WriteTransaction {
                 closed.durable();
                 return Ok(());
             }
-            closed.durable();
+            // Ordinary commits use synchronous WAL durability; closing the gate
+            // would abort concurrent shared writers calling visibility.try_read.
+            drop(owner.visibility.read().map_err(CommitFailure::Rejected)?);
+            // SAFETY: after entering native commit, self.tx is only dropped;
+            // keeping it alive lets the caller fence the engine on an unknown result.
+            unsafe { self.tx.commit_retaining() }
+                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+            #[cfg(test)]
+            test_crash_marker("MORS_TEST_COMMIT_AFTER_NATIVE_BEFORE_REPLY")
+                .map_err(CommitFailure::Unknown)?;
+            #[cfg(test)]
+            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                return Err(CommitFailure::Unknown(io::Error::other(
+                    "injected lost commit acknowledgement",
+                )));
+            }
             #[cfg(not(test))]
             if crate::batch::telemetry_enabled() {
                 eprintln!("paired_wal ordinary_sync_commit=1");
@@ -1902,6 +1932,7 @@ impl WriteTransaction {
             Ok(())
         })();
         if matches!(result, Err(CommitFailure::Unknown(_))) {
+            self.lease.0.visibility.fault();
             on_unknown();
             #[cfg(test)]
             {
