@@ -221,7 +221,7 @@ fn scan_select_rows(
     prefilter: Option<crate::storage::ScanPrefilter<'_>>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<()> {
-    if matches!(view, View::Read(..))
+    if view.is_committed_read()
         && view.temporary(name)?.is_none()
         && view.column_table(name)?.is_some()
     {
@@ -994,7 +994,7 @@ where
                     selection,
                     schema,
                     context,
-                    matches!(view, View::Read(..)).then(|| {
+                    view.is_committed_read().then(|| {
                         scan_projection
                             .as_ref()
                             .map_or(schema.fields.len(), |projection| {
@@ -1196,7 +1196,7 @@ where
                         let schema = input_schema.as_ref().unwrap();
                         if let (Some(candidate), Some(subqueries)) =
                             (context.candidate_primary_in, context.subqueries)
-                            && matches!(view, View::Read(..))
+                            && view.is_committed_read()
                             && candidate.table == name
                             && select.selection.as_ref().is_some_and(|selection| {
                                 has_candidate_in(selection, candidate.query)

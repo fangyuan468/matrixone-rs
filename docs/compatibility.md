@@ -2,6 +2,8 @@
 
 **列存命名快照 Slice 2A-1c1（内部原语）：** 空列命名空间可跳过维护 GC，元数据不完整或存在未初始化列键时拒绝 GC；格式 88 支持冻结目录、命名保留根及私有差量原语和重开校验。GC 按表标记当前目录和冻结代次，提交历史目录裁剪并同步 WAL 后重新校验，再按全库可达性回收对象；活跃物理读者仍阻止 GC，其他类型的持久根保守保留其表的全部历史目录；持久下界为 watermark 与全部根水位的最小值，兼容旧 v88 读取器；存在命名根时，普通根只能登记已有普通根覆盖、当前水位或能由完整退休链证明可用的历史，已裁剪或无法证明完整的历史会被拒绝。命名根所在表的热行及仍可达块的覆盖版本仍保留；旧格式无冻结清单的命名根阻止回收。列存命名快照 SQL 历史读尚未实现，不提升 MO 兼容声明。
 
+**W3A 切片 1（2026-12-03，悲观 RC + `Transaction::Staged` 延迟发布）：** 显式 RC 事务采用有界私有工作区（32 MiB/事务）与延迟原子发布；两节点/三节点写死锁由逻辑等待图检出并返回 `20701` 同时整笔回滚；自增分配取逻辑排他锁；提交准入超时/取消/回放失败保留事务供重试；向量表写入提升原生路径（保留 staged `DELETE`），已提升行存 RC 事务拒绝 `SAVEPOINT`/`ROLLBACK TO`/`RELEASE`。实例级双层锁预算、三处发布边界进程强杀及 Linux 2C4G `mixed_10_100000` 验收留待 W3A 切片 2，当前不声明完整 MO 事务兼容。见 [ADR 0154](adr/0154-transaction-access-mode.md) 和 [ADR 0181](adr/0181-single-node-pessimistic-rc.md)。
+
 **Partially confirmed（2026-12-02，默认列存）：** Engine 集成测试覆盖表级 SELECT/INSERT 授权、撤权与重开、REFERENCE/INDEX 授权目录；本地 Parquet 导入、重复主键及唯一约束拒绝、事务回滚、正常重开、提交前后进程强杀恢复和发布前故障注入。`save_result` 覆盖两表 JOIN、结果与更新后表 JOIN、重开后重扫、撤权重扫拒绝及空结果不产生可扫结果。建表对外键、特殊索引和无主键二级索引报告各自原因。授权记录仍按租户及名称范围存储；S3 回归因沙箱监听限制未通过，真实断电、MySQL 服务及完整 MO 行为未在本次验证。
 
 **Partially confirmed（2026-12-02，P3A 多来源相关标量聚合）：** 多普通来源相关标量聚合仅对内表等值条件连通、JOIN ON 闭合的 MIN/MAX/COUNT 尝试共享分组；SUM/AVG、算术包装和无界笛卡尔形状回退逐行路径。分组按固定类型列键执行，缓存和探测按精确数值比较键执行，规范键重复时在发布前回退。三轮独立复审 `Approve`，各表物理扫描次数及性能未验收，不改变现有兼容性声明。见 [ADR 0179](adr/0179-general-correlated-subquery-decorrelation.md)。
@@ -419,7 +421,7 @@ rollback 的同 SQL `show tables from test` 在第 **41** 行由失败转为成�
 `transactional_plain_table_clone_subscope_accepted=true`、`schema_rows_regular_unique_fulltext_ivfflat_subscope_accepted=true`、`independent_per_column_auto_increment_allocation_subscope_accepted=true`、`snapshot_commit_rollback_drop_create_and_temporary_subscope_accepted=true`、`fault_and_child_process_kill_atomic_recovery_subscope_accepted=true` 仅接受上述有界子范围。`official_no_lost_success_or_unmatched_added_error_rows=true`，五份严格完整验收均为 false，`selected_official_files_accepted=false`、`official_common_error_blocks_byte_identical=false`。`clone_in_alter_file_directly_covers_clone=false`，其余四份直接覆盖 Plain table CLONE。`database_snapshot_account_or_cross_tenant_clone_added=false`、`full_persistent_recovery_verified=false`、`user_development_replacement_line_complete=false`。未跑 1009 或 make experiments，未修改官方输入/tester/comparator，未清理 target，未触碰 6001、matrixflow-mo 或既有 MO 数据。真实断电、满盘及 SQL 服务进程在 CLONE 中强杀未验证。逐文件分类见 [MO 回归记录](mo-regression.md#2026-11-19-事务性-create-table-clone-的独立表复制)。
 
 
-Confirmed（单次事务 READ ONLY / READ WRITE，`435214e6…`，2026-11-19）：固定 MO 定义并规划事务访问模式，但独立参考实例实测 READ ONLY 后写语句、DDL 和锁读仍执行。Rust 按 Matrixflow 的真实调用把模式绑定到单次事务，在持久表写升级及锁读许可前以 **1792/25006** 拒绝 READ ONLY；普通 SELECT 保持 RC/RR，READ WRITE、隐式事务和事务结束恢复写能力。嵌套 BEGIN 保留先提交旧事务的行为。多个或混合 modes、SQLite modifier 和事务 PREPARE 明确拒绝。详见 [ADR 0154](adr/0154-transaction-access-mode.md)。最大格式 v69、ABI 14、feature bits 31 不变。
+历史验证（单次事务 READ ONLY / READ WRITE，`435214e6…`，2026-11-19）：固定 MO 定义并规划事务访问模式，但独立参考实例实测 READ ONLY 后写语句、DDL 和锁读仍执行。当时 Rust 在持久表写升级及锁读许可前以 **1792/25006** 拒绝 READ ONLY；该历史差异现已按 ADR 0154 修订，普通 SELECT 保持 RC/RR，READ WRITE、隐式事务和事务结束恢复写能力。嵌套 BEGIN 保留先提交旧事务的行为。多个或混合 modes、SQLite modifier 和事务 PREPARE 明确拒绝。详见 [ADR 0154](adr/0154-transaction-access-mode.md)。最大格式 v69、ABI 14、feature bits 31 不变。
 
 最终同一 SHA256 `435214e624beee59ea194b97456a1ddb1268624644868d28392f8883eb8694ac`（mtime `2026-11-19 21:03:15 +0800`，size 28275890）串行回放三份未改官方原文件，均 `metadata_compared=true`：
 

@@ -501,7 +501,7 @@ fn invoke(request: Request) -> Result<Value> {
         Request::SessionClose { handle } => {
             let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
             connection.closed.store(true, Ordering::Release);
-            connection.cancel.store(true, Ordering::Release);
+            connection.engine.cancel(&connection.cancel);
             // Arc keeps in-flight users alive. Dropping Session rolls back an open transaction.
             let guard = connection
                 .state
@@ -511,7 +511,8 @@ fn invoke(request: Request) -> Result<Value> {
             Ok(json!({}))
         }
         Request::Cancel { handle } => {
-            connection(handle)?.cancel.store(true, Ordering::Release);
+            let connection = connection(handle)?;
+            connection.engine.cancel(&connection.cancel);
             Ok(json!({}))
         }
         Request::ResetCancel { handle } => {

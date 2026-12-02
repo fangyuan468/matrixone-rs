@@ -32,21 +32,27 @@ fn unrelated_column_blocks_do_not_serialize_point_writers() {
         sql(&mut a, "SELECT v FROM t ORDER BY id").rows,
         vec![vec![Cell::Int(10)], vec![Cell::Int(21)]]
     );
-    // A write against the block-owning table must not bypass another writer.
+    // A staged writer on `t` holds only logical row locks (no native permit), so
+    // an unrelated write against block-owning `fact` succeeds immediately while
+    // a conflicting write on `t(id=1)` still waits and times out.
     sql(&mut a, "BEGIN");
     sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
     sql(&mut b, "SET lock_wait_timeout=1");
+    sql(&mut b, "UPDATE fact SET v=9 WHERE id=1");
     assert_eq!(
-        b.execute("UPDATE fact SET v=9 WHERE id=1", &[], false)
+        b.execute("UPDATE t SET v=99 WHERE id=1", &[], false)
             .unwrap_err()
             .code,
         1205
     );
     sql(&mut a, "ROLLBACK");
-    sql(&mut b, "UPDATE fact SET v=9 WHERE id=1");
     assert_eq!(
         sql(&mut b, "SELECT SUM(v) FROM fact").rows,
         vec![vec![Cell::Int(648)]]
+    );
+    assert_eq!(
+        sql(&mut b, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(10)]]
     );
 }
 
@@ -138,6 +144,7 @@ fn shared_writer_upgrades_only_after_other_row_owner_releases() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
     sql(&mut a, "BEGIN");
@@ -209,14 +216,28 @@ fn varchar_unique_point_writers_keep_row_and_unique_conflicts() {
     sql(&mut b, "UPDATE t SET u='three' WHERE id=2");
     sql(&mut a, "UPDATE t SET u='four' WHERE id=1");
     sql(&mut b, "BEGIN");
-    assert_eq!(
-        b.execute("UPDATE t SET u='four' WHERE id=2", &[], false)
-            .unwrap_err()
-            .code,
-        1205
-    );
-    sql(&mut b, "ROLLBACK");
+    let (started, started_rx) = mpsc::channel();
+    let (completed, completed_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let result = b.execute("UPDATE t SET u='four' WHERE id=2", &[], false);
+        completed.send((result, b)).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let early = completed_rx.recv_timeout(Duration::from_millis(200));
     sql(&mut a, "COMMIT");
+    let (waited, (result, mut b)) = match early {
+        Ok(result) => (false, result),
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            true,
+            completed_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ),
+        Err(error) => panic!("updater disappeared: {error}"),
+    };
+    worker.join().unwrap();
+    assert!(waited, "updater returned before commit: {result:?}");
+    assert_eq!(result.unwrap_err().code, 1062);
+    sql(&mut b, "ROLLBACK");
     assert_eq!(
         b.execute("UPDATE t SET u='four' WHERE id=2", &[], false)
             .unwrap_err()
@@ -327,6 +348,7 @@ fn indexed_points_keep_unique_keys_and_private_writes_across_transactions() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
     let mut outside = f.session();
     sql(
         &mut a,
@@ -380,10 +402,45 @@ fn indexed_points_keep_unique_keys_and_private_writes_across_transactions() {
 }
 
 #[test]
+fn failed_unique_lock_acquisition_releases_new_row_lock() {
+    let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
+    let mut a = f.session();
+    let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
+    let mut c = f.session();
+    sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)");
+    sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut a, "BEGIN");
+    sql(&mut b, "BEGIN");
+    sql(&mut a, "UPDATE t SET u=11 WHERE id=1");
+    sql(&mut b, "UPDATE t SET u=21 WHERE id=2");
+    assert_eq!(
+        a.execute("INSERT INTO t VALUES(3,21)", &[], false)
+            .unwrap_err()
+            .code,
+        1205
+    );
+    sql(&mut c, "SET lock_wait_timeout=1");
+    sql(&mut c, "INSERT INTO t VALUES(3,30)");
+    sql(&mut a, "ROLLBACK");
+    sql(&mut b, "ROLLBACK");
+    assert_eq!(
+        sql(&mut c, "SELECT id,u FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+}
+
+#[test]
 fn indexed_delete_reinsert_null_rollback_and_ddl_conflict() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
+    sql(&mut a, "SET lock_wait_timeout=1");
+    sql(&mut b, "SET lock_wait_timeout=1");
     sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY, u INT UNIQUE)");
     sql(&mut a, "INSERT INTO t VALUES(1,10),(2,20)");
     sql(&mut a, "BEGIN");
@@ -452,19 +509,27 @@ fn indexed_unique_conflict_rechecks_after_other_transaction_rolls_back() {
     sql(&mut a, "BEGIN");
     sql(&mut b, "BEGIN");
     sql(&mut a, "DELETE FROM t WHERE id=1");
-    assert_eq!(
-        b.execute("INSERT INTO t VALUES(2,10)", &[], false)
-            .unwrap_err()
-            .code,
-        1205
-    );
+    let (started, started_rx) = mpsc::channel();
+    let (completed, completed_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let result = b.execute("INSERT INTO t VALUES(2,10)", &[], false);
+        completed.send((result, b)).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let early = completed_rx.recv_timeout(Duration::from_millis(200));
     sql(&mut a, "ROLLBACK");
-    assert_eq!(
-        b.execute("INSERT INTO t VALUES(2,10)", &[], false)
-            .unwrap_err()
-            .code,
-        1062
-    );
+    let (waited, (result, mut b)) = match early {
+        Ok(result) => (false, result),
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            true,
+            completed_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ),
+        Err(error) => panic!("inserter disappeared: {error}"),
+    };
+    worker.join().unwrap();
+    assert!(waited, "inserter returned before rollback: {result:?}");
+    assert_eq!(result.unwrap_err().code, 1062);
     sql(&mut b, "INSERT INTO t VALUES(2,20)");
     sql(&mut b, "COMMIT");
     assert_eq!(
@@ -760,7 +825,7 @@ fn delete_waits_for_same_row_and_rollback_releases_it() {
 }
 
 #[test]
-fn writer_never_waits_for_a_new_logical_lock() {
+fn staged_writer_waits_for_new_logical_lock_until_timeout() {
     let f = Fixture::new_with_isolation(TransactionIsolation::ReadCommitted);
     let mut a = f.session();
     let mut b = f.session();
@@ -770,13 +835,13 @@ fn writer_never_waits_for_a_new_logical_lock() {
     sql(&mut a, "SELECT v FROM t WHERE id=1 FOR UPDATE");
     sql(&mut b, "BEGIN");
     sql(&mut b, "UPDATE t SET v=21 WHERE id=2");
-    sql(&mut b, "SET lock_wait_timeout=5");
+    sql(&mut b, "SET lock_wait_timeout=1");
     let start = std::time::Instant::now();
     let error = b
         .execute("UPDATE t SET v=11 WHERE id=1", &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1205);
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() >= Duration::from_millis(800));
     sql(&mut b, "ROLLBACK");
     sql(&mut a, "UPDATE t SET v=11 WHERE id=1");
     sql(&mut a, "COMMIT");

@@ -13,7 +13,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 mod codec;
@@ -22,6 +22,7 @@ pub(crate) mod columns;
 pub(crate) mod generation;
 pub(crate) mod history;
 pub(crate) mod pair_admission;
+pub(crate) mod sql_writes;
 mod table;
 mod visibility;
 pub(crate) use codec::TableDefinition;
@@ -29,6 +30,11 @@ pub(crate) use table::*;
 pub(crate) type StorageError = io::Error;
 type Result<T> = io::Result<T>;
 type NativeTx = rocksdb::Transaction<'static, TransactionDB>;
+
+pub(crate) enum CommitFailure {
+    Rejected(io::Error),
+    Unknown(io::Error),
+}
 
 pub(crate) struct ColumnRowMutation {
     pub(crate) row_id: u64,
@@ -643,8 +649,65 @@ impl Database {
         self.write_with_lease(false).map(Some)
     }
 
+    /// SQL admission observes the same deadline and cancellation as the outer gate.
+    pub(crate) fn begin_sql_write(
+        &self,
+        shared: bool,
+        deadline: Instant,
+        cancelled: &AtomicBool,
+        stopped: &AtomicBool,
+    ) -> Result<Option<WriteTransaction>> {
+        let mut guard = self
+            .0
+            .writing
+            .lock()
+            .map_err(|_| io::Error::other("writer gate poisoned"))?;
+        loop {
+            if cancelled.load(Ordering::Acquire) || stopped.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "query interrupted",
+                ));
+            }
+            #[cfg(test)]
+            let draining = guard.test_draining;
+            #[cfg(not(test))]
+            let draining = false;
+            if !draining && !guard.pair_sealed && !guard.exclusive && (shared || guard.shared == 0)
+            {
+                if shared {
+                    guard.shared += 1;
+                } else {
+                    guard.exclusive = true;
+                }
+                drop(guard);
+                return self.write_with_lease(shared).map(Some);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            guard = self
+                .0
+                .ready
+                .wait_timeout(guard, remaining.min(Duration::from_millis(10)))
+                .map_err(|_| io::Error::other("writer gate poisoned"))?
+                .0;
+        }
+    }
+
+    pub(crate) fn wake_sql_writers(&self) {
+        let _guard = self
+            .0
+            .writing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.0.ready.notify_all();
+    }
+
     // The caller must hold logical locks that exclude every conflicting row,
     // metadata, index and generation change for the lifetime of this lease.
+    #[cfg(test)]
     pub(crate) fn begin_shared_write(&self) -> Result<WriteTransaction> {
         self.begin_write_mode(true)
     }
@@ -807,6 +870,8 @@ thread_local! {
     pub(crate) static TEST_COLUMN_LATEST_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<()>>> = const { RefCell::new(None) };
     pub(crate) static TEST_WRITER_ADMISSION_ENTERED: RefCell<Option<std::sync::mpsc::SyncSender<bool>>> = const { RefCell::new(None) };
     pub(crate) static TEST_COMMIT_BARRIER: RefCell<Option<TestCommitBarrier>> = const { RefCell::new(None) };
+    pub(crate) static FAIL_SQL_AFTER_NATIVE_COMMIT: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static TEST_UNKNOWN_RETAINED: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_SNAPSHOT_ENTERED: RefCell<Option<std::sync::mpsc::Sender<()>>> = const { RefCell::new(None) };
     pub(crate) static TEST_RECORD_COLUMN_LOCKS: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TEST_GROUP_TX: Cell<bool> = const { Cell::new(false) };
@@ -854,6 +919,7 @@ impl Drop for WriterLease {
 }
 pub(crate) struct ReadTransaction {
     snapshot: SnapshotWithThreadMode<'static, TransactionDB>,
+    sql_writes: Option<Arc<sql_writes::SqlWrites>>,
     _owner: Arc<Inner>,
     pub(crate) column_access: AtomicBool,
     column_watermark: u64,
@@ -900,6 +966,14 @@ impl Drop for ReadTransaction {
     }
 }
 impl ReadTransaction {
+    #[allow(dead_code)] // Used when staged transactions are connected in the next slice.
+    pub(crate) fn with_sql_writes(mut self, writes: Arc<sql_writes::SqlWrites>) -> Self {
+        self.sql_writes = Some(writes);
+        self
+    }
+    pub(crate) fn sql_writes(&self) -> Option<&Arc<sql_writes::SqlWrites>> {
+        self.sql_writes.as_ref()
+    }
     pub(crate) fn pending_column_seal(&self, id: u64) -> PendingSeal {
         let mut state = self
             ._owner
@@ -974,6 +1048,7 @@ impl ReadTransaction {
         };
         Ok(Self {
             snapshot,
+            sql_writes: None,
             _owner: owner,
             column_access: AtomicBool::new(false),
             column_watermark: watermark,
@@ -1762,38 +1837,81 @@ impl WriteTransaction {
     }
 
     pub(crate) fn commit_locked(self) -> Result<()> {
-        if self.poisoned.get() {
-            return Err(io::Error::other(
-                "transaction cannot commit after a failed statement rollback or visibility check",
-            ));
-        }
-        self.finish_history()?;
-        #[cfg(test)]
-        let barrier = self.test_barrier.borrow_mut().take();
-        #[cfg(test)]
-        if let Some(barrier) = barrier {
-            let owner = self.lease.0.clone();
-            let mut closed = owner.visibility.close()?;
-            closed.before_native_commit();
-            self.tx.commit().map_err(io::Error::other)?;
-            barrier.entered.send(()).map_err(io::Error::other)?;
-            barrier
-                .resume
-                .recv_timeout(std::time::Duration::from_secs(15))
-                .map_err(io::Error::other)?;
-            if barrier.fail {
-                return Err(io::Error::other("simulated WAL barrier failure"));
+        self.commit_locked_typed().map_err(|failure| match failure {
+            CommitFailure::Rejected(error) | CommitFailure::Unknown(error) => error,
+        })
+    }
+
+    pub(crate) fn commit_locked_typed(self) -> std::result::Result<(), CommitFailure> {
+        self.commit_locked_with_unknown(|| {})
+    }
+
+    pub(crate) fn commit_locked_with_unknown(
+        mut self,
+        on_unknown: impl FnOnce(),
+    ) -> std::result::Result<(), CommitFailure> {
+        let result = (|| {
+            if self.poisoned.get() {
+                return Err(CommitFailure::Rejected(io::Error::other(
+                    "transaction cannot commit after a failed statement rollback or visibility check",
+                )));
             }
-            owner.db.flush_wal(true).map_err(io::Error::other)?;
+            self.finish_history().map_err(CommitFailure::Rejected)?;
+            let owner = self.lease.0.clone();
+            let mut closed = owner.visibility.close().map_err(CommitFailure::Rejected)?;
+            #[cfg(test)]
+            let barrier = self.test_barrier.borrow_mut().take();
+            closed.before_native_commit();
+            // SAFETY: after entering native commit, self.tx is only dropped;
+            // keeping it alive lets the caller fence the engine on an unknown result.
+            unsafe { self.tx.commit_retaining() }
+                .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+            #[cfg(test)]
+            if FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.replace(false)) {
+                return Err(CommitFailure::Unknown(io::Error::other(
+                    "injected lost commit acknowledgement",
+                )));
+            }
+            #[cfg(test)]
+            if let Some(barrier) = barrier {
+                barrier
+                    .entered
+                    .send(())
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                barrier
+                    .resume
+                    .recv_timeout(std::time::Duration::from_secs(15))
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                if barrier.fail {
+                    return Err(CommitFailure::Unknown(io::Error::other(
+                        "simulated WAL barrier failure",
+                    )));
+                }
+                owner
+                    .db
+                    .flush_wal(true)
+                    .map_err(|error| CommitFailure::Unknown(io::Error::other(error)))?;
+                closed.durable();
+                return Ok(());
+            }
             closed.durable();
-            return Ok(());
+            #[cfg(not(test))]
+            if crate::batch::telemetry_enabled() {
+                eprintln!("paired_wal ordinary_sync_commit=1");
+            }
+            Ok(())
+        })();
+        if matches!(result, Err(CommitFailure::Unknown(_))) {
+            on_unknown();
+            #[cfg(test)]
+            {
+                assert!(self.lease.0.visibility.read().is_err());
+                let state = self.lease.0.writing.lock().unwrap();
+                assert!(state.exclusive || state.shared > 0 || !self.lease.3);
+                TEST_UNKNOWN_RETAINED.with(|observed| observed.set(true));
+            }
         }
-        self.tx.commit().map_err(io::Error::other)?;
-        #[cfg(not(test))]
-        if crate::batch::telemetry_enabled() {
-            eprintln!("paired_wal ordinary_sync_commit=1");
-        }
-        Ok(())
+        result
     }
 
     pub(crate) fn commit(self) -> Result<()> {

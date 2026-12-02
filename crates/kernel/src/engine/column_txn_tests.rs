@@ -314,14 +314,9 @@ fn column_sql_transaction_create_isolation_and_failures() {
     }
     sql(&mut writer, "ROLLBACK");
     sql(&mut writer, "START TRANSACTION READ ONLY");
-    assert_eq!(
-        writer
-            .execute("CREATE TABLE readonly_t(id INT PRIMARY KEY)", &[], false)
-            .unwrap_err()
-            .code,
-        1792
-    );
+    sql(&mut writer, "CREATE TABLE readonly_t(id INT PRIMARY KEY)");
     sql(&mut writer, "ROLLBACK");
+    sql(&mut writer, "CREATE TABLE readonly_t(id INT PRIMARY KEY)");
     drop(writer);
     drop(old);
     drop(fresh);
@@ -2765,7 +2760,7 @@ fn column_sql_unknown_commit_stops_and_identifies_transaction() {
     sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     sql(&mut s, "BEGIN");
     sql(&mut s, "INSERT INTO t VALUES (1, 10)");
-    FAIL_COLUMN_SQL_AFTER_COMMIT.with(|armed| armed.set(true));
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
     let error = s.execute("COMMIT", &[], false).unwrap_err();
     assert!(error.fatal);
     assert!(error.message.contains("txn_id="));
@@ -3478,6 +3473,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     .id
     .unwrap();
     sql(&mut writer, "BEGIN");
+    writer.promote_staged_exclusive().unwrap();
     sql(&mut writer, "UPDATE t SET v=20 WHERE id=1");
     assert_eq!(
         sql(&mut writer, "SELECT v FROM t WHERE id=1").rows,
@@ -3566,6 +3562,7 @@ fn sql_writer_handoff_preserves_locks_snapshot_and_pitr() {
     );
     sql(&mut reader, "UPDATE t SET v=30 WHERE id=1");
     sql(&mut writer, "BEGIN");
+    writer.promote_staged_exclusive().unwrap();
     sql(&mut writer, "UPDATE t SET v=40 WHERE id=1");
     let Some(Transaction::Write(tx)) = writer.transaction.take() else {
         panic!("SQL writer did not retain its native transaction")
@@ -3637,7 +3634,10 @@ fn session_writer_stages_private_fragments_under_both_leases() {
         sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
         sql(&mut writer, "INSERT INTO t VALUES(1,10)");
         let before = publisher.read_view().unwrap();
+        // This fixture exercises native shared and exclusive leases directly.
+        writer.isolation = TransactionIsolation::Snapshot;
         sql(&mut writer, "BEGIN");
+        writer.isolation = isolation;
         sql(&mut writer, "UPDATE t SET v=20 WHERE id=1");
         assert_eq!(writer.permit.as_ref().unwrap().shared, shared);
         let Some(Transaction::Write(tx)) = writer.transaction.take() else {
@@ -3758,6 +3758,91 @@ fn session_writer_stages_private_fragments_under_both_leases() {
 
 fn round12_seal_int_rows(engine: &Engine, ids: &[i64]) {
     seal_int_rows(engine, "default.t", ids);
+}
+
+#[test]
+fn staged_commit_relocates_after_seal_without_native_permit() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-staged-seal-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    if let Some(maintenance) = &engine.column_maintenance {
+        maintenance.stop_for_test();
+    }
+    let mut session = engine.session();
+    sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut session, "INSERT INTO t VALUES(1,10),(2,20)");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE t SET v=11 WHERE id=1");
+    assert!(matches!(session.transaction, Some(Transaction::Staged(_))));
+    assert!(session.permit.is_none());
+    sql(&mut session, "SELECT id FROM t WHERE id=2 FOR UPDATE");
+    assert!(session.permit.is_none());
+    round12_seal_int_rows(&engine, &[1, 2]);
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(11)], vec![Cell::Int(20)]]
+    );
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn staged_unknown_commit_stops_before_waiter_can_proceed() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-staged-unknown-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut writer = engine.session();
+    sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+    sql(&mut writer, "INSERT INTO t VALUES(1,10)");
+    sql(&mut writer, "BEGIN");
+    sql(&mut writer, "UPDATE t SET v=11 WHERE id=1");
+    let other = engine.clone();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let mut session = other.session();
+        sql(&mut session, "SET lock_wait_timeout=5");
+        started_tx.send(()).unwrap();
+        done_tx
+            .send(session.execute("UPDATE t SET v=12 WHERE id=1", &[], false))
+            .unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        done_rx.recv_timeout(Duration::from_millis(200)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    crate::rocks::FAIL_SQL_AFTER_NATIVE_COMMIT.with(|armed| armed.set(true));
+    crate::rocks::TEST_UNKNOWN_RETAINED.with(|observed| observed.set(false));
+    assert!(writer.execute("COMMIT", &[], false).unwrap_err().fatal);
+    assert!(engine.stopped.load(Ordering::Acquire));
+    assert!(crate::rocks::TEST_UNKNOWN_RETAINED.with(|observed| observed.get()));
+    assert!(
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .is_err()
+    );
+    waiter.join().unwrap();
+    drop(writer);
+    drop(engine);
+    let engine = Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+    let mut reader = engine.session();
+    assert_eq!(
+        sql(&mut reader, "SELECT v FROM t WHERE id=1").rows,
+        vec![vec![Cell::Int(11)]]
+    );
+    drop(reader);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 fn seal_int_rows(engine: &Engine, name: &str, ids: &[i64]) {
@@ -5510,8 +5595,10 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
             vec![vec![Cell::Int(50)]]
         );
 
-        // Hold an old MVCC snapshot across UPDATE (non-PK + PK) and DELETE.
+        // Exercise the internal SI snapshot across UPDATE (non-PK + PK) and DELETE.
+        // Service sessions normally use RC; this test also checks that view below.
         let mut reader = engine.session();
+        reader.isolation = TransactionIsolation::Snapshot;
         sql(&mut reader, "BEGIN");
         assert_eq!(
             sql(&mut reader, "SELECT COUNT(*) FROM lineitem").rows,
@@ -5575,7 +5662,7 @@ fn column_r17b_bulk_load_50k_lineitem_both_entries_mvcc_compact_gc_reopen() {
             vec![vec![Cell::Text("row-1000-4".into())]]
         );
 
-        // New session sees all mutations.
+        // The service RC session sees all mutations.
         assert_eq!(
             sql(&mut session, "SELECT COUNT(*) FROM lineitem").rows,
             vec![vec![Cell::Int((ROW_COUNT - 1) as i64)]]
@@ -6694,6 +6781,8 @@ fn column_insert_select_varchar_stream_and_fallback() {
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut writer = engine.session();
     let mut reader = engine.session();
+    // Keep the internal snapshot pinned to test old-generation visibility.
+    reader.isolation = TransactionIsolation::Snapshot;
     sql(
         &mut writer,
         "CREATE TABLE strings(id VARCHAR(11) PRIMARY KEY, v VARCHAR(11))",
@@ -6708,6 +6797,10 @@ fn column_insert_select_varchar_stream_and_fallback() {
     assert!(writer.execute(insert, &[], false).is_err());
     assert!(!FAIL_BULK_LOAD_BEFORE_PUBLISH.with(|c| c.get()));
     assert_eq!(sql(&mut writer, insert).affected, 41);
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT COUNT(*) FROM strings").rows,
+        vec![vec![Cell::Int(41)]]
+    );
     assert_eq!(
         sql(&mut reader, "SELECT COUNT(*) FROM strings").rows,
         vec![vec![Cell::Int(0)]]
@@ -6856,6 +6949,8 @@ fn column_insert_select_independent_stream_atomicity_and_fallback() {
     engine.column_maintenance.as_ref().unwrap().stop_for_test();
     let mut writer = engine.session();
     let mut reader = engine.session();
+    // Keep the internal snapshot pinned to test old-generation visibility.
+    reader.isolation = TransactionIsolation::Snapshot;
     sql(&mut writer, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
     let root = engine
         .db
@@ -6880,6 +6975,10 @@ fn column_insert_select_independent_stream_atomicity_and_fallback() {
     );
     assert_eq!(sql(&mut writer, insert).affected, 40);
     assert_eq!(r17b_mobj_files(&root).len(), 3);
+    assert_eq!(
+        sql(&mut engine.session(), "SELECT COUNT(*) FROM t").rows,
+        vec![vec![Cell::Int(40)]]
+    );
     assert_eq!(
         sql(&mut reader, "SELECT COUNT(*) FROM t").rows,
         vec![vec![Cell::Int(0)]]
@@ -7270,5 +7369,55 @@ fn column_insert_select_stream_process_kill_recovery() {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn staged_commit_admission_timeout_and_cancel_preserve_transaction() {
+    for cancel_commit in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-staged-commit-retry-{cancel_commit}-{}",
+            std::process::id()
+        ));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut session = engine.session();
+        sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");
+        sql(&mut session, "BEGIN");
+        sql(&mut session, "INSERT INTO t VALUES(1,10)");
+        sql(&mut session, "SET lock_wait_timeout=1");
+        let native = engine.db.begin_write().unwrap();
+        let cancel = session.cancel.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let result = session.execute("COMMIT", &[], false);
+            (session, result)
+        });
+        ready.recv().unwrap();
+        if cancel_commit {
+            std::thread::sleep(Duration::from_millis(100));
+            engine.cancel(&cancel);
+        }
+        let (mut session, result) = worker.join().unwrap();
+        assert_eq!(
+            result.unwrap_err().code,
+            if cancel_commit { 1317 } else { 1205 }
+        );
+        cancel.store(false, Ordering::Release);
+        let own = sql(&mut session, "SELECT v FROM t WHERE id=1");
+        assert!(own.in_transaction);
+        assert_eq!(own.rows, vec![vec![Cell::Int(10)]]);
+        drop(native);
+        sql(&mut session, "COMMIT");
+        let mut reader = engine.session();
+        assert_eq!(
+            sql(&mut reader, "SELECT v FROM t WHERE id=1").rows,
+            vec![vec![Cell::Int(10)]]
+        );
+        drop(reader);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

@@ -192,3 +192,20 @@ fn variable_vectors_upgrade_format_atomically_and_survive_restart() {
     drop(s);
     assert_eq!(version(&mut f), 67, "reader gate must never decrease");
 }
+
+#[test]
+fn read_committed_transaction_accepts_variable_vector() {
+    let f = Fixture::new_with_isolation(mors_kernel::engine::TransactionIsolation::ReadCommitted);
+    let mut s = f.session();
+    sql(&mut s, "CREATE TABLE v(id INT PRIMARY KEY, f VECF32(3))");
+    sql(&mut s, "BEGIN");
+    sql(
+        &mut s,
+        "INSERT INTO v(id,f) VALUES(2,subvector(CAST('[1,2,3]' AS VECF32(3)),4))",
+    );
+    sql(&mut s, "COMMIT");
+    assert_eq!(
+        sql(&mut s, "SELECT f FROM v WHERE id=2").rows,
+        vec![vec![Cell::Vector(vec![])]]
+    );
+}

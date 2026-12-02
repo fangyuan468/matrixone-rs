@@ -16,6 +16,12 @@ pub(super) type RawItem = Result<(Box<[u8]>, Box<[u8]>)>;
 pub(super) type RawIter<'a> = Box<dyn Iterator<Item = RawItem> + 'a>;
 impl<'a> Source<'a> {
     pub(super) fn get(self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if let Self::Read(tx) = self
+            && let Some(writes) = tx.sql_writes()
+            && let Some(value) = writes.get_kv(key)
+        {
+            return Ok(value.map(|v| v.bytes().to_vec()));
+        }
         let key = super::generation::physical_key(self, key)?;
         self.raw_get(&key)
     }
@@ -53,7 +59,58 @@ impl<'a> Source<'a> {
         mode: IteratorMode<'_>,
         page: usize,
     ) -> RawIter<'a> {
-        super::generation::iter(self, low, high, mode, page)
+        let reverse = matches!(mode, IteratorMode::End);
+        let mut base =
+            super::generation::iter(self, low.clone(), high.clone(), mode, page).peekable();
+        let Self::Read(tx) = self else {
+            return Box::new(base);
+        };
+        let Some(writes) = tx.sql_writes() else {
+            return Box::new(base);
+        };
+        let (mut lo, mut hi) = (low, high);
+        let mut overlay = None;
+        Box::new(std::iter::from_fn(move || {
+            loop {
+                if overlay.is_none() && lo < hi {
+                    overlay = writes.next_kv(&lo, &hi, reverse);
+                }
+                if matches!(base.peek(), Some(Err(_))) {
+                    return base.next();
+                }
+                let key = base
+                    .peek()
+                    .and_then(|v| v.as_ref().ok())
+                    .map(|(k, _)| k.as_ref());
+                let pick_overlay = match (key, overlay.as_ref()) {
+                    (_, None) => false,
+                    (None, Some(_)) => true,
+                    (Some(k), Some((o, _))) => {
+                        if reverse {
+                            o.as_ref() >= k
+                        } else {
+                            o.as_ref() <= k
+                        }
+                    }
+                };
+                if !pick_overlay {
+                    return base.next();
+                }
+                let (k, v) = overlay.take().unwrap();
+                if key == Some(k.as_ref()) {
+                    base.next();
+                }
+                if reverse {
+                    hi = k.to_vec();
+                } else {
+                    lo = k.to_vec();
+                    lo.push(0);
+                }
+                if let Some(v) = v {
+                    return Some(Ok((k, v.bytes().into())));
+                }
+            }
+        }))
     }
     pub(super) fn raw_iter_page(
         self,
@@ -172,6 +229,7 @@ impl<'a> Source<'a> {
             prefix: [b"\x01".as_slice(), name, b"\0"].concat(),
             rows: def.name() == columns::ROW_TABLE,
             types: PhantomData,
+            overlay_write: false,
         })
     }
     fn names(self) -> Result<std::vec::IntoIter<Name>> {
@@ -193,6 +251,30 @@ impl Name {
     }
 }
 impl ReadTransaction {
+    #[allow(dead_code)] // Entry point for staged DML.
+    pub(crate) fn open_workspace_rows(&self) -> Result<Table<'_, &'static str, &'static [u8]>> {
+        self.open_workspace_table(crate::storage::ROWS)
+    }
+    #[allow(dead_code)] // Entry point for staged DML.
+    pub(crate) fn open_workspace_entries(&self) -> Result<Table<'_, &'static str, u8>> {
+        self.open_workspace_table(crate::storage::SECONDARY_ENTRIES)
+    }
+    fn open_workspace_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        def: TableDefinition<K, V>,
+    ) -> Result<Table<'_, K, V>> {
+        if def.name() != crate::storage::ROWS.name()
+            && def.name() != crate::storage::SECONDARY_ENTRIES.name()
+        {
+            return Err(io::Error::other("workspace table not permitted"));
+        }
+        if self.sql_writes().is_none() {
+            return Err(io::Error::other("missing SQL workspace"));
+        }
+        let mut table = Source::Read(self).table(def)?;
+        table.overlay_write = true;
+        Ok(table)
+    }
     pub(crate) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         def: TableDefinition<K, V>,
@@ -228,6 +310,7 @@ pub(crate) struct Table<'a, K: 'static, V: 'static> {
     source: Source<'a>,
     prefix: Vec<u8>,
     rows: bool,
+    overlay_write: bool,
     types: PhantomData<(K, V)>,
 }
 pub(crate) struct AccessGuard<'a, V: 'static> {
@@ -452,6 +535,19 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         key: impl Borrow<K::SelfType<'a>>,
         val: impl Borrow<V::SelfType<'b>>,
     ) -> Result<Option<AccessGuard<'static, V>>> {
+        if self.overlay_write {
+            let old = self.get(key.borrow())?;
+            let Source::Read(tx) = self.source else {
+                unreachable!()
+            };
+            let writes = tx.sql_writes().unwrap();
+            let value = writes.payload(V::as_bytes(val.borrow()).as_ref())?;
+            writes.put_kv(
+                key_bytes::<K>(&self.prefix, key.borrow()).into(),
+                Some(value),
+            )?;
+            return Ok(old);
+        }
         let old = self.get(key.borrow())?;
         if let Source::Write(tx) = self.source {
             tx.history_write(
@@ -490,6 +586,18 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         &mut self,
         key: impl Borrow<K::SelfType<'a>>,
     ) -> Result<Option<AccessGuard<'static, V>>> {
+        if self.overlay_write {
+            let old = self.get(key.borrow())?;
+            if old.is_some() {
+                let Source::Read(tx) = self.source else {
+                    unreachable!()
+                };
+                tx.sql_writes()
+                    .unwrap()
+                    .put_kv(key_bytes::<K>(&self.prefix, key.borrow()).into(), None)?;
+            }
+            return Ok(old);
+        }
         let old = self.get(key.borrow())?;
         if old.is_some() {
             if let Source::Write(tx) = self.source {
@@ -542,6 +650,58 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_overlay_merges_typed_reads() -> Result<()> {
+        use crate::storage::{CATALOG, ROWS, SECONDARY_ENTRIES};
+        let db = Database::builder().create_with_backend(backends::InMemoryBackend::new())?;
+        let setup = db.begin_write()?;
+        for k in ["a", "b", "c", "e"] {
+            setup.open_table(ROWS)?.insert(k, k.as_bytes())?;
+        }
+        setup.open_table(SECONDARY_ENTRIES)?;
+        setup.open_table(CATALOG)?;
+        setup.commit()?;
+        let writes = Arc::new(super::super::sql_writes::SqlWrites::default());
+        let read = db.begin_read()?.with_sql_writes(writes);
+        assert!(read.open_workspace_table(CATALOG).is_err());
+        assert!(read.open_table(ROWS)?.insert("z", b"z".as_slice()).is_err());
+        let mut table = read.open_workspace_rows()?;
+        table.insert("b", b"new".as_slice())?;
+        table.remove("c")?;
+        table.insert("d", b"d".as_slice())?;
+        read.open_workspace_entries()?.insert("index", 7)?;
+        assert_eq!(
+            read.open_table(SECONDARY_ENTRIES)?
+                .get("index")?
+                .unwrap()
+                .value(),
+            7
+        );
+        assert_eq!(table.get("b")?.unwrap().value(), b"new");
+        assert!(table.get("c")?.is_none());
+        let collect = |range: Range<'_, &'static str, &'static [u8]>| -> Result<Vec<String>> {
+            range
+                .map(|v| v.map(|(k, _)| k.value().to_owned()))
+                .collect()
+        };
+        assert_eq!(collect(table.iter()?)?, ["a", "b", "d", "e"]);
+        assert_eq!(
+            table
+                .iter()?
+                .rev()
+                .map(|v| v.unwrap().0.value().to_owned())
+                .collect::<Vec<_>>(),
+            ["e", "d", "b", "a"]
+        );
+        let mut range = table.range("b"..="e")?;
+        assert_eq!(range.next().unwrap()?.0.value(), "b");
+        assert_eq!(range.next_back().unwrap()?.0.value(), "e");
+        assert_eq!(range.next_back().unwrap()?.0.value(), "d");
+        assert!(range.next().is_none());
+        assert_eq!(table.predecessor("a", "c")?.unwrap().0.value(), "b");
+        Ok(())
+    }
 
     #[test]
     fn latest_page_recreation_rejects_without_waiting_for_visibility_barrier() -> Result<()> {

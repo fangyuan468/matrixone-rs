@@ -195,6 +195,39 @@ mod tests {
     }
 
     #[test]
+    fn typed_commit_failure_distinguishes_rejection_and_unknown() -> Result<()> {
+        let (db, path) = database("typed-commit")?;
+        let tx = db.begin_write()?;
+        tx.poisoned.set(true);
+        assert!(matches!(
+            tx.with_commit_lock(WriteTransaction::commit_locked_typed)?,
+            Err(CommitFailure::Rejected(_))
+        ));
+        drop(db.begin_read()?);
+
+        let (entered, entered_rx) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        TEST_COMMIT_BARRIER.with(|slot| {
+            *slot.borrow_mut() = Some(TestCommitBarrier {
+                entered,
+                resume: resume_rx,
+                fail: true,
+            });
+        });
+        let tx = db.begin_write()?;
+        resume.send(()).map_err(io::Error::other)?;
+        assert!(matches!(
+            tx.with_commit_lock(WriteTransaction::commit_locked_typed)?,
+            Err(CommitFailure::Unknown(_))
+        ));
+        entered_rx.recv().map_err(io::Error::other)?;
+        assert!(db.begin_read().is_err());
+        drop(db);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn simulated_native_entry_failure_fences_until_reopen() -> Result<()> {
         let (db, path) = database("native-fault")?;
         let owner = db.0.clone();

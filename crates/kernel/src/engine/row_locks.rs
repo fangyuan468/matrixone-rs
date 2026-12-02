@@ -4,7 +4,7 @@
 use super::{Error, Result, storage};
 use crate::types::check_cancel;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Lock {
     Row(Vec<u8>),
     Range { start: Vec<u8>, end: Vec<u8> },
@@ -41,6 +41,62 @@ struct State {
     waiters: VecDeque<(u64, u64, Lock)>,
 }
 
+impl State {
+    // This is the same FIFO admission predicate used when granting a lock.
+    fn blockers(&self, ticket: u64, transaction: u64, lock: &Lock, mut visit: impl FnMut(u64)) {
+        for (&id, held) in &self.holders {
+            if id != transaction && held.iter().any(|held| held.conflicts(lock)) {
+                visit(id);
+            }
+        }
+        for (_, id, pending) in self.waiters.iter().take_while(|(id, _, _)| *id != ticket) {
+            if *id != transaction
+                && pending.conflicts(lock)
+                && !self
+                    .holders
+                    .get(&transaction)
+                    .is_some_and(|held| held.iter().any(|held| held.conflicts(pending)))
+            {
+                visit(*id);
+            }
+        }
+    }
+
+    fn closes_cycle(&self, origin: u64) -> Result<bool> {
+        // Bound temporary graph state independently of the lock table; this is
+        // not yet a transaction-wide or instance-wide lock accounting budget.
+        const MAX_GRAPH_TRANSACTIONS: usize = 65_536;
+        if self.waiters.len() > MAX_GRAPH_TRANSACTIONS {
+            return Err(Error::resource("logical lock wait graph exceeds budget"));
+        }
+        let waiting: BTreeMap<_, _> = self
+            .waiters
+            .iter()
+            .map(|(ticket, id, lock)| (*id, (*ticket, lock)))
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![origin];
+        seen.insert(origin);
+        while let Some(id) = stack.pop() {
+            let Some((ticket, lock)) = waiting.get(&id) else {
+                continue;
+            };
+            let mut cycle = false;
+            self.blockers(*ticket, id, lock, |blocked_by| {
+                if blocked_by == origin {
+                    cycle = true;
+                } else if waiting.contains_key(&blocked_by) && seen.insert(blocked_by) {
+                    stack.push(blocked_by);
+                }
+            });
+            if cycle {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Owner {
     state: Mutex<State>,
@@ -53,6 +109,15 @@ pub(super) struct Transaction {
 }
 
 impl Owner {
+    pub(super) fn wake_with_flag(&self, flag: &AtomicBool) {
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        flag.store(true, Ordering::Release);
+        self.changed.notify_all();
+    }
+
     pub(super) fn transaction(self: &Arc<Self>) -> Result<Transaction> {
         let mut state = self
             .state
@@ -70,6 +135,60 @@ impl Owner {
 }
 
 impl Transaction {
+    pub(super) fn checkpoint(&self) -> Result<usize> {
+        let state = self
+            .owner
+            .state
+            .lock()
+            .map_err(|_| storage("logical lock poisoned"))?;
+        Ok(state.holders.get(&self.id).map_or(0, Vec::len))
+    }
+
+    pub(super) fn rollback_to(&self, checkpoint: usize) {
+        let mut state = self
+            .owner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(held) = state.holders.get_mut(&self.id) {
+            held.truncate(checkpoint);
+            if held.is_empty() {
+                state.holders.remove(&self.id);
+            }
+        }
+        self.owner.changed.notify_all();
+    }
+
+    pub(super) fn acquire_many(
+        &self,
+        requests: &[Lock],
+        cancel: &AtomicBool,
+        stopped: Option<&AtomicBool>,
+        timeout: Duration,
+        nowait: bool,
+    ) -> Result<()> {
+        let checkpoint = self.checkpoint()?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| storage("lock deadline overflow"))?;
+        let mut requests = requests.to_vec();
+        requests.sort_unstable();
+        requests.dedup();
+        for lock in requests {
+            if let Err(error) = self.acquire(
+                lock,
+                cancel,
+                stopped,
+                deadline.saturating_duration_since(Instant::now()),
+                nowait,
+            ) {
+                self.rollback_to(checkpoint);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn acquire(
         &self,
         lock: Lock,
@@ -92,8 +211,8 @@ impl Transaction {
             .is_some_and(|held| held.iter().any(|v| *v == Lock::Exclusive || *v == lock))
         {
             check_cancel(cancel)?;
-            if stopped.is_some_and(|v| v.load(Ordering::Acquire)) {
-                return Err(storage("engine stopped; reopen after storage failure"));
+            if let Some(stopped) = stopped {
+                check_cancel(stopped)?;
             }
             return Ok(());
         }
@@ -104,41 +223,18 @@ impl Transaction {
         let waiter = state.next_waiter;
         state.waiters.push_back((waiter, self.id, lock.clone()));
         loop {
-            let cancelled = check_cancel(cancel).and_then(|()| {
-                if stopped.is_some_and(|v| v.load(Ordering::Acquire)) {
-                    Err(storage("engine stopped; reopen after storage failure"))
-                } else {
-                    Ok(())
-                }
-            });
+            let cancelled =
+                check_cancel(cancel).and_then(|()| stopped.map_or(Ok(()), check_cancel));
             if let Err(error) = cancelled {
                 state.waiters.retain(|(id, _, _)| *id != waiter);
                 self.owner.changed.notify_all();
                 return Err(error);
             }
-            let blocked_holder = state
-                .holders
-                .iter()
-                .any(|(id, held)| *id != self.id && held.iter().any(|v| v.conflicts(&lock)));
-            let blocked_waiter = state
-                .waiters
-                .iter()
-                .take_while(|(id, _, _)| *id != waiter)
-                .any(|(_, id, pending)| {
-                    *id != self.id
-                        && pending.conflicts(&lock)
-                        // A waiter already blocked by our locks cannot go first
-                        // without waiting for our transaction to finish.
-                        && !state.holders.get(&self.id).is_some_and(|held| {
-                            held.iter().any(|held| held.conflicts(pending))
-                        })
-                });
-            if !blocked_holder && !blocked_waiter {
+            let mut blocked = false;
+            state.blockers(waiter, self.id, &lock, |_| blocked = true);
+            if !blocked {
                 state.waiters.retain(|(id, _, _)| *id != waiter);
                 let held = state.holders.entry(self.id).or_default();
-                if lock == Lock::Exclusive {
-                    held.clear();
-                }
                 held.push(lock);
                 self.owner.changed.notify_all();
                 return Ok(());
@@ -155,6 +251,18 @@ impl Transaction {
                         "Lock wait timeout exceeded; try restarting transaction"
                     },
                 ));
+            }
+            match state.closes_cycle(self.id) {
+                Ok(false) => {}
+                outcome => {
+                    state.waiters.retain(|(id, _, _)| *id != waiter);
+                    self.owner.changed.notify_all();
+                    return match outcome {
+                        Ok(true) => Err(Error::new(20701, "HY000", "deadlock detected")),
+                        Err(error) => Err(error),
+                        Ok(false) => unreachable!(),
+                    };
+                }
             }
             let slice = timeout
                 .saturating_sub(started.elapsed())
@@ -195,6 +303,150 @@ mod tests {
             Duration::from_secs(1),
             false,
         )
+    }
+
+    #[test]
+    fn stopped_wakes_waiter_as_query_interrupted() {
+        let owner = Arc::new(Owner::default());
+        let holder = owner.transaction().unwrap();
+        take(&holder, Lock::Row(vec![1])).unwrap();
+        let waiter = owner.transaction().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker_stopped = Arc::clone(&stopped);
+        let worker = std::thread::spawn(move || {
+            waiter.acquire(
+                Lock::Row(vec![1]),
+                &AtomicBool::new(false),
+                Some(&worker_stopped),
+                Duration::from_secs(30),
+                false,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while owner.state.lock().unwrap().waiters.is_empty() {
+            assert!(Instant::now() < deadline, "waiter did not queue");
+            std::thread::yield_now();
+        }
+        owner.wake_with_flag(&stopped);
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (1317, "70100", "query interrupted")
+        );
+    }
+
+    #[test]
+    fn acquire_many_rolls_back_only_new_locks_on_conflict() {
+        let owner = Arc::new(Owner::default());
+        let a = owner.transaction().unwrap();
+        let b = owner.transaction().unwrap();
+        let c = owner.transaction().unwrap();
+        take(&a, Lock::Row(vec![2])).unwrap();
+        take(&b, Lock::Row(vec![0])).unwrap();
+        let error = b
+            .acquire_many(
+                &[
+                    Lock::Row(vec![3]),
+                    Lock::Row(vec![2]),
+                    Lock::Row(vec![1]),
+                    Lock::Row(vec![1]),
+                ],
+                &AtomicBool::new(false),
+                None,
+                Duration::ZERO,
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, 1205);
+        take(&c, Lock::Row(vec![1])).unwrap();
+        assert_eq!(
+            c.acquire(
+                Lock::Row(vec![0]),
+                &AtomicBool::new(false),
+                None,
+                Duration::ZERO,
+                true
+            )
+            .unwrap_err()
+            .code,
+            1205
+        );
+        drop(b);
+        take(&c, Lock::Row(vec![0])).unwrap();
+    }
+
+    #[test]
+    fn deadlock_victim_is_waiter_and_releases_after_rollback() {
+        let owner = Arc::new(Owner::default());
+        let first = owner.transaction().unwrap();
+        let second = owner.transaction().unwrap();
+        take(&first, Lock::Row(vec![1])).unwrap();
+        take(&second, Lock::Row(vec![2])).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = take(&second, Lock::Row(vec![1]));
+            sender.send(result).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while owner.state.lock().unwrap().waiters.is_empty() {
+            assert!(Instant::now() < deadline, "waiter did not queue");
+            std::thread::yield_now();
+        }
+        let error = take(&first, Lock::Row(vec![2])).unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (20701, "HY000", "deadlock detected")
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(first);
+        receiver
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn graph_detects_two_and_three_transaction_cycles_and_ignores_unrelated_waiters() {
+        let mut state = State::default();
+        for id in 1..=3 {
+            state.holders.insert(id, vec![Lock::Row(vec![id as u8])]);
+        }
+        state.waiters.push_back((1, 1, Lock::Row(vec![2])));
+        state.waiters.push_back((2, 2, Lock::Row(vec![1])));
+        assert!(state.closes_cycle(1).unwrap());
+        assert!(state.closes_cycle(2).unwrap());
+        assert!(!state.closes_cycle(3).unwrap());
+        state.waiters[1] = (2, 2, Lock::Row(vec![3]));
+        state.waiters.push_back((3, 3, Lock::Row(vec![1])));
+        assert!(state.closes_cycle(1).unwrap());
+        assert!(state.closes_cycle(2).unwrap());
+        assert!(state.closes_cycle(3).unwrap());
+    }
+
+    #[test]
+    fn graph_includes_fifo_blocker_using_actual_admission_rule() {
+        let mut state = State::default();
+        state.holders.insert(1, vec![Lock::Row(vec![1])]);
+        state.holders.insert(3, vec![Lock::Row(vec![2])]);
+        state.waiters.push_back((
+            1,
+            2,
+            Lock::Range {
+                start: vec![2],
+                end: vec![4],
+            },
+        ));
+        state.waiters.push_back((2, 1, Lock::Row(vec![4])));
+        state.waiters.push_back((3, 3, Lock::Row(vec![1])));
+        assert!(state.closes_cycle(1).unwrap());
+        assert!(state.closes_cycle(2).unwrap());
+        assert!(state.closes_cycle(3).unwrap());
+        state.waiters.pop_front();
+        assert!(!state.closes_cycle(1).unwrap());
     }
 
     #[test]
@@ -313,7 +565,7 @@ mod tests {
             )
             .is_err()
         );
-        cancel.store(true, Ordering::Release);
+        owner.wake_with_flag(&cancel);
         assert!(
             done_rx
                 .recv_timeout(Duration::from_secs(1))
@@ -375,6 +627,135 @@ mod tests {
         worker.join().unwrap();
     }
     #[test]
+    fn sql_three_session_lock_cycle_aborts_closing_waiter() {
+        use super::super::{Engine, TransactionIsolation};
+        let path =
+            std::env::temp_dir().join(format!("mors-lock-cycle-three-{}", std::process::id()));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut sessions = [engine.session(), engine.session(), engine.session()];
+        sessions[0]
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        sessions[0]
+            .execute("INSERT INTO t VALUES(1),(2),(3)", &[], false)
+            .unwrap();
+        for (index, session) in sessions.iter_mut().enumerate() {
+            session.execute("BEGIN", &[], false).unwrap();
+            session
+                .execute(
+                    &format!("SELECT id FROM t WHERE id={} FOR UPDATE", index + 1),
+                    &[],
+                    false,
+                )
+                .unwrap();
+        }
+        let [mut first, mut second, mut third] = sessions;
+        let (sender, receiver) = mpsc::channel();
+        let sender2 = sender.clone();
+        let first_worker = std::thread::spawn(move || {
+            first
+                .execute("SELECT id FROM t WHERE id=2 FOR UPDATE", &[], false)
+                .unwrap();
+            first.execute("COMMIT", &[], false).unwrap();
+            sender.send(()).unwrap();
+        });
+        let wait_for = |count| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while engine.logical_locks.state.lock().unwrap().waiters.len() < count {
+                assert!(Instant::now() < deadline, "SQL waiters did not queue");
+                std::thread::yield_now();
+            }
+        };
+        wait_for(1);
+        let second_worker = std::thread::spawn(move || {
+            second
+                .execute("SELECT id FROM t WHERE id=3 FOR UPDATE", &[], false)
+                .unwrap();
+            second.execute("COMMIT", &[], false).unwrap();
+            sender2.send(()).unwrap();
+        });
+        wait_for(2);
+        let error = third
+            .execute("SELECT id FROM t WHERE id=1 FOR UPDATE", &[], false)
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (20701, "HY000", "deadlock detected")
+        );
+        assert!(
+            !third
+                .execute("SELECT 1", &[], false)
+                .unwrap()
+                .in_transaction
+        );
+        receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+        receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+        first_worker.join().unwrap();
+        second_worker.join().unwrap();
+        drop(third);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn sql_deadlock_aborts_victim_and_wakes_survivor() {
+        use super::super::{Engine, TransactionIsolation};
+        let path = std::env::temp_dir().join(format!("mors-lock-cycle-{}", std::process::id()));
+        let engine =
+            Engine::open_with_isolation(&path, TransactionIsolation::ReadCommitted).unwrap();
+        let mut a = engine.session();
+        let mut b = engine.session();
+        let sql = |session: &mut super::super::Session, statement: &str| {
+            session.execute(statement, &[], false).unwrap()
+        };
+        sql(&mut a, "CREATE TABLE t(id INT PRIMARY KEY,v INT)");
+        sql(&mut a, "INSERT INTO t VALUES(1,0),(2,0)");
+        sql(&mut a, "BEGIN");
+        sql(&mut b, "BEGIN");
+        sql(&mut a, "SELECT id FROM t WHERE id=1 FOR UPDATE");
+        sql(&mut b, "SELECT id FROM t WHERE id=2 FOR UPDATE");
+        let (sender, receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = b.execute("SELECT id FROM t WHERE id=1 FOR UPDATE", &[], false);
+            sender.send((result, b)).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while engine
+            .logical_locks
+            .state
+            .lock()
+            .unwrap()
+            .waiters
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline, "SQL waiter did not queue");
+            std::thread::yield_now();
+        }
+        let error = a
+            .execute("SELECT id FROM t WHERE id=2 FOR UPDATE", &[], false)
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.state, error.message.as_str()),
+            (20701, "HY000", "deadlock detected")
+        );
+        assert!(!sql(&mut a, "SELECT 1").in_transaction);
+        let (result, mut b) = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        result.unwrap();
+        worker.join().unwrap();
+        sql(&mut b, "UPDATE t SET v=1 WHERE id=1");
+        sql(&mut b, "COMMIT");
+        assert_eq!(
+            sql(&mut a, "SELECT v FROM t WHERE id=1").rows,
+            vec![vec![super::super::Cell::Int(1)]]
+        );
+        drop(a);
+        drop(b);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn engine_writes_share_logical_domain_before_native_gate() {
         use super::super::{Engine, TransactionIsolation};
         let path = std::env::temp_dir().join(format!("mors-row-lock-owner-{}", std::process::id()));
@@ -386,12 +767,16 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         assert!(
             engine
-                .write_with_policy(TransactionIsolation::Snapshot, &cancelled, 0)
+                .write_with_policy(TransactionIsolation::Snapshot, &cancelled, Duration::ZERO)
                 .is_err()
         );
         assert!(
             engine
-                .write_with_policy(TransactionIsolation::ReadCommitted, &cancelled, 0)
+                .write_with_policy(
+                    TransactionIsolation::ReadCommitted,
+                    &cancelled,
+                    Duration::ZERO
+                )
                 .is_err()
         );
         let worker_engine = engine.clone();
@@ -467,10 +852,40 @@ mod tests {
         sql(&mut b, "BEGIN");
         sql(&mut a, "UPDATE t SET v=10 WHERE id=1");
         sql(&mut b, "UPDATE t SET v=20 WHERE id=2");
-        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        // Staged RC writers hold no native shared permit; cache_epoch remains even
+        // while explicit transactions stay uncacheable via `with_view_cached`.
+        let epoch_before_commit = engine.cache_epoch.load(Ordering::SeqCst);
+        assert_eq!(epoch_before_commit % 2, 0);
         sql(&mut b, "COMMIT");
-        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        let epoch_after_commit = engine.cache_epoch.load(Ordering::SeqCst);
+        assert_eq!(epoch_after_commit % 2, 0);
+        assert!(epoch_after_commit > epoch_before_commit);
         sql(&mut a, "ROLLBACK");
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
+        // Native shared write permits still mark cache_epoch odd until the last drops.
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let (tx1, p1) = engine
+            .write_wait(
+                &cancel,
+                std::time::Duration::from_secs(5),
+                Arc::new(engine.logical_locks.transaction().unwrap()),
+                true,
+            )
+            .unwrap();
+        let (tx2, p2) = engine
+            .write_wait(
+                &cancel,
+                std::time::Duration::from_secs(5),
+                Arc::new(engine.logical_locks.transaction().unwrap()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        drop(tx1);
+        drop(p1);
+        assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 1);
+        drop(tx2);
+        drop(p2);
         assert_eq!(engine.cache_epoch.load(Ordering::SeqCst) % 2, 0);
     }
 }

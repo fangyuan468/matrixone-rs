@@ -58,7 +58,9 @@ func TestRocksStatementContextCancellationPreservesTransaction(t *testing.T) {
 	if _, err := reader.Execute(context.Background(), "SET lock_wait_timeout=1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = reader.Execute(context.Background(), "UPDATE t SET v=2 WHERE id=0")
+	// The cancelled UPDATE on `t` rolled back its statement lock, while the
+	// prior uncommitted INSERT into `prior(7)` must keep its row lock until COMMIT.
+	_, err = reader.Execute(context.Background(), "INSERT INTO prior VALUES(7)")
 	if !errors.As(err, &native) || native.Code != 1205 {
 		t.Fatalf("cancelled statement released transaction lock early: %v", err)
 	}

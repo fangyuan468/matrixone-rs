@@ -12,7 +12,7 @@ fn word(token: Option<&Token>, value: &str) -> bool {
 }
 
 // MO's frontend accepts these characteristics and deliberately performs no
-// semantic action. Session transaction_isolation is the separate live switch.
+// semantic action. Session transaction_isolation is a separate display value.
 fn set_transaction(tokens: &[Token]) -> Result<()> {
     let mut index = 1;
     let mut characteristics = 0;
@@ -239,6 +239,8 @@ pub(super) fn execute(
         || word(tokens.get(index), "@@transaction_isolation")
         || word(tokens.get(index), "tx_isolation")
         || word(tokens.get(index), "@@tx_isolation");
+    let read_only = word(tokens.get(index), "transaction_read_only")
+        || word(tokens.get(index), "@@transaction_read_only");
     let lock_wait = word(tokens.get(index), "lock_wait_timeout")
         || word(tokens.get(index), "@@lock_wait_timeout");
     let auto_increment_offset = word(tokens.get(index), "auto_increment_offset")
@@ -256,6 +258,7 @@ pub(super) fn execute(
         && !ivf_preload
         && !isolation
         && !lock_wait
+        && !read_only
         && !auto_increment_offset
         && !is_sql_mode
         && !remap_hint
@@ -397,7 +400,7 @@ pub(super) fn execute(
             Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value.as_str(),
             _ => return Err(Error::unsupported("invalid transaction isolation value")),
         };
-        session.isolation = match value.to_ascii_uppercase().as_str() {
+        let isolation = match value.to_ascii_uppercase().as_str() {
             "READ-COMMITTED" => super::TransactionIsolation::ReadCommitted,
             "REPEATABLE-READ" | "DEFAULT" => super::TransactionIsolation::Snapshot,
             _ => {
@@ -406,6 +409,10 @@ pub(super) fn execute(
                 ));
             }
         };
+        session.display_isolation = isolation;
+        if !session.engine.service {
+            session.isolation = isolation;
+        }
         return Ok(Some(Reply {
             in_transaction: session.transaction.is_some(),
             ..Reply::default()
@@ -467,6 +474,39 @@ pub(super) fn execute(
             ..Reply::default()
         }));
     }
+    if read_only {
+        if global
+            || prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "transaction_read_only assignment options are not implemented",
+            ));
+        }
+        session.session_transaction_read_only = match &tokens[index + 2] {
+            Token::Number(value, _) if value == "1" => true,
+            Token::Number(value, _) if value == "0" => false,
+            Token::Word(value)
+                if value.quote_style.is_none() && value.value.eq_ignore_ascii_case("ON") =>
+            {
+                true
+            }
+            Token::Word(value)
+                if value.quote_style.is_none()
+                    && (value.value.eq_ignore_ascii_case("OFF")
+                        || value.value.eq_ignore_ascii_case("DEFAULT")) =>
+            {
+                false
+            }
+            _ => return Err(Error::unsupported("transaction_read_only requires 0 or 1")),
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
+    }
     if lock_wait {
         if prepare
             || !params.is_empty()
@@ -490,7 +530,7 @@ pub(super) fn execute(
             _ => return Err(Error::unsupported("invalid lock_wait_timeout value")),
         };
         let timeout = if value.eq_ignore_ascii_case("DEFAULT") {
-            31_536_000
+            crate::variables::DEFAULT_LOCK_WAIT_TIMEOUT
         } else {
             value
                 .parse::<u64>()

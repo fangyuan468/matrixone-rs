@@ -603,6 +603,7 @@ pub(crate) struct EvalContext<'a> {
     pub last_insert_id: u64,
     pub autocommit: bool,
     pub transaction_isolation: &'a str,
+    pub transaction_read_only: bool,
     pub sql_mode: &'a str,
     pub character_set_results: &'a str,
     pub auto_increment_offset: u64,

@@ -1036,7 +1036,9 @@ fn cold_indexed_disjoint_writers_commit_and_reopen() {
     seal(&engine);
     sql(&mut a, "BEGIN");
     sql(&mut a, "UPDATE t SET k=11 WHERE id=1");
-    assert!(engine.db.try_begin_write().unwrap().is_none());
+    // Under ADR 0181 Transaction::Staged, an explicit RC writer holds only logical locks
+    // and its private workspace across statements (no native write transaction).
+    assert!(engine.db.try_begin_write().unwrap().is_some());
     let snapshot = engine.db.begin_read().unwrap();
     let view = View::Read(&snapshot, 0, None);
     let access = view.column_access();

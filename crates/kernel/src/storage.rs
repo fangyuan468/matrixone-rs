@@ -764,6 +764,172 @@ pub(crate) enum View<'a> {
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
 
+struct PendingRow {
+    id: Option<u64>,
+    expected: Option<u64>,
+    row: Option<Row>,
+}
+
+enum ColumnPending<'a> {
+    Native(&'a WriteTransaction),
+    Sql(&'a crate::rocks::sql_writes::SqlWrites),
+}
+
+impl ColumnPending<'_> {
+    fn has_committed_origins(&self, tenant: u64, table: u64) -> Result<bool> {
+        let mut found = false;
+        self.for_each(tenant, table, |row| {
+            found |= row.expected.is_some();
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    fn for_each_insert(
+        &self,
+        tenant: u64,
+        table: u64,
+        mut emit: impl FnMut(PendingRow) -> Result<()>,
+    ) -> Result<()> {
+        self.for_each(tenant, table, |row| {
+            if row.row.is_some() && (matches!(self, Self::Sql(_)) || row.expected.is_none()) {
+                emit(row)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn by_key(
+        &self,
+        tenant: u64,
+        table: u64,
+        index: u64,
+        key: &[u8],
+    ) -> Result<Option<PendingRow>> {
+        match self {
+            Self::Native(tx) => Ok(tx
+                .column_row_by_key(tenant, table, index, key)
+                .map_err(storage)?
+                .map(|row| PendingRow {
+                    id: Some(row.row_id),
+                    expected: row.expected,
+                    row: row.row,
+                })),
+            Self::Sql(writes) => {
+                let key = crate::rocks::sql_writes::ColumnKey {
+                    tenant,
+                    table,
+                    primary_index: index,
+                    sort_key: key.into(),
+                };
+                writes
+                    .get_column(&key)
+                    .map(|delta| {
+                        let row = match delta.current {
+                            Some(
+                                crate::rocks::sql_writes::ColumnValue::KeepIdentity(value)
+                                | crate::rocks::sql_writes::ColumnValue::Insert(value),
+                            ) => Some(serde_json::from_slice(value.bytes()).map_err(storage)?),
+                            None => None,
+                        };
+                        Ok(PendingRow {
+                            id: delta.origin.map(|o| o.row_id),
+                            expected: delta.origin.map(|o| o.begin_seq),
+                            row,
+                        })
+                    })
+                    .transpose()
+            }
+        }
+    }
+
+    fn by_id(&self, tenant: u64, table: u64, id: u64) -> Result<Option<PendingRow>> {
+        match self {
+            Self::Native(tx) => tx
+                .column_row_by_id(id)
+                .map_err(storage)?
+                .map(|(t, relation, _, row)| {
+                    if t != tenant || relation != table {
+                        return Err(storage("private row base identity mismatch"));
+                    }
+                    Ok(PendingRow {
+                        id: Some(row.row_id),
+                        expected: row.expected,
+                        row: row.row,
+                    })
+                })
+                .transpose(),
+            Self::Sql(writes) => writes
+                .column_by_id(tenant, table, id)
+                .map(|(_, delta)| {
+                    let row = match delta.current {
+                        Some(crate::rocks::sql_writes::ColumnValue::KeepIdentity(value)) => {
+                            Some(serde_json::from_slice(value.bytes()).map_err(storage)?)
+                        }
+                        _ => None,
+                    };
+                    Ok(PendingRow {
+                        id: Some(id),
+                        expected: delta.origin.map(|o| o.begin_seq),
+                        row,
+                    })
+                })
+                .transpose(),
+        }
+    }
+
+    fn for_each(
+        &self,
+        tenant: u64,
+        table: u64,
+        mut emit: impl FnMut(PendingRow) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Native(tx) => {
+                let mut failure = None;
+                let result = tx.for_each_column_row(|t, relation, _, row| {
+                    if t == tenant
+                        && relation == table
+                        && failure.is_none()
+                        && let Err(error) = emit(PendingRow {
+                            id: Some(row.row_id),
+                            expected: row.expected,
+                            row: row.row,
+                        })
+                    {
+                        failure = Some(error);
+                        return Err(std::io::Error::other("column scan visitor failed"));
+                    }
+                    Ok(())
+                });
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                result.map_err(storage)
+            }
+            Self::Sql(writes) => {
+                for (key, delta) in writes.snapshot_state().1 {
+                    if key.tenant != tenant || key.table != table {
+                        continue;
+                    }
+                    let row = match delta.current {
+                        Some(crate::rocks::sql_writes::ColumnValue::Insert(value)) => {
+                            Some(serde_json::from_slice(value.bytes()).map_err(storage)?)
+                        }
+                        _ => None,
+                    };
+                    emit(PendingRow {
+                        id: None,
+                        expected: delta.origin.map(|o| o.begin_seq),
+                        row,
+                    })?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 fn column_point_value(schema: &Schema, value: i64) -> Cell {
     if schema
         .single_primary()
@@ -846,6 +1012,10 @@ impl<T: ReadableTable<&'static str, &'static [u8]>> PrimaryPrefixReader<T> {
 }
 
 impl View<'_> {
+    pub(crate) fn is_committed_read(&self) -> bool {
+        matches!(self, Self::Read(tx, _, _) if tx.sql_writes().is_none())
+    }
+
     pub(crate) fn column_ids_initialized(&self) -> Result<bool> {
         let snapshot = match self {
             Self::Read(tx, _, _) => *tx,
@@ -983,7 +1153,8 @@ impl View<'_> {
             .ok_or_else(|| storage("missing column table identity"))?;
         let index = column_primary_index(schema)?;
         let pending = match self {
-            Self::Write(tx, _, _) if tx.has_column_pending() => Some(*tx),
+            Self::Write(tx, _, _) if tx.has_column_pending() => Some(ColumnPending::Native(tx)),
+            Self::Read(tx, _, _) => tx.sql_writes().map(|writes| ColumnPending::Sql(writes)),
             _ => None,
         };
         let table_key = if output_key {
@@ -1004,7 +1175,7 @@ impl View<'_> {
                 scan_projection[primary] = true;
             }
         }
-        let mut visit = |id: u64, mut row: Row| -> Result<bool> {
+        let mut visit = |id: Option<u64>, mut row: Row| -> Result<bool> {
             check_cancel(cancel)?;
             #[cfg(test)]
             if output_key {
@@ -1012,7 +1183,10 @@ impl View<'_> {
             }
             let key = match &table_key {
                 None => String::new(),
-                Some(table_key) if schema.primary.is_empty() => row_key(table_key, id as i64),
+                Some(table_key) if schema.primary.is_empty() => row_key(
+                    table_key,
+                    id.ok_or_else(|| storage("missing physical row identity"))? as i64,
+                ),
                 Some(table_key) => primary_row_key(table_key, schema, &row)?,
             };
             if let Some(filter) = prefilter.as_mut()
@@ -1030,7 +1204,7 @@ impl View<'_> {
             emit((key, row))
         };
         if self.private_new_column_table(name, tenant, schema)? {
-            if let Some(tx) = pending {
+            if let Some(ColumnPending::Native(tx)) = &pending {
                 if let Some(values) = point {
                     let kinds = schema
                         .primary
@@ -1046,7 +1220,7 @@ impl View<'_> {
                             return Err(storage("private new table has committed row identity"));
                         }
                         if let Some(value) = row.row {
-                            visit(row.row_id, value)?;
+                            visit(Some(row.row_id), value)?;
                         }
                     }
                 } else {
@@ -1061,7 +1235,7 @@ impl View<'_> {
                             return Err(std::io::Error::other("invalid private row"));
                         }
                         if let Some(value) = row.row {
-                            match visit(row.row_id, value) {
+                            match visit(Some(row.row_id), value) {
                                 Ok(keep) => stopped = !keep,
                                 Err(error) => {
                                     failure = Some(error);
@@ -1094,13 +1268,13 @@ impl View<'_> {
                 .collect::<Vec<_>>();
             let key = column_format::sort_key(&kinds, values)?;
             if let Some(row) = pending
-                .map(|tx| tx.column_row_by_key(tenant, table, index, &key))
-                .transpose()
-                .map_err(storage)?
+                .as_ref()
+                .map(|pending| pending.by_key(tenant, table, index, &key))
+                .transpose()?
                 .flatten()
             {
                 if let Some(value) = row.row {
-                    visit(row.row_id, value)?;
+                    visit(row.id, value)?;
                 }
                 return Ok(());
             }
@@ -1118,13 +1292,13 @@ impl View<'_> {
                 )
                 .map_err(storage)?
             {
-                visit(id, row)?;
+                visit(Some(id), row)?;
             }
             return Ok(());
         }
         let inputs = column_layout::scan_coverage(&view, tenant, table, 100_000, MAX_SCAN)
             .map_err(storage)?;
-        if !matches!(self, Self::Read(..)) || pending.is_some() {
+        if !self.is_committed_read() || pending.is_some() {
             early_filter = None;
         }
         let predicates = early_filter.as_ref().map_or_else(
@@ -1137,13 +1311,9 @@ impl View<'_> {
         // Updates/deletes still require visiting their base identities below.
         let mut private_base_rows = false;
         if (!prune.is_empty() || prefix.is_some())
-            && let Some(tx) = pending
+            && let Some(pending) = &pending
         {
-            tx.for_each_column_row(|t, relation, _, private| {
-                private_base_rows |= t == tenant && relation == table && private.expected.is_some();
-                Ok(())
-            })
-            .map_err(storage)?;
+            private_base_rows = pending.has_committed_origins(tenant, table)?;
         }
         let mut stopped = false;
         let trace = column_engine_read::scan_rows(
@@ -1187,18 +1357,14 @@ impl View<'_> {
             },
             |batch, identities| {
                 for (i, identity) in identities.iter().enumerate() {
-                    if let Some(tx) = pending
-                        && let Some((t, relation, _, private)) =
-                            tx.column_row_by_id(identity.row_id).map_err(storage)?
+                    if let Some(pending) = &pending
+                        && let Some(private) = pending.by_id(tenant, table, identity.row_id)?
                     {
-                        if t != tenant
-                            || relation != table
-                            || private.expected != identity.begin_seq
-                        {
+                        if private.expected != identity.begin_seq {
                             return Err(storage("private row base identity mismatch"));
                         }
                         if let Some(row) = private.row
-                            && !visit(identity.row_id, row)?
+                            && !visit(Some(identity.row_id), row)?
                         {
                             stopped = true;
                             return Ok(false);
@@ -1214,7 +1380,7 @@ impl View<'_> {
                             }
                         })
                         .collect::<Result<Row>>()?;
-                    if !visit(identity.row_id, row)? {
+                    if !visit(Some(identity.row_id), row)? {
                         stopped = true;
                         return Ok(false);
                     }
@@ -1231,16 +1397,15 @@ impl View<'_> {
                 if row.len() != schema.fields.len() {
                     return Err(storage("invalid hot row width"));
                 }
-                if let Some(tx) = pending
-                    && let Some((t, relation, _, private)) =
-                        tx.column_row_by_id(id).map_err(storage)?
+                if let Some(pending) = &pending
+                    && let Some(private) = pending.by_id(tenant, table, id)?
                 {
-                    if t != tenant || relation != table || private.expected != Some(seq) {
+                    if private.expected != Some(seq) {
                         return Err(storage("private row base identity mismatch"));
                     }
                     if let Some(row) = private.row {
                         check_column_hot_row(&row, &scan_projection)?;
-                        stopped = !visit(id, row)?;
+                        stopped = !visit(Some(id), row)?;
                     }
                 } else {
                     check_column_hot_row(&row, &scan_projection)?;
@@ -1249,32 +1414,21 @@ impl View<'_> {
                             *cell = Cell::Null;
                         }
                     }
-                    stopped = !visit(id, row)?;
+                    stopped = !visit(Some(id), row)?;
                 }
                 Ok(!stopped)
             })?;
         }
-        if !stopped && let Some(tx) = pending {
-            let mut failure = None;
-            let result = tx.for_each_column_row(|t, relation, _, private| {
-                if stopped || t != tenant || relation != table || private.expected.is_some() {
+        if !stopped && let Some(pending) = &pending {
+            pending.for_each_insert(tenant, table, |private| {
+                if stopped {
                     return Ok(());
                 }
                 if let Some(row) = private.row {
-                    match visit(private.row_id, row) {
-                        Ok(keep_going) => stopped = !keep_going,
-                        Err(error) => {
-                            failure = Some(error);
-                            return Err(std::io::Error::other("column scan visitor failed"));
-                        }
-                    }
+                    stopped = !visit(private.id, row)?;
                 }
                 Ok(())
-            });
-            if let Some(error) = failure {
-                return Err(error);
-            }
-            result.map_err(storage)?;
+            })?;
         }
         Ok(())
     }
@@ -1909,7 +2063,7 @@ impl View<'_> {
         }
     }
     pub(crate) fn has_column_blocks(&self, name: &str) -> Result<bool> {
-        if !matches!(self, Self::Read(..)) {
+        if !self.is_committed_read() {
             return Ok(false);
         }
         self.table_has_column_blocks(name)
@@ -1950,6 +2104,9 @@ impl View<'_> {
         cancel: &AtomicBool,
         columns: &[Option<usize>],
     ) -> Result<Option<Vec<i64>>> {
+        if !self.is_committed_read() {
+            return Ok(None);
+        }
         let Self::Read(snapshot, _, _) = self else {
             return Ok(None);
         };
@@ -2026,6 +2183,9 @@ impl View<'_> {
         columns: &[Option<usize>],
         reducer: &R,
     ) -> Result<Option<R::State>> {
+        if !self.is_committed_read() {
+            return Ok(None);
+        }
         let Self::Read(snapshot, _, _) = self else {
             return Ok(None);
         };
@@ -2101,6 +2261,9 @@ impl View<'_> {
         reducer: &R,
         predicate: Option<&P>,
     ) -> Result<Option<R::State>> {
+        if !self.is_committed_read() {
+            return Ok(None);
+        }
         let Self::Read(snapshot, _, _) = self else {
             return Ok(None);
         };
@@ -2213,6 +2376,18 @@ impl View<'_> {
         batch_bytes: usize,
         emit: &mut dyn FnMut(ColumnProbeDelivery) -> Result<bool>,
     ) -> Result<()> {
+        if !self.is_committed_read() {
+            return self.for_each_batch_filtered(
+                name,
+                schema,
+                cancel,
+                projection,
+                &|_, _| true,
+                column_prune,
+                None,
+                &mut |batch| emit(ColumnProbeDelivery::Batch(batch)),
+            );
+        }
         let Self::Read(snapshot, _, _) = self else {
             return Err(storage("column probe requires a read view"));
         };
@@ -2388,9 +2563,9 @@ impl View<'_> {
         emit: &mut dyn FnMut(crate::batch::DataBatch) -> Result<bool>,
     ) -> Result<()> {
         if let Some((tenant, stored_schema)) = self.column_table(name)? {
-            if let Self::Write(tx, _, _) = self
-                && (tx.has_column_pending()
-                    || self.private_new_column_table(name, tenant, &stored_schema)?)
+            if matches!(self, Self::Read(tx, _, _) if tx.sql_writes().is_some())
+                || matches!(self, Self::Write(tx, _, _) if tx.has_column_pending())
+                || self.private_new_column_table(name, tenant, &stored_schema)?
             {
                 let mut batch = crate::batch::DataBatch::new(schema, projection)?;
                 let mut bytes = 0usize;
@@ -2632,7 +2807,7 @@ impl View<'_> {
         match self {
             Self::Read(tx, _, _) => {
                 let table = tx.open_table(ROWS).map_err(storage)?;
-                if tx.has_column_layout().map_err(storage)? {
+                if tx.sql_writes().is_none() && tx.has_column_layout().map_err(storage)? {
                     return column_blocks::scan(
                         tx,
                         &name,
@@ -2900,7 +3075,7 @@ impl View<'_> {
         prefilter: Option<ScanPrefilter<'_>>,
         emit: &mut dyn FnMut(Row) -> Result<bool>,
     ) -> Result<()> {
-        if matches!(self, Self::Read(..))
+        if self.is_committed_read()
             && self.temporary(name)?.is_none()
             && let Some((tenant, schema)) = self.column_table(name)?
         {
@@ -2935,7 +3110,7 @@ impl View<'_> {
         early_filter: ScanPrefilter<'_>,
         emit: &mut RowVisitor<'_>,
     ) -> Result<()> {
-        if matches!(self, Self::Read(..))
+        if self.is_committed_read()
             && options.point.is_none()
             && options.reuse.is_none()
             && self.temporary(name)?.is_none()
@@ -2969,7 +3144,7 @@ impl View<'_> {
         projection: Option<&[bool]>,
         emit: &mut dyn FnMut(Row) -> Result<bool>,
     ) -> Result<()> {
-        if matches!(self, Self::Read(..))
+        if self.is_committed_read()
             && let Some((tenant, stored)) = self.column_table(name)?
         {
             if values.is_empty() || values.len() > stored.primary.len() {
@@ -3614,6 +3789,85 @@ pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_column_adapter_reads_reinsert_and_undo() {
+        use crate::rocks::sql_writes::{ColumnDelta, ColumnKey, ColumnValue, Origin, SqlWrites};
+        let writes = SqlWrites::default();
+        let key = ColumnKey {
+            tenant: 1,
+            table: 2,
+            primary_index: 3,
+            sort_key: b"key".as_slice().into(),
+        };
+        let origin = Origin {
+            row_id: 4,
+            begin_seq: 5,
+        };
+        let payload = writes
+            .payload(&serde_json::to_vec(&vec![Cell::Int(8)]).unwrap())
+            .unwrap();
+        writes
+            .put_column(
+                key.clone(),
+                Some(ColumnDelta {
+                    origin: Some(origin),
+                    current: Some(ColumnValue::KeepIdentity(payload.clone())),
+                }),
+            )
+            .unwrap();
+        let checkpoint = writes.checkpoint();
+        writes
+            .put_column(
+                key.clone(),
+                Some(ColumnDelta {
+                    origin: Some(origin),
+                    current: Some(ColumnValue::Insert(payload)),
+                }),
+            )
+            .unwrap();
+        let pending = ColumnPending::Sql(&writes);
+        assert_eq!(
+            pending
+                .by_key(1, 2, 3, b"key")
+                .unwrap()
+                .unwrap()
+                .row
+                .unwrap(),
+            vec![Cell::Int(8)]
+        );
+        assert!(pending.by_id(1, 2, 4).unwrap().unwrap().row.is_none());
+        let mut inserts = 0;
+        pending
+            .for_each(1, 2, |row| {
+                inserts += usize::from(row.row.is_some());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(inserts, 1);
+        writes.rollback_to(checkpoint);
+        assert_eq!(
+            pending.by_id(1, 2, 4).unwrap().unwrap().row.unwrap(),
+            vec![Cell::Int(8)]
+        );
+        writes
+            .put_column(
+                key,
+                Some(ColumnDelta {
+                    origin: Some(origin),
+                    current: None,
+                }),
+            )
+            .unwrap();
+        assert!(
+            pending
+                .by_key(1, 2, 3, b"key")
+                .unwrap()
+                .unwrap()
+                .row
+                .is_none()
+        );
+    }
 
     #[test]
     fn streamed_hot_row_budget_respects_projection() {

@@ -100,16 +100,21 @@ fn service_column_grants_and_revoke() {
             sql(&mut reader, "SELECT id FROM s96_grants.items").rows,
             vec![vec![Cell::Int(1)]]
         );
-        assert!(
+        sql(&mut reader, "SET SESSION transaction_read_only=1");
+        sql(&mut reader, "START TRANSACTION READ ONLY");
+        assert_eq!(
             reader
                 .execute("INSERT INTO s96_grants.items VALUES (2)", &[], false)
-                .is_err()
+                .unwrap_err()
+                .code,
+            20101
         );
+        sql(&mut reader, "ROLLBACK");
         sql(
             &mut admin,
             "GRANT INSERT ON TABLE s96_grants.items TO s96_role",
         );
-        sql(&mut reader, "BEGIN");
+        sql(&mut reader, "START TRANSACTION READ ONLY");
         sql(&mut reader, "INSERT INTO s96_grants.items VALUES (2)");
         sql(&mut reader, "ROLLBACK");
         assert_eq!(

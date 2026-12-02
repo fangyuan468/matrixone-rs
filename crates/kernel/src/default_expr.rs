@@ -35,6 +35,7 @@ fn evaluate(expr: &Expr) -> Result<Cell> {
             last_insert_id: 0,
             autocommit: true,
             transaction_isolation: "REPEATABLE-READ",
+            transaction_read_only: false,
             sql_mode: crate::variables::DEFAULT_SQL_MODE,
             character_set_results: "utf8mb4",
             auto_increment_offset: 1,
