@@ -1,3 +1,14 @@
+<div align="center">
+  <img alt="matrixone-rs" src="docs/assets/matrixone-rs.svg" width="400">
+</div>
+
+<p align="center">
+  <a href="#本地构建">本地构建</a> ·
+  <a href="docs/compatibility.md">兼容矩阵</a> ·
+  <a href="docs/architecture.md">架构设计</a> ·
+  <a href="CHANGELOG.md">变更日志</a>
+</p>
+
 # matrixone-rs
 
 目标：对外替代 MatrixOne（MO），内部采用 **Go 应用层 + Rust 数据库内核**。
@@ -130,3 +141,7 @@ JDBC 探针可额外传入 `--reference-image matrixorigin/matrixone:4.2.8 --mo-
 - 对外能力以 MO 为目标；内部实现不导入 MO Go 内核。
 - 不兼容行为单独登记，不能以“内部重设计”为理由静默改变外部契约。
 - Apache-2.0；来源与后续复用要求见 [NOTICE](NOTICE)。仓库当前保持私有。
+
+## 许可证
+
+[Apache License 2.0](LICENSE) · [第三方声明](NOTICE)
