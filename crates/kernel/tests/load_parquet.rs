@@ -196,6 +196,62 @@ fn file_load(path: &std::path::Path, table: &str) -> String {
 }
 
 #[test]
+fn indexed_column_duplicate_parquet_keeps_engine_running() {
+    let fixture = Fixture::new();
+    let file = fixture.path.join("duplicates.parquet");
+    std::fs::write(&file, simple_parquet(&[1, 2])).unwrap();
+    let engine = Engine::open_service(
+        &fixture.path.join("indexed-load"),
+        TransactionIsolation::Snapshot,
+        true,
+    )
+    .unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id BIGINT PRIMARY KEY, v INT DEFAULT 1, KEY idx(v))",
+    );
+    assert_eq!(sql(&mut session, &file_load(&file, "t (id)")).affected, 2);
+    for _ in 0..2 {
+        let error = session
+            .execute(&file_load(&file, "t (id)"), &[], false)
+            .unwrap_err();
+        assert_eq!(error.code, 1062, "{error:?}");
+    }
+    let conflict = fixture.path.join("conflict.parquet");
+    std::fs::write(&conflict, simple_parquet(&[2])).unwrap();
+    let error = session
+        .execute(&file_load(&conflict, "t (id)"), &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1062, "{error:?}");
+    let batch = fixture.path.join("batch.parquet");
+    std::fs::write(&batch, simple_parquet(&[4, 4])).unwrap();
+    let error = session
+        .execute(&file_load(&batch, "t (id)"), &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1062, "{error:?}");
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO t VALUES (5, 1)");
+    let private = fixture.path.join("private.parquet");
+    std::fs::write(&private, simple_parquet(&[5])).unwrap();
+    let error = session
+        .execute(&file_load(&private, "t (id)"), &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 1062, "{error:?}");
+    sql(&mut session, "ROLLBACK");
+    let mut other = engine.session();
+    sql(&mut other, "INSERT INTO t VALUES (3, 1)");
+    assert_eq!(
+        sql(&mut other, "SELECT id, v FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(1)]
+        ]
+    );
+}
+
+#[test]
 fn service_column_parquet_load_and_rollback() {
     let fixture = Fixture::new();
     let db = fixture.path.join("column-load");

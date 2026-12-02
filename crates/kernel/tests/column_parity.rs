@@ -5,6 +5,67 @@ use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine, TransactionIsolation};
 
 #[test]
+fn subscription_table_grants_are_rejected_and_reopen() {
+    let fixture = Fixture::new();
+    let path = fixture.path.join("subscription-grants");
+    {
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, true).unwrap();
+        let mut sys = engine.session();
+        for account in ["publisher", "subscriber"] {
+            sql(
+                &mut sys,
+                &format!("CREATE ACCOUNT {account} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+            );
+        }
+        let tenant = |name| {
+            engine
+                .internal_account_admin(name, "admin")
+                .unwrap()
+                .unwrap()
+                .tenant
+        };
+        let mut publisher = engine.session_for_tenant(tenant("publisher")).unwrap();
+        let mut subscriber = engine.session_for_tenant(tenant("subscriber")).unwrap();
+        for statement in [
+            "CREATE DATABASE source",
+            "USE source",
+            "CREATE TABLE items(id INT PRIMARY KEY)",
+            "INSERT INTO items VALUES (1)",
+            "CREATE PUBLICATION p DATABASE source ACCOUNT subscriber",
+        ] {
+            sql(&mut publisher, statement);
+        }
+        sql(
+            &mut subscriber,
+            "CREATE DATABASE shared FROM publisher PUBLICATION p",
+        );
+        sql(&mut subscriber, "CREATE ROLE r");
+        for statement in [
+            "GRANT SELECT ON TABLE shared.items TO r",
+            "REVOKE SELECT ON TABLE shared.items FROM r",
+            "GRANT OWNERSHIP ON TABLE shared.items TO r",
+        ] {
+            let error = subscriber.execute(statement, &[], false).unwrap_err();
+            assert!(
+                error.message.contains("subscription"),
+                "{statement}: {error:?}"
+            );
+        }
+    }
+    let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+    let tenant = engine
+        .internal_account_admin("subscriber", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut subscriber = engine.session_for_tenant(tenant).unwrap();
+    assert_eq!(
+        sql(&mut subscriber, "SELECT id FROM shared.items").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn service_column_grants_and_revoke() {
     let fixture = Fixture::new();
     let path = fixture.path.join("column-grants");

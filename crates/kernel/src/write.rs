@@ -2882,15 +2882,6 @@ fn apply_referential_writes(
                 None => Ok(None),
             }
         };
-        let index_changes = crate::indexes::prepare_column(
-            tx,
-            &view.key(&root.name),
-            &schema,
-            &root.column_original,
-            &root.changes,
-            cancel,
-        )?;
-        crate::indexes::apply(tx, index_changes)?;
         if root.operation != ReferentialOperation::Insert {
             if root.changes.is_empty() {
                 return Ok(0);
@@ -2988,6 +2979,15 @@ fn apply_referential_writes(
                     return Err(duplicate_primary(&schema, row)?);
                 }
             }
+            let index_changes = crate::indexes::prepare_column(
+                tx,
+                &view.key(&root.name),
+                &schema,
+                &root.column_original,
+                &root.changes,
+                cancel,
+            )?;
+            crate::indexes::apply(tx, index_changes)?;
             if !inserts.is_empty() {
                 let ids = crate::object_ids::reserve_column_ids_in(
                     tx,
@@ -3015,6 +3015,7 @@ fn apply_referential_writes(
             return Err(Error::unsupported("column insert requires ordinary rows"));
         }
         let mut staged = Vec::with_capacity(root.changes.len());
+        let mut target_keys = HashSet::new();
         for (row_key, value) in &root.changes {
             check_cancel(cancel)?;
             let row: Row =
@@ -3033,11 +3034,13 @@ fn apply_referential_writes(
             let pending = tx
                 .column_row_by_key(tenant, table, index, &key)
                 .map_err(storage)?;
-            if if let Some(pending) = pending {
-                pending.row.is_some()
-            } else {
-                lookup(&key)?.is_some()
-            } {
+            if !target_keys.insert(key.clone())
+                || if let Some(pending) = pending {
+                    pending.row.is_some()
+                } else {
+                    lookup(&key)?.is_some()
+                }
+            {
                 return Err(duplicate_primary(&schema, &row)?);
             }
             let row_id = if schema.primary.is_empty() {
@@ -3053,6 +3056,15 @@ fn apply_referential_writes(
         if staged.is_empty() {
             return Ok(0);
         }
+        let index_changes = crate::indexes::prepare_column(
+            tx,
+            &view.key(&root.name),
+            &schema,
+            &root.column_original,
+            &root.changes,
+            cancel,
+        )?;
+        crate::indexes::apply(tx, index_changes)?;
         let ids = if schema.primary.is_empty() {
             None
         } else {

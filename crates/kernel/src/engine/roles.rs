@@ -1638,6 +1638,15 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         let view = View::Write(&tx, tenant, None);
         view.check_tenant()?;
+        if object == OwnershipObject::Table
+            && let Some((database, table)) = scope.split_once('.')
+            && table != "*"
+            && view.subscription(tenant, database)?.is_some()
+        {
+            return Err(Error::unsupported(
+                "table ownership on a subscription is not supported",
+            ));
+        }
         let table_view_alias = object == OwnershipObject::Table
             && scope != "*"
             && !scope.ends_with(".*")
@@ -1901,6 +1910,11 @@ impl Engine {
                 Err(error) => return Err(error),
             }
             if table != "*" {
+                if view.subscription(tenant, database)?.is_some() {
+                    return Err(Error::unsupported(
+                        "table privileges on a subscription are not supported",
+                    ));
+                }
                 match view.constraint_schema(scope) {
                     Ok(schema) if view_object && !schema.view => return Err(denied()),
                     Ok(schema) => is_view = schema.view,

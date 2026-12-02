@@ -232,6 +232,8 @@ Confirmed（第 101 块发布订阅分派补充）：Matrixflow 租户连接器�
 
 Confirmed（Publication / Subscription 与动态目录，`ec2e7ba0…`，2026-11-20）：v75 在同一 redb 事务保存发布定义和实际订阅，订阅库保留本地 `DATABASES/DATABASE_IDS` 身份，读取时以发布者租户键解析实时 schema、表、行、索引、视图和 CLONE 来源。支持发布 DDL、授权、目标账号订阅库、固定 8/9 列 SHOW、动态 13/12 列 `mo_pubs/mo_subs` 和状态 0/1/2；`mo_tables/mo_columns` 与 information_schema 使用相同事实合并有效订阅关系。写路径在目标分类阶段拒绝订阅库 DML、DDL 和 LOAD。目录扫描限 16 MiB/100,000 条，既有 64 列和 16 MiB 扫描/写集预算不变。详见 [ADR 0169](adr/0169-publication-subscription.md)。ABI 14、feature bits 31 不变，无新增依赖、wire 或 spill。
 
+订阅库中的表别名不支持表级 GRANT、REVOKE 或 GRANT OWNERSHIP；这些操作在写入权限元数据之前明确拒绝。
+
 最终同一 SHA256 `ec2e7ba080387df33fcd122cd32d38cc435d92b021bdb2fc2784a407021f4157`（mtime `2026-11-20 18:24:18 +0800`，size 43159666）串行回放五份未改官方文件，`metadata_compared=true`：pub_sub 从 **17/20/0/0** 变为 **36/1/0/0**，pub_sub2 从 **153/201/0/0** 变为 **256/98/0/0**，pub_sub3 从 **36/35/0/0** 变为 **59/12/0/0**，pub_sub4 从 **5/4/0/0** 变为 **8/1/0/0**，publish_subscribe 从 **62/193/0/0** 变为 **191/64/0/0**。合计新增成功 **277**，丢失成功、原始及无法配对新增错误行、错误迁移均为 **0**，共同错误块变化 **97** 处。五份 tester/runner exit 均为 **1**，没有 strict complete scope。45 个最终产物及 45 个基线产物见[逐文件结果](../compatibility/results/2026-11-20-publication-subscription-official-macos-arm64.json)。
 
 最终 25 个 Rust 目标 **124 通过、0 失败、11 个条件忽略、1 个显式排除**，其中发布订阅 **5/5** 含真实 v74 reader，故障/强杀恢复另 **1/1**。集中测试覆盖 Matrixflow 原 SHOW/JOIN/聚合形状、跨租户实时读取、表子集、事务快照和回滚、只读边界、授权状态、后建账号、重开、DROP 清理、损坏记录和旧 reader 拒绝。候选 make build（107.01 秒）、版本检查、全目标 Clippy（389.48 秒）、Rust/Go fmt、18 项脚本单测、make inventory 和 diff check 通过。inventory 为 **467 个代码文件、147586 物理行**。聚合 make check、workspace 全量测试和全量 Go race/vet 未运行。详见[机器审计](../compatibility/results/2026-11-20-publication-subscription-final-audit-macos-arm64.json)。

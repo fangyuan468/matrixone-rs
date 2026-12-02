@@ -11,6 +11,46 @@ fn sql(session: &mut Session, statement: &str) -> Reply {
 }
 
 #[test]
+fn column_index_budget_stops_before_later_invalid_row() {
+    let path = std::env::temp_dir().join(format!(
+        "mors-index-budget-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    let mut session = engine.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id BIGINT PRIMARY KEY, v INT, KEY idx(v))",
+    );
+    let tx = engine.db.begin_write().unwrap();
+    let view = View::Write(&tx, 0, None);
+    let _access = view.column_access();
+    let schema = view.schema("default.t").unwrap();
+    let table = view.key("default.t");
+    let row = serde_json::to_vec(&vec![Cell::Int(1), Cell::Int(1)]).unwrap();
+    let mut changes = vec![(format!("{table}/k01"), Some(row)); 100_001];
+    changes.push((format!("{table}/k02"), Some(b"invalid".to_vec())));
+    let error = match crate::indexes::prepare_column(
+        &tx,
+        &table,
+        &schema,
+        &Default::default(),
+        &changes,
+        &AtomicBool::new(false),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("expected budget error"),
+    };
+    assert_eq!(error.code, 1037, "{error:?}");
+    drop(_access);
+    drop(tx);
+    drop(session);
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn column_parquet_publication_failure_rolls_back() {
     use parquet::{
         basic::{Repetition, Type as PhysicalType},
