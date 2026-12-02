@@ -299,8 +299,7 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
             next_table = (next_table + processed) % tables.len();
         }
         draining = config.pacing && !db.foreground_busy() && sealed;
-        if !tables.is_empty()
-            && !interrupted(&shared, &stopped)
+        if !interrupted(&shared, &stopped)
             && (!config.pacing || !sealed)
             && (!config.pacing || !db.foreground_busy())
         {
@@ -325,6 +324,44 @@ fn run(db: Arc<Database>, stopped: Arc<AtomicBool>, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_service_and_last_table_drop_keep_gc_scheduled() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-maintenance-empty-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        engine.column_maintenance.as_ref().unwrap().configure_test(
+            4096,
+            4,
+            Duration::from_millis(20),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!engine.stopped.load(Ordering::Acquire));
+        let mut session = engine.session();
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        session.execute("DROP TABLE t", &[], false).unwrap();
+        drop(session);
+        let snapshot = engine.db.begin_read().unwrap();
+        let root = snapshot.create_column_object_root().unwrap().to_owned();
+        drop(snapshot);
+        let orphan = root.join("fffffffffffffffe.mobj");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while orphan.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "maintenance did not reclaim orphan"
+            );
+            assert!(!engine.stopped.load(Ordering::Acquire));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
     #[test]
     fn budget_exhaustion_skips_maintenance_without_stopping_engine() {
         let stopped = AtomicBool::new(false);

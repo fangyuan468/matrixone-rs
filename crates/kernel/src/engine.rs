@@ -362,11 +362,12 @@ impl Engine {
                                 | crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
                                 | crate::storage::column_catalog::BLOCK_INDEX_FORMAT_VERSION
                                 | crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
+                                | crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
                         );
                 }
             }
             let maximum = if column_candidate {
-                crate::storage::column_catalog::COMPRESSED_MCOL_FORMAT_VERSION
+                crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION
             } else {
                 crate::snapshots::SNAPSHOT_BRANCH_FORMAT_VERSION
             };
@@ -381,6 +382,10 @@ impl Engine {
         }
         if column_candidate {
             crate::storage::column_catalog::inspect_sql_catalog(&tx, version).map_err(storage)?;
+            if version == crate::storage::column_catalog::NAMED_SNAPSHOT_FORMAT_VERSION {
+                crate::storage::column_catalog::inspect_named_roots(tx.column_read_snapshot())
+                    .map_err(storage)?;
+            }
             db.enable_column_candidate();
         }
         crate::account_privileges::validate_options_version(&tx, version)?;

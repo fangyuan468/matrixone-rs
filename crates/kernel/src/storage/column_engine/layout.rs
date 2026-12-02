@@ -454,7 +454,8 @@ fn commit_row_with_head<C: mvcc::PublicationColumns>(
         Some(
             catalog::HOT_V2_FORMAT_VERSION
             | catalog::BLOCK_INDEX_FORMAT_VERSION
-            | catalog::COMPRESSED_MCOL_FORMAT_VERSION,
+            | catalog::COMPRESSED_MCOL_FORMAT_VERSION
+            | catalog::NAMED_SNAPSHOT_FORMAT_VERSION,
         ) => encode_hot(&hot)?,
         Some(version) if version <= catalog::AUTHORITATIVE_FORMAT_VERSION => encode(&hot)?,
         None => encode(&hot)?,
@@ -598,7 +599,7 @@ fn preflight_hot_pair(
         .get("version")
         .map_err(reject)?
         .map(|v| v.value());
-    if version.is_some_and(|v| v > catalog::COMPRESSED_MCOL_FORMAT_VERSION) {
+    if version.is_some_and(|v| v > catalog::NAMED_SNAPSHOT_FORMAT_VERSION) {
         return Err(reject(invalid("unsupported database format")));
     }
     let one = |tx: &WriteTransaction| -> std::result::Result<RowMutation, HotPairPreflightError> {
@@ -705,7 +706,8 @@ fn preflight_hot_pair(
             Some(
                 catalog::HOT_V2_FORMAT_VERSION
                 | catalog::BLOCK_INDEX_FORMAT_VERSION
-                | catalog::COMPRESSED_MCOL_FORMAT_VERSION,
+                | catalog::COMPRESSED_MCOL_FORMAT_VERSION
+                | catalog::NAMED_SNAPSHOT_FORMAT_VERSION,
             ) => {
                 encode_hot(&hot).map_err(reject)?;
             }

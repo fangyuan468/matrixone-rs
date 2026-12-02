@@ -64,6 +64,11 @@ pub(crate) const TABLE_ROW_HEAD: u8 = 0x06;
 pub(crate) const TABLE_CHANGE_TOKEN: u8 = 0x07;
 pub(crate) const TABLE_HOT_INDEX_MARKER: u8 = 0x09;
 pub(crate) const TABLE_HOT_INDEX: u8 = 0x0a;
+pub(crate) const TABLE_PINNED_GENERATION: u8 = 0x0b;
+#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
+pub(crate) const TABLE_POSITION_BEFORE: u8 = 0x0c;
+pub(crate) const TABLE_FROZEN_ROW: u8 = 0x0d;
+pub(crate) const TABLE_FROZEN_OVERLAY: u8 = 0x0e;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -84,6 +89,156 @@ pub(crate) fn table_prefix(kind: KeyKind, tenant: u64, table: u64) -> Vec<u8> {
     out.extend_from_slice(&tenant.to_be_bytes());
     out.extend_from_slice(&table.to_be_bytes());
     out
+}
+
+fn table_subkey(tenant: u64, table: u64, tag: u8) -> Vec<u8> {
+    let mut key = table_prefix(KeyKind::Table, tenant, table);
+    key.push(tag);
+    key
+}
+
+pub(crate) fn pinned_generation_key(
+    tenant: u64,
+    table: u64,
+    generation: u64,
+    segment: u32,
+) -> Vec<u8> {
+    let mut key = table_subkey(tenant, table, TABLE_PINNED_GENERATION);
+    key.extend_from_slice(&generation.to_be_bytes());
+    key.extend_from_slice(&segment.to_be_bytes());
+    key
+}
+
+#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
+pub(crate) fn position_before_key(
+    tenant: u64,
+    table: u64,
+    row: u64,
+    begin_seq: u64,
+    replacement_generation: u64,
+) -> Vec<u8> {
+    let mut key = table_subkey(tenant, table, TABLE_POSITION_BEFORE);
+    key.extend_from_slice(&row.to_be_bytes());
+    key.extend_from_slice(&begin_seq.to_be_bytes());
+    key.extend_from_slice(&replacement_generation.to_be_bytes());
+    key
+}
+
+pub(crate) fn frozen_row_key(tenant: u64, table: u64, snapshot: u64, row: u64) -> Vec<u8> {
+    let mut key = table_subkey(tenant, table, TABLE_FROZEN_ROW);
+    key.extend_from_slice(&snapshot.to_be_bytes());
+    key.extend_from_slice(&row.to_be_bytes());
+    key
+}
+
+pub(crate) fn frozen_overlay_key(
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+    block: u64,
+    offset: u32,
+) -> Vec<u8> {
+    let mut key = table_subkey(tenant, table, TABLE_FROZEN_OVERLAY);
+    key.extend_from_slice(&snapshot.to_be_bytes());
+    key.extend_from_slice(&block.to_be_bytes());
+    key.extend_from_slice(&offset.to_be_bytes());
+    key
+}
+
+/// Parse the common table prefix, rejecting other namespaces and malformed keys.
+pub(crate) fn parse_table_subkey(
+    key: &[u8],
+    tag: u8,
+    suffix_len: usize,
+) -> Option<(u64, u64, &[u8])> {
+    if key.len() != 19usize.checked_add(suffix_len)?
+        || key[..2] != [1, KeyKind::Table as u8]
+        || key[18] != tag
+    {
+        return None;
+    }
+    Some((
+        u64::from_be_bytes(key[2..10].try_into().ok()?),
+        u64::from_be_bytes(key[10..18].try_into().ok()?),
+        &key[19..],
+    ))
+}
+
+pub(crate) fn parse_pinned_generation_key(key: &[u8]) -> Option<(u64, u64, u64, u32)> {
+    let (tenant, table, suffix) = parse_table_subkey(key, TABLE_PINNED_GENERATION, 12)?;
+    Some((
+        tenant,
+        table,
+        u64::from_be_bytes(suffix[..8].try_into().ok()?),
+        u32::from_be_bytes(suffix[8..].try_into().ok()?),
+    ))
+}
+
+#[allow(dead_code)] // Reserved for the next snapshot implementation slices.
+pub(crate) fn parse_position_before_key(key: &[u8]) -> Option<(u64, u64, u64, u64, u64)> {
+    let (tenant, table, suffix) = parse_table_subkey(key, TABLE_POSITION_BEFORE, 24)?;
+    Some((
+        tenant,
+        table,
+        u64::from_be_bytes(suffix[..8].try_into().ok()?),
+        u64::from_be_bytes(suffix[8..16].try_into().ok()?),
+        u64::from_be_bytes(suffix[16..].try_into().ok()?),
+    ))
+}
+
+pub(crate) fn parse_frozen_row_key(key: &[u8]) -> Option<(u64, u64, u64, u64)> {
+    let (tenant, table, suffix) = parse_table_subkey(key, TABLE_FROZEN_ROW, 16)?;
+    Some((
+        tenant,
+        table,
+        u64::from_be_bytes(suffix[..8].try_into().ok()?),
+        u64::from_be_bytes(suffix[8..].try_into().ok()?),
+    ))
+}
+
+pub(crate) fn parse_frozen_overlay_key(key: &[u8]) -> Option<(u64, u64, u64, u64, u32)> {
+    let (tenant, table, suffix) = parse_table_subkey(key, TABLE_FROZEN_OVERLAY, 20)?;
+    Some((
+        tenant,
+        table,
+        u64::from_be_bytes(suffix[..8].try_into().ok()?),
+        u64::from_be_bytes(suffix[8..16].try_into().ok()?),
+        u32::from_be_bytes(suffix[16..].try_into().ok()?),
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_key_encodings_are_identity_bound_and_strict() {
+    let pin = pinned_generation_key(1, 2, 3, 4);
+    assert_eq!(pin.len(), 31);
+    assert_eq!(&pin[..2], &[1, 1]);
+    assert_eq!(pin[18], 0x0b);
+    assert_eq!(
+        pin,
+        [
+            1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 11, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0,
+            0, 4,
+        ]
+    );
+    assert_eq!(parse_pinned_generation_key(&pin), Some((1, 2, 3, 4)));
+    let position = position_before_key(1, 2, 3, 4, 5);
+    assert_eq!(position.len(), 43);
+    assert_eq!(position[18], 0x0c);
+    assert_eq!(parse_position_before_key(&position), Some((1, 2, 3, 4, 5)));
+    let row = frozen_row_key(1, 2, 3, 4);
+    assert_eq!(row.len(), 35);
+    assert_eq!(row[18], 0x0d);
+    assert_eq!(parse_frozen_row_key(&row), Some((1, 2, 3, 4)));
+    let overlay = frozen_overlay_key(1, 2, 3, 4, 5);
+    assert_eq!(overlay.len(), 39);
+    assert_eq!(overlay[18], 0x0e);
+    assert_eq!(parse_frozen_overlay_key(&overlay), Some((1, 2, 3, 4, 5)));
+    assert!(parse_pinned_generation_key(&pin[..30]).is_none());
+    assert!(parse_frozen_row_key(&overlay).is_none());
+    let mut extra = row;
+    extra.push(0);
+    assert!(parse_frozen_row_key(&extra).is_none());
 }
 
 #[cfg(test)]
