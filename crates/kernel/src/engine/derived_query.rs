@@ -340,6 +340,7 @@ fn align_union_rows(
 
 #[cfg(test)]
 thread_local! {
+    static DERIVED_EXECUTIONS: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
     static DERIVED_MEMO_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -363,13 +364,30 @@ pub(super) fn execute(
     depth: usize,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
-    let memo =
-        if !prepare && depth >= 1 && context.outer.is_none() && !context.join_reorder_forbidden {
-            context.subqueries
-        } else {
-            None
-        };
+    let memo = if !prepare && depth >= 1 && context.outer.is_none() {
+        context.subqueries
+    } else {
+        None
+    };
+    let memo = match memo {
+        Some(subqueries) if context.join_reorder_forbidden => {
+            if subqueries.derived_safe_to_share(query, context)? {
+                Some(subqueries)
+            } else {
+                None
+            }
+        }
+        other => other,
+    };
     let Some(subqueries) = memo else {
+        #[cfg(test)]
+        if !prepare && depth >= 1 {
+            DERIVED_EXECUTIONS.with(|executions| {
+                if let Some(executions) = executions.borrow_mut().as_mut() {
+                    executions.push((query.to_string(), context.join_reorder_forbidden));
+                }
+            });
+        }
         return execute_uncached(
             session,
             query,
@@ -381,7 +399,7 @@ pub(super) fn execute(
             depth,
         );
     };
-    if let Some((rows, schema)) = subqueries.derived_rows(query)? {
+    if let Some((rows, schema)) = subqueries.derived_rows(query, context.join_reorder_forbidden)? {
         #[cfg(test)]
         DERIVED_MEMO_HITS.with(|hits| hits.set(hits.get() + 1));
         // A remembered body's rows are final: aggregation, ordering, and row
@@ -421,6 +439,12 @@ pub(super) fn execute(
             },
         );
     }
+    #[cfg(test)]
+    DERIVED_EXECUTIONS.with(|executions| {
+        if let Some(executions) = executions.borrow_mut().as_mut() {
+            executions.push((query.to_string(), context.join_reorder_forbidden));
+        }
+    });
     let Some(sink) = sink else {
         let (reply, schema) = execute_uncached(
             session,
@@ -435,7 +459,12 @@ pub(super) fn execute(
         // Sharing is best effort: the shared-materialization budget only
         // decides whether later references can replay this body; the rows
         // stay with the caller either way.
-        let _ = subqueries.remember_derived(query, std::rc::Rc::new(reply.rows.clone()), &schema);
+        let _ = subqueries.remember_derived(
+            query,
+            context.join_reorder_forbidden,
+            std::rc::Rc::new(reply.rows.clone()),
+            &schema,
+        );
         return Ok((reply, schema));
     };
     // Streaming callers: forward every row while teeing into the memo. A sink
@@ -477,6 +506,7 @@ pub(super) fn execute(
     {
         let _ = subqueries.remember_derived(
             query,
+            context.join_reorder_forbidden,
             std::rc::Rc::new(std::mem::take(&mut recorded)),
             schema,
         );
@@ -1193,6 +1223,38 @@ mod derived_reuse_tests {
             hits() >= 1,
             "the scalar predicate must replay the join body"
         );
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn q15_decimal_cte_materializes_once() {
+        let (path, engine, mut session) = seeded("q15-decimal");
+        sql(&mut session, "CREATE TABLE supplier(s_suppkey INT)");
+        sql(&mut session, "INSERT INTO supplier VALUES (1),(2)");
+        sql(
+            &mut session,
+            "CREATE TABLE lineitem(suppkey INT, price DECIMAL(12,2))",
+        );
+        sql(
+            &mut session,
+            "INSERT INTO lineitem VALUES (1,10.00),(1,5.00),(2,12.00)",
+        );
+        DERIVED_EXECUTIONS.with(|executions| *executions.borrow_mut() = Some(Vec::new()));
+        let reply = sql(
+            &mut session,
+            "WITH revenue0 AS (SELECT suppkey, SUM(price) total_revenue FROM lineitem GROUP BY suppkey) SELECT s_suppkey FROM supplier, revenue0 WHERE s_suppkey=suppkey AND total_revenue = (SELECT max(total_revenue) FROM revenue0) ORDER BY s_suppkey",
+        );
+        assert_eq!(ints(&reply), vec![vec![1]]);
+        let bodies = DERIVED_EXECUTIONS.with(|executions| {
+            executions
+                .borrow_mut()
+                .take()
+                .unwrap()
+                .into_iter()
+                .filter(|(query, _)| query.starts_with("SELECT suppkey, SUM(price)"))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
         finished(path, session, engine);
     }
 

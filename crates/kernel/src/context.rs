@@ -423,12 +423,20 @@ pub(crate) trait Subqueries: RelationStatistics {
     ) -> Result<Cell>;
     /// Same-statement derived/CTE reuse. Runs only for independently evaluable
     /// bodies; implementors without a statement-scoped memo keep returning None.
-    fn derived_rows(&self, _query: &Query) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
+    fn derived_safe_to_share(&self, _query: &Query, _context: EvalContext<'_>) -> Result<bool> {
+        Ok(false)
+    }
+    fn derived_rows(
+        &self,
+        _query: &Query,
+        _reorder_forbidden: bool,
+    ) -> Result<Option<(Rc<Vec<Row>>, Schema)>> {
         Ok(None)
     }
     fn remember_derived(
         &self,
         _query: &Query,
+        _reorder_forbidden: bool,
         _rows: Rc<Vec<Row>>,
         _schema: &Schema,
     ) -> Result<()> {

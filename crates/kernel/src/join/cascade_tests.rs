@@ -427,6 +427,25 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
         [(0, 2, true)],
         "{attempts:?}"
     );
+    // The first UNION branch is free to reorder, but its materialization
+    // must not be replayed into the order-sensitive SUM in the second branch.
+    BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
+    let mixed = format!("WITH t AS ({inner}) SELECT v FROM t UNION ALL SELECT SUM(v) FROM t");
+    let error = session.execute(&mixed, &[], false).unwrap_err();
+    assert_eq!(error.code, 20301, "{error:?}");
+    let attempts = BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone());
+    assert!(
+        attempts
+            .iter()
+            .any(|&(a, b, side)| (a, b, side) == (0, 2, false)),
+        "{attempts:?}"
+    );
+    assert!(
+        attempts
+            .iter()
+            .any(|&(a, b, side)| (a, b, side) == (0, 2, true)),
+        "{attempts:?}"
+    );
     session
         .execute("CREATE TABLE one_row(k INT)", &[], false)
         .unwrap();
