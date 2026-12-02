@@ -261,7 +261,9 @@ impl StagedWriteTxn {
         use crate::rocks::sql_writes::ColumnValue;
         let (kv, columns, bindings, _charge) = self.writes.snapshot_state().map_err(storage)?;
         // Native table insertion and column staging copy encoded keys and rows
-        // while staged payloads are still live. Reserve before building batches.
+        // (including decoded + cloned + re-encoded buffers) while staged
+        // payloads are still live. Reserve before building batches and retain
+        // the charge until the native write transaction finishes.
         let kv_replay_bytes = kv
             .iter()
             .try_fold(0usize, |total, (key, value)| {
@@ -278,15 +280,15 @@ impl StagedWriteTxn {
                     None => 0,
                 };
                 total
-                    .checked_add(key.sort_key.len())?
-                    .checked_add(row_bytes)?
-                    .checked_add(128)
+                    .checked_add(key.sort_key.len().checked_mul(2)?)?
+                    .checked_add(row_bytes.checked_mul(3)?)?
+                    .checked_add(256)
             })
             .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
         let replay_bytes = kv_replay_bytes
             .checked_add(col_replay_bytes)
             .ok_or_else(|| Error::resource("SQL replay buffer size overflow"))?;
-        let _replay_charge = self.writes.charge(replay_bytes).map_err(storage)?;
+        let replay_charge = self.writes.charge(replay_bytes).map_err(storage)?;
         for ((tenant, name), binding) in bindings {
             check_cancel(cancel)?;
             let view = View::Write(tx, tenant, None);
@@ -416,6 +418,7 @@ impl StagedWriteTxn {
                 return Err(storage("invalid SQL workspace table"));
             }
         }
+        tx.attach_replay_charge(replay_charge);
         Ok(())
     }
 }

@@ -2,10 +2,10 @@
 
 ### 2026-12-03 — W3A 切片 2（实例预算、三处发布边界强杀与并发可见性门修复）
 
-- Fixed：修复 `WriteTransaction::commit_locked_with_unknown` 在普通同步提交（`sync=true`）期间关闭 `Visibility` 写锁导致并发共享 autocommit 写入者触发 `visibility.try_read()` 返回 `physical visibility gate unavailable` 并错误停机的问题；`Visibility` 改以 `AtomicBool` 锁无关熔断 `fault()`，`close()` 仅保留给 `sync=false` 测试屏障/配对提交窗口，`CommitFailure::Unknown` 仍在释放原生事务与许可前先熔断可见性并调用 `on_unknown()`。
-- Changed：事务工作区与逻辑锁接入共享 `InstanceBudget`（数量及字节双层计费），并在 `replay_into` 回放行存键值与列存增量前统一预留峰值预算；启动时分页回收 `(0,0,0)` 作用域 SQL 私有片段；补充三处发布边界真实进程强杀回归、多会话实例预算退费回归与 16 线程共享 autocommit + staged 显式事务 + 并发点查压测回归。
-- Validation：待本轮全量 `make check`、独立复审与 Linux arm64 2C4G `mixed_10_100000` 60 并发实测确认。
-- Limitations：唯一键候选在存储层内部解码前的细粒度计费留待后续切片；当前仅覆盖 W3A 切片 2 范围，不扩大到完整 MO 事务兼容声明。
+- Fixed：修复 `WriteTransaction::commit_locked_with_unknown` 在普通同步提交（`sync=true`）期间关闭全量 `Visibility` 写锁导致并发共享 autocommit 写入者触发 `visibility.try_read()` 返回 `physical visibility gate unavailable` 并误停机的问题；`Visibility` 拆分为 `gate`（仅 `sync=false` 测试屏障/配对提交窗口关闭）与 `reader_gate`（普通 `sync=true` 提交通过 `close_readers()` 关闭以阻断并发 `SELECT` 在 `Unknown` 前后取到未确认快照），并配合 `AtomicBool` 故障位与快照后 `check_open()` 复检，`CommitFailure::Unknown` 先置位故障并在释放 `reader_gate` 前拦截所有等待读者，再调用 `on_unknown()`。
+- Changed：事务工作区与逻辑锁接入共享 `InstanceBudget`（数量及字节双层计费），并在 `replay_into` 回放行存键值与列存增量（含解码/克隆/重编码峰值倍数）前统一预留预算且挂接到原生 `WriteTransaction` 生命周期；启动时分页回收 `(0,0,0)` 作用域 SQL 私有片段；补充三处发布边界真实进程强杀回归、多会话实例预算退费回归、读者可见性门单测与 16 线程共享 autocommit + staged 显式事务（逐行校验最终值）+ 并发点查压测回归。
+- Validation：待本轮全量 `make check`、R2 独立复审与 Linux arm64 2C4G `mixed_10_100000` 60 并发实测确认。
+- Limitations：唯一键候选在 `row_lock_sql.rs` 扫描解码、行克隆及锁键构造阶段早于 `acquire_many()` 预算预留，该路径及列存 spill 片段编码时的超细粒度预留留待后续切片；当前不据此提升完整 MO 事务或持久性兼容声明。
 
 ### 2026-12-03 — W3A 切片 1 终审 P2 收口
 

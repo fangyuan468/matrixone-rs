@@ -976,8 +976,9 @@ fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
         workers.push(std::thread::spawn(move || {
             let mut session = engine.session();
             barrier.wait();
-            for step in 0..25 {
+            for step in 0..24 {
                 let id = 33 + worker_id * 8 + (step % 8);
+                let val = 1000 + worker_id * 100 + step;
                 session
                     .execute("BEGIN", &[], false)
                     .map_err(|e| format!("di {worker_id} begin: {}", e.message))?;
@@ -987,7 +988,7 @@ fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
                 session
                     .execute(
                         &format!(
-                            "INSERT INTO sbtest VALUES ({id}, {step}, 'di-{worker_id}-{step}')"
+                            "INSERT INTO sbtest VALUES ({id}, {val}, 'di-{worker_id}-{step}')"
                         ),
                         &[],
                         false,
@@ -1030,6 +1031,14 @@ fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
         .execute("SELECT SUM(k) FROM sbtest WHERE id <= 32", &[], false)
         .unwrap()
         .rows;
+    let staged_rows = setup
+        .execute(
+            "SELECT id, k, c FROM sbtest WHERE id > 32 ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap()
+        .rows;
     let total_rows = setup
         .execute("SELECT COUNT(*) FROM sbtest", &[], false)
         .unwrap()
@@ -1040,4 +1049,18 @@ fn concurrent_shared_autocommit_and_staged_commits_preserve_visibility_gate() {
     assert!(errors.is_empty(), "mixed concurrency errors: {errors:?}");
     assert_eq!(sum, vec![vec![Cell::Int(8 * 40)]]);
     assert_eq!(total_rows, vec![vec![Cell::Int(64)]]);
+    let mut expected_staged = Vec::new();
+    for worker_id in 0..4 {
+        for slot in 0..8 {
+            let id = 33 + worker_id * 8 + slot;
+            let last_step = 16 + slot;
+            let val = 1000 + worker_id * 100 + last_step;
+            expected_staged.push(vec![
+                Cell::Int(id as i64),
+                Cell::Int(val as i64),
+                Cell::Text(format!("di-{worker_id}-{last_step}")),
+            ]);
+        }
+    }
+    assert_eq!(staged_rows, expected_staged);
 }
