@@ -339,8 +339,12 @@ fn align_union_rows(
 }
 
 #[cfg(test)]
+type DerivedLookupTrace = Vec<(String, bool, bool, bool)>;
+
+#[cfg(test)]
 thread_local! {
     static DERIVED_EXECUTIONS: std::cell::RefCell<Option<Vec<(String, bool)>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static DERIVED_LOOKUPS: std::cell::RefCell<Option<DerivedLookupTrace>> = const { std::cell::RefCell::new(None) };
     static DERIVED_MEMO_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -399,45 +403,59 @@ pub(super) fn execute(
             depth,
         );
     };
-    if let Some((rows, schema)) = subqueries.derived_rows(query, context.join_reorder_forbidden)? {
+    let cached = subqueries.derived_rows(query, context.join_reorder_forbidden)?;
+    #[cfg(test)]
+    DERIVED_LOOKUPS.with(|trace| {
+        if let Some(trace) = trace.borrow_mut().as_mut() {
+            trace.push((
+                query.to_string(),
+                context.join_reorder_forbidden,
+                cached.is_some(),
+                context.join_reorder_forbidden
+                    && cached.is_none()
+                    && subqueries.derived_rows(query, false).unwrap().is_some(),
+            ));
+        }
+    });
+    if let Some((rows, schema)) = cached {
         #[cfg(test)]
         DERIVED_MEMO_HITS.with(|hits| hits.set(hits.get() + 1));
-        // A remembered body's rows are final: aggregation, ordering, and row
-        // limits already ran. Replay them through the caller's own sink,
-        // result budget, and reply shape, the same materialized path the
-        // UNION branch uses for its collected branches. The synthetic wrapper
-        // only relays the remembered schema; no user SQL is reconstructed.
-        let sqlparser::ast::Statement::Query(materialized) = crate::sql::parse("SELECT *")? else {
-            unreachable!()
-        };
-        let scope_columns = crate::relation_bind::scope_columns(&materialized, Some(&schema))?;
-        let context = EvalContext {
-            scope_columns: Some(&scope_columns),
-            ..context
-        };
-        let rows = rows
+        // Rows are already projected; field names must never be re-evaluated.
+        let columns = schema
+            .fields
             .iter()
-            .map(|row| (String::new(), row.clone()))
-            .collect::<Vec<_>>();
-        return crate::query::select_rows_with(
-            &materialized,
-            Some(schema),
-            context,
-            &session.cancel,
-            false,
-            false,
-            charge_result,
-            sink,
-            move |_, _, emit, precheck| {
-                precheck(&rows)?;
-                for row in rows {
-                    if !emit(row)? {
-                        break;
+            .map(|field| field.result_column(field.name.clone()))
+            .collect();
+        let mut reply = Reply {
+            columns,
+            result_schema: Some(schema.clone()),
+            ..Default::default()
+        };
+        let mut bytes = 0usize;
+        let mut sink = sink;
+        for row in rows.iter() {
+            check_cancel(&session.cancel)?;
+            if let Some(sink) = sink.as_deref_mut() {
+                if !sink(row.clone())? {
+                    break;
+                }
+            } else {
+                if charge_result {
+                    bytes = bytes.saturating_add(
+                        serde_json::to_vec(row)
+                            .map_err(crate::types::storage)?
+                            .len(),
+                    );
+                    if bytes > crate::types::MAX_RESPONSE {
+                        return Err(crate::types::Error::resource(
+                            "result/sort exceeds 8 MiB; reduce projection or data",
+                        ));
                     }
                 }
-                Ok(())
-            },
-        );
+                reply.rows.push(row.clone());
+            }
+        }
+        return Ok((reply, schema));
     }
     #[cfg(test)]
     DERIVED_EXECUTIONS.with(|executions| {
@@ -1172,6 +1190,39 @@ mod derived_reuse_tests {
         drop(session);
         drop(engine);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn replay_preserves_quoted_variable_like_columns() {
+        let (path, engine, mut session) = seeded("quoted-vars");
+        sql(&mut session, "CREATE TABLE t(k INT PRIMARY KEY)");
+        sql(&mut session, "INSERT INTO t VALUES (7)");
+        sql(&mut session, "SET @memo_v = 100");
+        for name in ["@memo_v", "@@memo_v"] {
+            reset_hits();
+            let statement = format!(
+                "WITH c AS (SELECT k AS `{name}` FROM t) SELECT `{name}` AS n FROM c UNION ALL SELECT `{name}` AS n FROM c LIMIT 20"
+            );
+            assert_eq!(ints(&sql(&mut session, &statement)), vec![vec![7], vec![7]]);
+            assert!(hits() > 0);
+        }
+        finished(path, session, engine);
+    }
+
+    #[test]
+    fn optional_derived_cache_yields_to_required_subquery() {
+        let (path, engine, mut session) = seeded("budget");
+        sql(&mut session, "CREATE TABLE wide(k INT, pad TEXT)");
+        sql(
+            &mut session,
+            "INSERT INTO wide SELECT result, REPEAT('x',30000) FROM generate_series(1,90) g",
+        );
+        let reply = sql(
+            &mut session,
+            "SELECT SUM(k) FROM (SELECT k,pad FROM wide) d UNION ALL SELECT OCTET_LENGTH((SELECT REPLACE(REPEAT('a',30000),'a',REPEAT('b',60))))",
+        );
+        assert_eq!(ints(&reply), vec![vec![4095], vec![1800000]]);
+        finished(path, session, engine);
     }
 
     #[test]

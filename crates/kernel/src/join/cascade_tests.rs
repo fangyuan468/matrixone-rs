@@ -380,10 +380,10 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
         );
     }
     for sql in [
-        "CREATE TABLE route_mixed(k INT, d DATE)",
+        "CREATE TABLE route_mixed(k INT, d DATE, v DECIMAL(38,0))",
         "CREATE TABLE route_three(k INT)",
-        "INSERT INTO route_mixed VALUES (7,DATE '2020-01-01'),(43,DATE '2020-01-01'),(42,DATE '2020-01-01')",
-        "INSERT INTO route_mixed SELECT result+2000,DATE '2020-01-01' FROM generate_series(1,1100) g",
+        "INSERT INTO route_mixed VALUES (7,DATE '2020-01-01',99999999999999999999999999999999999999),(43,DATE '2020-01-01',-1),(42,DATE '2020-01-01',1)",
+        "INSERT INTO route_mixed SELECT result+2000,DATE '2020-01-01',0 FROM generate_series(1,1100) g",
         "INSERT INTO route_three VALUES (7),(42),(43)",
     ] {
         session.execute(sql, &[], false).unwrap();
@@ -430,9 +430,31 @@ fn routed_parent_filter_guides_truncated_leaf_build_in_both_directions() {
     // The first UNION branch is free to reorder, but its materialization
     // must not be replayed into the order-sensitive SUM in the second branch.
     BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow_mut().clear());
-    let mixed = format!("WITH t AS ({inner}) SELECT v FROM t UNION ALL SELECT SUM(v) FROM t");
+    let mixed_inner =
+        "SELECT b.v FROM route_a a JOIN route_mixed b ON a.k=b.k JOIN route_three c ON a.k=c.k";
+    crate::engine::DERIVED_LOOKUPS.with(|trace| *trace.borrow_mut() = Some(Vec::new()));
+    let mixed = format!("WITH t AS ({mixed_inner}) SELECT v FROM t UNION ALL SELECT SUM(v) FROM t");
     let error = session.execute(&mixed, &[], false).unwrap_err();
     assert_eq!(error.code, 20301, "{error:?}");
+    let lookups = crate::engine::DERIVED_LOOKUPS.with(|trace| trace.borrow_mut().take().unwrap());
+    let body_lookups: Vec<_> = lookups
+        .iter()
+        .filter(|(query, _, _, _)| query.starts_with("SELECT b.v FROM route_a"))
+        .collect();
+    assert!(
+        body_lookups
+            .iter()
+            .any(|(_, constrained, hit, _)| !constrained && !hit),
+        "{lookups:?}"
+    );
+    assert!(
+        body_lookups
+            .iter()
+            .any(|(_, constrained, hit, unprotected_exists)| *constrained
+                && !hit
+                && *unprotected_exists),
+        "{lookups:?}"
+    );
     let attempts = BUILD_ATTEMPT_TRACE.with(|trace| trace.borrow().clone());
     assert!(
         attempts

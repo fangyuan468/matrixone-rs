@@ -1467,7 +1467,7 @@ fn scan_cache_bytes(
 const SHARED_DERIVED_LIMIT: usize = 32;
 
 /// A body's materialized rows plus the schema its execution produced.
-type SharedDerived = (Rc<Vec<Row>>, Schema);
+type SharedDerived = (Rc<Vec<Row>>, Schema, usize);
 
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
@@ -2657,6 +2657,18 @@ impl<'a, 'v> Execution<'a, 'v> {
                     current = current.saturating_sub(candidate.take().unwrap().bytes);
                 }
             }
+            if amount > MAX_RESULT.saturating_sub(current) {
+                let needed = amount - MAX_RESULT.saturating_sub(current);
+                let mut released = 0usize;
+                self.derived.borrow_mut().retain(|_, (rows, _, bytes)| {
+                    if released >= needed || Rc::strong_count(rows) > 1 {
+                        return true;
+                    }
+                    released = released.saturating_add(*bytes);
+                    false
+                });
+                current = current.saturating_sub(released);
+            }
             self.bytes.set(current);
         }
         let bytes = current.saturating_add(amount);
@@ -2713,10 +2725,14 @@ impl<'a, 'v> Execution<'a, 'v> {
         if self.derived.borrow().len() >= SHARED_DERIVED_LIMIT {
             return Ok(());
         }
-        self.charge_rows(&rows)?;
-        self.derived
-            .borrow_mut()
-            .insert((query.clone(), reorder_forbidden), (rows, schema.clone()));
+        let bytes = serde_json::to_vec(&*rows).map_err(storage)?.len();
+        self.charge_bytes(bytes)?;
+        if let Some((_, _, old_bytes)) = self.derived.borrow_mut().insert(
+            (query.clone(), reorder_forbidden),
+            (rows, schema.clone(), bytes),
+        ) {
+            self.bytes.set(self.bytes.get().saturating_sub(old_bytes));
+        }
         Ok(())
     }
 
@@ -2735,7 +2751,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                     .then(|| derived.get(&(query.clone(), true)))
                     .flatten()
             })
-            .map(|(rows, schema)| (rows.clone(), schema.clone()))
+            .map(|(rows, schema, _)| (rows.clone(), schema.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
