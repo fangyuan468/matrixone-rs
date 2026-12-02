@@ -394,6 +394,46 @@ fn independent_subqueries_use_the_transaction_and_recheck_privileges() {
 }
 
 #[test]
+fn independent_in_join_rechecks_each_source_permission() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE DATABASE shared_security",
+        "CREATE TABLE shared_security.a(k INT)",
+        "CREATE TABLE shared_security.b(k INT)",
+        "CREATE TABLE shared_security.r(k INT)",
+        "INSERT INTO shared_security.a VALUES(1)",
+        "INSERT INTO shared_security.b VALUES(1)",
+        "INSERT INTO shared_security.r VALUES(1)",
+        "CREATE ROLE shared_reader",
+        "CREATE USER shared_user IDENTIFIED BY 'synthetic' DEFAULT ROLE shared_reader",
+        "GRANT SELECT ON TABLE shared_security.a TO shared_reader",
+        "GRANT SELECT ON TABLE shared_security.b TO shared_reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "shared_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let query = "SELECT a.k FROM shared_security.a a JOIN shared_security.b b ON a.k=b.k WHERE a.k IN (SELECT k FROM shared_security.r)";
+    assert_eq!(user.execute(query, &[], false).unwrap_err().code, 20101);
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE shared_security.r TO shared_reader",
+    );
+    assert_eq!(sql(&mut user, query).rows, vec![vec![Cell::Int(1)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE shared_security.r FROM shared_reader",
+    );
+    assert_eq!(user.execute(query, &[], false).unwrap_err().code, 20101);
+}
+
+#[test]
 fn correlated_exists_filter_rechecks_both_sources_and_transaction() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

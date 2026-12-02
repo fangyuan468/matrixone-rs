@@ -115,7 +115,20 @@ thread_local! {
     static GROUPED_MULTI_TEST_BUDGET: Counter<usize> = const { Counter::new(usize::MAX) };
     static GROUPED_MULTI_TEST_CANCEL: Counter<bool> = const { Counter::new(false) };
     static GROUPED_MULTI_LIMIT_FALLBACKS: Counter<(usize, usize)> = const { Counter::new((0, 0)) };
+    static CROSS_SCOPE_DISABLED: Counter<bool> = const { Counter::new(false) };
+    static CROSS_SCOPE_TRACE_ENABLED: Counter<bool> = const { Counter::new(false) };
+    static CROSS_SCOPE_TRACE: RefCell<Vec<(bool, String)>> = const { RefCell::new(Vec::new()) };
+    static CROSS_SCOPE_MEMBERSHIP_TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static CROSS_SCOPE_STAGE_TRACE: RefCell<Vec<(&'static str, usize, usize, usize, String)>> =
+        const { RefCell::new(Vec::new()) };
+    static CROSS_SCOPE_AUTH_PROBES: Counter<usize> = const { Counter::new(0) };
+    static CROSS_SCOPE_MAX_ALTS: Counter<usize> = const { Counter::new(0) };
+    static CROSS_SCOPE_HITS: Counter<usize> = const { Counter::new(0) };
+    static CROSS_SCOPE_CANCEL: Counter<bool> = const { Counter::new(false) };
 }
+
+const MAX_ALTERNATIVE_SCOPES: usize = 32;
+const MAX_ALTERNATIVE_SCOPE_BYTES: usize = 64 * 1024;
 
 fn batch_column(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Result<Option<usize>> {
     Ok(match crate::bind::unparenthesized(expr) {
@@ -671,6 +684,7 @@ struct Entry {
     scope: Rc<ScopeKey>,
     schema: Rc<Schema>,
     correlated: bool,
+    cross_scope_eligible: bool,
     rows: Option<Rc<Vec<Row>>>,
     shareable_rows: bool,
     exists: Option<bool>,
@@ -683,6 +697,15 @@ struct Entry {
 struct ScopeKey {
     database: String,
     frames: Vec<ScopeFrame>,
+    alternatives: RefCell<Vec<ScopeKey>>,
+    role: String,
+    tenant: u64,
+    sql_mode: String,
+    security_invoker: bool,
+    time_zone: *const crate::time_zone::TimeZone,
+    division_error: bool,
+    restricted_context: bool,
+    candidate_primary_in: Option<(String, Query)>,
 }
 
 struct ScopeFrame {
@@ -702,9 +725,20 @@ fn scope_frames<'a>(
 }
 
 impl ScopeKey {
-    fn new(context: EvalContext<'_>, source: Option<&Schema>) -> Self {
+    fn new(context: EvalContext<'_>, source: Option<&Schema>, restricted_context: bool) -> Self {
         Self {
             database: context.database.to_owned(),
+            alternatives: RefCell::new(Vec::new()),
+            role: context.current_role.to_owned(),
+            tenant: context.tenant,
+            sql_mode: context.sql_mode.to_owned(),
+            security_invoker: context.view_security_invoker,
+            time_zone: context.time_zone,
+            division_error: context.division_by_zero_is_error,
+            restricted_context,
+            candidate_primary_in: context
+                .candidate_primary_in
+                .map(|candidate| (candidate.table.to_owned(), candidate.query.clone())),
             frames: scope_frames(context, source)
                 .map(|(schema, columns)| ScopeFrame {
                     object: schema.map(|schema| (schema.database_id, schema.id)),
@@ -721,7 +755,83 @@ impl ScopeKey {
         }
     }
 
+    fn byte_size(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.database.capacity())
+            .saturating_add(self.role.capacity())
+            .saturating_add(self.sql_mode.capacity());
+        let mut seen_origins = HashSet::new();
+        let mut seen_filters = HashSet::new();
+        for frame in &self.frames {
+            bytes = bytes.saturating_add(std::mem::size_of::<ScopeFrame>());
+            if let Some(fields) = &frame.fields {
+                bytes = bytes.saturating_add(
+                    fields.capacity() * std::mem::size_of::<(String, crate::types::Kind)>(),
+                );
+                for (name, _) in fields {
+                    bytes = bytes.saturating_add(name.capacity());
+                }
+            }
+            bytes =
+                bytes.saturating_add(frame.columns.capacity() * std::mem::size_of::<OuterColumn>());
+            for column in &frame.columns {
+                bytes = bytes
+                    .saturating_add(column.qualifier.as_ref().map_or(0, String::capacity))
+                    .saturating_add(column.name.capacity())
+                    .saturating_add(column.storage_name.capacity());
+                if let Some(origin) = &column.origin
+                    && seen_origins.insert(Rc::as_ptr(origin) as usize)
+                {
+                    bytes = bytes
+                        .saturating_add(std::mem::size_of::<sqlparser::ast::TableFactor>())
+                        .saturating_add(origin.to_string().len());
+                }
+                for filter in [&column.correlation_filter, &column.join_correlation_filter]
+                    .into_iter()
+                    .flatten()
+                {
+                    if seen_filters.insert(Rc::as_ptr(filter) as usize) {
+                        bytes = bytes
+                            .saturating_add(std::mem::size_of::<Query>())
+                            .saturating_add(filter.to_string().len());
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
     fn matches(&self, context: EvalContext<'_>, source: Option<&Schema>) -> bool {
+        if self
+            .candidate_primary_in
+            .as_ref()
+            .map(|(table, query)| (table.as_str(), query))
+            != context
+                .candidate_primary_in
+                .map(|candidate| (candidate.table, candidate.query))
+        {
+            return false;
+        }
+        if self.restricted_context
+            && (self.role != context.current_role
+                || self.tenant != context.tenant
+                || self.sql_mode != context.sql_mode
+                || self.security_invoker != context.view_security_invoker
+                || !std::ptr::eq(self.time_zone, context.time_zone)
+                || self.division_error != context.division_by_zero_is_error
+                || context.candidate_primary_in.is_some())
+        {
+            return false;
+        }
+        self.matches_frame(context, source)
+            || self
+                .alternatives
+                .borrow()
+                .iter()
+                .any(|key| key.matches_frame(context, source))
+    }
+
+    fn matches_frame(&self, context: EvalContext<'_>, source: Option<&Schema>) -> bool {
         if self.database != context.database {
             return false;
         }
@@ -1362,6 +1472,7 @@ pub(super) struct Execution<'a, 'v> {
     view_definition: bool,
     view_security: Option<view_query::SecurityContext<'a>>,
     select_scope: Option<(String, bool, u64)>,
+    select_context: Option<EvalContext<'a>>,
     entries: RefCell<Vec<Entry>>,
     // Optional independent candidate rows may be reused by another grouped
     // EXISTS in this statement. They are evicted before required results.
@@ -1374,6 +1485,8 @@ pub(super) struct Execution<'a, 'v> {
     depth: Counter<usize>,
     bytes: Counter<usize>,
     hash_bytes: Counter<usize>,
+    alternative_scopes: Counter<usize>,
+    alternative_scope_bytes: Counter<usize>,
     exists_hash_bytes: crate::context::SpillBudget,
     comparisons: Counter<usize>,
     relation_stats: RefCell<HashMap<String, crate::storage::ScanStats>>,
@@ -1396,12 +1509,15 @@ impl<'a, 'v> Execution<'a, 'v> {
             view_definition: false,
             view_security: None,
             select_scope: None,
+            select_context: None,
             entries: RefCell::new(Vec::new()),
             joined_candidate: RefCell::new(None),
             derived: RefCell::new(HashMap::new()),
             depth: Counter::new(0),
             bytes: Counter::new(0),
             hash_bytes: Counter::new(0),
+            alternative_scopes: Counter::new(0),
+            alternative_scope_bytes: Counter::new(0),
             exists_hash_bytes: Default::default(),
             comparisons: Counter::new(0),
             relation_stats: RefCell::new(HashMap::new()),
@@ -1416,6 +1532,7 @@ impl<'a, 'v> Execution<'a, 'v> {
     ) -> Self {
         let mut execution = Self::new(session, view, context);
         if matches!(view, View::Read(_, _, None)) && session.temporary.is_none() {
+            execution.select_context = Some(context);
             execution.select_scope = Some((
                 context.database.to_owned(),
                 context.view_security_invoker,
@@ -2144,6 +2261,9 @@ impl<'a, 'v> Execution<'a, 'v> {
         #[cfg(test)]
         if !prepare {
             crate::exec_guard::record_subquery_inner_scan();
+            if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
+                CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().push((false, query.to_string())));
+            }
         }
         // Parentheses can introduce a Query around the actual SELECT/UNION.
         // Remove only clause-free wrappers; clauses on either level must keep
@@ -2229,6 +2349,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         caller: EvalContext<'_>,
         source: Option<&Schema>,
     ) -> Result<(Rc<Schema>, bool)> {
+        check_cancel(&self.session.cancel)?;
         if let Some((schema, correlated)) = self
             .entries
             .borrow()
@@ -2240,8 +2361,84 @@ impl<'a, 'v> Execution<'a, 'v> {
             // Execution still rechecks the actual schema for every outer row.
             return Ok((schema, correlated));
         }
+        let has_candidate =
+            self.entries.borrow().iter().any(|entry| {
+                entry.cross_scope_eligible && !entry.correlated && entry.query == *query
+            });
+        let closed = self.closed_deterministic_query(query, caller)?;
+        if has_candidate && closed {
+            // Prepare in an isolated cache: nested bindings must not consume the
+            // statement's slots a second time merely to authorize this scope.
+            let probe = Execution::new(self.session, self.view, caller);
+            probe.depth.set(self.depth.get());
+            let (_, schema, correlated) =
+                probe.execute(query, true, false, caller, source, None)?;
+            #[cfg(test)]
+            CROSS_SCOPE_AUTH_PROBES.with(|count| count.set(count.get() + 1));
+            let entries = self.entries.borrow();
+            if let Some(entry) = entries.iter().find(|entry| {
+                !correlated
+                    && entry.cross_scope_eligible
+                    && !entry.correlated
+                    && entry.query == *query
+                    && entry.scope.database == caller.database
+                    && entry.schema.fields.len() == schema.fields.len()
+                    && entry
+                        .schema
+                        .fields
+                        .iter()
+                        .zip(&schema.fields)
+                        .all(|(a, b)| {
+                            a.name == b.name
+                                && a.kind == b.kind
+                                && a.nullable == b.nullable
+                                && a.float_display == b.float_display
+                        })
+            }) {
+                #[cfg(test)]
+                if CROSS_SCOPE_CANCEL.with(Counter::get) {
+                    self.session
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                #[cfg(test)]
+                if self.shareable_aggregate(query, caller) && entry.rows.is_some() {
+                    if CANCEL_SHARED_AGGREGATE_HIT.with(Counter::get) {
+                        self.session
+                            .cancel
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    if FILL_SHARED_AGGREGATE_BUDGET.with(Counter::get) {
+                        self.bytes.set(MAX_RESULT);
+                    }
+                }
+                check_cancel(&self.session.cancel)?;
+                let alternative = ScopeKey::new(caller, source, true);
+                let alt_bytes = alternative.byte_size();
+                if self.alternative_scopes.get() < MAX_ALTERNATIVE_SCOPES
+                    && self.alternative_scope_bytes.get().saturating_add(alt_bytes)
+                        <= MAX_ALTERNATIVE_SCOPE_BYTES
+                {
+                    let next_count = self.alternative_scopes.get() + 1;
+                    self.alternative_scopes.set(next_count);
+                    self.alternative_scope_bytes
+                        .set(self.alternative_scope_bytes.get().saturating_add(alt_bytes));
+                    #[cfg(test)]
+                    CROSS_SCOPE_MAX_ALTS.with(|max| max.set(max.get().max(next_count)));
+                    #[cfg(test)]
+                    CROSS_SCOPE_HITS.with(|hits| hits.set(hits.get() + 1));
+                    #[cfg(test)]
+                    if self.shareable_aggregate(query, caller) && entry.rows.is_some() {
+                        SHARED_AGGREGATE_HITS.with(|hits| hits.set(hits.get() + 1));
+                    }
+                    entry.scope.alternatives.borrow_mut().push(alternative);
+                    return Ok((entry.schema.clone(), false));
+                }
+            }
+        }
         let (_, schema, correlated) = self.execute(query, true, false, caller, source, None)?;
         let schema = Rc::new(schema);
+        let cross_scope_eligible = !correlated && closed;
         let mut entries = self.entries.borrow_mut();
         if let Some(entry) = entries
             .iter_mut()
@@ -2249,6 +2446,7 @@ impl<'a, 'v> Execution<'a, 'v> {
         {
             entry.schema = schema.clone();
             entry.correlated = correlated;
+            entry.cross_scope_eligible = cross_scope_eligible;
             if correlated {
                 entry.rows = None;
                 entry.shareable_rows = false;
@@ -2263,9 +2461,10 @@ impl<'a, 'v> Execution<'a, 'v> {
             }
             entries.push(Entry {
                 query: query.clone(),
-                scope: Rc::new(ScopeKey::new(caller, source)),
+                scope: Rc::new(ScopeKey::new(caller, source, cross_scope_eligible)),
                 schema: schema.clone(),
                 correlated,
+                cross_scope_eligible,
                 rows: None,
                 shareable_rows: false,
                 exists: None,
@@ -2276,6 +2475,156 @@ impl<'a, 'v> Execution<'a, 'v> {
             });
         }
         Ok((schema, correlated))
+    }
+
+    fn closed_deterministic_query(&self, query: &Query, caller: EvalContext<'_>) -> Result<bool> {
+        #[cfg(test)]
+        if CROSS_SCOPE_DISABLED.with(Counter::get) {
+            return Ok(false);
+        }
+        let Some(base) = self.select_context else {
+            return Ok(false);
+        };
+        if caller.database != base.database
+            || caller.current_role != base.current_role
+            || caller.tenant != base.tenant
+            || caller.sql_mode != base.sql_mode
+            || caller.view_security_invoker != base.view_security_invoker
+            || caller.division_by_zero_is_error != base.division_by_zero_is_error
+            || !std::ptr::eq(caller.time_zone, base.time_zone)
+            || caller.candidate_primary_in.is_some()
+        {
+            return Ok(false);
+        }
+        struct Safe<'a, 'v, 'c> {
+            execution: &'a Execution<'a, 'v>,
+            database: &'c str,
+        }
+        impl Visitor for Safe<'_, '_, '_> {
+            type Break = ();
+            fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+                let SetExpr::Select(select) = query.body.as_ref() else {
+                    return ControlFlow::Break(());
+                };
+                if query.with.is_some()
+                    || !query.locks.is_empty()
+                    || query.limit.is_some()
+                    || !query.limit_by.is_empty()
+                    || query.offset.is_some()
+                    || query.fetch.is_some()
+                    || query.for_clause.is_some()
+                    || query.settings.is_some()
+                    || query.format_clause.is_some()
+                    || select.into.is_some()
+                {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+                let safe = match expr {
+                    Expr::Identifier(id) => id.quote_style.is_some() || !id.value.starts_with('@'),
+                    Expr::CompoundIdentifier(ids) => ids
+                        .iter()
+                        .all(|id| id.quote_style.is_some() || !id.value.starts_with('@')),
+                    Expr::Value(_)
+                    | Expr::BinaryOp { .. }
+                    | Expr::Nested(_)
+                    | Expr::InSubquery { .. }
+                    | Expr::Subquery(_)
+                    | Expr::Like { .. }
+                    | Expr::TypedString { .. }
+                    | Expr::Interval(_)
+                    | Expr::IsNull(_)
+                    | Expr::IsNotNull(_) => true,
+                    Expr::Function(f) => {
+                        f.name.0.len() == 1
+                            && ["sum", "count", "min", "max", "avg"]
+                                .iter()
+                                .any(|name| f.name.0[0].value.eq_ignore_ascii_case(name))
+                    }
+                    _ => false,
+                };
+                if safe {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            }
+            fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+                let TableFactor::Table {
+                    name,
+                    args: None,
+                    with_hints,
+                    version: None,
+                    with_ordinality: false,
+                    partitions,
+                    json_path: None,
+                    ..
+                } = factor
+                else {
+                    return ControlFlow::Break(());
+                };
+                if !with_hints.is_empty() || !partitions.is_empty() {
+                    return ControlFlow::Break(());
+                }
+                let Ok(table) = crate::schema::table_name(name, self.database) else {
+                    return ControlFlow::Break(());
+                };
+                if self
+                    .execution
+                    .view
+                    .temporary(&table)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                    || self
+                        .execution
+                        .view
+                        .virtual_system_table(&table)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                    || !self.execution.view.schema(&table).is_ok_and(|schema| {
+                        !schema.view
+                            && schema.id.is_some()
+                            && schema.database_id.is_some()
+                            && schema.fields.iter().all(|field| {
+                                !matches!(
+                                    field.kind,
+                                    crate::types::Kind::Float | crate::types::Kind::Float32
+                                )
+                            })
+                    })
+                {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        if query
+            .visit(&mut Safe {
+                execution: self,
+                database: caller.database,
+            })
+            .is_break()
+        {
+            return Ok(false);
+        }
+        let probe = Execution::new(self.session, self.view, caller);
+        probe.depth.set(self.depth.get());
+        let context = EvalContext {
+            outer: None,
+            scope_columns: None,
+            candidate_primary_in: None,
+            ..caller
+        };
+        match probe.execute(query, true, false, context, None, None) {
+            Ok((_, _, false)) => Ok(true),
+            Err(error) if error.code == 1317 => Err(error),
+            _ => Ok(false),
+        }
     }
 
     fn charge_bytes(&self, amount: usize) -> Result<()> {
@@ -2709,6 +3058,10 @@ impl<'a, 'v> Execution<'a, 'v> {
         };
         #[cfg(test)]
         crate::exec_guard::record_subquery_inner_scan();
+        #[cfg(test)]
+        if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
+            CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().push((true, query.to_string())));
+        }
         let (_, grouped_schema) = derived_query::execute(
             self.session,
             &grouped,
@@ -3438,6 +3791,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                     scope: candidate.entry.scope.clone(),
                     schema: candidate.entry.schema.clone(),
                     correlated: false,
+                    cross_scope_eligible: false,
                     rows: candidate.entry.rows.clone(),
                     shareable_rows: false,
                     exists: None,
@@ -3466,6 +3820,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                         scope: entry.scope.clone(),
                         schema: entry.schema.clone(),
                         correlated: false,
+                        cross_scope_eligible: false,
                         rows: Some(rows.clone()),
                         shareable_rows: false,
                         exists: None,
@@ -3699,6 +4054,47 @@ impl<'a, 'v> Execution<'a, 'v> {
             return Ok((rows, false));
         }
         if !correlated && !exists_only {
+            let current_cross_scope = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
+                .is_some_and(|entry| entry.cross_scope_eligible);
+            if current_cross_scope {
+                let shared_cross = self.entries.borrow().iter().find_map(|entry| {
+                    (entry.cross_scope_eligible
+                        && !entry.correlated
+                        && entry.query == *query
+                        && entry.scope.database == caller.database
+                        && entry.schema.fields.len() == expected.fields.len()
+                        && entry
+                            .schema
+                            .fields
+                            .iter()
+                            .zip(&expected.fields)
+                            .all(|(a, b)| {
+                                a.name == b.name
+                                    && a.kind == b.kind
+                                    && a.nullable == b.nullable
+                                    && a.float_display == b.float_display
+                            }))
+                    .then(|| (entry.rows.clone(), entry.membership.clone()))
+                    .and_then(|(rows, membership)| rows.map(|rows| (rows, membership)))
+                });
+                if let Some((rows, membership)) = shared_cross {
+                    let _depth = self.enter()?;
+                    let mut entries = self.entries.borrow_mut();
+                    let entry = entries
+                        .iter_mut()
+                        .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
+                        .unwrap();
+                    entry.rows = Some(rows.clone());
+                    if entry.membership.is_none() {
+                        entry.membership = membership;
+                    }
+                    return Ok((rows, false));
+                }
+            }
             let shared = self.entries.borrow().iter().find_map(|entry| {
                 (entry.shareable_rows
                     && entry.query == *query
@@ -3769,6 +4165,8 @@ impl<'a, 'v> Execution<'a, 'v> {
             .unwrap();
         if correlated {
             entry.correlated = true;
+            entry.cross_scope_eligible = false;
+            entry.scope.alternatives.borrow_mut().clear();
             entry.rows = None;
             entry.shareable_rows = false;
             entry.exists = None;
@@ -3943,6 +4341,24 @@ impl<'a, 'v> Execution<'a, 'v> {
         row: &[crate::types::Cell],
     ) -> Result<(Rc<Vec<Row>>, Membership, bool)> {
         let (rows, correlated) = self.materialized(query, false, caller, source, row)?;
+        let record_stage = |_rows: &Rc<Vec<Row>>, _membership: &Membership| {
+            #[cfg(test)]
+            if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
+                let membership_ptr = match _membership {
+                    Membership::Indexed(index) => Rc::as_ptr(index) as usize,
+                    Membership::Scan => 0,
+                };
+                CROSS_SCOPE_STAGE_TRACE.with(|trace| {
+                    trace.borrow_mut().push((
+                        "membership",
+                        source.map_or(0, |s| s.fields.len()),
+                        Rc::as_ptr(_rows) as usize,
+                        membership_ptr,
+                        query.to_string(),
+                    ));
+                });
+            }
+        };
         if !correlated
             && let Some(membership) = self
                 .entries
@@ -3951,9 +4367,52 @@ impl<'a, 'v> Execution<'a, 'v> {
                 .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
                 .and_then(|entry| entry.membership.clone())
         {
+            record_stage(&rows, &membership);
             return Ok((rows, membership, correlated));
         }
+        if !correlated {
+            let shared_membership = {
+                let entries = self.entries.borrow();
+                entries
+                    .iter()
+                    .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
+                    .filter(|entry| entry.cross_scope_eligible)
+                    .and_then(|current| {
+                        entries.iter().find_map(|other| {
+                            (other.cross_scope_eligible
+                                && !other.correlated
+                                && other.query == *query
+                                && other.scope.database == current.scope.database
+                                && other.schema.fields.len() == current.schema.fields.len()
+                                && other.schema.fields.iter().zip(&current.schema.fields).all(
+                                    |(a, b)| {
+                                        a.name == b.name
+                                            && a.kind == b.kind
+                                            && a.nullable == b.nullable
+                                            && a.float_display == b.float_display
+                                    },
+                                ))
+                            .then(|| other.membership.clone())
+                            .flatten()
+                        })
+                    })
+            };
+            if let Some(membership) = shared_membership {
+                let mut entries = self.entries.borrow_mut();
+                let entry = entries
+                    .iter_mut()
+                    .find(|entry| &entry.query == query && entry.scope.matches(caller, source))
+                    .unwrap();
+                entry.membership = Some(membership.clone());
+                record_stage(&rows, &membership);
+                return Ok((rows, membership, correlated));
+            }
+        }
         let membership = self.build_membership(&rows)?;
+        #[cfg(test)]
+        if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
+            CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().push(query.to_string()));
+        }
         if !correlated {
             let mut entries = self.entries.borrow_mut();
             let entry = entries
@@ -3962,6 +4421,7 @@ impl<'a, 'v> Execution<'a, 'v> {
                 .unwrap();
             entry.membership = Some(membership.clone());
         }
+        record_stage(&rows, &membership);
         Ok((rows, membership, correlated))
     }
 
@@ -4393,8 +4853,22 @@ impl Subqueries for Execution<'_, '_> {
         source: Option<&Schema>,
         row: &[Cell],
     ) -> Result<Rc<Vec<Row>>> {
-        self.materialized(query, false, context, source, row)
-            .map(|(rows, _)| rows)
+        let rows = self
+            .materialized(query, false, context, source, row)
+            .map(|(rows, _)| rows)?;
+        #[cfg(test)]
+        if CROSS_SCOPE_TRACE_ENABLED.with(Counter::get) {
+            CROSS_SCOPE_STAGE_TRACE.with(|trace| {
+                trace.borrow_mut().push((
+                    "rows",
+                    source.map_or(0, |s| s.fields.len()),
+                    Rc::as_ptr(&rows) as usize,
+                    0,
+                    query.to_string(),
+                ));
+            });
+        }
+        Ok(rows)
     }
 
     fn for_each_integer_in_key(
@@ -5180,6 +5654,340 @@ impl Subqueries for Execution<'_, '_> {
 #[cfg(test)]
 mod semi_anti_tests {
     use super::*;
+
+    #[test]
+    fn independent_nested_in_shares_rows_and_grouped_build_across_join_scopes() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-shared-in-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+        };
+        for sql in [
+            "CREATE TABLE outer_a(k INT)",
+            "CREATE TABLE outer_b(k INT)",
+            "CREATE TABLE mid(k INT,x INT,k1 INT,k2 INT,qty INT)",
+            "CREATE TABLE allowed(x INT)",
+            "CREATE TABLE detail(k1 INT,k2 INT,qty INT)",
+            "INSERT INTO outer_a VALUES(1),(2),(3)",
+            "INSERT INTO outer_b VALUES(1),(2),(3)",
+            "INSERT INTO mid VALUES(1,10,1,1,10),(2,10,2,2,2),(3,20,3,3,10)",
+            "INSERT INTO allowed VALUES(10)",
+            "INSERT INTO detail VALUES(1,1,4),(2,2,10),(3,3,1)",
+        ] {
+            run(&mut session, sql);
+        }
+        let sql = "SELECT a.k FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT m.k FROM mid m WHERE m.x IN (SELECT x FROM allowed) AND m.qty > (SELECT 0.5*SUM(d.qty) FROM detail d WHERE d.k1=m.k1 AND d.k2=m.k2)) ORDER BY a.k";
+        let execute = |session: &mut Session, disabled| {
+            CROSS_SCOPE_DISABLED.with(|v| v.set(disabled));
+            CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
+            CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
+            CROSS_SCOPE_STAGE_TRACE.with(|trace| trace.borrow_mut().clear());
+            CROSS_SCOPE_AUTH_PROBES.with(|count| count.set(0));
+            CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+            let rows = run(session, sql).rows;
+            CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
+            let trace = CROSS_SCOPE_TRACE.with(|trace| trace.borrow().clone());
+            let mid = trace
+                .iter()
+                .filter(|(grouped, query)| {
+                    !grouped
+                        && query
+                            .to_ascii_lowercase()
+                            .starts_with("select m.k from mid as m")
+                })
+                .count();
+            let detail = trace
+                .iter()
+                .filter(|(grouped, query)| {
+                    *grouped && query.to_ascii_lowercase().contains("from detail as d")
+                })
+                .count();
+            let membership = CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| {
+                trace
+                    .borrow()
+                    .iter()
+                    .filter(|query| {
+                        query
+                            .to_ascii_lowercase()
+                            .starts_with("select m.k from mid as m")
+                    })
+                    .count()
+            });
+            let stages: Vec<(&'static str, usize, usize, usize)> =
+                CROSS_SCOPE_STAGE_TRACE.with(|trace| {
+                    trace
+                        .borrow()
+                        .iter()
+                        .filter(|(_, _, _, _, query)| {
+                            query
+                                .to_ascii_lowercase()
+                                .starts_with("select m.k from mid as m")
+                        })
+                        .map(|(stage, width, rows_ptr, mem_ptr, _)| {
+                            (*stage, *width, *rows_ptr, *mem_ptr)
+                        })
+                        .collect()
+                });
+            let auth_probes = CROSS_SCOPE_AUTH_PROBES.with(Counter::get);
+            (rows, mid, detail, membership, stages, auth_probes)
+        };
+        let baseline = execute(&mut session, true);
+        let shared = execute(&mut session, false);
+        CROSS_SCOPE_DISABLED.with(|v| v.set(false));
+        assert_eq!(baseline.0, vec![vec![Cell::Int(1)]]);
+        assert_eq!(shared.0, baseline.0);
+        assert!(baseline.1 >= 2 && baseline.2 >= 2, "baseline: {baseline:?}");
+        assert_eq!((shared.1, shared.2), (1, 1), "shared: {shared:?}");
+        assert_eq!(shared.3, 1, "shared membership: {shared:?}");
+        assert_eq!((baseline.1, baseline.2), (2, 2));
+        assert!(
+            shared.5 >= 1,
+            "expected cross-scope re-auth probe: {shared:?}"
+        );
+        let prewarm: Vec<_> = shared
+            .4
+            .iter()
+            .filter(|(stage, width, _, _)| *stage == "rows" && *width == 2)
+            .collect();
+        let leaf_filter: Vec<_> = shared
+            .4
+            .iter()
+            .filter(|(stage, width, _, _)| *stage == "membership" && *width == 1)
+            .collect();
+        let post_where: Vec<_> = shared
+            .4
+            .iter()
+            .filter(|(stage, width, _, _)| *stage == "membership" && *width == 2)
+            .collect();
+        assert!(
+            !prewarm.is_empty() && !leaf_filter.is_empty() && !post_where.is_empty(),
+            "expected prewarm, leaf filter, and post-JOIN WHERE hits: {:?}",
+            shared.4
+        );
+        let rows_ptr = prewarm[0].2;
+        assert_ne!(rows_ptr, 0);
+        assert!(
+            leaf_filter.iter().all(|entry| entry.2 == rows_ptr)
+                && post_where.iter().all(|entry| entry.2 == rows_ptr),
+            "all three stages must share the same materialized rows Rc: {:?}",
+            shared.4
+        );
+        let mem_ptr = leaf_filter[0].3;
+        assert_ne!(mem_ptr, 0);
+        assert!(
+            leaf_filter.iter().all(|entry| entry.3 == mem_ptr)
+                && post_where.iter().all(|entry| entry.3 == mem_ptr),
+            "leaf and post-JOIN WHERE must share the same membership index Rc: {:?}",
+            shared.4
+        );
+        println!(
+            "nested IN baseline={:?}, shared={:?}",
+            (baseline.1, baseline.2),
+            (shared.1, shared.2)
+        );
+        CROSS_SCOPE_CANCEL.with(|cancel| cancel.set(true));
+        assert_eq!(session.execute(sql, &[], false).unwrap_err().code, 1317);
+        CROSS_SCOPE_CANCEL.with(|cancel| cancel.set(false));
+        session
+            .cancel
+            .store(false, std::sync::atomic::Ordering::Release);
+
+        run(&mut session, "INSERT INTO mid VALUES(NULL,10,9,9,1)");
+        assert_eq!(run(&mut session, "SELECT a.k,a.k IN (SELECT k FROM mid WHERE x=10),a.k NOT IN (SELECT k FROM mid WHERE x=10) FROM outer_a a JOIN outer_b b ON a.k=b.k ORDER BY a.k").rows,
+            vec![vec![Cell::Int(1),Cell::Int(1),Cell::Int(0)], vec![Cell::Int(2),Cell::Int(1),Cell::Int(0)], vec![Cell::Int(3),Cell::Null,Cell::Null]]);
+        assert_eq!(run(&mut session, "SELECT a.k FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k NOT IN (SELECT k FROM mid WHERE x=99) ORDER BY a.k").rows,
+            vec![vec![Cell::Int(1)],vec![Cell::Int(2)],vec![Cell::Int(3)]]);
+        run(&mut session, "DELETE FROM mid WHERE k IS NULL");
+
+        run(&mut session, "SET @pick=10");
+        CROSS_SCOPE_HITS.with(|hits| hits.set(0));
+        assert_eq!(run(&mut session, "SELECT a.k FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT m.k FROM mid m WHERE m.x=@pick) ORDER BY a.k").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+        assert_eq!(CROSS_SCOPE_HITS.with(Counter::get), 0);
+
+        CROSS_SCOPE_HITS.with(|hits| hits.set(0));
+        assert_eq!(run(&mut session, "SELECT a.k FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT m.k FROM mid m WHERE m.k=a.k AND m.x=10) ORDER BY a.k").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]);
+        assert_eq!(CROSS_SCOPE_HITS.with(Counter::get), 0);
+
+        run(&mut session, "BEGIN");
+        run(&mut session, "INSERT INTO mid VALUES(4,10,4,4,10)");
+        run(&mut session, "INSERT INTO outer_a VALUES(4)");
+        run(&mut session, "INSERT INTO outer_b VALUES(4)");
+        CROSS_SCOPE_HITS.with(|hits| hits.set(0));
+        assert_eq!(run(&mut session, "SELECT a.k FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT k FROM mid WHERE x=10) ORDER BY a.k").rows, vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(4)]]);
+        assert_eq!(CROSS_SCOPE_HITS.with(Counter::get), 0);
+        run(&mut session, "ROLLBACK");
+
+        let constants = (1..=31)
+            .map(|n| format!(",(SELECT {n})"))
+            .collect::<String>();
+        let bounded = format!(
+            "SELECT a.k{constants} FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT k FROM mid)"
+        );
+        assert_eq!(run(&mut session, &bounded).rows.len(), 3);
+        let bounded_aggregate = format!(
+            "SELECT a.k{constants} FROM outer_a a JOIN outer_b b ON a.k=b.k WHERE a.k IN (SELECT k FROM mid GROUP BY k HAVING SUM(qty)>0)"
+        );
+        assert_eq!(run(&mut session, &bounded_aggregate).rows.len(), 3);
+
+        // 35 distinct alias scopes across UNION ALL + derived tables must stay
+        // bounded by MAX_ALTERNATIVE_SCOPES while still sharing the materialized
+        // rows and membership index (build count = 1, membership = 1).
+        let build_many_scopes = |branch_count: usize, derived_per_branch: usize| {
+            let mut branches = Vec::new();
+            let mut idx = 0usize;
+            for _ in 0..branch_count {
+                let mut derived = Vec::new();
+                for j in 0..derived_per_branch {
+                    idx += 1;
+                    let sub = format!(
+                        "(SELECT k FROM outer_a AS t{idx} WHERE k IN (SELECT k FROM mid)) AS d{idx}"
+                    );
+                    if j == 0 {
+                        derived.push(sub);
+                    } else {
+                        derived.push(format!("JOIN {sub} ON d{}.k=d{idx}.k", idx - 1));
+                    }
+                }
+                branches.push(format!("SELECT d{idx}.k FROM {}", derived.join(" ")));
+            }
+            branches.join(" UNION ALL ")
+        };
+        // Balanced binary UNION ALL of 35 simple table aliases (depth 6 <= 8,
+        // ~300 B/scope, well under 64 KiB) exercises the 32-item
+        // MAX_ALTERNATIVE_SCOPES count cap; overflow scopes fall back cleanly
+        // to bounded entries and still share rows and membership (1, 1).
+        fn balanced_union(branches: &[String]) -> String {
+            if branches.len() == 1 {
+                branches[0].clone()
+            } else {
+                let mid = branches.len() / 2;
+                format!(
+                    "({}) UNION ALL ({})",
+                    balanced_union(&branches[..mid]),
+                    balanced_union(&branches[mid..])
+                )
+            }
+        }
+        let simple_branches: Vec<String> = (1..=25)
+            .map(|i| format!("SELECT k FROM outer_a AS s{i} WHERE k IN (SELECT k FROM mid)"))
+            .collect();
+        let many_simple = balanced_union(&simple_branches);
+        CROSS_SCOPE_MAX_ALTS.with(|m| m.set(0));
+        CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+        let simple_rows = run(&mut session, &many_simple).rows;
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
+        assert_eq!(simple_rows.len(), 25 * 3);
+        let simple_alts = CROSS_SCOPE_MAX_ALTS.with(Counter::get);
+        assert!(simple_alts > 0 && simple_alts <= MAX_ALTERNATIVE_SCOPES);
+        let simple_builds = CROSS_SCOPE_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|(grouped, query)| {
+                    !grouped && query.to_ascii_lowercase().starts_with("select k from mid")
+                })
+                .count()
+        });
+        let simple_memberships = CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|query| query.to_ascii_lowercase().starts_with("select k from mid"))
+                .count()
+        });
+        assert_eq!(simple_builds, 1);
+        assert_eq!(simple_memberships, 1);
+
+        // 20 derived tables (~40 scopes) hit the 64 KiB scope byte cap before
+        // reaching 32 alternatives, fall back cleanly, and still build once.
+        let many_scopes_fit = build_many_scopes(5, 4);
+        CROSS_SCOPE_MAX_ALTS.with(|m| m.set(0));
+        CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+        let many_rows = run(&mut session, &many_scopes_fit).rows;
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
+        assert_eq!(many_rows.len(), 15);
+        let fit_alts = CROSS_SCOPE_MAX_ALTS.with(Counter::get);
+        assert!(fit_alts > 0 && fit_alts <= MAX_ALTERNATIVE_SCOPES);
+        let many_mid_builds = CROSS_SCOPE_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|(grouped, query)| {
+                    !grouped && query.to_ascii_lowercase().starts_with("select k from mid")
+                })
+                .count()
+        });
+        let many_memberships = CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|query| query.to_ascii_lowercase().starts_with("select k from mid"))
+                .count()
+        });
+        assert_eq!(many_mid_builds, 1);
+        assert_eq!(many_memberships, 1);
+
+        // 35 derived tables (~70 scopes) exceed the bounded entry cap and fail
+        // closed with 1037 without letting alternative scopes grow past 32.
+        let many_scopes_over = build_many_scopes(5, 7);
+        CROSS_SCOPE_MAX_ALTS.with(|m| m.set(0));
+        let over_err = session.execute(&many_scopes_over, &[], false).unwrap_err();
+        assert_eq!(over_err.code, 1037);
+        assert!(CROSS_SCOPE_MAX_ALTS.with(Counter::get) <= MAX_ALTERNATIVE_SCOPES);
+
+        // A derived-table scope whose cached origin AST exceeds the 64 KiB
+        // alternative-scope byte budget skips `alternatives` while still
+        // sharing materialized rows and the membership index (1 build, 1 index).
+        let big_lit = "a".repeat(96 * 1024);
+        let big_scope_sql = format!(
+            "SELECT d1.k FROM (SELECT k FROM outer_a AS b1) AS d1 WHERE d1.k IN (SELECT k FROM mid) \
+             UNION ALL \
+             SELECT d2.k FROM (SELECT k FROM outer_a AS b2 WHERE '{big_lit}'<>'') AS d2 WHERE d2.k IN (SELECT k FROM mid)"
+        );
+        CROSS_SCOPE_MAX_ALTS.with(|m| m.set(0));
+        CROSS_SCOPE_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| trace.borrow_mut().clear());
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(true));
+        let big_rows = run(&mut session, &big_scope_sql).rows;
+        CROSS_SCOPE_TRACE_ENABLED.with(|v| v.set(false));
+        assert_eq!(big_rows.len(), 6);
+        assert_eq!(CROSS_SCOPE_MAX_ALTS.with(Counter::get), 0);
+        let big_builds = CROSS_SCOPE_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|(grouped, query)| {
+                    !grouped && query.to_ascii_lowercase().starts_with("select k from mid")
+                })
+                .count()
+        });
+        let big_memberships = CROSS_SCOPE_MEMBERSHIP_TRACE.with(|trace| {
+            trace
+                .borrow()
+                .iter()
+                .filter(|query| query.to_ascii_lowercase().starts_with("select k from mid"))
+                .count()
+        });
+        assert_eq!(big_builds, 1);
+        assert_eq!(big_memberships, 1);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn independent_aggregate_reuses_rows_only_within_select() {
