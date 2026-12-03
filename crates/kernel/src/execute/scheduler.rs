@@ -166,8 +166,10 @@ impl<I, O> Worker<I, O> {
             .results
             .recv()
             .map_err(|_| storage("morsel worker stopped"));
+        check_cancel(coordinator.cancel)?;
+        let output = result??;
         coordinator.permit = Some(coordinator.pool.acquire(coordinator.cancel)?);
-        result?.map(Some)
+        Ok(Some(output))
     }
 }
 
@@ -175,6 +177,181 @@ impl<I, O> Worker<I, O> {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn w4_p1b3_missing_object_error_does_not_wait_for_cache_or_cpu() {
+        use crate::storage::{
+            column_format::encode_column,
+            column_objects::{ColumnObjects, with_cache_lock_for_test},
+        };
+        use crate::types::{Cell, Kind};
+        use std::time::Duration;
+        let path = std::env::temp_dir().join(format!(
+            "mors-r3-missing-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        let objects = ColumnObjects::open(&path).unwrap();
+        let payload = encode_column(&Kind::Int, 7, &[Cell::Int(12)])
+            .unwrap()
+            .bytes;
+        let mut range = objects
+            .persist(31, &[(9, 2, &payload)], 4096)
+            .unwrap()
+            .remove(0);
+        range.object_id = 32;
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let objects_ref = &objects;
+            let range_ref = &range;
+            scope.spawn(move || {
+                let result = pool_ref.run_ready(
+                    cancel_ref,
+                    false,
+                    Ok::<u8, crate::types::Error>,
+                    |coordinator, _| {
+                        let cell = std::cell::RefCell::new(coordinator);
+                        let calls = std::cell::Cell::new(0);
+                        let gate = |read: &mut dyn FnMut() -> Result<()>| {
+                            cell.borrow_mut().without_cpu(&mut || {
+                                if calls.replace(calls.get() + 1) == 0 {
+                                    entered_tx.send(()).unwrap();
+                                    release_rx.recv().unwrap();
+                                }
+                                read()
+                            })
+                        };
+                        Ok(objects_ref
+                            .read_with_io(range_ref, 4096, Some(&gate))
+                            .unwrap_err()
+                            .kind())
+                    },
+                );
+                done_tx.send(result).unwrap();
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first = pool.acquire(&cancel).unwrap();
+            let second = pool.acquire(&cancel).unwrap();
+            let result = with_cache_lock_for_test(|| {
+                release_tx.send(()).unwrap();
+                done_rx.recv_timeout(Duration::from_secs(2))
+            });
+            drop((first, second));
+            assert_eq!(
+                result
+                    .expect("missing object waited for cache or CPU")
+                    .unwrap(),
+                std::io::ErrorKind::NotFound
+            );
+        });
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn w4_p1b3_earlier_worker_error_does_not_wait_for_cpu() {
+        use crate::batch::lease::Budget;
+        use std::time::Duration;
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let parent = Budget::new(1024);
+        let budget = Budget::with_parent(1024, &parent);
+        let (worked_tx, worked_rx) = std::sync::mpsc::channel();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let pool_ref = &pool;
+            let cancel_ref = &cancel;
+            let budget_ref = &budget;
+            scope.spawn(move || {
+                let result = pool_ref.run_ready(
+                    cancel_ref,
+                    true,
+                    |ticket: crate::batch::lease::Reservation| {
+                        drop(ticket);
+                        worked_tx.send(()).unwrap();
+                        Err::<u8, _>(crate::types::Error::resource("earlier worker budget error"))
+                    },
+                    |coordinator, worker| {
+                        let mut worker = worker.unwrap();
+                        worker.submit(budget_ref.reserve(100)?, cancel_ref)?;
+                        let cell = std::cell::RefCell::new(coordinator);
+                        let gate = |read: &mut dyn FnMut() -> Result<()>| {
+                            cell.borrow_mut().without_cpu(read)
+                        };
+                        let scan = crate::rocks::scan_io(Some(&gate), || {
+                            worked_rx.recv().unwrap();
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                            Err::<(), _>(std::io::Error::other("later native error"))
+                        })
+                        .map_err(crate::rocks::scan_read_error);
+                        worker.drain(&mut cell.borrow_mut())?;
+                        scan
+                    },
+                );
+                done_tx.send(result).unwrap();
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let first = pool.acquire(&cancel).unwrap();
+            let second = pool.acquire(&cancel).unwrap();
+            release_tx.send(()).unwrap();
+            let result = done_rx.recv_timeout(Duration::from_secs(2));
+            drop((first, second));
+            let error = result.expect("worker error waited for CPU").unwrap_err();
+            assert_eq!(error.code, 1037);
+            assert!(error.message.contains("earlier worker budget error"));
+        });
+        assert_eq!(parent.used(), 0);
+        assert!(!pool.worker.load(Ordering::Acquire));
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn w4_p1b3_disconnected_drain_prefers_cancel_without_cpu() {
+        use std::time::Duration;
+        let pool = CpuPool::new(2);
+        let cancel = AtomicBool::new(false);
+        let first = pool.acquire(&cancel).unwrap();
+        let second = pool.acquire(&cancel).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (supply, _next) = sync_channel::<()>(1);
+                let (complete, results) = sync_channel::<Result<()>>(1);
+                drop(complete);
+                let mut worker = Worker {
+                    supply,
+                    results,
+                    pending: true,
+                };
+                let mut coordinator = Coordinator {
+                    pool: &pool,
+                    cancel: &cancel,
+                    permit: None,
+                };
+                let error = worker.drain(&mut coordinator).unwrap_err();
+                cancel.store(true, Ordering::Release);
+                worker.pending = true;
+                let cancelled = worker.drain(&mut coordinator).unwrap_err();
+                done_tx.send((error, cancelled)).unwrap();
+            });
+            let result = done_rx.recv_timeout(Duration::from_secs(2));
+            drop((first, second));
+            let (error, cancelled) = result.expect("disconnected drain waited for CPU");
+            assert!(error.message.contains("morsel worker stopped"));
+            assert_eq!(cancelled.code, 1317);
+        });
+        assert_eq!(*pool.active.lock().unwrap(), 0);
+    }
 
     #[test]
     fn w4_p1b3_native_read_error_does_not_wait_for_cpu() {

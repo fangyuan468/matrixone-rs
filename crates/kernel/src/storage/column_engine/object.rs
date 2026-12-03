@@ -87,9 +87,9 @@ fn cache() -> &'static Mutex<ObjectCache> {
 }
 
 #[cfg(test)]
-pub(crate) fn with_cache_lock_for_test(run: impl FnOnce()) {
+pub(crate) fn with_cache_lock_for_test<T>(run: impl FnOnce() -> T) -> T {
     let _guard = cache().lock().unwrap();
-    run();
+    run()
 }
 
 #[cfg(test)]
@@ -112,10 +112,18 @@ fn cached_object_with_io(
                 .get_ref()
                 .is_some_and(|e| e.is::<crate::rocks::ScanIoError>())
             {
-                // Cleanup is a second blocking operation: the gate checks cancellation
-                // before entering it. Its sentinel avoids reacquiring CPU on an error path.
+                // The ordinary cleanup can block; the gate checks cancellation before
+                // entering it, and the sentinel avoids reacquiring CPU on an error path.
                 let _ = super::column_engine_read::scan_io(io, || {
-                    cache().lock().unwrap().remove(path);
+                    if io.is_some() {
+                        // Another installation may hold this lock during metadata I/O.
+                        // The failed path is revalidated on its next access.
+                        if let Ok(mut cache) = cache().try_lock() {
+                            cache.remove(path);
+                        }
+                    } else {
+                        cache().lock().unwrap().remove(path);
+                    }
                     Err::<(), _>(io::Error::other("cache cleanup after failed read"))
                 });
             }

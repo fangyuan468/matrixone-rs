@@ -11,6 +11,7 @@ const PREFIX: &[u8] = b"\x05column/";
 thread_local! {
     static COPY_TRACE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     static HOT_KEY_TRACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ITER_EOF_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -113,6 +114,18 @@ fn copy_column_value(value: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
     Ok(value.to_vec())
 }
 
+fn column_iterator_options(first: &[u8], physical_prefix: &[u8]) -> ReadOptions {
+    let mut end = physical_prefix.to_vec();
+    // The fixed physical namespace contains bytes below 0xff.
+    let index = end.iter().rposition(|byte| *byte < u8::MAX).unwrap();
+    end[index] += 1;
+    end.truncate(index + 1);
+    let mut options = ReadOptions::default();
+    options.set_iterate_lower_bound(first.to_vec());
+    options.set_iterate_upper_bound(end);
+    options
+}
+
 impl ReadTransaction {
     /// Visit borrowed records without first materializing a page of keys and values.
     pub(crate) fn column_visit_from_with_io(
@@ -127,7 +140,9 @@ impl ReadTransaction {
         }
         let physical = physical_key(prefix).map_err(crate::types::storage)?;
         let start = physical_key(from).map_err(crate::types::storage)?;
-        let mut iter = self.snapshot.raw_iterator();
+        let mut iter = self
+            .snapshot
+            .raw_iterator_opt(column_iterator_options(&start, &physical));
         super::scan_io(gate, || {
             iter.seek(&start);
             iter.status().map_err(io::Error::other)
@@ -149,6 +164,8 @@ impl ReadTransaction {
             })
             .map_err(super::scan_read_error)?;
         }
+        #[cfg(test)]
+        ITER_EOF_TRACE.set(iter.key().is_none());
         iter.status().map_err(crate::types::storage)
     }
 
@@ -204,7 +221,9 @@ impl ReadTransaction {
         }
         let physical = physical_key(prefix)?;
         let start = physical_key(from)?;
-        let mut iter = self.snapshot.raw_iterator();
+        let mut iter = self
+            .snapshot
+            .raw_iterator_opt(column_iterator_options(&start, &physical));
         super::scan_io(gate, || {
             iter.seek(&start);
             iter.status().map_err(io::Error::other)
@@ -224,6 +243,8 @@ impl ReadTransaction {
                 iter.status().map_err(io::Error::other)
             })?;
         }
+        #[cfg(test)]
+        ITER_EOF_TRACE.set(iter.key().is_none());
         iter.status().map_err(io::Error::other)
     }
 
@@ -328,13 +349,7 @@ impl ReadTransaction {
             ));
         }
         let first = physical_key(from)?;
-        let mut end = physical_key(prefix)?;
-        let index = end.iter().rposition(|byte| *byte < u8::MAX).unwrap();
-        end[index] += 1;
-        end.truncate(index + 1);
-        let mut options = ReadOptions::default();
-        options.set_iterate_lower_bound(first.clone());
-        options.set_iterate_upper_bound(end);
+        let options = column_iterator_options(&first, &physical_key(prefix)?);
         let items = self
             .snapshot
             .iterator_opt(IteratorMode::From(&first, Direction::Forward), options);
@@ -854,9 +869,61 @@ impl crate::column_buffer::PrivateWrites {
 #[cfg(test)]
 mod visibility_tests {
     use super::*;
-    use crate::rocks::Database;
+    use crate::rocks::{Database, ReadableDatabase};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn w4_p1b3_native_borrowed_iterators_stop_at_prefix_bound() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "mors-r3-prefix-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let db = Database::builder().create(&path)?;
+        let prefix = [1, 2, 42, 255];
+        for key in [[1, 2, 42, 255, 0], [1, 2, 42, 255, 1], [1, 2, 43, 0, 0]] {
+            db.0.db
+                .put(physical_key(&key)?, b"x")
+                .map_err(io::Error::other)?;
+        }
+        let snapshot = db.begin_read()?;
+        let gate = |read: &mut dyn FnMut() -> crate::types::Result<()>| read();
+        let mut seen = Vec::new();
+        ITER_EOF_TRACE.set(false);
+        snapshot
+            .column_visit_from_with_io(&prefix, &prefix, Some(&gate), |key, _| {
+                seen.push(key.to_vec());
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(seen.len(), 2);
+        let typed_eof = ITER_EOF_TRACE.get();
+        seen.clear();
+        ITER_EOF_TRACE.set(false);
+        snapshot.column_visit_raw_with_io(&prefix, &prefix, Some(&gate), |key, _| {
+            seen.push(key.to_vec());
+            Ok(true)
+        })?;
+        assert_eq!(seen.len(), 2);
+        let raw_eof = ITER_EOF_TRACE.get();
+        assert!(
+            typed_eof && raw_eof,
+            "native iterator EOF: typed={typed_eof}, raw={raw_eof}"
+        );
+        seen.clear();
+        let from = [1, 2, 42, 255, 1];
+        snapshot.column_visit_raw_with_io(&prefix, &from, Some(&gate), |key, _| {
+            seen.push(key.to_vec());
+            Ok(true)
+        })?;
+        assert_eq!(seen, vec![from.to_vec()]);
+        assert!(ITER_EOF_TRACE.get());
+        drop(snapshot);
+        drop(db);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
 
     #[test]
     fn reclaim_sql_private_only_removes_well_formed_zero_scope_keys() -> Result<()> {
