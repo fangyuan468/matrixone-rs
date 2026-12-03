@@ -3208,6 +3208,18 @@ pub(crate) fn retention_snapshot(
     }
 }
 
+pub(crate) fn named_root_snapshot(
+    view: &ReadTransaction,
+    tenant: u64,
+    table: u64,
+    snapshot: u64,
+) -> Result<NamedSnapshotRoot> {
+    retention_snapshot(view, tenant, table)?
+        .named
+        .remove(&snapshot)
+        .ok_or_else(|| invalid("missing named snapshot root"))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum NamedSnapshotRead<'a> {
     Committed(&'a ReadTransaction),
