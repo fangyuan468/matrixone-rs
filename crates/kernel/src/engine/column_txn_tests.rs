@@ -1824,15 +1824,11 @@ fn column_sql_create_insert_scan_point_duplicate_and_reopen() {
         .execute("INSERT INTO t VALUES(4,40),(4,41)", &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1062);
-    for statement in [
-        "INSERT IGNORE INTO t VALUES(5,50)",
-        "CREATE SNAPSHOT saved FOR TABLE default t",
-    ] {
-        assert!(
-            session.execute(statement, &[], false).is_err(),
-            "unexpected success: {statement}"
-        );
-    }
+    assert!(
+        session
+            .execute("INSERT IGNORE INTO t VALUES(5,50)", &[], false)
+            .is_err()
+    );
     sql(&mut session, "BEGIN");
     sql(&mut session, "INSERT INTO t VALUES(6,60)");
     sql(&mut session, "ROLLBACK");

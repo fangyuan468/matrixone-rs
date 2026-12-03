@@ -1464,6 +1464,10 @@ pub(crate) fn upgrade_snapshot_format(tx: &WriteTransaction) -> Result<()> {
         }
         format.insert("version", NAMED_SNAPSHOT_FORMAT_VERSION)?;
     }
+    // An empty column database can reach v88 before its first MVCC row.
+    if tx.column_candidate() && format.get("column_service")?.is_none() {
+        format.insert("column_service", 1)?;
+    }
     Ok(())
 }
 
@@ -5784,10 +5788,16 @@ mod tests {
     }
 
     #[test]
-    fn v88_open_rejects_missing_segments_and_corrupt_roots() {
+    fn v88_column_inspection_rejects_missing_segments_and_corrupt_roots() {
         let root = TestDir::new();
         drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
         let store = root.0.join(crate::storage::DATABASE_FILE);
+        // This physical fixture has no SQL snapshot catalog. The engine also
+        // checks the correspondence between physical roots and SQL members.
+        let inspect_roots = || {
+            let db = Database::builder().create(&store).unwrap();
+            inspect_named_roots(&db.begin_read().unwrap())
+        };
         let saved_segment;
         let saved_retention;
         let saved_row;
@@ -5872,7 +5882,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
-        drop(crate::engine::Engine::open_column_candidate(&root.0).unwrap());
+        inspect_roots().unwrap();
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5880,7 +5890,7 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5895,7 +5905,7 @@ mod tests {
             .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
@@ -5910,14 +5920,14 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
         {
             let db = Database::builder().create(&store).unwrap();
             let tx = db.begin_write().unwrap();
             tx.column_delete(retention_key(1, 2)).unwrap();
             tx.commit().unwrap();
         }
-        assert!(crate::engine::Engine::open_column_candidate(&root.0).is_err());
+        assert!(inspect_roots().is_err());
     }
 
     #[test]

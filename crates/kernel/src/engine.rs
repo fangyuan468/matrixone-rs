@@ -4766,6 +4766,58 @@ mod service_initialization_tests {
     }
 
     #[test]
+    fn empty_column_candidate_preserves_service_layout_after_snapshot_upgrade() {
+        let path = std::env::temp_dir().join(format!(
+            "mors-service-empty-column-snapshot-{}",
+            std::process::id()
+        ));
+        drop(Engine::open_column_candidate(&path).unwrap());
+        {
+            let engine =
+                Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+            assert!(engine.column_candidate);
+            let mut session = engine.session();
+            let create = "CREATE SNAPSHOT saved FOR DATABASE default";
+            session.execute("BEGIN", &[], false).unwrap();
+            session.execute(create, &[], false).unwrap();
+            session.execute("ROLLBACK", &[], false).unwrap();
+            {
+                let tx = engine.db.begin_read().unwrap();
+                let format = tx.open_table(FORMAT).unwrap();
+                assert!(format.get("column_service").unwrap().is_none());
+                assert_eq!(
+                    format.get("version").unwrap().unwrap().value(),
+                    crate::storage::column_catalog::HOT_V2_FORMAT_VERSION
+                );
+            }
+            session.execute(create, &[], false).unwrap();
+        }
+        let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
+        assert!(engine.column_candidate);
+        let mut session = engine.session();
+        assert_eq!(
+            session
+                .execute("SHOW SNAPSHOTS", &[], false)
+                .unwrap()
+                .rows
+                .len(),
+            1
+        );
+        session
+            .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+            .unwrap();
+        {
+            let tx = engine.db.begin_read().unwrap();
+            let view = View::Read(&tx, 0, None);
+            let _access = view.column_access();
+            assert!(view.column_table("default.t").unwrap().is_some());
+        }
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn service_marker_routes_and_rejects_invalid_markers() {
         let path = std::env::temp_dir().join(format!("mors-service-marker-{}", std::process::id()));
         let engine = Engine::open_service(&path, TransactionIsolation::Snapshot, false).unwrap();
