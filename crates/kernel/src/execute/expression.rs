@@ -19,7 +19,7 @@ impl ExprScratch {
             budget: budget.clone(),
         }
     }
-    fn check(&self, chunk: &DataChunk) -> Result<()> {
+    pub(super) fn check(&self, chunk: &DataChunk) -> Result<()> {
         if !self.budget.same_as(chunk.budget()) {
             return Err(bad("expression budget mismatch"));
         }
@@ -281,7 +281,7 @@ pub(super) enum BoundPredicate {
 }
 #[cfg(test)]
 impl BoundPredicate {
-    fn depth(&self, depth: usize) -> Result<usize> {
+    pub(super) fn depth(&self, depth: usize) -> Result<usize> {
         if depth > 16 {
             return Err(Error::unsupported("predicate nesting exceeds fixed domain"));
         }
@@ -292,7 +292,7 @@ impl BoundPredicate {
             Self::And(left, right) => Ok(left.depth(depth + 1)?.max(right.depth(depth + 1)?)),
         }
     }
-    fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Option<bool>> {
+    pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Option<bool>> {
         match self {
             Self::Compare { left, op, right } => {
                 let numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));

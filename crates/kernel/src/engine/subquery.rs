@@ -5710,6 +5710,138 @@ mod semi_anti_tests {
     use super::*;
 
     #[test]
+    fn w4_p1e_typed_candidates_match_legacy_sql() {
+        use crate::batch::lease::Budget;
+        use crate::execute::{chunk, correlation::probe};
+        use std::sync::atomic::AtomicBool;
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-p1e-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let engine = Engine::open(&path).unwrap();
+        let mut session = engine.session();
+        let run = |session: &mut Session, sql: &str| {
+            session
+                .execute(sql, &[], false)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"))
+        };
+        for sql in [
+            "CREATE TABLE p1e_outer(seq INT, k INT, v INT)",
+            "CREATE TABLE p1e_inner(k INT, v INT, received DATE, committed DATE)",
+            "INSERT INTO p1e_outer VALUES (1,1,10),(2,1,10),(3,1,20),(4,2,10),(5,3,10),(6,4,10),(7,NULL,10),(8,1,NULL),(9,5,10),(10,6,10),(11,7,10),(12,8,10)",
+            "INSERT INTO p1e_inner VALUES (1,10,'2020-01-02','2020-01-01'),(1,20,'2020-01-01','2020-01-01'),(1,20,'2020-01-01','2020-01-01'),(2,20,'2020-01-02','2020-01-01'),(3,20,NULL,'2020-01-01'),(3,NULL,'2020-01-02','2020-01-01'),(4,10,'2020-01-02','2020-01-01'),(5,10,'2020-01-02','2020-01-01'),(5,20,'2020-01-01','2020-01-01'),(6,NULL,'2020-01-02','2020-01-01'),(7,20,NULL,'2020-01-01'),(NULL,20,'2020-01-02','2020-01-01')",
+        ] {
+            run(&mut session, sql);
+        }
+        let outer = run(&mut session, "SELECT seq,k,v FROM p1e_outer ORDER BY seq").rows;
+        let inner = run(&mut session, "SELECT k,v,received,committed FROM p1e_inner").rows;
+        let truth = run(&mut session, "SELECT o.seq, EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.received>j.committed) FROM p1e_outer o ORDER BY o.seq").rows;
+        // seq: duplicate, same candidate, NULL key/value/date, split residuals, empty.
+        let expected = [
+            (1, 1, 0),
+            (1, 1, 0),
+            (1, 0, 0),
+            (1, 0, 0),
+            (1, 1, 0),
+            (0, 1, 0),
+            (0, 1, 1),
+            (0, 1, 0),
+            (1, 1, 0),
+            (0, 1, 0),
+            (1, 1, 1),
+            (0, 1, 1),
+        ];
+        assert_eq!(outer.len(), expected.len());
+        assert_eq!(truth.len(), expected.len());
+        let budget = Budget::new(1_000_000);
+        let cancel = AtomicBool::new(false);
+        let mut typed_rows = Vec::new();
+        for (index, row) in outer.iter().enumerate() {
+            let candidates: Vec<_> = inner
+                .iter()
+                .map(|candidate| {
+                    let mut values = candidate.clone();
+                    values.extend_from_slice(&row[1..3]);
+                    values
+                })
+                .collect();
+            let chunk = chunk(
+                &candidates,
+                vec![
+                    Kind::Int,
+                    Kind::Int,
+                    Kind::Date,
+                    Kind::Date,
+                    Kind::Int,
+                    Kind::Int,
+                ],
+                &budget,
+            );
+            let (a, b, c) = probe(&chunk, &budget, &cancel).unwrap();
+            if a && b {
+                typed_rows.push(vec![row[1].clone()]);
+            }
+            let (x, y, z) = expected[index];
+            assert_eq!((a, b, c), (x != 0, y != 0, z != 0), "outer {:?}", row);
+            assert_eq!(
+                truth[index],
+                vec![row[0].clone(), Cell::Int(x), Cell::Int(y), Cell::Int(z)]
+            );
+            println!(
+                "p1e seq={} exists={} not_exists={} independent_not_late={}",
+                index + 1,
+                x,
+                y,
+                z
+            );
+        }
+        let query = "SELECT o.k FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v) AND NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed) ORDER BY o.seq";
+        EXISTS_FILTER_BUILDS.with(|count| count.set(0));
+        BATCH_EXISTS_TRACE.with(|trace| trace.set((0, 0)));
+        let sql_rows = run(&mut session, query).rows;
+        assert_eq!(typed_rows, sql_rows);
+        assert_eq!(
+            sql_rows,
+            vec![
+                vec![Cell::Int(1)],
+                vec![Cell::Int(1)],
+                vec![Cell::Int(3)],
+                vec![Cell::Int(5)],
+                vec![Cell::Int(7)]
+            ]
+        );
+        assert_eq!(EXISTS_FILTER_BUILDS.with(Counter::get), 2);
+        assert_eq!(BATCH_EXISTS_TRACE.with(Counter::get), (0, 0));
+        println!("p1e legacy final=[1,1,3,5,7] builds=2 batch_exists=(0,0); typed probes=12");
+        let shadow = "SELECT o.seq FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner o WHERE o.k=4 AND o.v=10) AND o.seq=1";
+        assert_eq!(run(&mut session, shadow).rows, vec![vec![Cell::Int(1)]]);
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        let empty = chunk(
+            &[],
+            vec![
+                Kind::Int,
+                Kind::Int,
+                Kind::Date,
+                Kind::Date,
+                Kind::Int,
+                Kind::Int,
+            ],
+            &budget,
+        );
+        assert_eq!(probe(&empty, &budget, &cancel).unwrap_err().code, 1317);
+        drop(empty);
+        assert_eq!(budget.used(), 0);
+        drop(session);
+        drop(engine);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn independent_nested_in_shares_rows_and_grouped_build_across_join_scopes() {
         let path = std::env::temp_dir().join(format!(
             "mors-shared-in-{}-{}",

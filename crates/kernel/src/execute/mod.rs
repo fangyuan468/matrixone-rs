@@ -7,6 +7,8 @@ use crate::types::Cell;
 use crate::types::{Field, Kind, Schema};
 
 mod aggregate;
+#[cfg(test)]
+pub(crate) mod correlation;
 mod cte;
 mod expression;
 mod group;
@@ -54,7 +56,7 @@ fn schema(kinds: Vec<Kind>) -> Schema {
     }
 }
 #[cfg(test)]
-fn chunk(rows: &[Vec<Cell>], kinds: Vec<Kind>, budget: &Budget) -> DataChunk {
+pub(crate) fn chunk(rows: &[Vec<Cell>], kinds: Vec<Kind>, budget: &Budget) -> DataChunk {
     let mut batch = DataBatch::new_empty(&schema(kinds), None).unwrap();
     for row in rows {
         for (i, value) in row.iter().enumerate() {

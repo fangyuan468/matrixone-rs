@@ -4,6 +4,50 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn w4_p1e_split_residuals_and_alias_shadowing() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE p1e_outer(seq INT, k INT, v INT)",
+        "CREATE TABLE p1e_inner(k INT, v INT, received DATE, committed DATE)",
+        "INSERT INTO p1e_outer VALUES (1,1,10),(2,1,10),(3,2,10),(4,3,10),(5,NULL,10),(6,1,NULL)",
+        "INSERT INTO p1e_inner VALUES (1,10,'2020-01-02','2020-01-01'),(1,20,'2020-01-01','2020-01-01'),(2,20,'2020-01-02','2020-01-01'),(3,NULL,'2020-01-02','2020-01-01'),(NULL,20,'2020-01-02','2020-01-01')",
+    ] {
+        sql(&mut session, statement);
+    }
+    let truth = "SELECT o.seq, EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed), NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.received>j.committed) FROM p1e_outer o ORDER BY o.seq";
+    assert_eq!(
+        sql(&mut session, truth).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(3), Cell::Int(1), Cell::Int(0), Cell::Int(0)],
+            vec![Cell::Int(4), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(5), Cell::Int(0), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(6), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+        ]
+    );
+    let query = "SELECT o.k FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner i WHERE i.k=o.k AND i.v<>o.v) AND NOT EXISTS(SELECT 1 FROM p1e_inner j WHERE j.k=o.k AND j.v<>o.v AND j.received>j.committed) ORDER BY o.k";
+    assert_eq!(
+        sql(&mut session, query).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    let shadow = "SELECT o.seq FROM p1e_outer o WHERE EXISTS(SELECT 1 FROM p1e_inner o WHERE o.k=2 AND o.v=20) AND o.seq=1";
+    assert_eq!(sql(&mut session, shadow).rows, vec![vec![Cell::Int(1)]]);
+    session
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(session.execute(query, &[], false).unwrap_err().code, 1317);
+    session
+        .cancel
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        sql(&mut session, query).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn nested_same_table_scans_keep_transaction_view_and_release_resources() {
     use std::sync::atomic::Ordering;
     let fixture = Fixture::new();
