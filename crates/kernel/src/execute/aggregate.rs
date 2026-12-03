@@ -166,8 +166,12 @@ impl DecimalSum {
                 Ok(())
             }
             Err(guard_error) => {
+                // Replay only to recover the diagnostic. A failed merge leaves
+                // the aggregate at the successfully merged prefix.
+                let mut replay = Self::new(self.input_kind.clone(), &self.budget)?;
+                replay.value = self.value.clone();
                 for (values, selection) in inputs {
-                    self.push(values, selection)?;
+                    replay.push(values, selection)?;
                 }
                 Err(guard_error)
             }
@@ -577,9 +581,9 @@ mod r1_regression_tests {
             ChunkVector::Const(TypedScalar::new(kind.clone(), Cell::Decimal(max.clone())).unwrap());
         sum.push(&initial, &SelectionVector::Range { start: 0, len: 1 })
             .unwrap();
+        let before = Cell::Decimal(max);
         let previous =
-            crate::aggregate::numeric_add(&kind, &Cell::Decimal(max), &Cell::Decimal("-1".into()))
-                .unwrap();
+            crate::aggregate::numeric_add(&kind, &before, &Cell::Decimal("-1".into())).unwrap();
         let expected = crate::aggregate::numeric_add(&kind, &previous, &Cell::Decimal("2".into()))
             .unwrap_err();
         let actual = sum.merge(partial).unwrap_err();
@@ -587,5 +591,6 @@ mod r1_regression_tests {
             (actual.code, actual.state, actual.message),
             (expected.code, expected.state, expected.message)
         );
+        assert_eq!(sum.finish().unwrap().value(), &before);
     }
 }
