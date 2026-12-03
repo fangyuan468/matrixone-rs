@@ -138,6 +138,7 @@ pub struct Engine {
     default_display_isolation: TransactionIsolation,
     service: bool,
     column_candidate: bool,
+    execution: crate::execute::route::Route,
     writing: AtomicBool,
     // Number of admitted shared row writers; `writing` denotes an exclusive writer.
     write_gate: Mutex<WriteGate>,
@@ -493,6 +494,7 @@ impl Engine {
         drop(_gate);
         self.db.wake_sql_writers();
         self.ready_ingress.wake();
+        self.execution.wake();
     }
     pub fn open(path: &Path) -> Result<Arc<Self>> {
         Self::open_with_isolation(path, TransactionIsolation::Snapshot)
@@ -532,6 +534,7 @@ impl Engine {
         mut column_candidate: bool,
         service: bool,
     ) -> Result<Arc<Self>> {
+        let execution = crate::execute::route::Route::configured()?;
         std::fs::create_dir_all(path).map_err(storage)?;
         let rocksdb_cache_bytes = rocksdb_cache_size(std::env::var_os("MORS_ROCKSDB_CACHE_MIB"))?;
         if path
@@ -687,6 +690,7 @@ impl Engine {
             default_display_isolation: default_isolation,
             service,
             column_candidate,
+            execution,
             writing: AtomicBool::new(false),
             write_gate: Mutex::default(),
             logical_locks: Arc::new(row_locks::Owner::new(instance_budget.clone())),
@@ -2666,6 +2670,18 @@ impl Session {
                                     *self.privilege_cache.borrow_mut() = Some(key);
                                 }
                             }
+                        }
+                        if !prepare
+                            && cte_checks.is_empty()
+                            && !(self.remap_hint && self.principal.is_some())
+                            && let Some(reply) = self.engine.execution.select(
+                                &query,
+                                &view,
+                                context,
+                                &self.cancel,
+                            )?
+                        {
+                            return Ok(reply);
                         }
                         view_query::select(self, &query, &view, context, prepare)
                             .map(|(reply, _)| reply)

@@ -558,7 +558,7 @@ pub(crate) struct ParallelPredicate {
 }
 
 impl ParallelPredicate {
-    fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
+    pub(crate) fn new(expr: &Expr, schema: &Schema, context: EvalContext<'_>) -> Option<Self> {
         // Bound the input walk separately from the generated fixed-size program.
         struct NodeCount(usize);
         impl Visitor for NodeCount {
@@ -772,7 +772,7 @@ impl ParallelPredicate {
         Error::new(1037, "HY001", String::new())
     }
 
-    fn matches_values<'a>(
+    pub(crate) fn matches_values<'a>(
         &self,
         mut value: impl FnMut(usize) -> Result<crate::batch::BatchValue<'a>>,
     ) -> Result<bool> {
@@ -806,9 +806,18 @@ impl ParallelPredicate {
                     if column_value.is_null() {
                         None
                     } else {
-                        let fixed = column_value.fixed().ok_or_else(Self::invalid_input)?;
-                        let order = crate::decimal::compare_fixed(fixed, literal)
-                            .ok_or_else(Self::invalid_input)?;
+                        let order = column_value
+                            .fixed()
+                            .and_then(|fixed| crate::decimal::compare_fixed(fixed, literal))
+                            .map_or_else(
+                                || {
+                                    crate::decimal::compare(
+                                        &column_value.into_cell(),
+                                        &literal.into_cell(),
+                                    )
+                                },
+                                Ok,
+                            )?;
                         Some(op.test(if reversed { order.reverse() } else { order }))
                     }
                 }
@@ -818,19 +827,21 @@ impl ParallelPredicate {
                     op,
                     reversed,
                 } => {
-                    let days = match value(column)? {
+                    let order = match value(column)? {
                         BatchValue::Null => None,
-                        BatchValue::DateDays(days) => Some(days),
-                        BatchValue::Date(text) => Some(
-                            crate::batch::canonical_date_days(text)
-                                .ok_or_else(Self::invalid_input)?,
-                        ),
+                        BatchValue::DateDays(days) => Some(days.cmp(&literal)),
+                        BatchValue::Date(text) => {
+                            Some(crate::batch::canonical_date_days(text).map_or_else(
+                                || match BatchValue::DateDays(literal).into_cell() {
+                                    Cell::Date(literal) => text.cmp(&literal),
+                                    _ => unreachable!(),
+                                },
+                                |days| days.cmp(&literal),
+                            ))
+                        }
                         _ => return Err(Self::invalid_input()),
                     };
-                    days.map(|days| {
-                        let order = days.cmp(&literal);
-                        op.test(if reversed { order.reverse() } else { order })
-                    })
+                    order.map(|order| op.test(if reversed { order.reverse() } else { order }))
                 }
                 IntegerPredicateNode::IsNull { column, negated } => {
                     Some(value(column)?.is_null() != negated)

@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-03 — W4 P1-B3 单表执行路由
+
+- Added：普通列存单表的受限 DECIMAL 乘积 SUM 可使用类型化冷热 morsel、批过滤、晚投影和有序聚合。可证明投影不会溢出时，扫描协调者与一个局部聚合 worker 共享进程 CPU 许可，通过一个有界批槽传递同视图的数据。
+- Added：启动配置 `MORS_EXEC_ENGINE=legacy|auto|vector`，默认 legacy。诊断开关 `MORS_EXEC_ROUTE_TRACE=1` 记录路由和实际扫描计数。
+- Validation：定向 SQL 用例比较冷热输入、元数据、NULL、首错、权限、隔离级别和并行清退。
+- Limitations：显式 RC 工作区、锁定读和特殊关系沿用现有执行器。SF1 Q6 与合流门禁以本轮验收记录为准。
+
 ### 2026-12-03 — W4 P1-B2 合并失败状态
 
 - Fixed：DECIMAL SUM 重放首错时使用独立、已计费的累加状态。合并失败后保留此前成功累加的结果。

@@ -226,7 +226,6 @@ fn numeric_result(operation: Operation, kind: &Kind) -> Kind {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn decimal_sum_result(kind: &Kind) -> Kind {
     numeric_result(Operation::Sum, kind)
 }

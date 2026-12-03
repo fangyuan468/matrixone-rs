@@ -9,13 +9,11 @@ use std::sync::atomic::AtomicBool;
 /// Identifies a physical row domain independently of its position in a scan.
 /// IDs are process-wide so a selection cannot accidentally match a morsel from
 /// another scan, even when both scans read the same block.
-#[cfg(test)]
 struct MorselDomain {
     id: u64,
     physical_len: u32,
 }
 
-#[cfg(test)]
 impl MorselDomain {
     fn new(physical_len: u32) -> Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +24,7 @@ impl MorselDomain {
         Ok(Self { id, physical_len })
     }
 
+    #[cfg(test)]
     fn bind_selection<'a>(
         &self,
         selection: &'a crate::batch::SelectionVector,
@@ -61,19 +60,16 @@ impl MorselDomain {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct MorselSelection<'a> {
     morsel_id: u64,
     selection: &'a crate::batch::SelectionVector,
 }
 
-#[cfg(test)]
 pub(crate) struct ScanSpec {
     pub(crate) batch_rows: usize,
 }
 
-#[cfg(test)]
 impl Default for ScanSpec {
     fn default() -> Self {
         Self {
@@ -82,13 +78,11 @@ impl Default for ScanSpec {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct ColumnMask {
     columns: Vec<bool>,
 }
 
-#[cfg(test)]
 impl ColumnMask {
     pub(crate) fn new(columns: Vec<bool>) -> Result<Self> {
         if columns.is_empty() || !columns.iter().any(|&v| v) {
@@ -102,7 +96,6 @@ impl ColumnMask {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScanMetrics {
     // Successful payload reads only; cache hits and failed reads add no bytes.
@@ -115,14 +108,12 @@ pub(crate) struct ScanMetrics {
     pub(crate) repeated_column_reads: u64,
 }
 
-#[cfg(test)]
 struct ScanMetricsState {
     metrics: ScanMetrics,
     seen_columns: Vec<(u64, u32)>,
     seen_ticket: crate::batch::lease::Reservation,
 }
 
-#[cfg(test)]
 impl ScanMetricsState {
     fn record_column(&mut self, block: u64, column: u32, bytes: usize) -> Result<()> {
         self.metrics.compressed_bytes = self.metrics.compressed_bytes.saturating_add(bytes as u64);
@@ -155,41 +146,35 @@ impl ScanMetricsState {
     }
 }
 
-#[cfg(test)]
 enum ColdValues {
     Fixed(crate::batch::CompactFixedColumn),
     Text(crate::batch::StringColumn),
     Cells(Vec<crate::types::Cell>),
 }
 
-#[cfg(test)]
 struct CachedColumn {
     values: ColdValues,
     _ticket: crate::batch::lease::Reservation,
     unclaimed_bytes: ReadBytes,
 }
 
-#[cfg(test)]
 struct ColdBlock {
     meta: super::column_catalog::BlockMeta,
     state: std::sync::Mutex<ColdState>,
     _meta_ticket: crate::batch::lease::Reservation,
 }
 
-#[cfg(test)]
 struct ColdState {
     columns: Vec<Option<CachedColumn>>,
     visibility_bytes: ReadBytes,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ReadBytes {
     pub(crate) compressed: u64,
     pub(crate) decoded: u64,
 }
 
-#[cfg(test)]
 impl ReadBytes {
     fn add(&mut self, other: Self) {
         self.compressed = self.compressed.saturating_add(other.compressed);
@@ -197,7 +182,6 @@ impl ReadBytes {
     }
 }
 
-#[cfg(test)]
 enum MorselKind<'a> {
     Cold {
         block: &'a ColdBlock,
@@ -208,7 +192,6 @@ enum MorselKind<'a> {
     },
 }
 
-#[cfg(test)]
 pub(crate) struct Morsel<'a> {
     source_id: u64,
     domain: MorselDomain,
@@ -216,7 +199,6 @@ pub(crate) struct Morsel<'a> {
     hot_bytes: std::sync::Mutex<ReadBytes>,
 }
 
-#[cfg(test)]
 impl Morsel<'_> {
     pub(crate) fn id(&self) -> u64 {
         self.domain.id
@@ -230,6 +212,7 @@ impl Morsel<'_> {
         matches!(self.kind, MorselKind::Hot { .. })
     }
 
+    #[cfg(test)]
     pub(crate) fn bind_selection<'a>(
         &self,
         selection: &'a crate::batch::SelectionVector,
@@ -238,7 +221,6 @@ impl Morsel<'_> {
     }
 }
 
-#[cfg(test)]
 pub(crate) struct DecodedChunk {
     morsel_id: u64,
     chunk: crate::batch::DataChunk,
@@ -246,14 +228,18 @@ pub(crate) struct DecodedChunk {
     is_hot: bool,
 }
 
-#[cfg(test)]
 impl DecodedChunk {
+    #[cfg(test)]
     pub(crate) fn morsel_id(&self) -> u64 {
         self.morsel_id
     }
 
     pub(crate) fn chunk(&self) -> &crate::batch::DataChunk {
         &self.chunk
+    }
+
+    pub(crate) fn into_chunk(self) -> crate::batch::DataChunk {
+        self.chunk
     }
 
     pub(crate) fn chunk_mut(&mut self) -> &mut crate::batch::DataChunk {
@@ -276,7 +262,6 @@ impl DecodedChunk {
     }
 }
 
-#[cfg(test)]
 pub(crate) struct ScanSource<'a> {
     view: &'a super::column_mvcc::ReadView<'a>,
     tenant: u64,
@@ -290,13 +275,11 @@ pub(crate) struct ScanSource<'a> {
     metrics: std::sync::Mutex<ScanMetricsState>,
 }
 
-#[cfg(test)]
 struct ChargedInput {
     bytes: Vec<u8>,
     _ticket: crate::batch::lease::Reservation,
 }
 
-#[cfg(test)]
 fn read_column_budgeted(
     snapshot: &crate::rocks::ReadTransaction,
     tenant: u64,
@@ -340,7 +323,6 @@ fn read_column_budgeted(
     })
 }
 
-#[cfg(test)]
 fn is_fixed_span_kind(kind: &crate::types::Kind) -> bool {
     matches!(
         kind,
@@ -353,7 +335,6 @@ fn is_fixed_span_kind(kind: &crate::types::Kind) -> bool {
         && crate::batch::CompactFixedColumn::new(kind, 0).is_some()
 }
 
-#[cfg(test)]
 impl<'a> ScanSource<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
@@ -748,7 +729,7 @@ impl<'a> ScanSource<'a> {
                 check_cancel(cancel)?;
                 let mut bytes = std::mem::take(&mut state.visibility_bytes);
                 if let Some(mask) = mask {
-                    for (column, required) in state.columns.iter_mut().zip(&mask.columns) {
+                    for (column, required) in state.columns.iter_mut().zip(mask.as_slice()) {
                         if *required && let Some(column) = column {
                             bytes.add(std::mem::take(&mut column.unclaimed_bytes));
                         }
@@ -777,7 +758,7 @@ impl<'a> ScanSource<'a> {
         if morsel.source_id != self.id {
             return Err(corrupt("morsel does not belong to this scan source"));
         }
-        if mask.columns.len() != self.schema.fields.len() {
+        if mask.as_slice().len() != self.schema.fields.len() {
             return Err(corrupt("column mask width mismatch"));
         }
         if let Some(selection) = sel {
@@ -788,13 +769,13 @@ impl<'a> ScanSource<'a> {
             if selection.selection.len() == 0 {
                 let ticket = self.budget.reserve(DataBatch::scan_allocation_bound(
                     self.schema,
-                    mask.columns.iter().filter(|&&v| v).count(),
+                    mask.as_slice().iter().filter(|&&v| v).count(),
                     morsel.physical_len() as usize,
                     0,
                 )?)?;
-                let mut batch = DataBatch::new_empty(self.schema, Some(&mask.columns))?;
+                let mut batch = DataBatch::new_empty(self.schema, Some(mask.as_slice()))?;
                 for _ in 0..morsel.physical_len() {
-                    for (index, required) in mask.columns.iter().enumerate() {
+                    for (index, required) in mask.as_slice().iter().enumerate() {
                         if *required {
                             batch.push_projected_value(index, &crate::types::Cell::Null)?;
                         }
@@ -822,7 +803,7 @@ impl<'a> ScanSource<'a> {
         } else {
             (None, None)
         };
-        let selected_columns = mask.columns.iter().filter(|&&v| v).count();
+        let selected_columns = mask.as_slice().iter().filter(|&&v| v).count();
         let mut payload = 0usize;
         let mut ticket = self.budget.reserve(DataBatch::scan_allocation_bound(
             self.schema,
@@ -841,7 +822,7 @@ impl<'a> ScanSource<'a> {
                 payload,
             )?)
         };
-        let mut batch = DataBatch::new_empty(self.schema, Some(&mask.columns))?;
+        let mut batch = DataBatch::new_empty(self.schema, Some(mask.as_slice()))?;
         match &morsel.kind {
             MorselKind::Cold {
                 block,
@@ -849,7 +830,7 @@ impl<'a> ScanSource<'a> {
                 ..
             } => {
                 let mut state = block.state.lock().unwrap();
-                for (col_idx, &required) in mask.columns.iter().enumerate() {
+                for (col_idx, &required) in mask.as_slice().iter().enumerate() {
                     if !required {
                         continue;
                     }
@@ -901,7 +882,7 @@ impl<'a> ScanSource<'a> {
                     if row.len() != self.schema.fields.len() {
                         return Err(corrupt("invalid hot row width"));
                     }
-                    for (col_idx, &required) in mask.columns.iter().enumerate() {
+                    for (col_idx, &required) in mask.as_slice().iter().enumerate() {
                         if required {
                             if selected.as_ref().is_some_and(|s| !s[row_idx]) {
                                 batch.push_projected_value(col_idx, &crate::types::Cell::Null)?;
@@ -2818,7 +2799,6 @@ fn cell_payload(cell: &crate::types::Cell) -> Result<usize> {
     })
 }
 
-#[cfg(test)]
 fn cell_decoded_bytes(cell: &crate::types::Cell) -> Result<usize> {
     use crate::types::Cell;
     match cell {

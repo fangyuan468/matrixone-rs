@@ -1,5 +1,4 @@
 //! Typed column batches shared by storage scans and compiled execution.
-#[cfg(test)]
 pub(crate) mod lease;
 mod packed;
 use crate::decimal::FixedDecimal;
@@ -383,7 +382,6 @@ pub(crate) enum CompactFixedColumn {
 }
 
 impl CompactFixedColumn {
-    #[cfg(test)]
     pub(crate) fn decoded_value_bytes(&self) -> usize {
         match self {
             Self::Date(DateColumn::Days(v)) => v.values.len().saturating_mul(4),
@@ -2122,21 +2120,17 @@ pub(crate) fn telemetry_query_id() -> String {
     })
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotId(pub(crate) u16);
 
-#[cfg(test)]
 pub(crate) enum SelectionVector {
     Range { start: u32, len: u32 },
     Indices(ChargedIndices),
 }
-#[cfg(test)]
 pub(crate) struct ChargedIndices {
     rows: Vec<u32>,
     ticket: lease::Reservation,
 }
-#[cfg(test)]
 impl SelectionVector {
     pub(crate) fn from_indices(budget: &lease::Budget, rows: &[u32]) -> Result<Self> {
         let bytes = rows
@@ -2195,14 +2189,14 @@ impl SelectionVector {
         }
     }
 }
-#[cfg(test)]
 pub(crate) struct TypedScalar {
+    #[cfg(test)]
     kind: Kind,
     value: Cell,
     _reservation: Option<lease::Reservation>,
 }
-#[cfg(test)]
 impl TypedScalar {
+    #[cfg(test)]
     pub(crate) fn batch_value(&self) -> BatchValue<'_> {
         // Avoid repeatedly scanning an unbounded constant merely to recognise
         // its fixed representation; the B2 callers reject this text directly.
@@ -2234,11 +2228,13 @@ impl TypedScalar {
             return Err(bad("scalar type mismatch"));
         }
         Ok(Self {
+            #[cfg(test)]
             kind,
             value,
             _reservation: None,
         })
     }
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> &Kind {
         &self.kind
     }
@@ -2250,17 +2246,18 @@ impl TypedScalar {
         self
     }
 }
-#[cfg(test)]
 pub(crate) enum ChunkVector {
     Flat(lease::FlatLease),
+    #[cfg(test)]
     Const(TypedScalar),
+    #[cfg(test)]
     Dict {
         child: lease::FlatLease,
         indices: SelectionVector,
     },
 }
-#[cfg(test)]
 impl ChunkVector {
+    #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &lease::Budget) -> bool {
         match self {
             Self::Flat(v) => v.belongs_to(budget),
@@ -2271,6 +2268,7 @@ impl ChunkVector {
             Self::Dict { child, indices } => child.belongs_to(budget) && indices.belongs_to(budget),
         }
     }
+    #[cfg(test)]
     pub(crate) fn from_batch(batch: DataBatch, ticket: lease::Reservation) -> Result<Self> {
         let mut charged = lease::FlatLease::from_batch(lease::Owner {
             batch,
@@ -2284,12 +2282,13 @@ impl ChunkVector {
     pub(crate) fn value(&self, row: usize) -> Result<BatchValue<'_>> {
         match self {
             Self::Flat(v) => v.value(row),
+            #[cfg(test)]
             Self::Const(v) => Ok(v.batch_value()),
+            #[cfg(test)]
             Self::Dict { child, indices } => child.value(indices.get(row)? as usize),
         }
     }
 }
-#[cfg(test)]
 pub(crate) struct DataChunk {
     columns: Vec<ChunkVector>,
     _columns_ticket: lease::Reservation,
@@ -2297,8 +2296,8 @@ pub(crate) struct DataChunk {
     selected: SelectionVector,
     budget: lease::Budget,
 }
-#[cfg(test)]
 impl DataChunk {
+    #[cfg(test)]
     pub(crate) fn new(
         columns: Vec<ChunkVector>,
         physical_len: u32,
@@ -2325,6 +2324,7 @@ impl DataChunk {
                 ChunkVector::Flat(flat) if flat.len() != physical_len as usize => {
                     return Err(bad("invalid column length"));
                 }
+                #[cfg(test)]
                 ChunkVector::Dict { child, indices } => {
                     if !indices.belongs_to(&budget) {
                         return Err(bad("dictionary budget mismatch"));
@@ -2351,6 +2351,7 @@ impl DataChunk {
             budget,
         })
     }
+    #[cfg(test)]
     pub(crate) fn physical_len(&self) -> u32 {
         self.physical_len
     }
@@ -2360,6 +2361,7 @@ impl DataChunk {
     pub(crate) fn selected(&self) -> &SelectionVector {
         &self.selected
     }
+    #[cfg(test)]
     pub(crate) fn budget(&self) -> &lease::Budget {
         &self.budget
     }

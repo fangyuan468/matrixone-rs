@@ -48,6 +48,12 @@
 
 [语句授权入口](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:2107) [View 生命周期](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:3029) [RC 刷新](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/engine.rs:3101) [列快照](/Users/fangyuan/code/matrixone-rs/crates/kernel/src/storage/column_engine/mvcc.rs:90) [ADR 0178](/Users/fangyuan/code/matrixone-rs/docs/adr/0178-rocksdb-column-engine.md:1)
 
+## P1-B3 单表路由
+
+配置在 Engine 启动时读取。默认 `legacy`。普通单表 SELECT 通过鉴权后，如果是无分组的 DECIMAL 列乘积 SUM 和可安全绑定的定长过滤，`auto` 尝试类型化执行，`vector` 对该候选的未支持算子、类型和索引查找返回 1235。PREPARE 元数据、持久视图、订阅、角色重写、锁定读及携带私有工作区的视图继续走原路径。兼容的事务快照由同一个 View 提供。诊断开关 `MORS_EXEC_ROUTE_TRACE=1` 记录路由原因、冷热字节、物理行和局部聚合批数。
+
+协调者在同一读视图中读取谓词列，并为非空选区补读投影列。两个输入 DECIMAL 的声明精度之和不超过 38，且乘法输出保留相加标度时，可在 scoped worker 中求局部 SUM。协调者通过容量为一个批槽的交接传递持有账本凭据的批，并按输入顺序合并。对可能产生乘法溢出的输入，协调者按相同物理顺序逐行交错投影与 SUM，保留首错。扫描协调者和 worker 在全进程最多共享两份 CPU 许可，受可用 CPU 与 `MORS_PARALLEL_WORKERS` 限制。协调者在等 worker 时归还许可，取消和退出会等待在途 worker 清退。查询预算为 64 MiB。
+
 ## 流式结果与证据门禁
 
 流式 ABI 另作交付，在 kernel 的行 sink 之上建立元数据、逐批、终态/关闭协议；生产者生命周期属于语句，桥接负责有界缓冲和取消，Go 负责两种 wire 编码和客户端背压。P1 可用现有 `Reply` 交付三个小结果。流式切片先对旧执行器可运行，再将新执行器根 sink 接入同一合同。结果总量、单帧、单行/包及排序工作集分别处理，外部排序单独以预算和 spill 验收。

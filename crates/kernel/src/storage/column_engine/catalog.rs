@@ -910,7 +910,6 @@ pub(crate) fn set_head_counts_for_test(
 impl BlockPages<'_> {
     /// Reserve metadata decoding before the existing page owner materializes it.
     /// B1 rejects historical schemas, so do that before the owner could load one.
-    #[cfg(test)]
     pub(crate) fn next_scan_block(
         &mut self,
         budget: &crate::batch::lease::Budget,
@@ -1300,7 +1299,6 @@ pub(crate) fn catalog_snapshot(
     })
 }
 
-#[cfg(test)]
 fn scan_metadata_bound(len: usize) -> crate::types::Result<usize> {
     len.checked_mul(128)
         .and_then(|n| n.checked_add(4096))
@@ -1309,7 +1307,6 @@ fn scan_metadata_bound(len: usize) -> crate::types::Result<usize> {
 
 /// The normal catalog owner remains responsible for validation. Pin its head
 /// and schema first so its copies, decoding, and validation have a reservation.
-#[cfg(test)]
 pub(crate) fn catalog_snapshot_for_scan<'a>(
     view: &'a ReadTransaction,
     tenant: u64,

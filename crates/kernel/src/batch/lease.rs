@@ -17,10 +17,12 @@ impl Budget {
             used: Arc::new(AtomicUsize::new(0)),
         }
     }
+    #[cfg(test)]
     pub(crate) fn used(&self) -> usize {
         self.used.load(Ordering::SeqCst)
     }
     /// A point-in-time bound; callers must still reserve before allocating.
+    #[cfg(test)]
     pub(crate) fn remaining(&self) -> usize {
         self.limit.saturating_sub(self.used())
     }
@@ -94,6 +96,7 @@ pub(crate) struct FlatLease {
     len: usize,
 }
 impl FlatLease {
+    #[cfg(test)]
     pub(crate) fn belongs_to(&self, budget: &Budget) -> bool {
         self.owner._ticket.budget().same_as(budget)
     }
@@ -135,6 +138,7 @@ impl FlatLease {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
+    #[cfg(test)]
     pub(crate) fn slice(&self, start: usize, len: usize) -> Result<Self> {
         if start.checked_add(len).is_none_or(|end| end > self.len) {
             return Err(bad("invalid lease slice"));

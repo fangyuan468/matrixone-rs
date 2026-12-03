@@ -1229,7 +1229,6 @@ pub(crate) fn decode_fixed_column_bounded(
 }
 
 /// Decode a physical range while validating the entire encoded column.
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_fixed_span(
     kind: &Kind,

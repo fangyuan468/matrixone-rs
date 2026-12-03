@@ -638,7 +638,6 @@ pub(crate) struct FixedDecimal {
 
 impl FixedDecimal {
     /// Exact formatted byte length without constructing the formatted decimal.
-    #[cfg(test)]
     pub(crate) fn formatted_len(self) -> Option<usize> {
         let digits = self
             .coefficient

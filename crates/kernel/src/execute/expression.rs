@@ -1,16 +1,18 @@
-//! Fixed-domain expressions for the test-only vector execution prototype.
-use crate::batch::{
-    BatchValue, ChunkVector, DataBatch, DataChunk, SelectionVector, SlotId, TypedScalar,
-    lease::Budget,
-};
+//! Fixed-domain vector expressions.
+use crate::batch::{BatchValue, DataChunk, SlotId};
+#[cfg(test)]
+use crate::batch::{ChunkVector, DataBatch, SelectionVector, TypedScalar, lease::Budget};
 use crate::decimal::{ArithmeticInput, ArithmeticPlan};
 use crate::types::{Cell, Error, Kind, Result, bad};
 use sqlparser::ast::{BinaryOperator, Expr};
+#[cfg(test)]
 use std::cmp::Ordering;
 
+#[cfg(test)]
 pub(super) struct ExprScratch {
     budget: Budget,
 }
+#[cfg(test)]
 impl ExprScratch {
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
@@ -30,6 +32,7 @@ pub(super) enum BoundExpr {
         slot: SlotId,
         kind: Kind,
     },
+    #[cfg(test)]
     Const(TypedScalar),
     Multiply {
         left: Box<Self>,
@@ -42,6 +45,7 @@ pub(super) enum BoundExpr {
     },
 }
 impl BoundExpr {
+    #[cfg(test)]
     fn depth(&self, depth: usize) -> Result<usize> {
         if depth > 16 {
             return Err(Error::unsupported(
@@ -66,6 +70,8 @@ impl BoundExpr {
             }
             (BatchValue::Date(s), Kind::Date) => s.len() <= 32,
             (BatchValue::DateDays(_), Kind::Date) => true,
+            (BatchValue::Int(_), kind) => kind.is_integer() && *kind != Kind::Uint64,
+            (BatchValue::UInt(_), Kind::Uint64) => true,
             _ => false,
         };
         if !valid {
@@ -76,11 +82,12 @@ impl BoundExpr {
     fn kind(&self) -> &Kind {
         match self {
             Self::Slot { kind, .. } => kind,
+            #[cfg(test)]
             Self::Const(v) => v.kind(),
             Self::Multiply { plan, .. } => plan.result(),
         }
     }
-    fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
+    pub(super) fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Cell> {
         let value = match self {
             Self::Slot { slot, kind } => Self::bounded(
                 chunk
@@ -90,6 +97,7 @@ impl BoundExpr {
                     .value(physical)?,
                 kind,
             )?,
+            #[cfg(test)]
             Self::Const(v) => Self::bounded(v.batch_value(), v.kind())?,
             Self::Multiply {
                 left,
@@ -128,11 +136,14 @@ impl BoundExpr {
                     && s.len() <= 128
                     && !s.contains(['e', 'E']) => {}
             Cell::Date(s) if *self.kind() == Kind::Date && s.len() <= 32 => {}
+            Cell::Int(_) if self.kind().is_integer() && *self.kind() != Kind::Uint64 => {}
+            Cell::UInt(_) if *self.kind() == Kind::Uint64 => {}
             _ => return Err(Error::unsupported("expression value outside fixed domain")),
         }
         Ok(value)
     }
     /// Output uses the input physical row domain. Only selected positions are evaluated.
+    #[cfg(test)]
     pub(super) fn eval(&self, chunk: &DataChunk, scratch: &mut ExprScratch) -> Result<ChunkVector> {
         scratch.check(chunk)?;
         let len = chunk.physical_len() as usize;
@@ -160,6 +171,7 @@ impl BoundExpr {
     }
 }
 
+#[cfg(test)]
 pub(super) enum BoundPredicate {
     Compare {
         left: Box<BoundExpr>,
@@ -168,6 +180,7 @@ pub(super) enum BoundPredicate {
     },
     And(Box<Self>, Box<Self>),
 }
+#[cfg(test)]
 impl BoundPredicate {
     fn depth(&self, depth: usize) -> Result<usize> {
         if depth > 16 {
@@ -183,10 +196,10 @@ impl BoundPredicate {
     fn row(&self, chunk: &DataChunk, physical: usize) -> Result<Option<bool>> {
         match self {
             Self::Compare { left, op, right } => {
-                if !matches!(
-                    (left.kind(), right.kind()),
-                    (Kind::Date, Kind::Date) | (Kind::Decimal(..), Kind::Decimal(..))
-                ) {
+                let numeric = |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
+                if !((*left.kind() == Kind::Date && *right.kind() == Kind::Date)
+                    || (numeric(left.kind()) && numeric(right.kind())))
+                {
                     return Err(Error::unsupported("comparison outside fixed domain"));
                 }
                 let a = left.row(chunk, physical)?;
@@ -392,6 +405,51 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn w4_p1b3_decimal_integer_comparison_matches_scalar_order() {
+        let budget = Budget::new(1_000_000);
+        let kind = Kind::Decimal(20, 2);
+        let rows = [
+            vec![d("23.99")],
+            vec![d("24.00")],
+            vec![d("24.01")],
+            vec![d("-1.00")],
+            vec![Cell::Null],
+        ];
+        let c = chunk(&rows, vec![kind.clone()], &budget);
+        for op in [BinaryOperator::Lt, BinaryOperator::Eq, BinaryOperator::Gt] {
+            let pred = cmp(
+                slot(0, kind.clone()),
+                op.clone(),
+                constant(Kind::Int, Cell::Int(24)),
+            );
+            let selected = pred.select(&c, &mut ExprScratch::new(&budget)).unwrap();
+            let expected: Vec<u32> = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    if row[0] == Cell::Null {
+                        return None;
+                    }
+                    let order = crate::expr::compare(&row[0], &Cell::Int(24)).unwrap();
+                    let matches = match op {
+                        BinaryOperator::Lt => order == Ordering::Less,
+                        BinaryOperator::Eq => order == Ordering::Equal,
+                        BinaryOperator::Gt => order == Ordering::Greater,
+                        _ => unreachable!(),
+                    };
+                    matches.then_some(i as u32)
+                })
+                .collect();
+            assert_eq!(
+                (0..selected.len())
+                    .map(|i| selected.get(i).unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -528,6 +586,38 @@ mod differential_tests {
                 result,
                 crate::expr::truth(crate::expr::eval(&date, Some(&schema), &row, context).unwrap())
                     .unwrap()
+            );
+        }
+        // Compare with the SQL evaluator, including its DECIMAL literal coercion.
+        let quantity = binary(
+            id("a"),
+            BinaryOperator::Lt,
+            Expr::Value(sqlparser::ast::Value::Number("24".into(), false)),
+        );
+        let quantity_pred = BoundPredicate::Compare {
+            left: Box::new(BoundExpr::Slot {
+                slot: SlotId(0),
+                kind: kinds[0].clone(),
+            }),
+            op: BinaryOperator::Lt,
+            right: Box::new(BoundExpr::Const(
+                TypedScalar::new(Kind::Int, Cell::Int(24)).unwrap(),
+            )),
+        };
+        for value in ["-0.01", "23.99", "24.00", "24.01"] {
+            let row = vec![
+                Cell::Decimal(value.into()),
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+            ];
+            let c = chunk(std::slice::from_ref(&row), kinds.clone(), &budget);
+            assert_eq!(
+                quantity_pred.row(&c, 0).unwrap(),
+                crate::expr::truth(
+                    crate::expr::eval(&quantity, Some(&schema), &row, context).unwrap()
+                )
+                .unwrap()
             );
         }
         // An AND false left operand does not suppress an error in the scalar owner.

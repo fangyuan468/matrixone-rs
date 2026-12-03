@@ -68,7 +68,6 @@ pub(super) fn physical_key(logical: &[u8]) -> Result<Vec<u8>> {
 
 impl ReadTransaction {
     /// Visit borrowed records without first materializing a page of keys and values.
-    #[cfg(test)]
     pub(crate) fn column_visit_prefix(
         &self,
         prefix: &[u8],
@@ -77,7 +76,6 @@ impl ReadTransaction {
         self.column_visit_from(prefix, prefix, visit)
     }
 
-    #[cfg(test)]
     pub(crate) fn column_visit_from(
         &self,
         prefix: &[u8],
@@ -106,7 +104,6 @@ impl ReadTransaction {
         iter.status().map_err(crate::types::storage)
     }
 
-    #[cfg(test)]
     pub(crate) fn column_with_pinned<T>(
         &self,
         key: &[u8],
@@ -116,7 +113,6 @@ impl ReadTransaction {
             .ok_or_else(|| crate::types::storage("missing column engine value"))
     }
 
-    #[cfg(test)]
     pub(crate) fn column_with_optional_pinned<T>(
         &self,
         key: &[u8],

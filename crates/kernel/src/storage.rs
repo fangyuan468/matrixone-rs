@@ -1070,7 +1070,6 @@ impl View<'_> {
     }
 
     /// Expose a typed morsel scan bound strictly to this read-only snapshot.
-    #[cfg(test)]
     pub(crate) fn with_scan(
         &self,
         name: &str,
@@ -3511,7 +3510,6 @@ impl View<'_> {
         }
     }
 
-    #[cfg(test)]
     fn scan_database_exists(&self, name: &str) -> Result<()> {
         let Self::Read(tx, _, _) = self else {
             return self.database_exists(name);

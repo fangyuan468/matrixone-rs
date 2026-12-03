@@ -1797,7 +1797,6 @@ fn decode_coverage(
     ))
 }
 
-#[cfg(test)]
 pub(crate) fn scan_block_coverage(
     view: &mvcc::ReadView<'_>,
     tenant: u64,
@@ -1854,7 +1853,6 @@ pub(crate) fn scan_block_coverage(
 /// Stream live hot rows from the same snapshot, using the layout owner's
 /// index/legacy visibility and identity rules. The codec input is pinned and
 /// the complete decoded row is reserved before it is materialized.
-#[cfg(test)]
 pub(crate) fn visit_hot_rows(
     view: &mvcc::ReadView<'_>,
     tenant: u64,

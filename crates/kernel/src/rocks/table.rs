@@ -292,7 +292,6 @@ impl ReadTransaction {
         read(value).map(Some)
     }
 
-    #[cfg(test)]
     pub(super) fn scan_borrowed_record<T>(
         &self,
         physical: &[u8],
@@ -306,7 +305,6 @@ impl ReadTransaction {
         .map_err(crate::types::storage)?;
         result.transpose()
     }
-    #[cfg(test)]
     pub(crate) fn scan_table_record<V: Value>(
         &self,
         def: TableDefinition<&'static str, V>,
@@ -328,7 +326,6 @@ impl ReadTransaction {
     }
 
     /// Borrow the authoritative SQL catalog value while reserving its decoded schema.
-    #[cfg(test)]
     pub(crate) fn scan_catalog_schema(
         &self,
         key: &str,

@@ -1,17 +1,23 @@
+#[cfg(test)]
 use crate::batch::{
     ChunkVector, DataBatch, DataChunk, SelectionVector, SlotId, TypedScalar, lease::Budget,
 };
+#[cfg(test)]
 use crate::types::{Cell, Field, Kind, Schema};
 
 mod aggregate;
 mod expression;
+pub(crate) mod route;
+mod scheduler;
 
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 enum Flow {
     Continue,
     Stop,
 }
 
+#[cfg(test)]
 fn schema(kinds: Vec<Kind>) -> Schema {
     Schema {
         fields: kinds
@@ -40,6 +46,7 @@ fn schema(kinds: Vec<Kind>) -> Schema {
         view: false,
     }
 }
+#[cfg(test)]
 fn chunk(rows: &[Vec<Cell>], kinds: Vec<Kind>, budget: &Budget) -> DataChunk {
     let mut batch = DataBatch::new_empty(&schema(kinds), None).unwrap();
     for row in rows {
@@ -394,4 +401,372 @@ fn w4_p1a_rejects_unequal_batch_columns() {
     batch.finish_projected_row();
     assert!(DataChunk::from_batch(batch, budget.reserve(0).unwrap()).is_err());
     assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn w4_p1b3_scan_filter_late_sum_matches_sql() {
+    use crate::engine::Engine;
+    use crate::execute::aggregate::DecimalSum;
+    use crate::execute::expression::{BoundExpr, BoundPredicate, ExprScratch};
+    use crate::kv::ReadableDatabase;
+    use crate::storage::{
+        View,
+        column_engine_read::{ColumnMask, ScanSpec},
+        column_layout::{SealBudget, try_auto_seal_table},
+        column_mvcc::CommitOutcome,
+    };
+    use sqlparser::ast::{BinaryOperator as Op, Expr, Ident};
+    use std::sync::atomic::AtomicBool;
+
+    let path = std::env::temp_dir().join(format!(
+        "mors-b3-pipeline-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let engine = Engine::open_column_candidate(&path).unwrap();
+    engine.stop_column_maintenance_for_test();
+    let mut session = engine.session();
+    session.execute("CREATE TABLE synthetic_sales(id INT PRIMARY KEY, shipdate DATE, discount DECIMAL(10,2), quantity INT, price DECIMAL(10,2))", &[], false).unwrap();
+    session.execute("INSERT INTO synthetic_sales VALUES (1, '1994-01-01', 0.05, 2, 100.00), (2, '1994-12-31', 0.07, 23, 200.00), (3, '1995-01-01', 0.06, 2, 999.00)", &[], false).unwrap();
+    let db = engine.test_db();
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let access = view.column_access();
+    let schema = view.schema("default.synthetic_sales").unwrap();
+    drop(access);
+    drop(snapshot);
+    assert!(matches!(
+        try_auto_seal_table(
+            db,
+            0,
+            schema.id.unwrap(),
+            &schema.primary,
+            3,
+            16 * 1024 * 1024,
+            SealBudget {
+                max_rows: 3,
+                max_bytes: 16 * 1024 * 1024,
+                max_blocks: 1
+            }
+        )
+        .unwrap(),
+        Some(CommitOutcome::Committed(_))
+    ));
+    session.execute("INSERT INTO synthetic_sales VALUES (4, '1994-06-01', 0.06, 24, 999.00), (5, '1994-06-01', 0.06, 2, NULL), (6, NULL, 0.06, 2, 999.00)", &[], false).unwrap();
+    use route::{LAST_ROUTE, Mode, TEST_MODE};
+    let sql = "SELECT SUM(price * discount) AS revenue FROM synthetic_sales
+        WHERE shipdate >= DATE '1994-01-01' AND shipdate < DATE '1994-01-01' + INTERVAL '1' YEAR
+          AND discount BETWEEN 0.05 AND 0.07 AND quantity < 24";
+    TEST_MODE.set(Some(Mode::Legacy));
+    let expected = session.execute(sql, &[], false).unwrap();
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Legacy));
+    TEST_MODE.set(Some(Mode::Vector));
+    LAST_ROUTE.set(None);
+    let prepared = session.execute(sql, &[], true).unwrap();
+    assert_eq!(LAST_ROUTE.get(), None);
+    assert!(prepared.rows.is_empty());
+    let actual = session.execute(sql, &[], false).unwrap();
+    assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+    assert_eq!(actual.rows, expected.rows);
+    assert_eq!(actual.rows, vec![vec![Cell::Decimal("19.0000".into())]]);
+    assert_eq!(
+        serde_json::to_value(&actual.columns).unwrap(),
+        serde_json::to_value(&expected.columns).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&actual.columns).unwrap(),
+        serde_json::to_value(&prepared.columns).unwrap()
+    );
+    let empty = session
+        .execute(&format!("{sql} AND quantity > 99"), &[], false)
+        .unwrap();
+    assert_eq!(empty.rows, vec![vec![Cell::Null]]);
+    let null_only = session
+        .execute(&format!("{sql} AND price IS NULL"), &[], false)
+        .unwrap();
+    assert_eq!(null_only.rows, vec![vec![Cell::Null]]);
+    TEST_MODE.set(None);
+    let snapshot = db.begin_read().unwrap();
+    let view = View::Read(&snapshot, 0, None);
+    let budget = Budget::new(64 * 1024 * 1024);
+    let cancel = AtomicBool::new(false);
+    let slot = |index, kind| BoundExpr::Slot {
+        slot: SlotId(index),
+        kind,
+    };
+    let constant = |kind, value| BoundExpr::Const(TypedScalar::new(kind, value).unwrap());
+    let compare = |left, op, right| BoundPredicate::Compare {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    };
+    let and = |left, right| BoundPredicate::And(Box::new(left), Box::new(right));
+    let decimal = Kind::Decimal(10, 2);
+    let predicate = and(
+        and(
+            and(
+                and(
+                    compare(
+                        slot(1, Kind::Date),
+                        Op::GtEq,
+                        constant(Kind::Date, Cell::Date("1994-01-01".into())),
+                    ),
+                    compare(
+                        slot(1, Kind::Date),
+                        Op::Lt,
+                        constant(Kind::Date, Cell::Date("1995-01-01".into())),
+                    ),
+                ),
+                compare(
+                    slot(2, decimal.clone()),
+                    Op::GtEq,
+                    constant(decimal.clone(), Cell::Decimal("0.05".into())),
+                ),
+            ),
+            compare(
+                slot(2, decimal.clone()),
+                Op::LtEq,
+                constant(decimal.clone(), Cell::Decimal("0.07".into())),
+            ),
+        ),
+        compare(
+            slot(3, Kind::Int),
+            Op::Lt,
+            constant(Kind::Int, Cell::Int(24)),
+        ),
+    );
+    let left_expr = Expr::Identifier(Ident::new("price"));
+    let right_expr = Expr::Identifier(Ident::new("discount"));
+    let plan =
+        crate::decimal::arithmetic_plan(&Op::Multiply, &left_expr, &decimal, &right_expr, &decimal)
+            .unwrap()
+            .unwrap();
+    let result_kind = plan.result().clone();
+    let projection = BoundExpr::Multiply {
+        left: Box::new(slot(4, decimal.clone())),
+        right: Box::new(slot(2, decimal.clone())),
+        left_expr: Box::new(left_expr),
+        right_expr: Box::new(right_expr),
+        left_kind: decimal.clone(),
+        right_kind: decimal,
+        plan,
+    };
+    let mut sum = DecimalSum::new(result_kind.clone(), &budget).unwrap();
+    let mut scratch = ExprScratch::new(&budget);
+    let mut morsels = 0;
+    let mut saw_cold = false;
+    let mut saw_hot = false;
+    view.with_scan(
+        "default.synthetic_sales",
+        &ScanSpec::default(),
+        &budget,
+        &cancel,
+        |source| {
+            source.for_each_morsel(&cancel, |morsel| {
+                morsels += 1;
+                saw_hot |= morsel.is_hot();
+                saw_cold |= !morsel.is_hot();
+                let mut early = source.decode(
+                    morsel,
+                    &ColumnMask::new(vec![false, true, true, true, false])?,
+                    None,
+                    &cancel,
+                )?;
+                let selected = predicate.select(early.chunk(), &mut scratch)?;
+                early.chunk_mut().select(selected)?;
+                let late = source.decode(
+                    morsel,
+                    &ColumnMask::new(vec![false, false, true, false, true])?,
+                    Some(early.morsel_selection()),
+                    &cancel,
+                )?;
+                for i in 0..late.chunk().selected().len() {
+                    let physical = late.chunk().selected().get(i)? as usize;
+                    let value = projection.row(late.chunk(), physical)?;
+                    let vector = ChunkVector::Const(TypedScalar::new(result_kind.clone(), value)?);
+                    sum.push(&vector, &SelectionVector::Range { start: 0, len: 1 })?;
+                }
+                Ok(true)
+            })
+        },
+    )
+    .unwrap();
+    assert!(morsels > 0);
+    assert!(saw_hot && saw_cold);
+    let result = sum.finish().unwrap();
+    assert_eq!(expected.rows, vec![vec![result.value().clone()]]);
+    assert_eq!(expected.columns[0].name, "revenue");
+    assert_eq!(expected.columns[0].kind, "decimal");
+    assert_eq!(
+        expected.columns[0].length,
+        match result.kind() {
+            Kind::Decimal(p, _) => Some(*p),
+            _ => None,
+        }
+    );
+    assert_eq!(
+        expected.columns[0].scale,
+        match result.kind() {
+            Kind::Decimal(_, s) => Some(*s),
+            _ => None,
+        }
+    );
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::route::{LAST_ROUTE, Mode, TEST_MODE};
+    use crate::engine::{Engine, Session};
+    use crate::types::{Cell, Reply};
+
+    fn sql(session: &mut Session, statement: &str) -> Reply {
+        session
+            .execute(statement, &[], false)
+            .unwrap_or_else(|error| panic!("{statement}: {error:?}"))
+    }
+
+    fn test_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "mors-b3-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ))
+    }
+
+    #[test]
+    fn w4_p1b3_same_view_and_authorization() {
+        let engine = Engine::open_column_candidate(&test_path("views")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut writer = engine.session();
+        sql(
+            &mut writer,
+            "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(10,2), discount DECIMAL(4,2), eligible INT)",
+        );
+        sql(&mut writer, "INSERT INTO sales VALUES (1, 10, 0.25, 1)");
+        sql(&mut writer, "CREATE ROLE restricted");
+        sql(
+            &mut writer,
+            "CREATE USER denied IDENTIFIED BY 'synthetic' DEFAULT ROLE restricted",
+        );
+        let identity = engine
+            .internal_account_user("sys", "denied", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut denied = engine.session_for_user(identity).unwrap();
+
+        let mut rr = engine.session();
+        let mut rc = engine.session();
+        let statement = "SELECT SUM(amount * discount) FROM sales WHERE eligible > 0";
+        TEST_MODE.set(Some(Mode::Vector));
+        sql(
+            &mut rr,
+            "SET SESSION transaction_isolation='REPEATABLE-READ'",
+        );
+        sql(
+            &mut rc,
+            "SET SESSION transaction_isolation='READ-COMMITTED'",
+        );
+        sql(&mut rr, "BEGIN");
+        sql(&mut rc, "BEGIN");
+        let read = |session: &mut Session, expected, route| {
+            LAST_ROUTE.set(None);
+            assert_eq!(
+                sql(session, statement).rows,
+                vec![vec![Cell::Decimal(expected)]]
+            );
+            assert_eq!(LAST_ROUTE.get(), Some(route));
+        };
+        read(&mut rr, "2.5000".into(), Mode::Vector);
+        read(&mut rc, "2.5000".into(), Mode::Legacy);
+
+        sql(&mut writer, "INSERT INTO sales VALUES (2, 20, 0.25, 1)");
+        read(&mut rr, "2.5000".into(), Mode::Vector);
+        read(&mut rc, "7.5000".into(), Mode::Legacy);
+
+        sql(
+            &mut writer,
+            "SET SESSION transaction_isolation='READ-COMMITTED'",
+        );
+        sql(&mut writer, "BEGIN");
+        sql(&mut writer, "INSERT INTO sales VALUES (3, 40, 0.25, 1)");
+        read(&mut writer, "17.5000".into(), Mode::Legacy);
+        read(&mut rc, "7.5000".into(), Mode::Legacy);
+        sql(&mut writer, "ROLLBACK");
+        sql(&mut rr, "ROLLBACK");
+        sql(&mut rc, "ROLLBACK");
+
+        let peers = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let mut session = engine.session();
+                    TEST_MODE.set(Some(Mode::Vector));
+                    peers.wait();
+                    read(&mut session, "7.5000".into(), Mode::Vector);
+                });
+            }
+        });
+
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            denied.execute(statement, &[], false).unwrap_err().code,
+            20101
+        );
+        assert_eq!(LAST_ROUTE.get(), None);
+
+        sql(
+            &mut writer,
+            "PREPARE product_sum FROM 'SELECT SUM(amount * discount) FROM sales WHERE eligible > ?'",
+        );
+        sql(&mut writer, "SET @minimum = 0");
+        LAST_ROUTE.set(None);
+        assert_eq!(
+            sql(&mut writer, "EXECUTE product_sum USING @minimum").rows,
+            vec![vec![Cell::Decimal("7.5000".into())]]
+        );
+        assert_eq!(LAST_ROUTE.get(), Some(Mode::Vector));
+        TEST_MODE.set(None);
+    }
+
+    #[test]
+    fn w4_p1b3_first_projection_or_sum_error_matches_legacy() {
+        let engine = Engine::open_column_candidate(&test_path("first-error")).unwrap();
+        engine.stop_column_maintenance_for_test();
+        let mut session = engine.session();
+        sql(
+            &mut session,
+            "CREATE TABLE sales (id INT PRIMARY KEY, amount DECIMAL(38,0), multiplier DECIMAL(1,0), eligible INT)",
+        );
+        let almost_max = "90000000000000000000000000000000000000";
+        sql(
+            &mut session,
+            &format!(
+                "INSERT INTO sales VALUES (1, {almost_max}, 1, 1), (2, {almost_max}, 1, 1), (3, {almost_max}, 3, 1)"
+            ),
+        );
+        let statement = "SELECT SUM(amount * multiplier) FROM sales WHERE eligible > 0";
+        let error = |session: &mut Session, mode, statement: &str| {
+            TEST_MODE.set(Some(mode));
+            LAST_ROUTE.set(None);
+            let err = session.execute(statement, &[], false).unwrap_err();
+            assert_eq!(LAST_ROUTE.get(), Some(mode));
+            (err.code, err.state, err.message)
+        };
+        let sum_legacy = error(&mut session, Mode::Legacy, statement);
+        let sum_vector = error(&mut session, Mode::Vector, statement);
+        assert_eq!(sum_legacy, sum_vector);
+        sql(&mut session, "DELETE FROM sales WHERE id = 2");
+        let product_legacy = error(&mut session, Mode::Legacy, statement);
+        let product_vector = error(&mut session, Mode::Vector, statement);
+        assert_eq!(product_legacy, product_vector);
+        assert_ne!(product_legacy, sum_legacy);
+        TEST_MODE.set(None);
+    }
 }

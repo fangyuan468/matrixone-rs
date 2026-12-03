@@ -1,8 +1,10 @@
 //! Ordered DECIMAL SUM over a physical selection.
 use crate::batch::{
-    BatchValue, ChunkVector, SelectionVector, TypedScalar,
+    BatchValue, TypedScalar,
     lease::{Budget, Reservation},
 };
+#[cfg(test)]
+use crate::batch::{ChunkVector, SelectionVector};
 use crate::types::{Cell, Error, Kind, Result, bad};
 
 pub(super) struct DecimalSum {
@@ -17,11 +19,13 @@ pub(super) struct DecimalSum {
 
 /// An ordered segment retains immutable references to the actual inputs used
 /// to construct its prefix, so failure can be replayed without copying rows.
+#[cfg(test)]
 pub(super) struct DecimalPartial<'a> {
     state: DecimalSum,
     inputs: &'a [(&'a ChunkVector, &'a SelectionVector)],
 }
 
+#[cfg(test)]
 impl<'a> DecimalPartial<'a> {
     pub(super) fn new(
         kind: Kind,
@@ -63,72 +67,87 @@ impl DecimalSum {
         Ok(result)
     }
 
-    /// An error terminates the aggregate; the caller must discard it.
+    #[cfg(test)]
     pub(super) fn push(&mut self, values: &ChunkVector, sel: &SelectionVector) -> Result<()> {
         for index in 0..sel.len() {
-            let value = values.value(sel.get(index)? as usize)?;
-            if value.is_null() {
-                continue;
-            }
-            let text_len = |s: &str| -> Result<usize> {
-                // Unbounded exponents can make the exact owner's temporary
-                // allocation far larger than the text. Such inputs need a
-                // separately budgeted path and are not admitted here.
-                if s.len() > 128 || s.contains(['e', 'E']) {
-                    return Err(Error::unsupported("unbounded DECIMAL SUM input"));
-                }
-                Ok(s.len())
-            };
-            let input_len = match value {
-                BatchValue::Decimal(v) => v
-                    .formatted_len()
-                    .filter(|n| *n <= 128)
-                    .map(|n| n.max(64))
-                    .ok_or_else(|| Error::unsupported("unbounded DECIMAL SUM input"))?,
-                BatchValue::DecimalText(s) => text_len(s)?,
-                BatchValue::Cell(Cell::Decimal(s)) => text_len(s)?,
-                _ => return Err(bad("invalid DECIMAL aggregate input")),
-            };
-            // The scalar exact owner allocates transient coefficients and strings.
-            // Reserve before materializing the one input and release after the call.
-            let bytes = input_len
-                .checked_mul(16)
-                .and_then(|n| n.checked_add(8192))
-                .ok_or_else(|| Error::resource("DECIMAL SUM scratch overflow"))?;
-            let _scratch = self.budget.reserve(bytes)?;
-            let input = value.into_cell();
-            if self.partial {
-                let Cell::Decimal(text) = input else {
-                    unreachable!()
-                };
-                let Kind::Decimal(_, scale) = self.input_kind else {
-                    unreachable!()
-                };
-                // Rounding an operand independently is not equivalent to rounding
-                // the accumulated value when signs differ.
-                if text
-                    .split_once('.')
-                    .is_some_and(|(_, fraction)| fraction.len() > scale)
-                {
-                    return Err(Error::unsupported("partial input exceeds aggregate scale"));
-                }
-                if let Some(prefix) = &mut self.prefix {
-                    prefix.add(&text)?;
-                } else {
-                    self.prefix = Some(crate::decimal::DecimalPrefix::new(&text, scale)?);
-                }
-            } else {
-                self.value = crate::aggregate::numeric_add(&self.input_kind, &self.value, &input)?;
-            }
+            self.push_value(values.value(sel.get(index)? as usize)?)?;
         }
         Ok(())
     }
 
+    /// An error terminates the aggregate; the caller must discard it.
+    pub(super) fn push_value(&mut self, value: BatchValue<'_>) -> Result<()> {
+        if value.is_null() {
+            return Ok(());
+        }
+        let text_len = |s: &str| -> Result<usize> {
+            // Unbounded exponents can make the exact owner's temporary
+            // allocation far larger than the text. Such inputs need a
+            // separately budgeted path and are not admitted here.
+            if s.len() > 128 || s.contains(['e', 'E']) {
+                return Err(Error::unsupported("unbounded DECIMAL SUM input"));
+            }
+            Ok(s.len())
+        };
+        let input_len = match value {
+            BatchValue::Decimal(v) => v
+                .formatted_len()
+                .filter(|n| *n <= 128)
+                .map(|n| n.max(64))
+                .ok_or_else(|| Error::unsupported("unbounded DECIMAL SUM input"))?,
+            BatchValue::DecimalText(s) => text_len(s)?,
+            BatchValue::Cell(Cell::Decimal(s)) => text_len(s)?,
+            _ => return Err(bad("invalid DECIMAL aggregate input")),
+        };
+        // The scalar exact owner allocates transient coefficients and strings.
+        // Reserve before materializing the one input and release after the call.
+        let bytes = input_len
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(8192))
+            .ok_or_else(|| Error::resource("DECIMAL SUM scratch overflow"))?;
+        let _scratch = self.budget.reserve(bytes)?;
+        let input = value.into_cell();
+        if self.partial {
+            let Cell::Decimal(text) = input else {
+                unreachable!()
+            };
+            let Kind::Decimal(_, scale) = self.input_kind else {
+                unreachable!()
+            };
+            // Rounding an operand independently is not equivalent to rounding
+            // the accumulated value when signs differ.
+            if text
+                .split_once('.')
+                .is_some_and(|(_, fraction)| fraction.len() > scale)
+            {
+                return Err(Error::unsupported("partial input exceeds aggregate scale"));
+            }
+            if let Some(prefix) = &mut self.prefix {
+                prefix.add(&text)?;
+            } else {
+                self.prefix = Some(crate::decimal::DecimalPrefix::new(&text, scale)?);
+            }
+        } else {
+            self.value = crate::aggregate::numeric_add(&self.input_kind, &self.value, &input)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn merge(&mut self, partial: DecimalPartial<'_>) -> Result<()> {
-        let DecimalPartial {
-            state: partial,
-            inputs,
-        } = partial;
+        self.merge_partial(partial.state, |replay| {
+            for (values, selection) in partial.inputs {
+                replay.push(values, selection)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn merge_partial(
+        &mut self,
+        partial: Self,
+        replay_inputs: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
         if self.input_kind != partial.input_kind || !self.budget.same_as(&partial.budget) {
             return Err(bad("DECIMAL SUM type mismatch"));
         }
@@ -170,9 +189,7 @@ impl DecimalSum {
                 // the aggregate at the successfully merged prefix.
                 let mut replay = Self::new(self.input_kind.clone(), &self.budget)?;
                 replay.value = self.value.clone();
-                for (values, selection) in inputs {
-                    replay.push(values, selection)?;
-                }
+                replay_inputs(&mut replay)?;
                 Err(guard_error)
             }
         }
