@@ -945,6 +945,13 @@ fn scan_rows_impl(
         cancel,
     } = scan;
     let check = || scan_checkpoint(cancel, stop);
+    let continue_after_output = |output: Result<bool>| -> Result<bool> {
+        let keep_going = output?;
+        check_cancel(cancel)?;
+        Ok(keep_going && !stop.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)))
+    };
+    let mut emit_checked =
+        |batch, identities: &[RowIdentity]| continue_after_output(emit(batch, identities));
     check()?;
     let read_seq = historical_seq.unwrap_or(view.read_seq);
     if read_seq > view.read_seq {
@@ -1198,7 +1205,7 @@ fn scan_rows_impl(
             check()?;
             let next_window = ordinal as usize / BATCH_ROWS;
             if next_window != window && batch.rows() != 0 {
-                if !emit(batch, &identities)? {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1222,11 +1229,7 @@ fn scan_rows_impl(
                     && (batch_used.saturating_add(row_used) > *target
                         || batch_used.saturating_add(row_used) > budget.saturating_sub(used))
                 {
-                    if !emit(batch, &identities)? {
-                        return Ok(trace);
-                    }
-                    check_cancel(cancel)?;
-                    if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                    if !emit_checked(batch, &identities)? {
                         return Ok(trace);
                     }
                     identities.clear();
@@ -1242,13 +1245,13 @@ fn scan_rows_impl(
                         }
                     }
                     let version = base[offset as usize];
-                    if !wide(
+                    if !continue_after_output(wide(
                         row,
                         RowIdentity {
                             row_id: version.row_id,
                             begin_seq: Some(version.begin_seq),
                         },
-                    )? {
+                    ))? {
                         return Ok(trace);
                     }
                     continue;
@@ -1278,11 +1281,7 @@ fn scan_rows_impl(
                 begin_seq: Some(version.begin_seq),
             });
             if batch.rows() == BATCH_ROWS {
-                if !emit(batch, &identities)? {
-                    return Ok(trace);
-                }
-                check_cancel(cancel)?;
-                if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1290,14 +1289,8 @@ fn scan_rows_impl(
                 batch = DataBatch::new_empty(schema, Some(projection))?;
             }
         }
-        if batch.rows() != 0 {
-            if !emit(batch, &identities)? {
-                return Ok(trace);
-            }
-            check_cancel(cancel)?;
-            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
-                return Ok(trace);
-            }
+        if batch.rows() != 0 && !emit_checked(batch, &identities)? {
+            return Ok(trace);
         }
     }
     if single_block.is_some() {
@@ -1348,11 +1341,7 @@ fn scan_rows_impl(
                     .filter_map(|(cell, required)| required.then_some(cell)),
             )?;
             if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
-                let keep_going = emit(batch, &identities)?;
-                check_cancel(cancel)?;
-                if !keep_going
-                    || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
-                {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1365,13 +1354,13 @@ fn scan_rows_impl(
                     .zip(projection)
                     .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
                     .collect();
-                if !wide(
+                if !continue_after_output(wide(
                     projected,
                     RowIdentity {
                         row_id: delta.row_id,
                         begin_seq: Some(delta.begin_seq),
                     },
-                )? {
+                ))? {
                     return Ok(trace);
                 }
                 continue;
@@ -1395,11 +1384,7 @@ fn scan_rows_impl(
             begin_seq: Some(delta.begin_seq),
         });
         if batch.rows() == BATCH_ROWS {
-            if !emit(batch, &identities)? {
-                return Ok(trace);
-            }
-            check_cancel(cancel)?;
-            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            if !emit_checked(batch, &identities)? {
                 return Ok(trace);
             }
             identities.clear();
@@ -1407,14 +1392,8 @@ fn scan_rows_impl(
             batch = DataBatch::new_empty(schema, Some(projection))?;
         }
     }
-    if batch.rows() != 0 {
-        if !emit(batch, &identities)? {
-            return Ok(trace);
-        }
-        check_cancel(cancel)?;
-        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
-            return Ok(trace);
-        }
+    if batch.rows() != 0 && !emit_checked(batch, &identities)? {
+        return Ok(trace);
     }
     let mut batch = DataBatch::new_empty(schema, Some(projection))?;
     identities.clear();
@@ -1440,11 +1419,7 @@ fn scan_rows_impl(
                     .filter_map(|(cell, required)| required.then_some(cell)),
             )?;
             if batch.rows() != 0 && batch_used.saturating_add(row_used) > *target_bytes {
-                let keep_going = emit(batch, &identities)?;
-                check_cancel(cancel)?;
-                if !keep_going
-                    || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
-                {
+                if !emit_checked(batch, &identities)? {
                     return Ok(trace);
                 }
                 identities.clear();
@@ -1457,13 +1432,13 @@ fn scan_rows_impl(
                     .zip(projection)
                     .map(|(cell, required)| if *required { cell.clone() } else { Cell::Null })
                     .collect();
-                if !wide(
+                if !continue_after_output(wide(
                     projected,
                     RowIdentity {
                         row_id: entry.row_id,
                         begin_seq: entry.begin_seq,
                     },
-                )? {
+                ))? {
                     return Ok(trace);
                 }
                 continue;
@@ -1487,11 +1462,7 @@ fn scan_rows_impl(
             begin_seq: entry.begin_seq,
         });
         if batch.rows() == BATCH_ROWS {
-            if !emit(batch, &identities)? {
-                return Ok(trace);
-            }
-            check_cancel(cancel)?;
-            if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
+            if !emit_checked(batch, &identities)? {
                 return Ok(trace);
             }
             identities.clear();
@@ -1500,11 +1471,7 @@ fn scan_rows_impl(
         }
     }
     if batch.rows() != 0 {
-        emit(batch, &identities)?;
-        check_cancel(cancel)?;
-        if stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire)) {
-            return Ok(trace);
-        }
+        emit_checked(batch, &identities)?;
     }
     check_cancel(cancel)?;
     Ok(trace)

@@ -5369,6 +5369,131 @@ mod tests {
     }
 
     #[test]
+    fn named_history_checks_signals_after_cold_window_emit() {
+        use super::super::column_engine_read as read;
+        use crate::batch::BATCH_ROWS;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = path("named-history-window-emit");
+        {
+            let db = Database::builder().create(&dir).unwrap();
+            let publisher = mvcc::Publisher::open(&db).unwrap();
+            let (schema, cat) = schema();
+            committed(publisher.publish(1, None, None, |tx, _| catalog::create(tx, 1, 2, &cat)));
+            let last = BATCH_ROWS as u64 + 1;
+            let seq = committed(publisher.publish(2, None, None, |tx, seq| {
+                for row_id in 1..=last {
+                    commit_row(
+                        tx,
+                        1,
+                        2,
+                        Some(7),
+                        seq,
+                        RowMutation {
+                            row_id,
+                            expected: None,
+                            sort_key: key(row_id as i64),
+                            row: Some(vec![Cell::Int(row_id as i64), Cell::Int(0)]),
+                        },
+                    )?;
+                }
+                Ok(())
+            }));
+            let hot = publisher.read_view().unwrap();
+            let ids: Vec<_> = (1..=last).map(|row_id| (row_id, seq)).collect();
+            let candidate = prepare_seal(
+                &hot,
+                1,
+                2,
+                10,
+                &schema.primary,
+                &ids,
+                SealBudget {
+                    max_rows: ids.len(),
+                    ..compact_budget()
+                },
+            )
+            .unwrap();
+            drop(hot);
+            let read_seq = committed(publish_seal(db.begin_write().unwrap(), 3, 2, candidate));
+            let tx = db.begin_write().unwrap();
+            let pinned = catalog::pin_generation(&tx, 1, 2, 77, read_seq).unwrap();
+            catalog::retain_named(
+                &tx,
+                1,
+                2,
+                77,
+                catalog::NamedSnapshotRoot {
+                    read_seq,
+                    pinned,
+                    private_row_count: 0,
+                    private_overlay_count: 0,
+                    private_digest: [0; 32],
+                },
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            let view = publisher.read_view().unwrap();
+            let inputs = read::ScanInputs::default();
+
+            for (signal, keep_going) in [
+                (None, true),
+                (Some(true), true),
+                (Some(true), false),
+                (Some(false), true),
+            ] {
+                let cancel = AtomicBool::new(false);
+                let stop = AtomicBool::new(false);
+                let mut emitted = Vec::new();
+                let trace = read::scan_rows_bounded_at(
+                    &view,
+                    1,
+                    2,
+                    77,
+                    read::ScanRowsRequest {
+                        scan: read::ScanRequest {
+                            schema: &schema,
+                            projection: &[true, false],
+                            predicate_columns: &[true, false],
+                            inputs: &inputs,
+                            budget: 16 * 1024 * 1024,
+                            cancel: &cancel,
+                        },
+                        private: &[],
+                        target: None,
+                    },
+                    Some(&stop),
+                    |_| Ok(true),
+                    |row| Ok(row[0] == Cell::Int(1) || row[0] == Cell::Int(last as i64)),
+                    |_, ids| {
+                        assert_eq!(ids.len(), 1);
+                        emitted.push(ids[0].row_id);
+                        match signal {
+                            Some(true) => cancel.store(true, Ordering::Release),
+                            Some(false) => stop.store(true, Ordering::Release),
+                            None => {}
+                        }
+                        Ok(keep_going)
+                    },
+                    usize::MAX,
+                    &mut |_, _| panic!("unexpected wide row"),
+                );
+                if signal == Some(true) {
+                    assert_eq!(trace.unwrap_err().code, 1317);
+                } else {
+                    assert_eq!(trace.unwrap().blocks, [10]);
+                }
+                if signal.is_some() {
+                    assert_eq!(emitted, [1]);
+                } else {
+                    assert_eq!(emitted, [1, last]);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn named_history_survives_moves_gc_and_reopen() {
         use super::super::column_engine_read as read;
         let dir = path("named-history");
