@@ -4,7 +4,7 @@
 
 ## 背景与决策
 
-内核已具备连续列、表达式批求值、冷块裁剪、查询内并行、JOIN 和外排。999 Hz 采样仍看到 Q6 在定长解码与逐行谓词消耗 CPU，Q9 在行桥、哈希及 LIKE 缓存初始化消耗 CPU，Q13 的正则路径集中，Q18 走到外排，Q21 在执行热循环查找名称。W1 Q15 的时序有波动，真实共享物化次数待测。七题采样和配对数据支持切分试验，5–8 s 仍是 22Q 的验收目标。[R2 报告](report.md) [R1 选型](arch-analysis-r1.md) [总体规划](../PLAN-mo-parity-and-perf-20261202.md)
+内核已具备连续列、表达式批求值、冷块裁剪、查询内并行、JOIN 和外排。999 Hz 采样仍看到 Q6 在定长解码与逐行谓词消耗 CPU，Q9 在行桥、哈希及 LIKE 缓存初始化消耗 CPU，Q13 的正则路径集中，Q18 走到外排，Q21 在执行热循环查找名称。W1 Q15 的时序有波动，真实共享物化次数待测。七题采样和配对数据支持切分试验，5–8 s 仍是 22Q 的验收目标（诊断证据与规划存档于本机 Round 22 证据目录）。
 
 **采用 Rust 内核原生、DuckDB 风格的 push-based 向量化 pipeline 和 morsel 调度。** 内核负责 SQL 绑定、物理算子、预算、取消和事务视图。Go 继续负责会话交互、MySQL 协议与行编码，C ABI 由 bridge 导出。复用现有 `DataBatch` 的物理表示、表达式语义、外排机制和 RocksDB 列存。生产路径使用原生类型。DataFusion 接管物理执行会增加 DECIMAL、collation、快照、取消和 spill 的适配面，局部 Arrow 会引入 buffer 转换。R1 的三臂结果尚无实测，后续只有在同视图、同结果下的端到端对照证实收益，并闭合语义、预算、许可与依赖时复议。DuckDB/MO 源码提供实现参考，MO 4.2.8 冻结结果与差分提供外部语义证据。[仓库架构](/Users/fangyuan/code/matrixone-rs/docs/architecture.md:17) [目录边界](/Users/fangyuan/code/matrixone-rs/docs/code-layout.md:49)
 
@@ -61,4 +61,4 @@ P1 必须用三个真实 SQL 子图完成端到端，交付 Q6 CPU/字节与解�
 ## 参考版本
 
 - DuckDB `c3bea7d613bd28a9ef7408b12d55e2134ba2e83a` 的 DataChunk、Flat/Dict/Const、pipeline 依赖、任务挂起、HT 与分区归并；同机 2C4G 参照为 **Unverified**。[pipeline](/Users/fangyuan/code/duckdb/src/parallel/pipeline.cpp:203) [radix aggregation](/Users/fangyuan/code/duckdb/src/execution/radix_partitioned_hashtable.cpp:104) [buffer reservations](/Users/fangyuan/code/duckdb/src/storage/standard_buffer_manager.cpp:551)
-- MatrixOne `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 提供 Scope、列批表达式、Join order 与 flatten 参考。已按 Git 对象核对 `v4.2.8` / `10d204b8763f19b2b37ba2147d1d4c1a7828d6d4` 的 `flatten_subquery.go:92`、`func_builtin_regexp.go:55,818`、`pipeline.go:50` 与官方 TPCH SQL。外部语义以冻结镜像差分为准。[Scope](/Users/fangyuan/code/matrixone/pkg/sql/compile/scope.go:441) [绑定表达式](/Users/fangyuan/code/matrixone/pkg/sql/colexec/evalExpression.go:579) [计划改写](/Users/fangyuan/code/matrixone/pkg/sql/plan/flatten_subquery.go:74) [MO 冻结基线](../../mo-4.2.8-baseline.json)
+- MatrixOne `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 提供 Scope、列批表达式、Join order 与 flatten 参考。已按 Git 对象核对 `v4.2.8` / `10d204b8763f19b2b37ba2147d1d4c1a7828d6d4` 的 `flatten_subquery.go:92`、`func_builtin_regexp.go:55,818`、`pipeline.go:50` 与官方 TPCH SQL。外部语义以 `matrixorigin/matrixone:4.2.8` 冻结容器基线与差分为准（2C4G SF1 22Q 基线 3.459 s）。[Scope](/Users/fangyuan/code/matrixone/pkg/sql/compile/scope.go:441) [绑定表达式](/Users/fangyuan/code/matrixone/pkg/sql/colexec/evalExpression.go:579) [计划改写](/Users/fangyuan/code/matrixone/pkg/sql/plan/flatten_subquery.go:74)
